@@ -4804,9 +4804,22 @@ async def answer(parsed, trace=None, question=""):
                             parsed["indicator"] = requested
                         result = {"status": "unknown_indicator", "indicator": parsed["indicator"]}
                 elif gate and shortcut and rec.get("decision") == dict_binding.KEEP:
-                    parsed["grounded"] = True
-                    parsed["dictionary_shortcut"] = True
-                    flow.add("사전 지름길", "사전 답 유지", "지표 이름은 없지만 조건을 모두 담음")
+                    # 조건은 다 이어졌다. 뜻이 같은 통계인지 한 번 더 (귀화 허가 ↔ 귀화자 수, 11/26)
+                    meaning = await dict_binding.same_meaning(
+                        question,
+                        rec.get("understanding") or {},
+                        indicators.spec(parsed.get("indicator") or ""),
+                    )
+                    trace["dict_meaning"] = meaning
+                    if meaning and meaning["same"] is False:
+                        parsed["grounded"] = False
+                        parsed["gate_reasons"] = [f"대상이 사전 지표와 다름: {meaning['why']}"]
+                        flow.add("사전 지름길", "넘김", parsed["gate_reasons"][0][:200])
+                    else:
+                        parsed["grounded"] = True
+                        parsed["dictionary_shortcut"] = True
+                        why = f" · 뜻 같음: {meaning['why']}" if meaning else ""
+                        flow.add("사전 지름길", "사전 답 유지", f"조건을 모두 담음{why}"[:200])
     return {
         "status": result.get("status"),
         "answer": f"{summary(result)}\n\n{render(result)}".strip(),

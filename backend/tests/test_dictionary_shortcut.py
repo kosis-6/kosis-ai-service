@@ -88,3 +88,26 @@ def test_gate_off_keeps_the_old_hand_off(monkeypatch) -> None:
 )
 def test_generic_origin_is_total_inflow_not_a_route(question: str, route: bool) -> None:
     assert dict_binding.specific_route(question) is route
+
+
+def test_shortcut_hands_off_when_the_meaning_differs(monkeypatch) -> None:
+    parsed = _parsed(indicator="귀화자 수", grounded=False, ungrounded_by="name")
+
+    async def differs(question, understanding, spec):
+        return {"same": False, "why": "그해 허가 건수와 누적 거주 인원"}
+
+    monkeypatch.setattr(dict_binding, "same_meaning", differs)
+    p, calls = _answer(monkeypatch, parsed, dict_binding.KEEP)
+    assert calls and p["grounded"] is False and not p.get("dictionary_shortcut")
+    assert p["gate_reasons"] == ["대상이 사전 지표와 다름: 그해 허가 건수와 누적 거주 인원"]
+
+
+def test_shortcut_keeps_when_the_meaning_check_fails(monkeypatch) -> None:
+    parsed = _parsed(indicator="순이동", grounded=False, ungrounded_by="name")
+
+    async def unknown(question, understanding, spec):
+        return None
+
+    monkeypatch.setattr(dict_binding, "same_meaning", unknown)
+    p, _ = _answer(monkeypatch, parsed, dict_binding.KEEP)
+    assert p["grounded"] is True and p["dictionary_shortcut"] is True
