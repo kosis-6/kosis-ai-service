@@ -26,7 +26,7 @@ DATA = {
 }
 
 
-async def fake_get(ind: int, regions, years: list[str]) -> Table:
+async def fake_get(ind: int, regions, years: list[str], sex=None) -> Table:
     src = DATA[ind]
     regs = list(src) if regions == "all" else [r for r in regions if r in src]
     all_years = sorted({y for r in src.values() for y in r})
@@ -175,3 +175,35 @@ def test_run_reports_the_failing_step() -> None:
     with pytest.raises(PlanError) as e2:
         asyncio.run(pe.run(plan2, fake_get))
     assert e2.value.step == 1 and e2.value.code == "out_of_range"
+
+
+def test_run_passes_the_get_step_sex_to_the_getter() -> None:
+    seen: list[str | None] = []
+
+    async def get(ind, regions, years, sex=None):
+        seen.append(sex)
+        v = {"남": 33.0, "여": 31.0}.get(sex, 0.0)
+        seoul = v + 1 if sex == "남" else v  # 서울 격차 3, 부산 격차 2
+        return Table({"서울": {"2025": seoul}, "부산": {"2025": v}}, unit="세", label=f"{sex}")
+
+    plan = {
+        "indicators": [{}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["2025"], "sex": "남"},
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["2025"], "sex": "여"},
+            {"op": "combine", "a": 0, "b": 1, "how": "diff"},
+            {"op": "rank", "of": 2, "top": 1},
+        ],
+        "answer": {"step": 3, "with": []},
+    }
+    out, _ = asyncio.run(pe.run(plan, get))
+    assert seen == ["남", "여"] and out.regions() == ["서울"] and out.single("서울") == 3.0
+
+
+def test_rank_keeps_ties_at_the_cut() -> None:
+    rows = {"전북": 2.71, "전남": 2.71, "충남": 2.70, "전국": 2.2}
+    t = Table({r: {"2025": v} for r, v in rows.items()})
+    out = pe.rank(t, top=1)
+    assert out.order == ["전북", "전남"] and out.meta["total_regions"] == 3
+    assert pe.rank(t, top=2).order == ["전북", "전남"]
+    assert pe.rank(t, top=1, ascending=True).order == ["충남"]

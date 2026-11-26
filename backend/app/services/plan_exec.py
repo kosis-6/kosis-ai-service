@@ -4,7 +4,7 @@
 LLM은 계획만 적고 숫자는 여기(코드)가 낸다. 값을 가져오는 get 은 바깥에서 받는다(사전 · 표 경로).
 
 연산(닫힌 목록 6개)
-- get     : indicator · regions · years → 표                      (바깥의 getter 가 가져옴)
+- get     : indicator · regions · years · (sex) → 표              (바깥의 getter 가 가져옴)
 - change  : 두 시점의 변화 (diff · rate · ratio)                   → 지역 × 1
 - combine : 두 step 을 같은 지역 · 시점끼리 (diff · ratio · sum · which_larger)
 - rank    : 상위 N (top 또는 top_pct, ascending)                  → 지역 × 1 (순서 있음)
@@ -73,7 +73,8 @@ class Table:
         return row[sorted(row, key=_period_key)[-1]]
 
 
-Getter = Callable[[int, Any, list[str]], Awaitable[Table]]
+# (indicator, regions, years, sex) → 표. sex 는 get step 이 남 · 여를 따로 가져올 때만 (없으면 None)
+Getter = Callable[[int, Any, list[str], str | None], Awaitable[Table]]
 # get(indicator 번호, regions 지정, years 표현 목록) → Table.
 # regions 지정은 "all" 또는 지역 이름 목록
 
@@ -270,6 +271,8 @@ def rank(
     scored.sort(key=lambda x: (x[1], x[0]), reverse=not ascending)
     n = top if top is not None else max(1, math.ceil(len(scored) * float(top_pct) / 100))
     chosen = scored[:n]
+    # 끝자리와 값이 같은 지역은 공동 순위로 함께 남긴다 (남녀 격차 2.71세 두 곳 중 하나만 내지 않게)
+    chosen += [x for x in scored[n:] if x[1] == chosen[-1][1]]
     rows = {r: {t.last_period(): v} for r, v in chosen}
     out = Table(rows, t.indicator, t.unit, t.label, order=[r for r, _ in chosen])
     out.meta["total_regions"] = len(scored)
@@ -339,7 +342,7 @@ async def run(plan: dict, get: Getter, trace: dict | None = None) -> tuple[Table
                     regs = results[regs["from_step"]].regions()
                     if not regs:
                         raise PlanError("missing_data", i, "앞 step 이 남긴 지역이 없음")
-                t = await get(s["indicator"], regs, list(s["years"]))
+                t = await get(s["indicator"], regs, list(s["years"]), s.get("sex"))
                 if not t.rows:
                     raise PlanError("missing_data", i, "가져온 값이 없음")
             elif op == "change":

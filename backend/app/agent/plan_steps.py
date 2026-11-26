@@ -36,6 +36,8 @@ STEP_SCHEMA: dict[str, Any] = {
             }
         ),
         "years": NULL_OR({"type": "array", "items": {"type": "string"}, "maxItems": 2}),
+        # 같은 지표를 남 · 여로 따로 가져올 때만 (남녀 격차, 11/26). 없으면 지표의 성별 그대로
+        "sex": NULL_OR({"type": "string", "enum": ["남", "여", "계"]}),
         # change · rank · filter · pick
         "of": NULL_OR({"type": "integer"}),
         "from": NULL_OR({"type": "string"}),
@@ -85,7 +87,7 @@ def schema(base: dict[str, Any]) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- 정리 · 검증
 _KEYS = {
-    "get": ("indicator", "regions", "years"),
+    "get": ("indicator", "regions", "years", "sex"),
     "change": ("of", "from", "to", "how"),
     "combine": ("a", "b", "how", "scale"),
     "rank": ("of", "top", "top_pct", "ascending"),

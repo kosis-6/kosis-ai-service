@@ -126,7 +126,7 @@ def test_answer_runs_plan_and_falls_back_to_none_on_failure(monkeypatch) -> None
         }
 
     class FakeGetter(composite.Getter):
-        async def __call__(self, ind, regions, years):
+        async def __call__(self, ind, regions, years, sex=None):
             self.calls += 1
             self.sources.append(
                 {"source": f"출처{ind}", "basis": "b", "tbl_id": f"DT_{ind}", "url": "u"}
@@ -162,3 +162,51 @@ def test_answer_runs_plan_and_falls_back_to_none_on_failure(monkeypatch) -> None
         )
         is None
     )
+
+
+def test_getter_fetches_one_sex_when_the_step_says_so(monkeypatch) -> None:
+    """get step 의 sex(남 · 여): 같은 지표를 성별로 따로 가져온다 (남녀 격차, 11/26).
+    질문 전체의 '남녀'로 켜진 split_sex 는 끄고, target 조건에도 성별을 둔다"""
+    from app.services import multi_indicator
+
+    seen: list[tuple] = []
+
+    async def one(asked, p, found, target, kind=None):
+        seen.append((p.get("sex"), p.get("split_sex"), target["conditions"].get("sex")))
+        v = 33.0 if p.get("sex") == "남" else 31.0
+        res = {
+            "status": "ok",
+            "result": {
+                "status": "ok",
+                "year": 2025,
+                "unit": "세",
+                "ranking": [{"region": "서울", "value": v}],
+                "tbl_id": "DT_X",
+            },
+        }
+        return res, {"dynamic": []}
+
+    monkeypatch.setattr(multi_indicator, "_one", one)
+    targets = [{"span": "평균 초혼연령", "question": "평균 초혼연령", "conditions": {}}]
+    parsed = {"sex": "계", "split_sex": True}
+    getter = composite.Getter("남녀 초혼연령 격차", parsed, {}, targets, {})
+    male = asyncio.run(getter(0, "all", ["latest"], "남"))
+    female = asyncio.run(getter(0, "all", ["latest"], "여"))
+    assert seen == [("남", False, "남"), ("여", False, "여")]
+    assert male.label == "평균 초혼연령 (남)" and male.single("서울") == 33.0
+    assert female.single("서울") == 31.0
+
+
+def test_result_gives_tied_regions_the_same_rank_and_says_so() -> None:
+    from app.services import answer_judge
+
+    class G:
+        sources = []
+
+    rows = {"전북": {"2025": 2.71}, "전남": {"2025": 2.71}}
+    t = Table(rows, unit="세", label="격차", order=["전북", "전남"])
+    t.meta["total_regions"] = 17
+    r = composite._result(t, G(), "시도")
+    assert [(x["rank"], x["region"]) for x in r["ranking"]] == [(1, "전북"), (1, "전남")]
+    assert "공동 1위" in qa.summary(r) and "2곳은" not in qa.summary(r)
+    assert "공동 1위" in answer_judge.describe(r, {"type": "rank", "top": 1})

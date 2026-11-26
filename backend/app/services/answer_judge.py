@@ -57,10 +57,15 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     if p.get("ranking"):
         shown = top or len(p["ranking"])
         names = ", ".join(str(x.get("region")) for x in p["ranking"][:3])
-        return [
+        tied = [x for x in p["ranking"] if x.get("rank") == 1]
+        line = (
             f"형태: {p.get('level') or ''} 순위 ({p.get('order') or '높은 순'}), "
             f"전체 {p.get('total_regions')}곳 중 상위 {shown}곳을 답함 (위에서부터 {names})"
-        ]
+        )
+        if len(tied) > 1:
+            # 값이 같아 공동 1위인 지역들: "하나를 물었는데 둘을 답함"으로 막지 않게
+            line += f" — 1위 {len(tied)}곳은 값이 같은 공동 1위"
+        return [line]
     if p.get("series"):
         years = [x["year"] for x in p["series"]]
         rate = " · 증감률" if "rate" in (p.get("change") or {}) else ""

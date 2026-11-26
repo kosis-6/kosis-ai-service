@@ -93,3 +93,16 @@ def test_from_combine_skips_out_of_scope_and_unconvertible() -> None:
     ]
     assert ps.from_combine(_plan("not_computable", inds)) is None
     assert ps.from_combine(_plan("none", [{"span": "x", "scope": "out"}])) is None
+
+
+def test_normalize_keeps_sex_only_on_get() -> None:
+    """같은 지표를 남 · 여로 따로 가져오는 get (남녀 격차, 11/26)"""
+    raw = [
+        {"op": "get", "indicator": 0, "years": ["latest"], "sex": "남", "why": "남"},
+        {"op": "get", "indicator": 0, "years": ["latest"], "sex": "여", "why": "여"},
+        {"op": "combine", "a": 0, "b": 1, "how": "diff", "sex": "남", "why": "격차"},
+        {"op": "rank", "of": 2, "top": 1, "why": "가장 큰 지역"},
+    ]
+    steps, problems = ps.normalize(raw, 1, {"step": 3, "with": [2]})
+    assert problems == []
+    assert [s.get("sex") for s in steps] == ["남", "여", None, None]

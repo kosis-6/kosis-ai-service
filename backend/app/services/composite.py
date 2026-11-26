@@ -153,6 +153,16 @@ class Getter:
         self.sources: list[dict] = []
         self.calls = 0
 
+    def _name(self, ind: int) -> str:
+        """표 · 답에 쓰는 지표 이름. 꾸러미에 지표 이름(span)이 없으면 질문 전체가 이름이 되므로
+        (지표 하나짜리 꾸러미) 질문 이해의 지표 이름을 쓴다"""
+        t = self.targets[ind]
+        if t.get("span"):
+            return str(t["span"])
+        if len(self.targets) == 1 and self.parsed.get("indicator"):
+            return str(self.parsed["indicator"])
+        return _span(t)
+
     def _level(self) -> str:
         if self.parsed.get("level"):
             return self.parsed["level"]
@@ -160,7 +170,7 @@ class Getter:
             return "시군구"
         return "시도"
 
-    async def _rank(self, ind: int, year: int | None) -> dict:
+    async def _rank(self, ind: int, year: int | None, sex: str | None = None) -> dict:
         from app.services import multi_indicator
 
         target = self.targets[ind]
@@ -176,6 +186,10 @@ class Getter:
             "ascending": False,
             "asked": {**(self.parsed.get("asked") or {}), "latest": year is None},
         }
+        if sex:
+            # get step 이 남 · 여를 따로 가져온다 (남녀 격차): 질문 전체의 '남녀'로 켜진 남녀 나눠
+            # 보이기(split_sex)는 끄고 한 성별 값만 받는다
+            p["sex"], p["split_sex"] = sex, False
         # 지표마다 통계표 찾기가 만든 그 지표만의 질문 글(target.question)을 쓴다. 질문 전체를 주면
         # 다른 지표의 조건(저체중아 …)까지 칸에 잇어 비율의 분자 · 분모가 둘이 된다 (11/26 손 확인)
         base = YEARS_IN_TEXT.sub("", target.get("question") or self.question).strip()
@@ -193,6 +207,7 @@ class Getter:
             "conditions": {
                 **{k: v for k, v in (target.get("conditions") or {}).items() if k != "year_end"},
                 "year": year,
+                **({"sex": sex} if sex else {}),
             },
             # 질문 전체의 연령("80세 이상 사망자")이 다른 지표("출생아 수")에 붙지 않게
             "unsaid_age": not multi_indicator.says_age(span),
@@ -219,12 +234,16 @@ class Getter:
             return self.latest[ind] - int(expr.split("-", 1)[1])
         return int(expr)
 
-    async def __call__(self, ind: int, regions: Any, years: list[str]) -> Table:
+    async def __call__(
+        self, ind: int, regions: Any, years: list[str], sex: str | None = None
+    ) -> Table:
         rows: dict[str, dict[str, float | None]] = {}
-        unit, name = None, _span(self.targets[ind])
+        unit, name = None, self._name(ind)
+        if sex in ("남", "여"):
+            name = f"{name} ({sex})"
         for expr in years:
             year = await self._year(ind, expr)
-            r = await self._rank(ind, year)
+            r = await self._rank(ind, year, sex)
             period = str(r.get("year") or expr)
             if year is None and str(r.get("year", "")).isdigit():
                 self.latest[ind] = int(r["year"])
@@ -269,7 +288,7 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
     if table.order is None:
         # 순위 step 이 아닌 결과(여러 지역의 변화 · 비율)는 값이 큰 순으로 보여 준다
         regions = sorted(regions, key=lambda r: (table.single(r) is None, -(table.single(r) or 0)))
-    items = [{"rank": i + 1, "region": r, "value": table.single(r)} for i, r in enumerate(regions)]
+    items = _ranked(regions, table, bool(table.meta.get("ascending")))
     return {
         **base,
         "ranking": items,
@@ -277,6 +296,19 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
         "level": level,
         "total_regions": table.meta.get("total_regions") or len(items),
     }
+
+
+def _ranked(regions: list[str], table: Table, ascending: bool) -> list[dict]:
+    """순위 목록. 값이 같은 지역은 같은 순위(공동)로: 격차 2.71세 두 곳이 1 · 2위로 갈리지 않게"""
+    items = []
+    for r in regions:
+        v = table.single(r)
+        better = [
+            x for x in regions if (w := table.single(x)) is not None and v is not None
+            and ((w < v) if ascending else (w > v))
+        ]  # fmt: skip
+        items.append({"rank": len(better) + 1, "region": r, "value": v})
+    return items
 
 
 def _lead(all_tables: list[Table], steps: list[dict], with_: list[int]) -> list[str]:

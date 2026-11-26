@@ -4294,6 +4294,9 @@ def _rank_text(r):
             f"{r['level']} {r['total_regions']}곳 중 {r['order'].replace(' 순', '')} 순으로 "
             f"{target['rank']}위입니다."
         )
+    if len(items) > 1 and len({x.get("rank") for x in items}) == 1:
+        # 모두 같은 순위(공동 1위): "가장 높은 시도 2곳은"이 아니라 공동 1위로 말한다 (11/26)
+        return f"{_josa(head, '은는')} {listed}로 {len(items)}곳이 공동 1위입니다."
     if 1 < len(items) < r["total_regions"]:
         return f"{head} {len(items)}곳은 {listed}입니다."
     top = items[0]
