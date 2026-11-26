@@ -189,21 +189,22 @@ def test_refuses_when_no_cell_matches_the_question() -> None:
     assert spec is None and why == "질문의 말과 맞는 칸이 없음"
 
 
-def test_asks_when_two_cells_match_in_one_dimension(fake_table: dict) -> None:
+def test_two_matching_cells_fall_back_to_the_total_with_a_note(fake_table: dict) -> None:
+    # 11/26 세진: 칸을 못 정해도 사용자에게 묻지 않는다. 합계 칸으로 답하고 그렇게 했다고 안내
     stay = d.Dim(3, "거주기간별", {"0": "계", "1": "1년미만", "2": "1~5년", "3": "6~10년"})
     fake_table["tables"]["DT_1PL1502"] = ([*ONE_PERSON, stay], 1, "시군구")
-    spec, ask = d.build("DT_1PL1502", "서울 1년미만과 1~5년 1인 가구", BASE)
-    assert spec is None and isinstance(ask, d.Ask)
-    assert (ask.dim_no, ask.options) == (3, [("1", "1년미만"), ("2", "1~5년")])
+    spec, why = d.build("DT_1PL1502", "서울 1년미만과 1~5년 1인 가구", BASE)
+    assert why is None and spec["sources"][0]["filters"]["c3_id"] == "0"
+    assert "거주기간별: 계 (질문의 '1년미만 · 1~5년' 중 하나를 정하지 못해 합계)" in spec["note"]
     spec, _ = d.build("DT_1PL1502", "서울 1년미만과 1~5년 1인 가구", BASE, {3: "2"})
     assert spec["sources"][0]["filters"]["c3_id"] == "2"
 
 
-def test_asks_dimension_without_total(fake_table: dict) -> None:
+def test_dimension_without_total_is_not_asked_but_refused(fake_table: dict) -> None:
     stay = d.Dim(3, "거주기간별", {"1": "1년 미만", "2": "1~5년"})
     fake_table["tables"]["DT_1PL1502"] = ([*ONE_PERSON, stay], 1, "시군구")
-    spec, ask = d.build("DT_1PL1502", "서울 1인 가구 수", BASE)
-    assert spec is None and ask.options == [("1", "1년 미만"), ("2", "1~5년")]
+    spec, why = d.build("DT_1PL1502", "서울 1인 가구 수", BASE)
+    assert spec is None and why == "거주기간별에서 칸을 고르지 못함 (후보: 1년 미만, 1~5년)"
 
 
 def test_too_many_cells_are_not_asked(fake_table: dict) -> None:
@@ -352,7 +353,7 @@ def test_answer_without_values_falls_back(monkeypatch) -> None:
     assert trace["dynamic"][0]["skip"] == "값이 없음 (비공개·결측)"
 
 
-def test_answer_asks_when_no_table_computes(fake_table: dict, monkeypatch) -> None:
+def test_answer_does_not_ask_when_no_table_computes(fake_table: dict, monkeypatch) -> None:
     stay = d.Dim(3, "거주기간별", {"1": "1년 미만", "2": "1~5년"})
     fake_table["tables"]["DT_1PL1502"] = ([*ONE_PERSON, stay], 1, "시군구")
 
@@ -362,14 +363,9 @@ def test_answer_asks_when_no_table_computes(fake_table: dict, monkeypatch) -> No
     monkeypatch.setattr(d, "_build", fake_build)
     found = {"status": "ok", "recommendations": [{"tbl_id": "DT_1PL1502", "tbl_nm": "1인가구"}]}
     trace: dict = {}
-    res = asyncio.run(d.answer("서울 1인 가구 수", BASE, found, trace))
-    assert res["status"] == "clarify_question"
-    c = res["clarification"]
-    assert c["kind"] == "table_cell" and c["options"] == ["1년 미만", "1~5년"]
-    assert c["prompt"] == "'1인가구' 표에서 거주기간별 중 어느 것을 볼까요?"
-    assert c["context"]["codes"] == {"1년 미만": "1", "1~5년": "2"}
-    assert c["context"]["dim_no"] == 3 and c["context"]["parsed"] == BASE
-    assert "칸을 고르지 못함" in trace["dynamic"][0]["skip"]
+    # 11/26 세진: 칸을 못 정해도 사용자에게 묻지 않는다 → 표 안내로 (None)
+    assert asyncio.run(d.answer("서울 1인 가구 수", BASE, found, trace)) is None
+    assert "칸을 고르지 못함 (후보: 1년 미만, 1~5년)" in trace["dynamic"][0]["skip"]
 
 
 def test_answer_choice_recomputes_with_picked_cell(fake_table: dict, monkeypatch) -> None:
@@ -1363,13 +1359,13 @@ def test_cell_llm_says_the_table_does_not_fit(cell_llm) -> None:
     assert not any(s.get("by") == "cell_llm" for s in trace["dynamic"])
 
 
-def test_cell_llm_unsure_asks_that_dimension(cell_llm) -> None:
+def test_cell_llm_unsure_without_a_total_skips_the_table(cell_llm) -> None:
+    # 11/26 세진: 칸을 못 정해도 사용자에게 묻지 않는다. 합계 칸이 없는 분류면 이 표는 건너뛴다
     cell_llm["reply"] = {"fits": "예", "picks": {"항목": "정할 수 없음"}, "reason": "r"}
     cands = [_cand("A", 1, picked=True, checks={"year": True}, review={"match": "exact"})]
-    res = asyncio.run(d.compute_from_handoff(Q1, BASE, _found(cands), {}))
-    assert res["status"] == "clarify_question"
-    assert res["clarification"]["kind"] == "table_cell"
-    assert res["clarification"]["options"] == ["1인가구", "남자", "여자"]
+    trace: dict = {}
+    assert asyncio.run(d.compute_from_handoff(Q1, BASE, _found(cands), trace)) is None
+    assert not any(s.get("by") == "cell_llm" for s in trace["dynamic"])
 
 
 @pytest.mark.parametrize("read_as", [None, [{"질문": "홀로 사는 가구", "표": "1인가구"}]])
@@ -1422,12 +1418,11 @@ def test_top_region_of_with_one_target_is_not_answered(computed) -> None:
     assert any("거르는 지표가 없음" in (s.get("skip") or "") for s in trace["dynamic"])
 
 
-def test_cut_cell_llm_reply_without_picks_asks_instead_of_failing(cell_llm) -> None:
+def test_cut_cell_llm_reply_without_picks_skips_instead_of_failing(cell_llm) -> None:
     cell_llm["reply"] = {"fits": "예", "reason": "r", "_salvaged": True}
     cands = [_cand("A", 1, picked=True, checks={"year": True}, review={"match": "exact"})]
     trace: dict = {}
-    res = asyncio.run(d.compute_from_handoff(Q1, BASE, _found(cands), trace))
-    assert res["clarification"]["kind"] == "table_cell"
+    assert asyncio.run(d.compute_from_handoff(Q1, BASE, _found(cands), trace)) is None
     assert trace["dynamic"][0]["cell_llm"]["result"] == "정할 수 없음 (응답 잘림)"
 
 

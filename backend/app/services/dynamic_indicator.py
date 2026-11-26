@@ -152,6 +152,8 @@ class Plan:
     # 숫자 구간 축의 구간 합 (band.py): 분류 번호 → (칸 코드들, 답에 쓰는 말).
     # 건수면 합, 비율이면 합 ÷ 합계
     bands: dict[int, tuple[list[str], str]] = field(default_factory=dict)
+    # 칸을 정하지 못해 합계로 둔 분류: 분류 번호 → 질문에 걸린 칸 이름들 (묻지 않음, 11/26)
+    settled: dict[int, list[str]] = field(default_factory=dict)
 
 
 def schema(tbl_id: str) -> tuple[list[Dim], int | None, str]:
@@ -670,7 +672,7 @@ def choose(
         question, _text_hits(question, dims, skip, tbl_nm), dims, region_dim, tbl_nm
     )
     household_table = HOUSEHOLD_CELL.search(_table_target(tbl_nm))
-    asks: list[Ask] = []
+    pending: str | None = None  # 칸을 정하지 못한 분류의 이유 (맞는 칸 검사 뒤에 돌려준다)
     axis = parsed.get("rank_axis")
     ranked = _rank_dim(question, dims, region_dim, tbl_nm, axis)
     if axis and ranked is None:
@@ -740,7 +742,8 @@ def choose(
                 plan.couple = True
                 continue
             if len(others) > 1:
-                asks.append(Ask(d.no, d.name, [(c, d.codes[c]) for c in others]))
+                if (why := _settle(plan, d, others, tbl_nm, household_table)) is not None:
+                    return None, why
             elif base is None:
                 male, female = d.sex_codes()["남"], d.sex_codes()["여"]
                 plan.pick[d.no] = male
@@ -759,7 +762,8 @@ def choose(
             plan.multi = (d.no, codes, op)
             plan.pick[d.no] = plan.matched[d.no] = codes[0]
         elif len(codes) > 1:
-            asks.append(Ask(d.no, d.name, [(c, d.codes[c]) for c in codes]))
+            if (why := _settle(plan, d, codes, tbl_nm, household_table)) is not None:
+                return None, why
         elif codes:
             plan.pick[d.no] = plan.matched[d.no] = codes[0]
         elif total := d.total() or (_item_whole(d, tbl_nm) if household_table else None):
@@ -778,15 +782,35 @@ def choose(
             plan.pick[d.no] = husband
             plan.defaults.append(f"{d.name}: {d.codes[husband]} {couple_note(region_dim)}")
             plan.couple = True
-        elif len(d.codes) <= MAX_ASK_OPTIONS:
-            asks.append(Ask(d.no, d.name, list(d.codes.items())))
         else:
-            return None, f"{d.name}에서 칸을 고르지 못함"
+            pending = pending or _unsettled(d, list(d.codes))
     if not plan.matched and not (plan.sex_dim and sex in ("남", "여")) and quiet is None:
         return None, "질문의 말과 맞는 칸이 없음"
-    if asks:
-        return None, asks[0]
+    if pending:
+        return None, pending
     return plan, None
+
+
+def _unsettled(d: Dim, codes: list[str]) -> str:
+    """칸을 정하지 못했을 때의 이유. 후보가 적으면 이름을 적어 답변 불가 안내에 쓴다"""
+    if 1 < len(codes) <= MAX_ASK_OPTIONS:
+        return f"{d.name}에서 칸을 고르지 못함 (후보: {', '.join(d.codes[c] for c in codes)})"
+    return f"{d.name}에서 칸을 고르지 못함"
+
+
+def _settle(plan: Plan, d: Dim, codes: list[str], tbl_nm: str, household_table) -> str | None:
+    """질문 말에 칸 여럿이 걸렸는데 더하기 · 비교 뜻이 없을 때. 사용자에게 묻지 않는다(11/26 세진):
+    합계 칸이 있으면 합계로 답하고 그렇게 했다고 안내, 없으면 고르지 못한 이유(답변 불가)"""
+    total = d.total() or (_item_whole(d, tbl_nm) if household_table else None)
+    if total is None:
+        return _unsettled(d, codes)
+    plan.pick[d.no] = total
+    plan.settled[d.no] = [d.codes[c] for c in codes]
+    names = " · ".join(d.codes[c] for c in codes[:MAX_ASK_OPTIONS])
+    plan.defaults.append(
+        f"{d.name}: {d.codes[total]} (질문의 '{names}' 중 하나를 정하지 못해 합계)"
+    )
+    return None
 
 
 def _couple_code(d: Dim) -> str | None:
@@ -926,6 +950,9 @@ def uncovered(
             continue
         if _words_in_cells(item, labels):
             continue
+        settled = [_norm(n) for ns in plan.settled.values() for n in ns]
+        if any(_norm(item) in n or n in _norm(item) for n in settled if len(n) >= 2):
+            continue  # 합계로 둔 분류의 칸 이름 (정하지 못했다고 이미 안내)
         if any(u.label and _norm(item) in _norm(u.label) for u in _band_unions(plan)):
             continue  # 구간 합으로 이미 이었다 ("저체중아" → 2.5kg 미만 칸들)
         if miss := _band_miss([item], dims, region_dim):
@@ -1436,7 +1463,7 @@ def build(
     if why := uncovered(slots, plan, dims, parsed, region_dim, question, tbl_nm):
         return None, why
     miss = _band_miss([question], dims, region_dim)
-    if miss and miss.dim_no not in plan.matched and miss.dim_no not in plan.bands:
+    if miss and not ({miss.dim_no} & (set(plan.matched) | set(plan.bands) | set(plan.settled))):
         return None, miss
     src = {"table": tbl_id, "level": level, "item_id": plan.pick[0]}
     if level == "전국":
@@ -2440,10 +2467,11 @@ async def _compute_target(
         if picked is None:
             return None, None
         if picked.unsure:
-            g = picked.unsure[0]
-            codes = next((d.codes for d in dims if d.no == g.no), {})
-            if len(picked.unsure) == 1 and 1 < len(codes) <= MAX_ASK_OPTIONS:
-                return None, Ask(g.no, g.name, list(codes.items()), dict(picked.forced))
+            # 칸 고르기 LLM 이 못 고른 분류: 사용자에게 묻지 않는다(11/26 세진). 합계로 채우면
+            # 비율의 분자까지 합계가 되어 100%가 나왔다(통근 중 자가용) → 이 표는 건너뛴다
+            sub["dynamic"][-1]["cell_llm_skip"] = "정하지 못한 분류: " + ", ".join(
+                g.name for g in picked.unsure
+            )
             return None, None
         slots_llm = {
             **slots,
