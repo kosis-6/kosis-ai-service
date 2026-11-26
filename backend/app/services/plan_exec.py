@@ -311,6 +311,7 @@ def filter_(t: Table, cond: dict[str, Any]) -> Table:
     rows = {r: dict(t.rows[r]) for r in keep}
     out = Table(rows, t.indicator, t.unit, t.label, order=keep)
     out.meta["cond"] = cond
+    out.meta["period"] = t.periods()[-1] if t.periods() else None  # 0곳이어도 시점은 남긴다
     out.meta["total_regions"] = len([r for r in values if r != NATION])
     return out
 

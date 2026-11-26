@@ -54,6 +54,13 @@ def leaves(result: dict[str, Any]) -> list[dict[str, Any]]:
 def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     """답의 형태(와 기간). 무엇을 주는지 적어야 판정이 '변화를 물었는데 값만 줬다'고 보지 않는다"""
     notes = [str(n) for n in p.get("notes") or []]
+    if f := p.get("filtered"):
+        # 복합 질문의 조건 걸러내기 결과: 순위로 읽혀 "하나를 물었는데 N곳" · "걸러야 하는데 순위"로
+        # 막히지 않게 (11/27)
+        return [
+            f"형태: 조건 걸러내기 — {f.get('cond')}인 {p.get('level') or ''} 전부 "
+            f"({f.get('count')}곳, 전체 {f.get('total')}곳 중). 순위가 아님"
+        ]
     if p.get("ranking"):
         shown = top or len(p["ranking"])
         names = ", ".join(str(x.get("region")) for x in p["ranking"][:3])

@@ -262,8 +262,22 @@ def _span(target: dict) -> str:
 
 
 # ---------------------------------------------------------------- 답 모양
+COND_WORDS = {
+    "ge": "{v} 이상", "gt": "{v} 초과", "le": "{v} 이하", "lt": "{v} 미만",
+    "above": "{v}보다 높은", "below": "{v}보다 낮은",
+    "top_pct": "상위 {v}%", "bottom_pct": "하위 {v}%",
+}  # fmt: skip
+
+
+def _cond_text(cond: dict, unit: str | None) -> str:
+    key, val = next(iter(cond.items()))
+    if key in ("ge", "gt", "le", "lt"):
+        val = f"{_num(float(val), unit)}"
+    return COND_WORDS.get(key, "{v}").format(v=val)
+
+
 def _result(table: Table, getter: Getter, level: str) -> dict:
-    period = table.periods()[-1] if table.periods() else "latest"
+    period = table.periods()[-1] if table.periods() else (table.meta.get("period") or "latest")
     src = getter.sources[0] if getter.sources else {}
     extra = [s for s in getter.sources[1:] if s.get("tbl_id") != src.get("tbl_id")]
     base: dict[str, Any] = {
@@ -282,6 +296,23 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
         s for s in extra if s.get("tbl_id") not in seen and not seen.add(s.get("tbl_id"))
     ]
     regions = table.regions()
+    if (cond := table.meta.get("cond")) is not None:
+        # 조건 걸러내기 결과 (filter): 순위가 아니다. 판정이 "걸러야 하는데 상위 N곳 순위로
+        # 답함"으로 거절했고(V3-016), 0곳이면 "순위를 매길 자료가 없습니다"가 나왔다(V3-007).
+        # 문장은 뒤에 LLM 이 맡을 것이라 표시(filtered)와 조건 · 개수만 싣는다 (11/27)
+        regions = sorted(regions, key=lambda r: (table.single(r) is None, -(table.single(r) or 0)))
+        return {
+            **base,
+            "filtered": {
+                "cond": _cond_text(cond, table.unit),
+                "count": len(regions),
+                "total": table.meta.get("total_regions") or len(regions),
+            },
+            "ranking": [{"rank": None, "region": r, "value": table.single(r)} for r in regions],
+            "order": "높은 순",
+            "level": level,
+            "total_regions": table.meta.get("total_regions") or len(regions),
+        }
     if len(regions) == 1 and table.order is None:
         r = regions[0]
         return {**base, "region": r, "value": table.single(r)}

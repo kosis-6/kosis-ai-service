@@ -210,3 +210,29 @@ def test_result_gives_tied_regions_the_same_rank_and_says_so() -> None:
     assert [(x["rank"], x["region"]) for x in r["ranking"]] == [(1, "전북"), (1, "전남")]
     assert "공동 1위" in qa.summary(r) and "2곳은" not in qa.summary(r)
     assert "공동 1위" in answer_judge.describe(r, {"type": "rank", "top": 1})
+
+
+def test_filter_result_is_a_condition_list_not_a_ranking() -> None:
+    """조건 걸러내기(filter) 결과: 순위 문장이 아니라 조건을 만족하는 지역 목록, 0곳이면 없다고"""
+    from app.services import answer_judge
+
+    class G:
+        sources = []
+
+    t = Table(
+        {"천안시": {"2016→2025": 34.9}, "김해시": {"2016→2025": 141.5}}, unit="%", label="상쇄 비율"
+    )
+    t.meta.update(cond={"ge": 30}, total_regions=230, period="2016→2025")
+    r = composite._result(t, G(), "시군구")
+    assert r["filtered"] == {"cond": "30%" + " 이상", "count": 2, "total": 230}
+    text = qa.summary(r)
+    assert "30% 이상인 시군구는 전체 230곳 중 2곳입니다" in text and "가장 높은" not in text
+    assert "김해시(141.5%)" in text and "- 김해시: 141.5%" in qa.render(r)
+    judge = answer_judge.describe(r, {"type": "rank"})
+    assert "조건 걸러내기" in judge and "순위가 아님" in judge
+    empty = Table({}, unit="건", label="황혼이혼 변화")
+    empty.meta.update(cond={"gt": 0}, total_regions=16, period="2021→2025")
+    r0 = composite._result(empty, G(), "시도")
+    assert r0["as_of"] == "2021년→2025년" and r0["ranking"] == []
+    assert "0건 초과인 시도는 없습니다 (전체 16곳 중)" in qa.summary(r0)
+    assert "latest" not in qa.summary(r0)
