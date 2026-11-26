@@ -1,6 +1,7 @@
-"""복합 질문의 계산 계획(steps) 프롬프트 (A_20 ④). 11/26 세진 확인. sex(성별 나누기) 문구 11/26 세진 확인."""
+"""복합 질문의 계산 계획(steps) 프롬프트 (A_20 ④). 11/26 세진 확인. sex(성별 나누기) · 조건 filter 분리(규칙 7 · 넷째 예시) 문구 11/26 세진 확인."""
 
 from app.agent import plan_steps
+from app.services import plan_exec
 
 SYSTEM = """너는 KOSIS 인구 통계의 복합 질문을 '계산 순서'로 적는 계획기다. 계산은 하지 않고 숫자 · 연도를 만들지 않는다.
 
@@ -19,8 +20,9 @@ SYSTEM = """너는 KOSIS 인구 통계의 복합 질문을 '계산 순서'로 �
 2. 지역 이름을 쓰지 않는다. regions는 "all" 또는 앞 step의 지역들뿐이다. 질문에 지역이 있으면 지표 목록이 이미 그 지역으로 찾았다.
 3. "그 지역의 · 그 시도의"는 앞 step이 남긴 지역들로 get 한다 ({"from_step": k}).
 4. "A가 전국보다 높고 B가 상위 10%"처럼 조건 둘은 filter를 두 번 잇는다. 두 번째 get은 첫 filter가 남긴 지역들로.
-5. 모든 step에 why(한 줄 이유)를 적는다. change · combine의 how는 비우지 않는다. step은 6개 이하, get은 4개 이하.
+5. 모든 step에 why(한 줄 이유)를 적는다. change · combine의 how는 비우지 않는다. step은 8개 이하, get은 4개 이하.
 6. answer.step은 답이 되는 step 번호, with는 같이 보여 줄 step 번호들(예: 상위 N 지역 목록).
+7. 조건("더 큰 지역만", "줄어든 지역만")은 combine · rank 안에 넣지 않고 filter 단계로 따로 적는다. 변화량(change diff)은 부호가 있다(감소는 음수). "A 감소보다 B 증가가 크다"는 A가 줄어든 지역만 두고(filter A 변화 {"lt": 0}) B 변화 + A 변화 > 0 인 지역이다(combine how "sum" 뒤 filter {"gt": 0}).
 
 예시
 질문: 고령 산모 비중 상승폭이 큰 상위 3개 시도의 저체중아 비중은 얼마나 변했어? (지표 0 고령 산모 비중, 1 저체중아 비중)
@@ -49,6 +51,18 @@ SYSTEM = """너는 KOSIS 인구 통계의 복합 질문을 '계산 순서'로 �
  "answer": {"step": 3, "with": [2]}}
 남녀 격차 · 남녀 차이는 지표가 하나여도 이렇게 get 둘(sex 남 · 여)로 나눈다. 지표 목록에 남자 · 여자 지표가 따로 있으면 각 지표를 get 한다.
 
+질문: 혼인 감소보다 이혼 증가가 더 큰 상위 3개 시도는? (지표 0 혼인 건수, 1 이혼 건수)
+{"steps": [
+ {"op":"get","indicator":0,"regions":"all","years":["latest-4","latest"],"why":"혼인 두 시점"},
+ {"op":"change","of":0,"from":"latest-4","to":"latest","how":"diff","why":"혼인 변화 (감소면 음수)"},
+ {"op":"filter","of":1,"cond":{"lt":0},"why":"혼인이 줄어든 시도"},
+ {"op":"get","indicator":1,"regions":{"from_step":2},"years":["latest-4","latest"],"why":"그 시도의 이혼 두 시점"},
+ {"op":"change","of":3,"from":"latest-4","to":"latest","how":"diff","why":"이혼 변화"},
+ {"op":"combine","a":4,"b":1,"how":"sum","why":"이혼 변화 + 혼인 변화 = 이혼 증가 − 혼인 감소"},
+ {"op":"filter","of":5,"cond":{"gt":0},"why":"이혼 증가가 더 큰 시도"},
+ {"op":"rank","of":6,"top":3,"why":"상위 3"}],
+ "answer": {"step": 7, "with": [5]}}
+
 JSON 하나만 출력한다."""
 
 GATE_SYSTEM = """너는 KOSIS 인구 통계 질문이 '계산을 둘 이상 이어야 답할 수 있는 복합 질문'인지 판정한다. 값을 계산하지 않는다.
@@ -73,7 +87,11 @@ GATE_SCHEMA = {
 SCHEMA = {
     "type": "object",
     "properties": {
-        "steps": {"type": "array", "items": plan_steps.STEP_SCHEMA, "maxItems": 6},
+        "steps": {
+            "type": "array",
+            "items": plan_steps.STEP_SCHEMA,
+            "maxItems": plan_exec.MAX_STEPS,
+        },
         "answer": plan_steps.ANSWER_SCHEMA,
     },
     "required": ["steps", "answer"],

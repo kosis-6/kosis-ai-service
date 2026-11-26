@@ -106,3 +106,29 @@ def test_normalize_keeps_sex_only_on_get() -> None:
     steps, problems = ps.normalize(raw, 1, {"step": 3, "with": [2]})
     assert problems == []
     assert [s.get("sex") for s in steps] == ["남", "여", None, None]
+
+
+def test_normalize_moves_a_cond_on_combine_into_a_filter_step() -> None:
+    """계획기가 combine 안에 cond 를 넣으면 filter 단계로 빼고 뒤 번호를 민다 (11/26)"""
+    raw = [
+        {"op": "get", "indicator": 0, "years": ["latest-4", "latest"], "why": "a"},
+        {"op": "change", "of": 0, "from": "latest-4", "to": "latest", "how": "diff", "why": "da"},
+        {"op": "get", "indicator": 1, "years": ["latest-4", "latest"], "why": "b"},
+        {"op": "change", "of": 2, "from": "latest-4", "to": "latest", "how": "diff", "why": "db"},
+        {"op": "combine", "a": 3, "b": 1, "how": "sum", "cond": {"gt": 0}, "why": "더 큰"},
+        {"op": "rank", "of": 4, "top": 5, "why": "상위 5"},
+    ]
+    answer = {"step": 5, "with": [4]}
+    steps, problems = ps.normalize(raw, 2, answer)
+    assert problems == []
+    assert answer == {"step": 6, "with": [5]}  # 끼운 만큼 answer 번호도 밀린다
+    ops = ["get", "change", "get", "change", "combine", "filter", "rank"]
+    assert [s["op"] for s in steps] == ops
+    assert steps[5] == {"op": "filter", "of": 4, "cond": {"gt": 0}, "why": "조건 (계획의 cond)"}
+    assert steps[6]["of"] == 5  # rank 는 걸러낸 결과를 받는다
+    assert "cond" not in steps[4]
+
+
+def test_combine_how_reads_a_plus_formula_as_sum() -> None:
+    assert ps._combine_how("고령 사망자 증가 + 출생아 수 변화 = 사망 증가 − 출생 감소") == "sum"
+    assert ps._combine_how("두 값의 차이") == "diff"
