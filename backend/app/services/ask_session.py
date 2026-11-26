@@ -4032,7 +4032,13 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
                 flow.add(
                     "다시 계산", "버림", f"{how}: 다시 한 답도 판정에 걸림 ({why}) → 다음 행동"
                 )
-                if second:
+                if second and second["verdict"] == "refuse" and verdict["verdict"] != "refuse":
+                    # 처음 판정은 '틀린 답'(답할 수 있는 질문)이었는데 다시 한 답을 '답할 수
+                    # 없는 질문'이라 함: 질문은 그대로이니 둘 중 하나는 틀렸다. refuse 를 믿고 바로
+                    # 끝내면("늘었어?"를 평가 질문으로) 처음 답이 나간다. 처음 이유로 다음 행동을
+                    # 고른다 (11/26)
+                    flow.add("다시 계산", "refuse 무시", "처음 판정은 답할 수 있는 질문")
+                elif second:
                     verdict = second  # 새 판정 이유로 다음 행동을 고른다
                     cur = _now_fixing(cur, again, record)  # 그 판정을 받은 답을 고친다
                 continue

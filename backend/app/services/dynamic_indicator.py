@@ -239,6 +239,21 @@ def _name_unit(plan: Plan, dims: list[Dim], unit: str) -> str:
     return unit
 
 
+MEMBER_UNITS = {"가구": "명", "천가구": "천명", "세대": "명"}
+
+
+def _member_unit(plan: Plan, dims: list[Dim], unit: str) -> str:
+    """가구 표는 단위가 표 전체에 '가구'로 붙어 가구원(사람) 칸도 '가구'로 나온다 (DT_1JD1501 의
+    다문화가구_가구원_계). 가구원 · 세대원 칸은 사람 수다: 판정이 "사람 수를 물었는데 가구 수"로
+    막고 맞는 답을 버렸다 (11/26)"""
+    if unit not in MEMBER_UNITS:
+        return unit
+    name = _label_name(dims[0].codes.get(plan.pick.get(0, ""), ""))
+    if MEMBER_CELL.match(name.replace(" ", "_")) and "당" not in name:
+        return MEMBER_UNITS[unit]
+    return unit
+
+
 def _unit_cells(plan: Plan, dims: list[Dim], region_dim: int | None) -> dict[int, list[str]]:
     skip = {0, region_dim, plan.age_dim.no if plan.age_dim else None}
     cells = {d.no: [plan.pick[d.no]] for d in dims if d.no not in skip and d.no in plan.pick}
@@ -1440,7 +1455,7 @@ def build(
             age_min=min(b[0] for b in bands if b),
         )
     unit, whole = _unit(tbl_id, plan.pick[0], _unit_cells(plan, dims, region_dim))
-    unit = _name_unit(plan, dims, unit or "")
+    unit = _member_unit(plan, dims, _name_unit(plan, dims, unit or ""))
     counted = unit in COUNT_UNITS and whole
     display_unit = unit
     if counted and (household_unit := HOUSEHOLD_UNITS.get(unit)):
