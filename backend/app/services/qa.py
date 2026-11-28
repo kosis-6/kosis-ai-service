@@ -2820,6 +2820,12 @@ def _substituted(q, result):
     """답변 불가면 조건 하나를 가장 가까운 것으로 바꿔 한 번 더 계산한다 (대안 답변)"""
     if not get_settings().alternative_answer:
         return result
+    if q.get("dynamic_spec"):
+        # 표 경로의 후보 표 하나를 계산하는 중이다: 여기서 바꾸면 다른 후보를 다 보기 전에 그 표
+        # 혼자 조건을 바꿔 '성공'이 된다. 표 경로는 후보를 모두 정확히 계산해 본 뒤 자기 대안
+        # 단계(dynamic_indicator._substituted)로 간다. 11/28: '2020년 서울 25~29세 미혼'에서
+        # 10세 구간 표가 혼자 20~29세로 바꿔 32초를 쓰고, 순위가 높았다면 대안이 나갈 뻔했다
+        return result
     swap = substitute.plan(q, result, _dong_labels)
     if swap is None:
         return result

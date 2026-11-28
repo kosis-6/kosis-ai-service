@@ -97,3 +97,13 @@ def test_judge_reason_about_the_changed_condition_is_a_disclosed_alternative() -
     res["result"]["changed_condition"]["name"] = "연령"
     assert ask_session._disclosed_change(res, {"reason": "조건이 빠짐"})
     assert not ask_session._disclosed_change({"result": {}}, {"reason": "기간이 다름"})
+
+
+def test_dictionary_alternative_is_off_inside_a_table_candidate() -> None:
+    """표 경로의 후보 표 하나를 계산하는 중(dynamic_spec)에는 사전 대안을 하지 않는다.
+    후보를 모두 정확히 계산해 본 뒤 표 경로의 대안 단계로 간다 (11/28)"""
+    from app.services import qa
+
+    miss = {"status": "band_mismatch", "available_band_ranges": [(20, 29)]}
+    q = {"type": "value", "ages": [[25, 29]], "dynamic_spec": {"name": "표"}}
+    assert qa._substituted(q, miss) is miss
