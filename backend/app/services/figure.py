@@ -10,8 +10,10 @@ result는 질문 유형마다 모양이 다르다 (value / series / values / ran
 
 from typing import Any
 
-# 추계 표의 결과에 붙는 표시들 (dynamic_indicator 의 projection · indicators.projection · basis)
-PROJECTION_WORDS = ("장래추계", "추계값")
+# 추계 표의 결과 안내문에 붙는 말 (dynamic_indicator.PROJECTION_NOTE · indicators.projection).
+# '장래추계'는 보지 않는다: 실측값에도 붙는 기준 안내(총인구 basis_note "…장래추계인구(7월 1일
+# 기준)와는 값이 다릅니다")에 들어 있어 주민등록 실측값을 추계로 봤다 (#266 버그 3, 11/29)
+PROJECTION_WORDS = ("추계값",)
 
 
 def _when(r: dict) -> str | None:

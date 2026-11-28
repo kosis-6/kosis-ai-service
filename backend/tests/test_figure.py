@@ -152,12 +152,26 @@ def test_no_figure(r):
     [
         {"scenario": "중위"},
         {"future_after": 2025},
-        {"answer_note": "장래추계에 따른 예상값으로, 실제 통계가 아닙니다."},
+        # 통계표 경로 추계 표의 안내문 (dynamic_indicator.PROJECTION_NOTE)
+        {"notes": ["장래추계 표의 추계값입니다(실적 아님). 다음 추계 때 바뀔 수 있습니다"]},
         {"basis": "장래가구추계 기준"},
     ],
 )
 def test_projection(extra):
     assert figure.figure_of(ok(region="서울", year=2040, value=1, **extra))["is_projection"]
+
+
+# 총인구 기준 안내 (config/catalog_notes.toml basis_note): 실측값에 붙는다
+POPULATION_BASIS_NOTE = (
+    "인구는 기준이 여럿입니다. 주민등록인구(내국인)로 답했습니다. 외국인을 포함하는 "
+    "인구총조사 인구(11월 1일 기준)나 장래추계인구(7월 1일 기준)와는 값이 다릅니다"
+)
+
+
+def test_basis_note_naming_projection_is_not_a_projection():
+    r = ok(region="서울특별시", year=2023, value=9386034, notes=[POPULATION_BASIS_NOTE])
+    assert figure.is_projection(r) is False
+    assert figure.figure_of(r)["is_projection"] is False
 
 
 def test_ages_from_parsed():

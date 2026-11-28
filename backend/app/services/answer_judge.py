@@ -20,7 +20,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.prompts.answer_judge import REASONS, SYSTEM
-from app.services import llm_calls, llm_json, search_llm
+from app.services import figure, llm_calls, llm_json, search_llm
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +139,9 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         # 표 경로가 부부 혼인 · 이혼 표에서 남편 쪽 · 아내 쪽 총계 칸을 함께 고른 답: 판정이
         # "둘 중 하나를 고르거나 합쳐야 함"으로 막았다 (11/24 평가, 51초). 둘은 같은 전체 건수다
         one.append("참고: 부부 단위 표라 남편 쪽과 아내 쪽 총계는 같은 전체 건수 (더하지 않음)")
-    if "장래추계" in notes:
+    if figure.is_projection(p):
+        # 대표 수치 · 보고서와 같은 규칙 (안내문의 '장래추계' 낱말로 보면 총인구 기준 안내가 붙은
+        # 실측값을 추계라고 알렸다, 11/29)
         one.append("참고: 장래추계 통계표의 추계값")
     return " / ".join(one)
 
