@@ -341,3 +341,33 @@ def test_label_includes_region_joined_before_the_group():
         "서울과 6대 광역시 인구", *qa.region_group("서울과 6대 광역시 인구")
     )
     assert label == "서울과 6대 광역시" and regions[-1] == "서울"
+
+
+# ---------------------------------------------------------------- 묶음 안 지역별 비교 (11/28)
+
+
+def test_metros_by_is_the_six_metros():
+    assert qa.region_group("광역시별 인구 비교") == ("광역시", qa.REGION_GROUPS["광역시 전체"])
+    assert qa.region_group("6대 광역시별 인구")[0] == "6대 광역시"
+
+
+@pytest.mark.needs_data
+@pytest.mark.parametrize(
+    ("q", "expected"),
+    [
+        # 묶음 지역의 단위와 같은 '○○별'이면 묶음 지역끼리 비교
+        ("2024년 영남권 시도별 고령인구 비율 비교", True),
+        ("수도권 지역별 인구 비교", True),
+        ("수도권 시도별 인구", True),
+        ("광역시별 인구 비교", True),
+        ("6대 광역시별 인구", True),
+        ("강남3구 구별 인구", True),
+        # 시도 묶음을 시군구로 나누는 말은 아직 다루지 않음
+        ("수도권 시군구별 인구", False),
+        # 묶음이 없으면 지금처럼 지역별 목록
+        ("경기도 시군별 인구", False),
+        ("시도별 인구", False),
+    ],
+)
+def test_by_group_members(q, expected):
+    assert qa._by_group_members(q) is expected

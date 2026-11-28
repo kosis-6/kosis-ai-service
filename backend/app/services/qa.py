@@ -1205,6 +1205,12 @@ def correct(question, parsed, today=None):
     is_comp = sp is not None and lookup.kind_of(sp) == "composition"
     if is_comp and kind not in ("composition", "causal"):
         fix("type", "composition", "구성비 지표")
+    elif kind in ("value", "rank", "compare") and not is_comp and _by_group_members(question):
+        # '영남권 시도별 … 비교' · '수도권 지역별' · '광역시별': 묶음 지역끼리 비교 (11/28 PR 검토).
+        # 아래 지역별 목록으로 가면 전국 순위가 되거나('시별' → 첫 시도의 구 순위) 묶음이 사라졌다
+        if kind != "compare":
+            fix("type", "compare", "묶음 안 지역별 비교")
+            kind = "compare"
     elif kind in ("value", "rank") and BY_REGION.search(question) and not is_comp:
         if kind == "value" or (parsed.get("regions") and not parsed.get("target")):
             if kind == "value":
@@ -2218,7 +2224,32 @@ def region_group(question):
     for m in COUNTED_GROUP.finditer(question):
         if (whole := f"{m[1]} 전체") in REGION_GROUPS:
             return m[0], REGION_GROUPS[whole]
+    if METROS_BY.search(question):
+        # '광역시별 인구': 광역시 6곳 (11/28 PR 검토: '시별'에 걸려 부산 구 · 군 순위가 됐다)
+        return "광역시", REGION_GROUPS["광역시 전체"]
     return None
+
+
+METROS_BY = re.compile(r"광역시\s*(?:별|마다)")
+
+
+def _by_group_members(question):
+    """'○○별'이 묶음 지역의 단위와 같은가 ('영남권 시도별', '수도권 지역별', '강남3구 구별',
+    '광역시별'). 그러면 지역별 목록(전국)이 아니라 묶음 지역끼리 비교. 시도 묶음을 시군구로
+    나누는 말('수도권 시군구별')은 아직 계산 길이 없어 여기서 다루지 않는다"""
+    if not (group := region_group(question)):
+        return False
+    if METROS_BY.search(question):
+        return True
+    if not (m := BY_REGION.search(question)) or not m[1]:
+        return False
+    kinds = {indicators.resolve_region(r).get("kind") for r in group[1]}
+    unit = m[1]
+    if kinds == {"시도"}:
+        return unit in ("시도", "지역", "시")
+    if kinds == {"시군구"}:
+        return unit in ("구", "시", "시군", "시군구", "지역")
+    return False
 
 
 # 묶음 앞에 지역을 나란히 든 말 ('서울과 6대 광역시', '서울, 6대 광역시')
