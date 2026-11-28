@@ -260,7 +260,15 @@ async def add_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
             )
             continue
         try:
-            ctx.report = await reports.add_to_draft(ctx.user_id, tid, ctx.sid)
+            # 이 대화에 보고서가 있으면 그 보고서에 담는다 (만든 보고서도). 빼기 · 순서 · 제목처럼
+            # current_report 를 쓴다. 11/28 PR 검토: 담기만 '아직 안 만든 초안'을 찾아, 만든
+            # 보고서에 이어 담으면 새 초안이 생기고 다음 '다시 만들어줘'가 그 초안(새 항목만)으로
+            # 만들었다
+            current = await current_report(ctx)
+            if current is not None:
+                ctx.report = await reports.add_item(ctx.user_id, current["id"], tid)
+            else:
+                ctx.report = await reports.add_to_draft(ctx.user_id, tid, ctx.sid)
             done.append(tid)
             ctx.added_now.append(tid)
         except ReportError as e:

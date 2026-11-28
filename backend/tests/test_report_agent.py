@@ -709,3 +709,41 @@ def test_find_turns_stays_in_this_conversation(db, monkeypatch):
     found = res["trace"]["report_agent"]["steps"][0]["result"]
     assert other not in [c["turn_id"] for c in found["candidates"]]
     assert res["answer"] == ra.tools.REFUSE_WHY["other_talk"]
+
+
+def test_adding_after_report_is_made_goes_into_that_report(db, monkeypatch):
+    """만든 보고서에 이어 담으면 그 보고서에 담긴다 (새 초안을 만들지 않는다, 11/28 PR 검토)"""
+    sid, uid, (t1, t2, _) = db
+    script(monkeypatch, [act("add_item", turn_ids=[t1]), act("finish", message="담았어요.")])
+    first = run(ra.run("서울 거 보고서에 담아줘", sid, {"turn_no": 3}, uid))
+    rid = first["report"]["id"]
+
+    async def make_ready():
+        from app.core.db import engine
+
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "update app.reports set status = 'ready', content = cast(:c as jsonb)"
+                    " where id = :rid"
+                ),
+                {"c": json.dumps({"sections": []}), "rid": rid},
+            )
+
+    run(make_ready())
+    script(monkeypatch, [act("add_item", turn_ids=[t2]), act("finish", message="담았어요.")])
+    second = run(ra.run("부산 것도 넣어줘", sid, {"turn_no": 4}, uid))
+    assert second["report"]["id"] == rid
+    assert [i["turn_id"] for i in second["report"]["items"]] == [t1, t2]
+    # 항목이 바뀌었으니 다시 만들어야 하는 초안으로 돌아간다
+    assert second["report"]["status"] == "draft"
+
+    async def count():
+        from app.core.db import engine
+
+        async with engine.begin() as conn:
+            return await conn.scalar(
+                text("select count(*) from app.reports where user_id = :uid"), {"uid": uid}
+            )
+
+    assert run(count()) == 1
