@@ -28,8 +28,9 @@ class Settings(BaseSettings):
     # (app/services/answer_judge.py, ask_session._judged). 사전 지표로 답했으면 통계표 찾기로,
     # 통계표에서 계산했으면 그 표를 빼고 다음 후보로. 다시 한 답이 판정을 통과할 때만 바꾼다.
     # 함께 켜지는 것: 조건이 모두 맞고 2위와 점수 차가 큰 1위 표는 검토(llm_pick)를 건너뛴다.
-    # 기본은 끔 (ANSWER_JUDGE=true 로 켠다). GEMMA_BASE_URL 이 없으면 켜도 판정하지 않는다
-    answer_judge: bool = False
+    # 기본은 켬 (11/29 세진, ANSWER_JUDGE=false 로 끈다). GEMMA_BASE_URL 이 없으면 켜도 판정하지
+    # 않는다 (CI · Gemma 없는 서버는 그대로 꺼진 것과 같다)
+    answer_judge: bool = True
     # 값 없는 실패도 행동 고리로 (docs/agent_redesign_2026-11-26.md 2-8 · 3-3): 표 경로가 값을 못
     # 내고 통계표 안내(또는 표 경로에서 온 partial_match)로 끝난 새 질문을 Gemma 판정 없이 실패
     # 이유 + 검사(table_check)로 행동(repick · retable · replan)을 골라 다시 계산한다.
