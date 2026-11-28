@@ -1879,6 +1879,25 @@ async def _new(
     return res, sources, notice
 
 
+def _ranked_by_other(question: str, scope, parsed: dict, trace: dict) -> bool:
+    """'상위 N개 시도의 …'인데 복합 계산이 답을 못 냈을 때 사전 답을 버리고 답변 불가로 할지.
+    순위 기준과 물은 지표가 다를 때만('인구 상위 3개 시도의 고령인구 비율': 사전은 고령인구 비율
+    상위 3곳이라 다른 시도를 답한다). 같으면('상위 5개 시도의 출생아 수') 사전의 순위 답이 맞다.
+    11/28 PR 검토: 질문 글자만 보고 단순 순위 질문까지 답변 불가로 바꿨다 (#251)
+      계획기가 여러 단계 계획을 세웠다가 실패 → 답변 불가
+      계획기가 '단순'이라 함 → 사전 답
+      계획을 못 세움 → '상위' 앞에서 지표 사전으로 찾은 지표가 물은 지표와 다르면 답변 불가"""
+    from app.services import composite
+
+    steps = ((trace or {}).get("composite") or {}).get("steps")
+    if steps:
+        return not composite.simple_plan(steps)
+    before = question[: scope.start()]
+    found = {indicators.canonical_name(n) or n for _, _, n in indicators.find_in_text(before)}
+    asked = indicators.canonical_name(parsed.get("indicator") or "") or parsed.get("indicator")
+    return bool(found - {asked})
+
+
 async def _composite(question: str, res: dict, state: dict | None) -> dict | None:
     """복합 질문(A_20): Gemma 판별이 복합이라 하면 통계표를 찾아 계산 계획(steps)으로 답한다.
     계획이 단순하거나(연산 하나) 못 세우거나 값을 못 내면 None (사전 답이 그대로)"""
@@ -1900,7 +1919,7 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
         logger.exception("복합 질문 계산 실패")
         alt = None
     if alt is None:
-        if not ranked_scope:
+        if not ranked_scope or not _ranked_by_other(question, ranked_scope, parsed, trace):
             return None
         flow.add("복합 계산", "답변 불가", "요청한 순위에 해당하는 지역의 값을 확인하지 못함")
         return {
