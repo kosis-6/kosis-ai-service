@@ -1189,6 +1189,14 @@ def whole_talk_summary_request(question: str) -> bool:
     )
 
 
+def asks_new_numbers(question: str) -> bool:
+    """지표 이름이나 연도를 말한 문장: 새 통계를 묻는 말이라 대화 보고서(report)가 아니다.
+    11/29 PR 검토: 변경 추출(HCX)이 '서울 전체 인구 정리해줘'를 report 로 골라, 서울 인구 대신
+    앞 답들을 모은 보고서를 만들었다. 대화 정리 판단(whole_talk_summary_request)과 같은 원칙.
+    지역만 말한 것은 막지 않는다 ('지금까지 본 서울 자료 보고서로': 지역은 보고서 범위로도 쓴다)"""
+    return bool(indicators.find_in_text(question) or ask_followup.has_explicit_year(question))
+
+
 TALK_MAX_CHARS = 100
 TALK_KINDS = ("summary", "question")
 
@@ -1598,6 +1606,9 @@ async def _restated(
         raw = trace.get("restate_raw")
         said = f"원문: {raw}" if raw else r.get("why") or "응답 없음"
         flow.add("이어 묻기 판단", "실패", f"{said} → 기존 경로")
+        return None
+    if outcome == REPORT and await asyncio.to_thread(asks_new_numbers, question):
+        flow.add("이어 묻기 판단", "report 아님", "지표 · 연도를 말함 → 기존 경로")
         return None
     if outcome == REPORT:
         flow.add("이어 묻기 판단", REPORT, r.get("why") or "지금까지의 답을 묶어 달라는 말")
@@ -2433,6 +2444,11 @@ async def _turn(
             # 그림 모양은 아래에서 다시 계산한 답에 코드가 붙인다
             asked = condition_part(question) if chart_shape(question) else question
             delta = await extract(state, asked, trace)
+            if delta["request_type"] == REPORT and await asyncio.to_thread(
+                asks_new_numbers, question
+            ):
+                flow.add("후속 질문", "report 아님", "지표 · 연도를 말함 → 새 통계를 묻는 말")
+                delta["request_type"] = NEW
             if delta["request_type"] == REPORT and has_last:
                 flow.add("후속 질문", REPORT, "지금까지의 답을 묶어 달라는 말")
                 return await _report_turn(state, question, user_id)

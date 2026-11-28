@@ -3157,3 +3157,50 @@ def test_composite_answer_with_a_new_measure_is_kept() -> None:
     single = {"status": "ok", "result": {"status": "ok", "indicator": "출생아 수"}}
     assert s._indicators_dropped_by(single, single) == set()
     assert s._indicators_dropped_by(dictionary, _split("출생아 수", "사망자 수")) == set()
+
+
+def test_asks_new_numbers() -> None:
+    """지표 · 연도를 말한 문장은 대화 보고서(report)가 아니다 (11/29 PR 검토)"""
+    # 이 파일은 지표 사전을 가짜(출생아 수 · 사망자 수 …)로 바꿔 쓴다. 실제 사전에서는
+    # '서울 전체 인구 정리해줘'의 '인구'가 총인구로 잡힌다 (11/29 확인)
+    for said in ("서울 출생아 수 전체 정리해줘", "2023~2025년 정리해줘", "2023년 것도 정리해줘"):
+        assert s.asks_new_numbers(said), said
+    for said in ("지금까지 정리해줘", "지금까지 본 서울 자료 묶어줘", "물어본 것들 모아줘"):
+        assert not s.asks_new_numbers(said), said
+
+
+def _report_spy(monkeypatch: pytest.MonkeyPatch) -> list:
+    called: list = []
+
+    async def report_turn(state, question, user_id):
+        called.append(question)
+        res = s._reuse(state, "보고서", None, s.REPORT)
+        return res, state["sources"], None
+
+    async def no_split(question, trace):
+        return None
+
+    monkeypatch.setattr(s, "_report_turn", report_turn)
+    monkeypatch.setattr(s, "split_talk", no_split)
+    return called
+
+
+def test_report_pick_with_an_indicator_is_a_new_question(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """변경 추출이 '서울 전체 인구 정리해줘'를 report 로 골라 앞 답들의 보고서를 만들었다
+    (가짜 사전이라 지표는 사망자 수로)"""
+    called = _report_spy(monkeypatch)
+    talk.say("부산 출생아 최근 5년 보여 줘")
+    res = talk.say("서울 전체 사망자 수 정리해줘", request_type="report")
+    assert called == []
+    assert res["request_type"] == s.NEW and talk.asked[-1] == "서울 전체 사망자 수 정리해줘"
+
+
+def test_report_pick_without_indicator_or_year_still_makes_the_report(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    called = _report_spy(monkeypatch)
+    talk.say("부산 출생아 최근 5년 보여 줘")
+    talk.say("지금까지 본 서울 자료 묶어줘", request_type="report")
+    assert called == ["지금까지 본 서울 자료 묶어줘"]
