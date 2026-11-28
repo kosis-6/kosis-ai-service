@@ -3221,6 +3221,9 @@ _session_now: ContextVar[str | None] = ContextVar("ask_session_now", default=Non
 # 다시 계산이 값을 못 냈을 때 그 이유 (status · 되묻기).
 # _retable · _repick_compute · _replan_compute 가 두고 _judged 가 읽는다
 _retry_outcome: ContextVar[dict | None] = ContextVar("ask_retry_outcome", default=None)
+# 다시 계산이 새로 찾은 꾸러미 (replan 의 새 계획으로 찾은 것). 그 답을 다음 회차에 고칠 때
+# _now_fixing 이 이 턴의 꾸러미로 삼는다 (repick 이 옛 꾸러미의 1위 표로 가지 않게)
+_retry_found: ContextVar[dict | None] = ContextVar("ask_retry_found", default=None)
 # 고리 끝 경우 1 (값은 냈는데 판정이 거절, 처음 답 유지)에 붙이는 한 줄 — 11/25 세진 확정 문구
 CAUTION = "※ 이 답은 질문의 조건과 다를 수 있습니다."
 NO_VALUE_ENTRY = "값 없음"  # 판정 고리에 값 없는 실패로 들어온 답 (record["entry"])
@@ -3327,8 +3330,10 @@ def used_tables(res: dict) -> set[str]:
     parsed = res.get("parsed") or {}
     trace = res.get("trace") or {}
     used = {s.get("tbl_id") for s in res.get("sources") or [] if s.get("tbl_id")}
-    if repicked := ((trace.get("answer_judge") or {}).get("repick") or {}).get("tbl_id"):
+    judged = trace.get("answer_judge") or {}
+    if repicked := (judged.get("repick") or {}).get("tbl_id"):
         used.add(repicked)
+    used |= set(judged.get("tried_tables") or [])  # 앞 회차에 판정에 걸린 답들의 표 (_now_fixing)
     if not parsed.get("dynamic_spec"):
         spec = indicators.spec(parsed.get("indicator") or "")
         used |= {src.get("table") for src in (spec or {}).get("sources") or [] if src.get("table")}
@@ -3617,10 +3622,13 @@ async def _replan_compute(
     parsed = res.get("parsed") or {}
     found = _found_now.get()
     first = replan.first_plan_of(found, parsed)
-    tried = list(
-        dict.fromkeys(s.get("tbl_id") for s in res.get("sources") or [] if s.get("tbl_id"))
-    )
     record = res.setdefault("trace", {}).setdefault("answer_judge", {})
+    tried = list(
+        dict.fromkeys(
+            [s.get("tbl_id") for s in res.get("sources") or [] if s.get("tbl_id")]
+            + list(record.get("tried_tables") or [])  # 앞 회차에 걸린 답들의 표도 해 본 표
+        )
+    )
     new_plan = await replan.call(asked, first, verdict, parsed, tried, record)
     how = "계획 다시"
     if new_plan is None:
@@ -3669,6 +3677,7 @@ async def _replan_compute(
     again = dict(computed)
     again.setdefault("trace", trace)
     again["search_session"] = sid
+    _retry_found.set(found2)  # 값을 냈을 때만 (같은 회 대체 행동이 이 꾸러미를 잇지 않게)
     return again, how
 
 
@@ -3778,6 +3787,21 @@ async def _retry(
 FROM_TABLES = "tables"
 
 
+def _now_fixing(cur: dict, again: dict, record: dict) -> dict:
+    """다시 한 답(again)이 판정에 걸렸다: 다음 회차는 이 답을 고친다 (_judged 의 cur).
+    지금까지 걸린 답들의 표를 record["tried_tables"] 에 모아 retable · replan 이 다시 고르지 않게
+    하고, again 의 기록 칸을 같은 판정 기록으로 이어 행동들의 기록이 한곳에 남게 한다.
+    replan 이 새로 찾은 꾸러미로 낸 답이면 그 꾸러미를 이 턴의 꾸러미로 삼는다"""
+    tried = record.setdefault("tried_tables", [])
+    for tbl in sorted(t for t in used_tables(cur) if t):
+        if tbl not in tried:
+            tried.append(tbl)
+    again.setdefault("trace", {})["answer_judge"] = record
+    if (found := _retry_found.get()) is not None:
+        _keep(found)
+    return again
+
+
 def failed_retryable(res: dict) -> str | None:
     """값 없는 실패 입구 (설계 2-8): 표 경로가 값을 못 내고 통계표 안내로 끝난 새 질문 → 실패 이유.
     refusal.finalize 가 통계표 안내를 partial_match(후보 조건 일부 ✘)로 바꾼 것도 들인다.
@@ -3864,11 +3888,16 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
     attempts: list[dict] = []
     record["attempts"] = attempts
     asked_back: dict | None = None  # 다시 계산이 낸 되묻기 (고리 끝 경우 3)
+    # 지금 고치는 답: 처음엔 처음 답, 다시 한 답이 판정에 걸리면 그 답. 다음 행동의 검사 · 실행은
+    # 이 답을 본다 (verdict 가 이 답의 판정이다). 고리가 실패로 끝나면 내는 것은 처음 답(res)이다.
+    # 11/29 PR 검토: 2회차도 처음 답을 고쳐, 'retable 로 간 T2 답에 조건이 빠짐'을 기간 때문에
+    # 버린 T1 의 칸으로 고쳤다
+    cur = res
     started = time.monotonic()
     while True:
         cells, fits, blocked = False, True, False
         if verdict.get("reason") in agent_action.REPICK_REASONS and agent_action.REPICK not in done:
-            evidence = await repick_cells(res, verdict, _found_now.get(), asked)
+            evidence = await repick_cells(cur, verdict, _found_now.get(), asked)
             cells, fits = bool(evidence["cells"]), bool(evidence.get("fits", True))
             blocked = bool(evidence.get("blocked"))
             record.setdefault("repick_cells", []).append(evidence)
@@ -3898,8 +3927,9 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         done.add(action.name)
         tried += 1
         _retry_outcome.set(None)
+        _retry_found.set(None)
         try:
-            again, how = await _retry(action, res, verdict, state, asked, user_id, done)
+            again, how = await _retry(action, cur, verdict, state, asked, user_id, done)
         except Exception:
             logger.exception("답 판정 뒤 다시 계산 실패 → 처음 답 그대로")
             attempt["error"] = True
@@ -3957,6 +3987,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
                 )
                 if second:
                     verdict = second  # 새 판정 이유로 다음 행동을 고른다
+                    cur = _now_fixing(cur, again, record)  # 그 판정을 받은 답을 고친다
                 continue
         record["replaced"] = {
             "indicator": (res.get("parsed") or {}).get("indicator"),
