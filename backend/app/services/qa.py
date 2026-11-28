@@ -2835,7 +2835,14 @@ def _substituted(q, result):
         )
         return result
     flow.add("대안 답변", "ok", f"{swap.name} {swap.before} → {swap.after}")
-    return substitute.mark(again, swap)
+    marked = substitute.mark(again, swap)
+    if swap.name == "연도" and result.get("status") == "out_of_range":
+        # 사전 표가 물은 해보다 늦게 시작할 뿐, 다른 통계표에는 그해가 있을 수 있다.
+        # 대안을 내기 전에 통계표를 먼저 찾는다 (ask_session._table_for_asked_year).
+        # 11/28 PR 검토: 2020년 미혼 인구를 사전 표의 첫해 2022년으로 답해, 2020년이 있는
+        # 인구총조사 표로 가던 길을 막았다 (#268)
+        marked["changed_condition"]["tables_first"] = True
+    return marked
 
 
 def _monthly_empty(result):

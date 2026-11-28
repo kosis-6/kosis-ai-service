@@ -157,6 +157,12 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         lines.insert(0, f"계산 순서(코드가 차례로 계산함): {result['steps_text']}")
         for n in [str(x) for x in result.get("notes") or []][:3]:
             lines.insert(1, f"앞 단계 결과: {n}")
+    if cc := result.get("changed_condition"):
+        # 대안 답변 (substitute): 판정이 바꾼 조건을 틀린 것으로 보지 않게 (11/28)
+        lines.append(
+            f"바꾼 조건: {cc.get('name')} {cc.get('from')} → {cc.get('to')} "
+            "(물은 조건의 자료가 없어 바꾸고 답 첫 문장에 밝힘)"
+        )
     if len(parts) > 1:
         if len({p.get("sex") for p in parts}) > 1:
             how = "남 · 여 따로"

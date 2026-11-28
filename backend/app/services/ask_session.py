@@ -2824,9 +2824,54 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
         return
     if ungrounded(res) and await _dynamic_instead(res, state, asked, user_id):
         return
+    if _tables_first(res) and await _table_for_asked_year(res, state, asked, user_id, searched):
+        return
     if searchable_after(res) and await _search_after(res, state, asked, user_id, searched):
         return
     await _attach_cards(res, asked)
+
+
+def _tables_first(res: dict) -> bool:
+    """사전의 연도 대안(수록 기간 전 → 첫해)인데 통계표에서 물은 해를 먼저 찾아볼 답"""
+    cc = (res.get("result") or {}).get("changed_condition") or {}
+    return bool(cc.get("tables_first")) and res.get("request_type") in (NEW, REPLY)
+
+
+async def _table_for_asked_year(
+    res: dict, state: dict | None, asked: str, user_id: int | None, searched: str | None = None
+) -> bool:
+    """물은 해의 값을 통계표에서 계산하면 그 답으로 바꾼다. 못 하면 사전 대안을 그대로 둔다
+    (통계표 목록 안내로 바꾸지 않는다: 값으로 답할 수 있으면 값이 낫다, 11/28 세진)"""
+    sid = (state or {}).get("search_session") or table_guide.new_search_session()
+    trace = res.setdefault("trace", {})
+    parsed = res.get("parsed") or {}
+    cc = (res.get("result") or {}).get("changed_condition") or {}
+    try:
+        found = _keep(await table_guide.find_tables(searched or asked, sid, None, user_id))
+        computed = await dynamic_indicator.compute_from_handoff(
+            searched or asked, parsed, found, trace
+        )
+    except Exception:
+        logger.exception("대안 답변 전 통계표 찾기 · 계산 실패 → 대안 그대로")
+        return False
+    if not computed or computed.get("status") != "ok" or computed.get("clarification"):
+        flow.add("대안 답변", "표 먼저", f"{cc.get('from')} 값을 통계표에서 못 냄 → 대안 그대로")
+        return False
+    flow.add("대안 답변", "표 먼저", f"{cc.get('from')} 값이 있는 통계표로 답함 (대안 버림)")
+    trace["replaced"] = {
+        "indicator": parsed.get("indicator"),
+        "answer": lead(res.get("answer") or ""),
+        "by": "tables_first",
+        "reason": "changed_condition",
+    }
+    kind = res.get("request_type")
+    res.clear()
+    res.update(computed)
+    res["chart"] = charts.build(res.get("result"))
+    await _attach_cards(res, asked)
+    res.setdefault("trace", trace)
+    res["request_type"], res["question"], res["search_session"] = kind, asked, sid
+    return True
 
 
 def searchable_after(res: dict) -> bool:
@@ -3168,6 +3213,20 @@ NO_VALUE_ENTRY = "값 없음"  # 판정 고리에 값 없는 실패로 들어온
 def _keep(found: dict) -> dict:
     _found_now.set(found)
     return found
+
+
+# 대안 답변에서 바꾼 조건 → 그 조건 때문에 판정이 낼 이유
+CHANGE_REASONS = {
+    "연도": {"기간이 다름"},
+    "연령": {"조건이 빠짐", "대상이 다름"},
+    "지역": {"조건이 빠짐", "대상이 다름"},
+}
+
+
+def _disclosed_change(res: dict, verdict: dict) -> bool:
+    """판정 '다시'의 이유가 대안 답변에서 밝히고 바꾼 조건에 관한 것인가"""
+    cc = (res.get("result") or {}).get("changed_condition") or {}
+    return verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set())
 
 
 def judgeable(res: dict) -> bool:
@@ -3768,6 +3827,13 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         # 11/28: '부산은?'의 맞는 답을 판정이 걸고, 다시 계산이 엉뚱한 표의 되묻기로 끝났다
         record["keep_first"] = True
     res.setdefault("trace", {})["answer_judge"] = record
+    if first["verdict"] == "retry" and _disclosed_change(res, first):
+        # 대안 답변: 자료가 없어 조건 하나를 바꾸고 첫 문장에 밝혔다. 판정이 그 조건을 걸면 잘못이
+        # 아니라 밝힌 대안이다 (11/28 PR 검토: '1980년 세종'의 2012년 대안을 '기간이 다름'으로
+        # 걸어 엉뚱한 답변 불가로 끝났다)
+        flow.add("답 판정", "대안 답변", f"판정 이유 '{first['reason']}'는 밝히고 바꾼 조건")
+        record["disclosed_change"] = True
+        return
     if first["verdict"] != "retry":
         return
     # 행동 고르기 (agent_action 3-3, 코드 규칙): 판정 · 실패 이유 × 검사(table_check)로 행동을
