@@ -2148,6 +2148,9 @@ async def _turn(
             if region:
                 merged = question_clarify.merge_region(original, region)
                 return await _clarified(merged, state)
+        elif kind == "metro_count":
+            if picked := question_clarify.metro_reply(choice):
+                return await _clarified(question_clarify.merge_metros(original, picked), state)
         elif kind == "table_cell":
             if code := dynamic_indicator.pick_option(choice, pending["clarification"]):
                 trace: dict = {}
@@ -2181,6 +2184,8 @@ async def _turn(
         else:
             return _clarification_answer(original, pending["clarification"]), {}, None
 
+    if metros := question_clarify.metro_count(question):
+        return _clarification_answer(question, metros), {}, None
     if scope := question_clarify.stated_scope(question):
         return await _movement(question, scope, user_id)
     if (
@@ -2436,6 +2441,11 @@ async def _turn(
                 if res is None:
                     res = await _answer(conditions, trace)
                 res["request_type"] = CHANGE
+                # 판정 대상 고르기(judgeable)에 쓴다. apply_changes 가 따라 바꾼 것
+                # (지역이 늘어 값 → 비교)은 changed 에 안 남아 앞 · 뒤 조건을 견준다 (11/28)
+                res["changed"] = changed_for_judge(
+                    state["conditions"], conditions, changed, delta.get("changes") or {}
+                )
                 status = res.get("status")
                 retry_region = (
                     status in REGION_RETRY_STATUSES
@@ -3142,14 +3152,56 @@ def _keep(found: dict) -> dict:
 
 
 def judgeable(res: dict) -> bool:
-    """판정할 답: 새 질문(또는 되묻기에 답해 완성된 질문)에 값으로 답한 것.
-    조건만 바꾼 이어 묻기는 그 말만으로는 질문 전체를 알 수 없어 판정하지 않는다"""
-    return (
+    """판정할 답: 새 질문 · 되묻기에 답해 완성된 질문 · 조건을 바꾼 이어 묻기에 값으로 답한 것.
+    이어 묻기는 그 말만으로는 질문 전체를 알 수 없어 앞 질문과 함께 판정한다(judge_question).
+    11/28: 이어 묻기를 판정하지 않아 앞 조건을 잘못 이어받은 답이 점검 없이 나갔다"""
+    if not (
         res.get("status") == "ok"
-        and res.get("request_type") in (NEW, REPLY)
+        and res.get("request_type") in (NEW, REPLY, CHANGE)
         and not res.get("clarification")
         and (res.get("result") or {}).get("status") == "ok"
-    )
+    ):
+        return False
+    if res.get("request_type") != CHANGE:
+        return True
+    # 이어 묻기: 지표나 묻는 방식(비교 · 순위 · 구성 …)까지 바꾼 말, 또는 복원 문장
+    # (FOLLOW_RESTATE)이 있는 말만. 지역 · 연도 · 성별 · 연령만 바꾼 짧은 말('부산은?')은
+    # 앞 질문의 모양을 따르면 되는데, 판정이 앞 질문의 형태를 다시 요구해 맞는 답을 걸었다
+    restated = bool((res.get("trace") or {}).get("restate"))
+    return restated or bool(set(res.get("changed") or ()) & JUDGED_CHANGES)
+
+
+# 이어 묻기에서 판정할 만큼 질문이 바뀐 것: 지표 · 묻는 방식
+JUDGED_CHANGES = frozenset(
+    {"indicator", "term", "type", "top", "ascending", "by", "cross", "indicators"}
+)
+
+
+def changed_for_judge(before: dict, after: dict, changed: set[str], said: dict) -> list[str]:
+    """이어 묻기에서 바뀐 조건 (판정 대상 고르기용). apply_changes 가 따라 바꾼 것(지역이 늘어
+    값 → 비교)은 changed 에 안 남아 앞 · 뒤 조건을 직접 견준다. 다만 지역 수만 바뀌어 값 ↔ 비교가
+    따라 바뀐 것('부산은?')은 묻는 방식을 바꾼 말이 아니라 뺀다. said: 변경 추출이 읽은 바뀐 것"""
+    form = {k for k in JUDGED_CHANGES if after.get(k) != before.get(k)}
+    if "type" in form and "type" not in said:
+        n0, n1 = len(before.get("regions") or []), len(after.get("regions") or [])
+        if n0 != n1 and {before.get("type"), after.get("type")} <= {"value", "compare"}:
+            form.discard("type")
+    return sorted(set(changed) | form)
+
+
+def judge_question(res: dict, state: dict | None, question: str) -> tuple[str, str]:
+    """판정에 보여 줄 질문 · 다시 계산에서 찾을 질문.
+    새 질문은 둘 다 그 질문. 이어 묻기는 복원 문장(FOLLOW_RESTATE)이 있으면 그것, 없으면 판정에는
+    '앞 질문 → 이어서: 이번 말'(우리가 이어받은 조건이 맞는지를 사용자 말로 보도록), 다시 계산의
+    표 찾기에는 이어받은 조건으로 만든 질문(search_question).
+    짧은 말('부산은?')로 찾으면 앞 조건을 잃는다"""
+    asked = res.get("question") or question
+    if res.get("request_type") != CHANGE or asked != question:
+        return asked, asked
+    recent = (state or {}).get("recent") or []
+    shown = f"{recent[-1]} → 이어서: {question}" if recent else question
+    searched = res.get("search_question") or inherited_question(res.get("parsed") or {}) or question
+    return shown, searched
 
 
 def without_tables(found: dict, used: set[str], strict: bool = True) -> dict | None:
@@ -3548,6 +3600,8 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
     attempts = record.get("attempts") or []
     real = [a for a in attempts if a.get("how") not in (None, "give_up", "timeout")]
     kind = res.get("request_type")
+    if record.get("keep_first"):
+        asked_back, real = None, []  # 되묻기 · 답변 불가로 바꾸지 않고 아래 '처음 답 + 주의'로
     if record.get("entry") == NO_VALUE_ENTRY and asked_back is None:
         # 값 없는 실패로 들어왔다: 처음 답(통계표 안내 · 사유)을 그대로 낸다. 주의 문구 · 다른
         # 답변 불가로 바꾸지 않는다
@@ -3676,10 +3730,11 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         failure = failed_retryable(res) if get_settings().agent_on_failure else None
         if failure is None:
             return
-    asked = res.get("question") or question
+    shown, asked = judge_question(res, state, question)
+    original = res.get("question") or question  # 응답의 question 은 사용자 말 그대로
     if failure is None:
         progress.now(progress.CHECK)
-        first = await answer_judge.verdict(asked, res.get("parsed"), res.get("result"))
+        first = await answer_judge.verdict(shown, res.get("parsed"), res.get("result"))
         if first is None:
             return
         record: dict = {"first": first}
@@ -3689,6 +3744,10 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         first = {"verdict": "retry", "reason": failure, "missing": _failure_missing(res)}
         record = {"first": first, "entry": NO_VALUE_ENTRY}
         flow.add("값 없는 실패", failure, first["missing"] or "-")
+    if res.get("request_type") == CHANGE:
+        # 이어 묻기: 판정이 걸어도 처음 답을 버리지 않는다 (고친 값이 판정을 통과할 때만 바꾼다).
+        # 11/28: '부산은?'의 맞는 답을 판정이 걸고, 다시 계산이 엉뚱한 표의 되묻기로 끝났다
+        record["keep_first"] = True
     res.setdefault("trace", {})["answer_judge"] = record
     if first["verdict"] != "retry":
         return
@@ -3730,11 +3789,11 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         if action.name == agent_action.GIVE_UP:
             attempt["how"], attempt["computed"] = "give_up", False
             record.setdefault("retry", {"how": "give_up", "computed": False})
-            return _loop_end(res, record, "give_up", asked_back, asked)
+            return _loop_end(res, record, "give_up", asked_back, original)
         if time.monotonic() - started > agent_action.MAX_SECONDS:
             flow.add("다시 계산", "중단", f"{agent_action.MAX_SECONDS}초 넘음")
             attempt["how"], attempt["computed"] = "timeout", False
-            return _loop_end(res, record, "timeout", asked_back, asked)
+            return _loop_end(res, record, "timeout", asked_back, original)
         done.add(action.name)
         tried += 1
         _retry_outcome.set(None)
@@ -3768,7 +3827,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             attempt["fail_status"] = again.get("status")
             continue
         if again.get("status") in refusal.TEMPLATES:
-            if no_value:
+            if no_value or record.get("keep_first"):
                 # 값 없는 실패를 다른 답변 불가로 바꾸지 않는다 (처음 답이 이미 표 안내 · 사유)
                 flow.add(
                     "다시 계산", "실패", f"{how}: 답변 불가 사유 {again['status']} → 다음 행동"
@@ -3786,7 +3845,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             second = None
         else:
             progress.now(progress.CHECK)
-            second = await answer_judge.verdict(asked, again.get("parsed"), again.get("result"))
+            second = await answer_judge.verdict(shown, again.get("parsed"), again.get("result"))
             attempt["second"] = second
             if len(attempts) == 1:
                 record["second"] = second
@@ -3810,7 +3869,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         res["trace"]["answer_judge"] = record
         res["chart"] = charts.build(res.get("result"))
         await _attach_cards(res, asked)
-        res["request_type"], res["question"] = kind, asked
+        res["request_type"], res["question"] = kind, original
         return
 
 

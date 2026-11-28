@@ -311,6 +311,8 @@ REGION_GROUPS = {
 _HAP = r"합(?!계\s*출[산생])"
 SUM_WORDS = re.compile(
     r"합계(?!\s*출[산생])|합친|합쳐|합하면|합치면|합산|총\s*몇|더하면|총합|총\s*인원"
+    # '인구의 합' · '인구 합은' (11/28: 묶음과 지역을 따로 답하게 바꾸며 합을 물은 말을 넓힘)
+    r"|(?<=[의\s])합(?=$|[은는이가을를도]|\s)"
     rf"|(?:모두|전부)\s*(?:몇|더|해서|{_HAP})|(?<![가-힣])다\s*(?:해서|더해|{_HAP})|통틀|누적"
 )
 COUNT_ASK = re.compile(r"몇\s*(명|건|가구|곳|개)|인구는|인구가|인구\s*수|수는|수가|건수")
@@ -1568,6 +1570,10 @@ def _cross(question, parsed, fix):
     found = cross_indicator.detect(question) or cross_indicator.detect_partial(question)
     if found is None or parsed.get("type") in ("causal", "composition"):
         return
+    if parsed.get("share_base"):
+        # '서울 인구 중 강남3구 비율'은 지역 묶음 ÷ 시도 (_group_against_others): '강남3구 인구'를
+        # 다른 지표로 읽어 두 지표를 나누면 묶음이 사라진다 (11/28)
+        return
     if found.official:
         if parsed.get("indicator") != found.official:
             fix("indicator", found.official, f"{found.formula}의 공식 지표")
@@ -2215,6 +2221,10 @@ def region_group(question):
     return None
 
 
+# 묶음 앞에 지역을 나란히 든 말 ('서울과 6대 광역시', '서울, 6대 광역시')
+JOINED_BEFORE = re.compile(r"^\s*(?:와|과|랑|이랑|하고|및|,|·)\s*$")
+
+
 def _with_named_regions(question, word, members):
     """묶음 말 밖에서 따로 말한 지역을 묶음에 더한다 ('5대 광역시와 세종' → 5대 광역시 + 세종).
     → (묶음 이름, 지역들). 더한 지역이 있으면 이름은 질문의 그 말('수도권과 강원')이라
@@ -2222,19 +2232,115 @@ def _with_named_regions(question, word, members):
     11/27 PR 리뷰: 묶음을 찾으면 지역을 묶음으로 덮어써 따로 말한 지역을 버렸다"""
     at = question.find(word)
     rest = question.replace(word, " ")
-    have = {indicators.resolve_region(m).get("region_code") for m in members}
-    out, end = list(members), at + len(word)
+    resolved = [(m, indicators.resolve_region(m)) for m in members]
+    have = {r.get("region_code") for _, r in resolved}
+    parents = {r.get("sido_code") for _, r in resolved if r.get("sido_code")}
+    out, start, end = list(members), at, at + len(word)
     for name in indicators.find_regions(rest):
         reg = indicators.resolve_region(name)
-        if reg["status"] == "ok" and reg["region_code"] not in have:
-            have.add(reg["region_code"])
-            out.append(name)
-            if (i := question.find(name, at)) >= 0:
-                end = max(end, i + len(name))
-    if len(out) == len(members):
+        if reg["status"] != "ok" or reg["region_code"] in have:
+            continue
+        if reg.get("kind") == "전국" and not indicators.NATIONAL_WORDS.search(question):
+            # '서울 전체인구와 강남3구'의 '전체'는 전국의 별칭으로 잡히지만 전국을 든 말이 아니다
+            # (11/28 PR 검토: 비교에 전국이 끼어 1위가 전국). '전국 · 우리나라'를 말했을 때만 더한다
+            continue
+        i = question.find(name)
+        if (
+            reg.get("kind") == "시도"
+            and reg["region_code"] in parents
+            and _qualifies(question, i, name, at)
+        ):
+            # 묶음을 꾸미는 상위 시도 ('서울 강남3구', '경기 특례시'): 더하지 않고 그 시도 안의
+            # 묶음 지역만 남긴다. 11/28 PR 검토: 서울을 따로 더해 서울 전체 + 세 구를 합했다
+            out = [m for m, r in resolved if r.get("sido_code") == reg["region_code"]]
+            start = min(start, i) if i >= 0 else start
+            continue
+        have.add(reg["region_code"])
+        out.append(name)
+        if 0 <= i < at and JOINED_BEFORE.match(question[i + len(name) : at]):
+            # '서울과 6대 광역시': 앞에 나란히 든 지역도 이름에 넣는다 ('6대 광역시는 서울 … 기준'이
+            # 서울을 광역시로 보이게 했다, 11/28)
+            start = min(start, i)
+        if (i := question.find(name, at)) >= 0:
+            end = max(end, i + len(name))
+    if out == list(members):
         return word, out
-    label = question[at:end] if at >= 0 else ""
+    label = question[start:end] if start >= 0 else ""
     return (label if len(label) < len(word) + 12 else word), out
+
+
+# 상위 시도가 묶음을 꾸미는 말 ('서울 강남3구', '서울의 · 서울 안의 · 서울 내 강남3구'):
+# 시도 바로 뒤에 묶음 말이 오고 사이에 이 말만 있을 때. 그 밖의 말이 끼면
+# ('서울 전체 인구와 강남3구', '서울 인구 중 강남3구') 서울을 따로 든 것이라 더한다
+# (비교 · 비율의 한쪽)
+QUALIFIER_GAP = re.compile(r"^\s*(?:의|안|안의|내|내의|속|속의|에서|에\s*있는)?\s*$")
+
+
+def _qualifies(question, i, name, at):
+    """상위 시도 name(질문 위치 i)이 묶음 말(위치 at)을 꾸미나.
+    시도가 앞에 있고 사이가 QUALIFIER_GAP 일 때"""
+    if i < 0 or at < 0 or i > at:
+        return False
+    return bool(QUALIFIER_GAP.match(question[i + len(name) : at]))
+
+
+# 도시 목록 묶음 (11/28 세진 분류): '이 도시들'이라는 뜻이라 다른 지역과 함께 물으면 한 곳씩 본다.
+# 여기 없는 묶음(권역 · 서울 구 묶음)은 한 덩어리라 합계로 세운다. '7개 광역시'처럼 개수를 붙인
+# 말(COUNTED_GROUP)도 도시 목록
+CITY_LIST_GROUPS = frozenset(
+    {
+        "5대 광역시",
+        "6대 광역시",
+        "지방 광역시",
+        "지방광역시",
+        "광역시 전체",
+        "모든 광역시",
+        "광역시 모두",
+        "특례시",
+        "9개 도",
+        "9개도",
+    }
+)
+
+
+def _city_list(word):
+    return word in CITY_LIST_GROUPS or bool(COUNTED_GROUP.fullmatch(word))
+
+
+def _group_against_others(parsed, members, regions, label, kind, fix, question=""):
+    """묶음과 묶음 밖에서 따로 든 지역을 함께 물은 비교 · 비율 (11/28 PR 검토 '나').
+    비교: 묶음을 합계 하나로 세워 따로 든 지역과 견준다 ('서울 전체 인구와 강남3구 인구 비교' →
+    강남3구 합계 vs 서울). 이 표시가 없으면 묶음을 풀어 한 곳씩 견줘 판정이 '합산해야 함'으로
+    막았다. 비율: '서울 인구 중 강남3구 비율'처럼 따로 든 지역이 묶음의 상위 시도 하나이면
+    묶음 합계 ÷ 그 시도.
+    → 바뀐 유형"""
+    inside = [r for r in regions if r in members]
+    others = [r for r in regions if r not in members]
+    if not inside or not others:
+        return kind
+    city_list = _city_list(label)
+    if kind == "value" and not SUM_WORDS.search(question):
+        # '수도권과 강원 인구': 합을 묻지 않았으면 묶음 합계와 그 지역을 따로 답한다 (11/28 세진).
+        # '수도권과 강원 인구의 합'처럼 합을 물으면 지금처럼 모두 더한 값 하나.
+        # 도시 목록('5대 광역시와 세종')은 한 곳씩
+        why = "한 곳씩" if city_list else f"'{label}' 합계와 따로 든 지역"
+        fix("type", "compare", f"묶음과 다른 지역을 함께 물음 ({why})")
+        kind = "compare"
+    if city_list:
+        return kind  # 한 곳씩 비교 (묶음 합계를 세우지 않음 · 비율로 바꾸지 않음)
+    if kind == "compare":
+        parsed["group_split"] = {"members": inside, "label": label}
+        return kind
+    if kind == "composition" and len(others) == 1:
+        base = indicators.resolve_region(others[0])
+        parents = {indicators.resolve_region(m).get("sido_code") for m in inside}
+        if base.get("kind") == "시도" and parents == {base.get("region_code")}:
+            fix("regions", inside, f"'{others[0]}' 중 '{label}'의 비율")
+            fix("type", "value", f"'{label}' 합계 ÷ {others[0]}")
+            parsed["share_base"] = others[0]
+            parsed.pop("unsupported", None)
+            return "value"
+    return kind
 
 
 def _read_question(question, parsed, fix):
@@ -2243,6 +2349,7 @@ def _read_question(question, parsed, fix):
         word, regions = _with_named_regions(question, *group)
         fix("regions", regions, f"'{word}'")
         parsed["group"] = word
+        kind = _group_against_others(parsed, group[1], regions, group[0], kind, fix, question)
     if SUM_WORDS.search(question) or (parsed.get("group") and kind == "value"):
         parsed["aggregate"] = "sum"
     if parsed.get("group") and kind == "compare":
@@ -3055,7 +3162,12 @@ def _compute(q):
         for r in _leaves(result):
             if note not in r.get("notes", []):
                 r["notes"] = [note] + r.get("notes", [])
-    if (group := q.get("group")) and result.get("status") == "ok" and "values" in result:
+    if (
+        (group := q.get("group"))
+        and result.get("status") == "ok"
+        and "values" in result
+        and "group_members" not in result  # 묶음 합계 vs 지역 (_group_vs) 은 합계 줄이 따로 있다
+    ):
         names = ", ".join(v["region"] for v in result["values"])
         scope = f"{_josa(group, '은는')} {names} 기준입니다."
         result["answer_note"] = " ".join(filter(None, [scope, result.get("answer_note")]))
@@ -3219,7 +3331,8 @@ def _compute_population(q, ind, kind, regions, year, sex, ages, hi):
         ages = born_ages(point, year)
         q["age_group"] = point.get("age_group")
     if kind == "value" and len(regions) > 1 and q.get("aggregate") == "sum":
-        return _sum_regions(indicators.compare(ind, regions, year, sex, ages), q)
+        summed = _sum_regions(indicators.compare(ind, regions, year, sex, ages), q)
+        return _share_in(summed, q, lambda base: indicators.value(ind, base, year, sex, ages))
     if kind == "value":
         return indicators.value(ind, regions[0], year, sex, ages)
     if kind == "trend":
@@ -3246,7 +3359,7 @@ def _compute_population(q, ind, kind, regions, year, sex, ages, hi):
                 end = hi
         return indicators.trend(ind, regions[0], start, end, sex, ages)
     if kind == "compare":
-        return indicators.compare(ind, regions, year, sex, ages)
+        return _group_vs(indicators.compare(ind, regions, year, sex, ages), q)
     if kind == "rank":
         return indicators.rank(
             ind,
@@ -3325,7 +3438,8 @@ def _compute_lookup(q, sp, kind, regions, year, sex, ages):
     if kind == "composition":
         return lookup.composition(sp, regions[0], year, sex, ages, q.get("top"))
     if kind == "value" and q.get("aggregate") == "sum" and len(regions) > 1:
-        return _sum_regions(lookup.compare(sp, regions, year, sex, ages), q)
+        summed = _sum_regions(lookup.compare(sp, regions, year, sex, ages), q)
+        return _share_in(summed, q, lambda base: lookup.value(sp, base, year, sex, ages))
     if kind == "value" and q.get("share_of"):
         return _share_of(lookup.value(sp, regions[0], year, sex, ages), sp, year, sex, ages)
     if kind == "value" and (months := q.get("months")) and len(regions) == 1:
@@ -3349,7 +3463,7 @@ def _compute_lookup(q, sp, kind, regions, year, sex, ages):
     if kind == "trend":
         return _lookup_trend(q, sp, regions[0], year, sex, ages)
     if kind == "compare":
-        return lookup.compare(sp, regions, year, sex, ages)
+        return _group_vs(lookup.compare(sp, regions, year, sex, ages), q)
     if kind == "rank":
         return lookup.rank(
             sp,
@@ -3590,6 +3704,56 @@ def _sum_regions(result, q):
         members = ", ".join(v["region"] for v in values)
         out["notes"] = [f"{name}: {members}의 합계"] + out.get("notes", [])
     return out
+
+
+def _group_vs(result, q):
+    """묶음 합계 vs 따로 든 지역 비교 (_group_against_others 의 group_split).
+    묶음 지역 값을 합계 하나로 세워 비교 목록 · 가장 큰 곳 · 차이 · 몇 배를 다시 낸다.
+    수(명 · 건)가 아니면 더할 수 없어 그대로"""
+    split = q.get("group_split")
+    if not split or result.get("status") != "ok":
+        return result
+    if result.get("kind", "count") != "count" and result.get("unit") not in ("명", "건"):
+        return result
+    names = {indicators.resolve_region(m).get("display") for m in split["members"]}
+    inside = [v for v in result["values"] if v["region"] in names]
+    outside = [v for v in result["values"] if v["region"] not in names]
+    if len(inside) != len(names) or not outside or any(v["value"] is None for v in inside):
+        return result
+    label = split["label"]
+    values = [{"region": label, "value": sum(v["value"] for v in inside)}, *outside]
+    values.sort(key=lambda x: (x["value"] is None, -(x["value"] or 0)))
+    valid = [v for v in values if v["value"] is not None]
+    out = {k: v for k, v in result.items() if k != "ratio"}
+    out.update(
+        values=values,
+        highest=valid[0]["region"],
+        lowest=valid[-1]["region"],
+        gap=valid[0]["value"] - valid[-1]["value"] if len(valid) >= 2 else None,
+        group_members=inside,  # 'members' 는 합계 값 하나짜리 답(_sum_regions)의 표시라 쓰지 않는다
+    )
+    if len(valid) == 2 and valid[-1]["value"]:
+        times = round(analysis.times(valid[0]["value"], valid[-1]["value"]), 2)
+        out["ratio"] = {"a": valid[0]["region"], "b": valid[-1]["region"], "value": times}
+    member_names = ", ".join(v["region"] for v in inside)
+    out["notes"] = [f"{label}: {member_names}의 합계"] + (result.get("notes") or [])
+    return out
+
+
+def _share_in(result, q, value_of):
+    """'서울 인구 중 강남3구 비율'(share_base): 묶음 합계를 그 시도 값으로 나눈 비율.
+    _share_of 와 같은 모양"""
+    base = q.get("share_base")
+    if not base or result.get("status") != "ok" or result.get("value") is None:
+        return result
+    total = value_of(base)
+    if total.get("status") == "ok" and total.get("value"):
+        result["share"] = {
+            "base": total.get("region") or base,
+            "base_value": total["value"],
+            "value": round(analysis.share(result["value"], total["value"]), 2),
+        }
+    return result
 
 
 def _sum_region_periods(parts, q):

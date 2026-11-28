@@ -128,6 +128,43 @@ def test_group_and_named_regions(q, members):
     assert group_regions(q) == members
 
 
+GANGNAM3 = qa.REGION_GROUPS["강남3구"]
+GYEONGGI_SPECIAL = [m for m in qa.REGION_GROUPS["특례시"] if m.startswith("경기")]
+
+
+@pytest.mark.needs_data  # 상위 시도인지 resolve_region 의 sido_code 로 본다
+@pytest.mark.parametrize(
+    ("q", "members", "label"),
+    [
+        # 11/28 PR 검토: 묶음을 꾸미는 상위 시도를 따로 더해 서울 전체 + 세 구를 합했다
+        ("서울 강남3구 인구", GANGNAM3, "강남3구"),
+        ("서울 안의 강남3구 인구", GANGNAM3, "강남3구"),
+        ("서울의 강남3구 인구", GANGNAM3, "강남3구"),
+        ("서울 내 강남3구 인구", GANGNAM3, "강남3구"),
+        # 상위 시도가 묶음 일부만 품으면 그 시도 안의 것만 남긴다
+        ("경기 특례시 인구", GYEONGGI_SPECIAL, "경기 특례시"),
+        # 사이에 다른 말이 끼면 시도를 따로 든 것 (비교 · 비율의 한쪽)
+        ("서울과 강남3구 인구 비교", [*GANGNAM3, "서울"], "서울과 강남3구"),
+        ("서울 인구 중 강남3구 인구 비율", [*GANGNAM3, "서울"], "강남3구"),
+        # '전체'는 전국의 별칭이지만 전국을 든 말이 아니다
+        ("서울 전체인구와 강남 3구인구를 비교해줘", [*GANGNAM3, "서울"], "강남 3구"),
+    ],
+)
+def test_parent_province_qualifies_the_group(q, members, label):
+    got_label, got = qa._with_named_regions(q, *qa.region_group(q))
+    assert got == members
+    assert got_label == label
+
+
+def test_qualifier_gap():
+    assert qa._qualifies("서울 강남3구", 0, "서울", 3)
+    assert qa._qualifies("서울의 강남3구", 0, "서울", 3)
+    assert qa._qualifies("서울 안의 강남3구", 0, "서울", 6)
+    assert not qa._qualifies("서울과 강남3구", 0, "서울", 3)
+    assert not qa._qualifies("서울 인구 중 강남3구", 0, "서울", 8)
+    assert not qa._qualifies("강남3구와 서울", 5, "서울", 0)  # 시도가 뒤에 오면 꾸밈이 아님
+
+
 def test_counted_words_without_a_group_are_not_groups():
     assert qa.region_group("17개 시도 인구") is None
     assert qa.region_group("부산광역시 인구") is None
@@ -147,3 +184,160 @@ def test_counted_words_without_a_group_are_not_groups():
 )
 def test_group_label_names_the_added_regions(q, label):
     assert qa._with_named_regions(q, *qa.region_group(q))[0] == label
+
+
+# ---------------------------------------------------------------- 묶음 합계 vs 지역 (11/28)
+
+
+def _fix_log():
+    log = []
+
+    def fix(key, value, why):
+        log.append((key, value, why))
+
+    return log, fix
+
+
+@pytest.mark.needs_data
+def test_compare_marks_group_against_named_region():
+    parsed = {"type": "compare"}
+    log, fix = _fix_log()
+    kind = qa._group_against_others(
+        parsed, GANGNAM3, [*GANGNAM3, "서울"], "강남3구", "compare", fix
+    )
+    assert kind == "compare"
+    assert parsed["group_split"] == {"members": GANGNAM3, "label": "강남3구"}
+
+
+@pytest.mark.needs_data
+def test_share_of_parent_province_becomes_group_sum_over_province():
+    parsed = {"type": "composition", "unsupported": True}
+    log, fix = _fix_log()
+    kind = qa._group_against_others(
+        parsed, GANGNAM3, [*GANGNAM3, "서울"], "강남3구", "composition", fix
+    )
+    assert kind == "value" and parsed["share_base"] == "서울"
+    assert ("regions", GANGNAM3, "'서울' 중 '강남3구'의 비율") in log
+    assert "unsupported" not in parsed
+
+
+@pytest.mark.needs_data
+def test_share_needs_the_parent_province():
+    """'부산 중 강남3구'는 상위 시도가 아니라 비율로 바꾸지 않는다"""
+    parsed = {"type": "composition"}
+    log, fix = _fix_log()
+    kind = qa._group_against_others(
+        parsed, GANGNAM3, [*GANGNAM3, "부산"], "강남3구", "composition", fix
+    )
+    assert kind == "composition" and "share_base" not in parsed
+
+
+@pytest.mark.needs_data
+def test_group_vs_sums_members_into_one_value():
+    result = {
+        "status": "ok",
+        "kind": "count",
+        "unit": "명",
+        "values": [
+            {"region": "서울특별시", "value": 9000},
+            {"region": "서울특별시 송파구", "value": 600},
+            {"region": "서울특별시 강남구", "value": 500},
+            {"region": "서울특별시 서초구", "value": 400},
+        ],
+        "notes": [],
+    }
+    q = {"group_split": {"members": GANGNAM3, "label": "강남3구"}}
+    out = qa._group_vs(result, q)
+    assert out["values"] == [
+        {"region": "서울특별시", "value": 9000},
+        {"region": "강남3구", "value": 1500},
+    ]
+    assert out["highest"] == "서울특별시" and out["lowest"] == "강남3구" and out["gap"] == 7500
+    assert out["ratio"]["value"] == 6.0
+    assert out["notes"][0].startswith("강남3구: ") and out["notes"][0].endswith("의 합계")
+
+
+def test_group_vs_leaves_rates_alone():
+    """비율 지표(%)는 더할 수 없어 그대로"""
+    result = {"status": "ok", "kind": "ratio", "unit": "%", "values": [{"region": "a", "value": 1}]}
+    q = {"group_split": {"members": GANGNAM3, "label": "강남3구"}}
+    assert qa._group_vs(result, q) is result
+
+
+def test_share_in_divides_by_the_base_region():
+    result = {"status": "ok", "value": 1500}
+    out = qa._share_in(
+        result,
+        {"share_base": "서울"},
+        lambda b: {"status": "ok", "value": 9000, "region": "서울특별시"},
+    )
+    assert out["share"] == {"base": "서울특별시", "base_value": 9000, "value": 16.67}
+
+
+def test_city_list_groups():
+    assert qa._city_list("5대 광역시") and qa._city_list("특례시") and qa._city_list("9개 도")
+    assert qa._city_list("7개 광역시")  # 개수를 붙인 말도 도시 목록
+    assert (
+        not qa._city_list("수도권") and not qa._city_list("강남3구") and not qa._city_list("영남권")
+    )
+
+
+@pytest.mark.needs_data
+def test_city_list_with_named_region_is_compared_one_by_one():
+    """'5대 광역시와 세종 인구': 도시 목록은 합계를 세우지 않고 한 곳씩 (11/28 세진 분류)"""
+    members = qa.REGION_GROUPS["5대 광역시"]
+    parsed = {"type": "value"}
+    log, fix = _fix_log()
+    kind = qa._group_against_others(
+        parsed, members, [*members, "세종"], "5대 광역시", "value", fix, "5대 광역시와 세종 인구"
+    )
+    assert kind == "compare" and "group_split" not in parsed
+
+
+@pytest.mark.needs_data
+def test_area_group_with_named_region_is_answered_separately_unless_sum_is_asked():
+    members = qa.REGION_GROUPS["수도권"]
+    parsed = {"type": "value"}
+    log, fix = _fix_log()
+    kind = qa._group_against_others(
+        parsed, members, [*members, "강원"], "수도권", "value", fix, "수도권과 강원 인구"
+    )
+    assert kind == "compare" and parsed["group_split"]["label"] == "수도권"
+    parsed = {"type": "value"}
+    kind = qa._group_against_others(
+        parsed, members, [*members, "강원"], "수도권", "value", fix, "수도권과 강원 인구의 합"
+    )
+    assert kind == "value" and "group_split" not in parsed
+
+
+def test_sum_words_cover_bare_hap():
+    assert qa.SUM_WORDS.search("수도권과 강원 인구의 합")
+    assert qa.SUM_WORDS.search("인구 합은 얼마")
+    assert not qa.SUM_WORDS.search("수도권과 강원 인구")
+    assert not qa.SUM_WORDS.search("합계출산율")
+
+
+def test_seven_metros_is_asked_back():
+    from app.services import question_clarify as qc
+
+    assert qc.metro_count("7개 광역시 인구 비교")["kind"] == "metro_count"
+    assert qc.metro_count("7대 광역시 출생아 수") is not None
+    assert qc.metro_count("6개 광역시 인구") is None
+    assert qc.metro_reply("1") == qc.METRO_WITH_SEOUL
+    assert qc.metro_reply("세종 포함") == qc.METRO_WITH_SEJONG
+    assert qc.metro_reply("서울이요") == qc.METRO_WITH_SEOUL
+    assert qc.metro_reply("모르겠어") is None
+    assert qc.merge_metros("7개 광역시 인구", qc.METRO_WITH_SEOUL) == "서울과 6대 광역시 인구"
+    assert qc.merge_metros("7개 광역시 인구", qc.METRO_WITH_SEJONG) == "6대 광역시와 세종 인구"
+    # 세종을 따로 말했으면 두 번 넣지 않는다
+    assert (
+        qc.merge_metros("7개 광역시와 세종 인구", qc.METRO_WITH_SEJONG) == "6대 광역시와 세종 인구"
+    )
+
+
+@pytest.mark.needs_data
+def test_label_includes_region_joined_before_the_group():
+    label, regions = qa._with_named_regions(
+        "서울과 6대 광역시 인구", *qa.region_group("서울과 6대 광역시 인구")
+    )
+    assert label == "서울과 6대 광역시" and regions[-1] == "서울"

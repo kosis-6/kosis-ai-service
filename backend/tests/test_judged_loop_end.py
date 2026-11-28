@@ -214,3 +214,97 @@ def test_recompute_reports_clarification_and_failure(monkeypatch: pytest.MonkeyP
     asyncio.run(one("clarify_question", True))
     asyncio.run(one("band_mismatch", False))
     asyncio.run(one(None, False))
+
+
+# ---------------------------------------------------------------- 이어 묻기 (11/28)
+
+
+def _follow_answer(changed: list[str]) -> dict:
+    return {
+        **_first_answer(),
+        "answer": "2025년 부산 인구는 325만 명입니다.",
+        "request_type": ask_session.CHANGE,
+        "question": "부산은?",
+        "changed": changed,
+        "search_question": "2025년 부산 총인구",
+    }
+
+
+def test_short_follow_up_is_not_judged() -> None:
+    """지역 · 연도만 바꾼 이어 묻기는 판정하지 않는다 (앞 질문의 모양을 그대로 따름)"""
+    assert not ask_session.judgeable(_follow_answer(["regions"]))
+    assert not ask_session.judgeable(_follow_answer(["year", "sex"]))
+
+
+def test_follow_up_changing_the_form_or_indicator_is_judged() -> None:
+    assert ask_session.judgeable(_follow_answer(["regions", "type"]))
+    assert ask_session.judgeable(_follow_answer(["indicator"]))
+    restated = {**_follow_answer([]), "trace": {"restate": {"question": "부산 총인구는?"}}}
+    assert ask_session.judgeable(restated)
+
+
+def test_judge_question_for_follow_up_shows_the_previous_question() -> None:
+    state = {"recent": ["서울 인구", "서울 강남3구 인구"]}
+    shown, searched = ask_session.judge_question(_follow_answer(["type"]), state, "부산은?")
+    assert shown == "서울 강남3구 인구 → 이어서: 부산은?"
+    assert searched == "2025년 부산 총인구"  # 다시 계산은 이어받은 조건으로 찾는다
+    new = {**_first_answer()}
+    assert ask_session.judge_question(new, state, "서울 인구") == ("서울 인구", "서울 인구")
+
+
+def _run_follow(res: dict) -> dict:
+    flow.start()
+    asyncio.run(ask_session._judged(res, {"recent": ["서울 강남3구 인구"]}, "부산은?", None))
+    return res
+
+
+def test_follow_up_keeps_first_answer_instead_of_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """이어 묻기는 다시 계산이 값을 못 내도 답변 불가로 바꾸지 않는다 (처음 답 + 주의)"""
+    _judge(monkeypatch, RETRY)
+    _actions(monkeypatch, agent_action.RETABLE)
+    _retry(
+        monkeypatch, (None, "다음 후보 표", {"status": "no_region_level", "clarification": None})
+    )
+    res = _run_follow(_follow_answer(["type"]))
+    assert res["status"] == "ok" and "325만" in res["answer"]
+    assert res["answer"].endswith(ask_session.CAUTION)
+    assert res["trace"]["answer_judge"]["end"]["case"] == "처음 답 + 주의"
+
+
+def test_follow_up_keeps_first_answer_instead_of_clarification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ask = {"status": "clarify_question", "clarification": {"question": "어느 것을 볼까요?"}}
+    _judge(monkeypatch, RETRY)
+    _actions(monkeypatch, agent_action.RETABLE)
+    _retry(
+        monkeypatch, (None, "다음 후보 표", {"status": "clarify_question", "clarification": ask})
+    )
+    res = _run_follow(_follow_answer(["type"]))
+    assert res["status"] == "ok" and "325만" in res["answer"]
+    assert res["request_type"] == ask_session.CHANGE and res["question"] == "부산은?"
+
+
+def test_changed_for_judge_counts_form_changes_but_not_region_count_side_effects() -> None:
+    three = ["서울 강남구", "서울 서초구", "서울 송파구"]
+    # 같은 세 지역인데 값 → 비교: 묻는 방식을 바꾼 말
+    got = ask_session.changed_for_judge(
+        {"type": "value", "regions": three}, {"type": "compare", "regions": three}, {"regions"}, {}
+    )
+    assert got == ["regions", "type"]
+    # 세 곳 비교 → 한 곳('부산은?'): 지역 수가 바뀌어 따라 바뀐 것이라 빼고
+    got = ask_session.changed_for_judge(
+        {"type": "compare", "regions": three},
+        {"type": "value", "regions": ["부산"]},
+        {"regions"},
+        {},
+    )
+    assert got == ["regions"]
+    # 지표를 바꾸면 판정
+    got = ask_session.changed_for_judge(
+        {"indicator": "총인구"},
+        {"indicator": "출생아 수"},
+        {"indicator"},
+        {"indicator": "출생아 수"},
+    )
+    assert got == ["indicator"]

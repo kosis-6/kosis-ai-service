@@ -71,9 +71,17 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         ]
     if p.get("values") and p.get("highest"):
         values = p["values"] if isinstance(p["values"], list) else []
-        regions = ", ".join(str(v.get("region")) for v in values[:4])
+        # 지역을 다 적는다: 앞 네 곳만 보여 '5대 광역시와 세종'에서 세종이 빠졌다고 막았다 (11/28)
+        names = [str(v.get("region")) for v in values]
+        if len(names) > 12:
+            names = [*names[:8], f"외 {len(names) - 8}곳 (전체 {len(names)}곳)"]
+        regions = ", ".join(names)
         ratio = " + 몇 배" if p.get("ratio") else ""
-        return [f"형태: 지역 비교 ({regions}): 값마다 + 차이{ratio}"]
+        line = f"형태: 지역 비교 ({regions}): 값마다 + 차이{ratio}"
+        if summed := next((n for n in notes if n.endswith("의 합계")), None):
+            # 묶음 합계 vs 지역 (qa._group_vs): 묶음을 더해 한 값으로 견줬다는 것을 적는다 (11/28)
+            line += f" — {summed}"
+        return [line]
     if cats := p.get("categories"):
         # 값이 큰 순으로 보여 준다: 분류 순위("어느 나라 사람이 제일 많아")의 답은 categories 에
         # 모든 구분이 표 순서대로 들어 있어, 앞 다섯 개만 보이면 판정이 순위를 못 뽑았다고 봤다
@@ -118,6 +126,9 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         one.append(f"성별: {p['sex']}")
     if p.get("ages"):
         one.append(f"연령: {p['ages']}")
+    if share := p.get("share"):
+        # 'A 중 B 비율' (qa._share_of · _share_in): 값과 함께 그 비율을 냈다
+        one.append(f"계산: {share.get('base')} 값으로 나눈 비율 {share.get('value')}%")
     if p.get("unit"):
         one.append(f"단위: {p['unit']}")
     notes = " ".join(str(n) for n in p.get("notes") or [])
