@@ -118,3 +118,23 @@ def test_mark_adds_field_and_lead():
     assert result["lead"] == swap.lead
     res = sb.mark_response({"answer": "1970년 값은 1입니다.", "result": {}}, swap)
     assert res["answer"].startswith(swap.lead + "\n")
+
+
+# ---------------------------------------------------------------- 11/28 PR 검토
+
+
+def test_table_band_swap_only_for_age_cells() -> None:
+    """안 맞은 칸이 연령이 아니면('미혼') 연령 대안을 하지 않는다 (그 칸을 연령으로 바꿔 끼웠다)"""
+    q = {"ages": [[25, 29]], "age_group": "25~29세"}
+    ten = [(20, 29), (30, 39)]
+    swap = sb.table_band_swap(q, {"class:연령": True, "item:25~29세": False}, ten, "표")
+    assert swap is not None and (swap.before, swap.after) == ("25~29세", "20~29세")
+    assert sb.table_band_swap(q, {"class:연령": True, "item:미혼": False}, ten, "표") is None
+
+
+def test_table_band_swap_skips_when_the_asked_band_exists() -> None:
+    """물은 구간이 표에 있으면 '25~29세 → 25~29세' 대안을 내지 않는다"""
+    q = {"ages": [[25, 29]], "age_group": "25~29세"}
+    five = [(20, 24), (25, 29), (30, 34)]
+    checks = {"class:연령": True, "item:25~29세": False}
+    assert sb.table_band_swap(q, checks, five, "표") is None

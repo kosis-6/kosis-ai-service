@@ -223,13 +223,20 @@ def table_band_swap(
     q: dict, checks: dict, bands: list[tuple[int, int | None]], name: str
 ) -> Swap | None:
     """표 경로: 후보 표가 연령 칸만 ✘ (연령 분류는 있음) → 표의 가장 가까운 구간"""
+    from app.services.refusal import AGE_ITEM  # 답변 불가의 band_only 와 같은 기준
+
     failed = [k for k, ok in (checks or {}).items() if ok is False]
     if not failed or checks.get("class:연령") is not True:
         return None
-    if not all(k.startswith("item:") for k in failed):
+    # 안 맞은 칸이 모두 연령 칸일 때만. 11/28 PR 검토: '미혼' 같은 칸이 ✘여도 연령 대안으로
+    # 들어가 그 칸을 연령 구간으로 바꿔 끼워 조건이 사라졌다 (swap_items)
+    if not all(k.startswith("item:") and AGE_ITEM.search(k) for k in failed):
         return None
     result = {"status": "band_mismatch", "available_band_ranges": bands, "indicator": name}
-    return band_swap(q, result)
+    swap = band_swap(q, result)
+    if swap is not None and swap.before == swap.after:
+        return None  # 물은 구간이 표에 있다: 연령 문제가 아니다 ('25~29세 → 25~29세')
+    return swap
 
 
 def table_region_swap(q: dict, checks: dict, resolve, name: str) -> Swap | None:
