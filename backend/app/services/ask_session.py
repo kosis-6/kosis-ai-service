@@ -34,6 +34,7 @@ from app.services import (
     llm_calls,
     lookup,
     multi_indicator,
+    prefetch,
     progress,
     qa,
     question_clarify,
@@ -1807,6 +1808,20 @@ async def _household_age_ratio(question: str) -> dict | None:
     return res
 
 
+def _prefetch(question: str) -> None:
+    """질문 문장만 쓰는 Gemma 호출(슬롯 추출 · 복합 판별)을 질문 이해(HCX)와 함께 시작해 둔다
+    (app/services/prefetch.py). Gemma 를 못 쓰면 시작하지 않는다. 질문 이해를 Gemma 한 번으로
+    합칠 때(UNDERSTAND_MERGED=gemma)는 슬롯도 거기서 나와 슬롯은 미리 부르지 않는다"""
+    from app.services import composite
+    from app.services import slots as slot_parser
+
+    if not prefetch.usable():
+        return
+    if get_settings().understand_merged != "gemma":
+        slot_parser.begin(question)
+    composite.begin(question)
+
+
 async def _new(
     question: str,
     state: dict | None,
@@ -1839,6 +1854,7 @@ async def _new(
         flow.add("범위 검사", refused.get("status"), "인구 통계에 없는 주제 (질문 이해 전에 거절)")
         refused["request_type"], refused["question"] = NEW, question
         return refused, {}, None
+    _prefetch(question)
     res = await qa.ask(question, adjust=adjust)
     if alt := await _composite(question, res, state):
         res = alt
@@ -4202,6 +4218,7 @@ async def handle(
     steps = flow.start()
     calls = llm_calls.start()
     understand_merged.start()
+    prefetch.start()
     async with _lock(sid):
         state, expired = await _load(sid)
         moved = state is not None and not same_owner(state, user_id)

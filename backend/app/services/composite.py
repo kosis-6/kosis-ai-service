@@ -18,7 +18,7 @@ from typing import Any
 
 from app.agent import plan_steps
 from app.prompts import composite as prompt
-from app.services import flow, llm_calls, plan_exec, progress, search_llm
+from app.services import flow, llm_calls, plan_exec, prefetch, progress, search_llm
 from app.services.plan_exec import PlanError, Table
 
 logger = logging.getLogger(__name__)
@@ -64,7 +64,9 @@ async def is_composite(question: str, trace: dict | None = None) -> bool:
     """복합 질문인가 (Gemma 판별, 11/26 비교: 복합 13/13 · 단순 40 중 2 잘못). 판별이 실패하면 아님.
     잘못 잡은 것은 계획 뒤 simple_plan 이 지금 경로로 돌려보낸다"""
     try:
-        out = await _gate(question)
+        out = await prefetch.take(prefetch.COMPOSITE_GATE, question)
+        if out is None:
+            out = await _gate(question)
     except Exception as e:
         if trace is not None:
             trace["composite_gate"] = {"error": f"{type(e).__name__}: {e}"[:160]}
@@ -72,6 +74,13 @@ async def is_composite(question: str, trace: dict | None = None) -> bool:
     if trace is not None:
         trace["composite_gate"] = out
     return bool(out and out.get("composite"))
+
+
+def begin(question: str) -> None:
+    """질문 이해(HCX)와 함께 복합 판별을 미리 시작한다 (prefetch). '상위 N개 지역의'처럼
+    판별 없이 복합으로 가는 질문은 부르지 않는다 (ask_session._composite)"""
+    if not RANKED_SCOPE.search(question):
+        prefetch.begin(prefetch.COMPOSITE_GATE, question, lambda: _gate(question))
 
 
 def simple_plan(steps: list[dict]) -> bool:

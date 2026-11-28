@@ -6,7 +6,15 @@ from datetime import date
 from typing import Any
 
 from app.prompts.search import SLOT_SYSTEM, SLOT_SYSTEM_GEMMA
-from app.services import agegroup, llm_calls, search_llm, synonyms, timeref, understand_merged
+from app.services import (
+    agegroup,
+    llm_calls,
+    prefetch,
+    search_llm,
+    synonyms,
+    timeref,
+    understand_merged,
+)
 from app.services.hcx_client import HcxError
 
 MODEL = "HCX-007"
@@ -190,12 +198,9 @@ def _json_object(text: str) -> dict[str, Any] | None:
     return None
 
 
-async def extract(question: str, trace: dict[str, Any] | None = None) -> dict[str, Any]:
-    if (kept := understand_merged.take(question)) is not None:
-        if trace is not None:
-            trace["hcx_raw"] = ["(질문 이해에서 함께 뽑음)"]
-        return kept
-    raws = []
+async def _ask(question: str) -> tuple[dict[str, Any] | None, list[str]]:
+    """LLM 이 낸 JSON(못 읽으면 None)과 원문들. 처음 온도로 못 읽으면 다음 온도로 한 번 더"""
+    raws: list[str] = []
     parsed = None
     try:
         for temperature in TEMPERATURES:
@@ -205,6 +210,30 @@ async def extract(question: str, trace: dict[str, Any] | None = None) -> dict[st
                 break
     except HcxError as e:
         raws.append(f"HcxError: {e}")
+    return parsed, raws
+
+
+def begin(question: str) -> None:
+    """질문 이해(HCX)와 함께 슬롯 추출을 미리 시작한다 (prefetch). 뽑은 JSON 이 없으면 받는
+    곳이 직접 다시 부른다"""
+
+    async def ask() -> tuple[dict[str, Any], list[str]] | None:
+        parsed, raws = await _ask(question)
+        return (parsed, raws) if parsed is not None else None
+
+    prefetch.begin(prefetch.SLOTS, question, ask)
+
+
+async def extract(question: str, trace: dict[str, Any] | None = None) -> dict[str, Any]:
+    if (kept := understand_merged.take(question)) is not None:
+        if trace is not None:
+            trace["hcx_raw"] = ["(질문 이해에서 함께 뽑음)"]
+        return kept
+    if (early := await prefetch.take(prefetch.SLOTS, question)) is not None:
+        parsed, raws = early
+        raws = ["(질문 이해와 함께 미리 뽑음)", *raws]
+    else:
+        parsed, raws = await _ask(question)
     if trace is not None:
         trace["hcx_raw"] = raws
     if parsed is None:
