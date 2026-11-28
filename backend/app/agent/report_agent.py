@@ -188,6 +188,19 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
     return {"end": "finish", "message": "", "seen": seen, "limit": "steps"}
 
 
+KEEP_OPTIONS = ["담기", "괜찮아요"]
+
+
+def _ask_to_keep(ctx: tools.Ctx) -> dict | None:
+    """상한에 걸렸을 때: 이번 요청에서 조회했지만 아직 담지 않은 답을 담을지 묻는 끝 (없으면 None).
+    답 번호는 run 이 candidates 로 넘겨, 다음 '담기 · 응'에 다시 조회하지 않고 담는다"""
+    fresh = [t for t in ctx.new_candidates if t not in ctx.added_now]
+    if not fresh:
+        return None
+    question = f"시간이 오래 걸려 여기서 멈췄어요. 조회한 결과 {len(fresh)}개를 보고서에 담을까요?"
+    return {"end": "ask_user", "question": question, "options": KEEP_OPTIONS, "seen": question}
+
+
 def _reply(ctx: tools.Ctx, end: dict) -> tuple[str, dict | None]:
     kind = end.get("end")
     seen = end.get("seen") or ""
@@ -232,8 +245,12 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     except Exception as e:
         logger.exception("보고서 에이전트 실패")
         end = {"end": "finish", "message": "", "error": str(e)}
+    if end.get("limit") and (keep := _ask_to_keep(ctx)):
+        # 상한(시간 · 단계)에 걸렸어도 조회한 답이 있으면 담을지 묻고 끝낸다. 전에는 아무것도 담지
+        # 않고 "내 보고서에서 확인하고…"라고 해, 비어 있는 보고서를 보라고 했다 (11/29 PR 검토)
+        end = {**keep, "limit": end["limit"]}
     answer, clar = _reply(ctx, end)
-    if end.get("limit"):
+    if end.get("limit") and end.get("end") != "ask_user":
         answer = "처리할 일이 많아 여기까지 했어요. 내 보고서에서 확인하고 이어서 말씀해 주세요."
     elif end.get("error"):
         answer = "보고서를 처리하지 못했어요. 잠시 후 다시 말씀해 주세요."

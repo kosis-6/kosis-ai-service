@@ -747,3 +747,72 @@ def test_adding_after_report_is_made_goes_into_that_report(db, monkeypatch):
             )
 
     assert run(count()) == 1
+
+
+# ---- 11/29 PR 검토: 조회 결과의 값 목록 · 상한에 걸렸을 때 담을지 묻기 ----------------------
+
+
+def _series_response(years):
+    rows = [{"label": f"{y}년", "value": 9_000_000 + y} for y in years]
+    fig = {**FIG, "kind": "series", "unit": "명", "value": rows[-1]["value"], "rows": rows}
+    return {"figure": fig}
+
+
+def test_values_list_every_year_of_a_trend():
+    """대표 값(마지막 해)만 받은 에이전트가 2024 값이 없다고 보고 다시 조회했다"""
+    text = ra.tools._values(_series_response([2023, 2024, 2025]))
+    assert text == "2023년 9,002,023명 · 2024년 9,002,024명 · 2025년 9,002,025명"
+    assert ra.tools._values({"figure": FIG}) is None  # 값 하나면 value 로 충분
+    many = ra.tools._values(_series_response(range(2000, 2026)))
+    assert many.endswith(f"외 {26 - ra.tools.MAX_VALUE_ROWS}개")
+
+
+def test_limit_with_unadded_lookups_asks_to_keep_them(db, monkeypatch):
+    """상한에 걸렸어도 조회한 답이 있으면 '담을까요?'로 끝내 다음 '응'에 담는다.
+    전에는 아무것도 담지 않고 '내 보고서에서 확인하고…'라고 했다"""
+    sid, uid, _ = db
+    made = []
+
+    async def fake_handle(session_id, question, user_id=None, selections=None, listed=True):
+        from app.core.db import engine
+
+        async with engine.begin() as conn:
+            tid = (
+                await conn.execute(
+                    text(
+                        "insert into app.chat_turns (session_id, user_id, turn_no, message,"
+                        " status, recomputed, response) values (:sid, :uid, 1, :q, 'ok', true,"
+                        " cast(:r as jsonb)) returning id"
+                    ),
+                    {
+                        "sid": f"{sid}-side",
+                        "uid": user_id,
+                        "q": question,
+                        "r": json.dumps({"status": "ok", "figure": FIG, "reportable": True}),
+                    },
+                )
+            ).scalar_one()
+        made.append(tid)
+        return {"status": "ok", "turn_id": tid, "figure": FIG, "reportable": True, "answer": "답"}
+
+    from app.services import ask_session
+
+    monkeypatch.setattr(ask_session, "handle", fake_handle)
+    script(
+        monkeypatch,
+        [act("ask_stat", question="2024년 서울 1인 가구 수")]
+        + [act("find_turns", text="서울")] * (ra.MAX_STEPS - 1),
+    )
+    res = run(ra.run("서울 1인 가구 보고서로 써줘", sid, {"turn_no": 3}, uid))
+    assert res["trace"]["report_agent"]["limit"] == "steps"
+    assert res["answer"].endswith("조회한 결과 1개를 보고서에 담을까요?")
+    assert res["clarification"]["options"] == ra.KEEP_OPTIONS
+    state = res["report_agent_state"]
+    assert state["pending"] and state["candidates"] == made
+
+
+def test_limit_without_lookups_keeps_the_old_message(db, monkeypatch):
+    sid, uid, _ = db
+    script(monkeypatch, [act("find_turns", text="서울")] * ra.MAX_STEPS)
+    res = run(ra.run("보고서 비교해줘", sid, {"turn_no": 3}, uid))
+    assert "여기까지" in res["answer"] and res["clarification"] is None

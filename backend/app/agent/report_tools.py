@@ -89,15 +89,37 @@ def _value(response: dict) -> str | None:
     return report_compare.value_text({"figure": fig})
 
 
+# 값 목록에 적을 줄 수 상한 (17개 시도 순위 · 긴 추이도 문맥을 많이 쓰지 않게)
+MAX_VALUE_ROWS = 20
+
+
+def _values(response: dict) -> str | None:
+    """여러 해 · 여러 지역 답의 값 전부를 코드가 쓴 글로 ("2023년 9,386,034명 · 2024년 …").
+    value 는 대표 값 하나(추이면 마지막 해)라, 에이전트가 2023~2025 추이를 받고도 2024 값이 없다고
+    보고 다시 조회했다 (11/29 PR 검토). 줄이 하나뿐이면 value 로 충분해 None"""
+    fig = (response or {}).get("figure") or {}
+    rows = [r for r in fig.get("rows") or [] if r.get("value") is not None]
+    if len(rows) < 2:
+        return None
+    unit = "%" if fig.get("kind") == "parts" else str(fig.get("unit") or "")
+    shown = [f"{r.get('label')} {report_compare._fmt(r['value'], unit)}" for r in rows]
+    if len(shown) > MAX_VALUE_ROWS:
+        shown = shown[:MAX_VALUE_ROWS] + [f"외 {len(shown) - MAX_VALUE_ROWS}개"]
+    return " · ".join(shown)
+
+
 def _turn_row(r: dict) -> dict:
     resp = r["response"] or {}
-    return {
+    row = {
         "turn_id": r["id"],
         "question": r["question"],
         "label": _label(resp),
         "value": _value(resp),
         "reportable": bool(resp.get("reportable")),
     }
+    if values := _values(resp):
+        row["values"] = values
+    return row
 
 
 async def session_turns(ctx: Ctx, limit: int = 20) -> list[dict]:
@@ -208,6 +230,8 @@ async def ask_stat(ctx: Ctx, question: str = "") -> dict:
         "reportable": bool(res.get("reportable")),
         "answer": (res.get("answer") or "").split("\n")[0][:200],
     }
+    if values := _values(res):
+        out["values"] = values
     if tid and out["reportable"]:
         ctx.new_candidates.append(tid)
     out["ask_stat_left"] = MAX_ASK_STAT - ctx.ask_stat_calls
