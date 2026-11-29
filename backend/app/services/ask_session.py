@@ -24,6 +24,7 @@ from app.services import (
     answer_judge,
     answer_summary,
     ask_followup,
+    asked,
     charts,
     conversations,
     cross_indicator,
@@ -1977,6 +1978,7 @@ def _prefetch(question: str) -> None:
     if get_settings().understand_merged != "gemma":
         slot_parser.begin(question)
     composite.begin(question)
+    asked.begin(question)
 
 
 async def _new(
