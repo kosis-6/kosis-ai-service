@@ -3391,3 +3391,21 @@ def test_report_agent_state_survives_a_refusal_turn() -> None:
         after = s.next_state(prev, "q", res, {})
         assert after["report_agent"]["declined"] is True and after["report_agent"]["report_id"] == 7
     assert "report_agent" not in s.next_state({"turn_no": 1}, "q", valued, {})
+
+
+def test_report_answer_keeps_the_last_statistics_answer() -> None:
+    """'지금까지 정리해줘'(로그인 → 대화 보고서) 뒤 '막대로' · '자세히'는 앞 통계 답을 가리킨다
+    (11/29 PR 검토 #249/#250: 보고서 글이 직전 답이 되어 '값이 하나라 그래프로 그릴 수 없습니다')"""
+    last = {"status": "ok", "answer": "서울 출생아 수 추이", "chart": {"type": "line"}}
+    prev = {"turn_no": 1, "last": last, "history": ["추이"], "conditions": {"type": "trend"}}
+    report = {
+        "status": "ok",
+        "answer": "통계 분석 보고서 …",
+        "request_type": s.REPORT,
+        "result": {"status": "ok", "reused": True},
+        "parsed": {},
+        "chart": None,
+    }
+    after = s.next_state(prev, "지금까지 정리해줘", report, {})
+    assert after["last"] == last and after["history"] == ["추이"]
+    assert after["conditions"] == {"type": "trend"} and after["turn_no"] == 2

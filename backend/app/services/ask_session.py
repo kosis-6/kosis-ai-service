@@ -2744,6 +2744,12 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
     if res.get("request_type") in (CHART, SUMMARY, DETAIL, SOURCE):
         last = {**prev["last"], "chart": res.get("chart") or prev["last"].get("chart")}
         return {**prev, "last": last, "recent": recent, "turn_no": turn_no}
+    if res.get("request_type") == REPORT:
+        # 대화 보고서('지금까지 정리해줘', 로그인)는 앞 답들을 묶은 글이다: 직전 통계 답 · 답 기록 ·
+        # 조건을 그대로 둬 다음 '막대로' · '자세히'가 그 통계 답을 가리킨다. 11/29 PR 검토
+        # #249/#250: 보고서 글이 직전 답이 되어 '값이 하나라 그래프로 그릴 수 없습니다'가 나왔다
+        # (보고서 에이전트 길 _agent_turn 과 같다)
+        return {**prev, "recent": recent, "turn_no": turn_no}
     if res.get(ASK_INDICATOR):
         pending = {"missing": "indicator", "place": res[ASK_INDICATOR]}
         return {**prev, "pending": pending, "recent": recent, "turn_no": turn_no}
