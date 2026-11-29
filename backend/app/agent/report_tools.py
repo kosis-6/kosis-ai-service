@@ -19,6 +19,24 @@ MAX_ASK_STAT = 3
 # 사용자 말에 이런 요청이 있어야 그 도구가 움직인다
 # (LLM이 시키지 않은 일을 하지 않게, 개발셋 R03 · R04)
 ASKS_WRITE = re.compile(r"만들|써|쓰|작성|정리|생성|보고서로")
+
+
+def wants_write(ctx: "Ctx") -> bool:
+    """보고서를 만들어 달라는 요청이 살아 있나: 지금 말에 있거나, 앞 요청에서 만들어 달라고 해
+    되물었고(pending.write) 지금 말이 거절이 아닐 때. 11/29 PR 검토: '…보고서로 작성해줘' →
+    '담을까요?' → '응'에서 담기만 하고 끝나, 프롬프트 규칙 1('보고서를 만들어 달라고 했었으면
+    이어서 write_report')과 달리 보고서를 만들려면 한 번 더 말해야 했다"""
+    return bool(ASKS_WRITE.search(ctx.question)) or carried_write(ctx)
+
+
+def carried_write(ctx: "Ctx") -> bool:
+    """앞 요청의 '만들어 달라'를 되묻기 너머로 이어받았나 (pending.write + 거절이 아닌 답)"""
+    from app.agent.report_router import NO
+
+    pending = ctx.saved.get("pending") or {}
+    return bool(pending.get("write")) and not NO.search(ctx.question)
+
+
 ASKS_REVISE = re.compile(
     r"짧게|간단|간결|간략|축약|길게|자세|요약|문체|말투|어투|표현|다듬|줄여|늘려"
     r"|다시\s*(?:써|쓰|정리|작성)"
@@ -353,7 +371,7 @@ async def check_compare(ctx: Ctx) -> dict:
 async def write_report(
     ctx: Ctx, title: str | None = None, purpose: str | None = None, style: str | None = None
 ) -> dict:
-    if not ASKS_WRITE.search(ctx.question) and not ctx.saved.get("offer_topic"):
+    if not wants_write(ctx) and not ctx.saved.get("offer_topic"):
         return {
             "error": "사용자가 보고서를 만들어 달라고 하지 않았습니다."
             " 요청한 일만 하고 finish 하세요"

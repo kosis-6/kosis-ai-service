@@ -72,7 +72,7 @@ def read_action(content: str | None) -> dict | None:
 
 
 def _done_after(action: str, ctx: tools.Ctx) -> bool:
-    if tools.ASKS_WRITE.search(ctx.question):
+    if tools.wants_write(ctx):
         return False
     return not (action == "remove_item" and tools.CORRECTION.search(ctx.question))
 
@@ -113,6 +113,22 @@ async def _context(ctx: tools.Ctx) -> dict[str, Any]:
     }
 
 
+WROTE = "보고서를 만들었어요. 내 보고서에서 확인해 주세요."
+
+
+async def _write_carried(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any] | None:
+    """이어받은 만들기 요청(carried_write)을 코드가 마무리한다: 사용자가 확인해 담은 뒤 LLM 이
+    만들지 않고 finish 를 골랐을 때 (11/29 실제 실행: '응' → add_item → finish). 담긴 것이
+    없으면 None (LLM 의 finish 그대로)"""
+    report = await tools.current_report(ctx)
+    if not report or not report.get("items"):
+        return None
+    result = await tools.write_report(ctx)
+    trace.append({"action": "write_report", "args": {}, "result": result, "by": "code"})
+    failed = isinstance(result, dict) and result.get("error")
+    return {"end": "finish", "message": ACTION_FAILED if failed else WROTE}
+
+
 async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
     context = await _context(ctx)
     messages = [
@@ -122,6 +138,7 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
     seen = json.dumps(context, ensure_ascii=False, default=str)
     invalid = 0
     failed: str | None = None  # 바로 앞에 실패한 행동
+    wrote = False  # 이번 요청에서 보고서를 만들었나
     for _ in range(MAX_STEPS):
         out = await _ask(messages)
         action = (out or {}).get("action")
@@ -148,6 +165,9 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             trace.append({"action": action, "args": args})
             if action == "finish" and failed:
                 return {"end": "finish", "message": ACTION_FAILED, "seen": seen}
+            if action == "finish" and not wrote and tools.carried_write(ctx):
+                if made := await _write_carried(ctx, trace):
+                    return {**made, "seen": seen}
             return {"end": action, **args, "seen": seen}
         tool = tools.TOOLS[action]
         params = inspect.signature(tool).parameters
@@ -160,6 +180,7 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             result = {"error": f"args 가 맞지 않습니다: {e}"}
         trace.append({"action": action, "args": args, "result": result})
         error = isinstance(result, dict) and result.get("error") and not result.get("added")
+        wrote = wrote or (action == "write_report" and not error)
         if action == "revise_text":
             if error:
                 message = ACTION_FAILED
@@ -258,6 +279,9 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     candidates: list[int] = []
     if end.get("end") == "ask_user":
         pending = {"question": answer, "options": (clar or {}).get("options") or []}
+        if tools.wants_write(ctx):
+            # 만들어 달라는 요청을 되묻기 너머로 넘긴다 (다음 '응'에 담고 이어서 만든다)
+            pending["write"] = True
         candidates = sorted(set(ctx.new_candidates) | ctx.confirmable)
     report = ctx.report
     res = {
