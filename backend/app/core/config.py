@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     # 기본은 켬 (AGENT_ON_FAILURE=false 로 끈다). 값이 비공개 · 결측뿐인 실패는 들이지 않는다
     # (실패 종류 skip_kind 로 행동을 나눈다)
     agent_on_failure: bool = True
+    # 표 경로 지표 이름: 칸 이름을 이어 붙인 이름이 뜻이 어긋나기 쉬우면 HCX-DASH-002 가 다시
+    # 짓는다 (app/services/cell_name.py, 11/30 시험). 끄면 규칙 이름만
+    cell_name_llm: bool = False
     # 이어 묻는 말 판단을 LLM이 먼저: 직전 질문 · 조건 · 답을 주고
     # followup / new / unclear 와 혼자 서는 완전한 질문 한 문장을 받아 새 질문 경로에 넣는다.
     # 켜지면 ratio_followup 부터 뒤의 코드 규칙(비율 후속 · 지역만 바꾸기 · 구별로 · 구성비로 ·

@@ -16,6 +16,7 @@ from app.services import (
     agegroup,
     alternative,
     band,
+    cell_name,
     cell_pick,
     flow,
     indicators,
@@ -1331,6 +1332,21 @@ def _name(
     question: str = "",
     tbl_nm: str = "",
 ) -> str:
+    return _name_joined(parsed, dims, plan, counted, strip_age, unit, target, question, tbl_nm)[0]
+
+
+def _name_joined(
+    parsed: dict,
+    dims: list[Dim],
+    plan: Plan,
+    counted: bool,
+    strip_age: bool = False,
+    unit: str = "",
+    target: str = "",
+    question: str = "",
+    tbl_nm: str = "",
+) -> tuple[str, bool]:
+    """→ (이름, 칸 이름을 이어 붙인 이름인가). 이어 붙인 이름은 cell_name 이 다시 짓는다"""
     named = [d for d in dims if d.no in plan.matched and d.no not in plan.bands]
     table_cohort = COHORT_AXIS.search(_norm(tbl_nm))
     asked_cohort = bool(table_cohort and table_cohort[1] in _norm(question))
@@ -1340,8 +1356,10 @@ def _name(
         # 전체 외국인으로 읽힌다. 칸 이름 대신 '2025년 입국'으로 이름 앞에 붙인다
         named = [d for d in named if not _is_cohort_dim(d)]
         cohort = _cohort_label(dims, plan, table_cohort[1])
-    name = _plain_name(parsed, named, dims, plan, counted, strip_age, unit, target, asked_cohort)
-    return _with_cohort(name, cohort)
+    name, joined = _plain_name(
+        parsed, named, dims, plan, counted, strip_age, unit, target, asked_cohort, tbl_nm
+    )
+    return _with_cohort(name, cohort), joined
 
 
 def _is_cohort_dim(d: Dim) -> bool:
@@ -1385,7 +1403,8 @@ def _plain_name(
     unit: str,
     target: str,
     asked_cohort: bool,
-) -> str:
+    tbl_nm: str = "",
+) -> tuple[str, bool]:
     named = [d for d in named if len(d.codes) > 1] or named
     words = [d.codes[plan.matched[d.no]] for d in named]
     words = words or ([dims[0].codes[plan.pick[0]]] if not asked_cohort else [])
@@ -1393,7 +1412,10 @@ def _plain_name(
         tail = re.compile(rf"\s*\(\s*{re.escape(unit)}\s*\)\s*$")
         words = [tail.sub("", w) or w for w in words]
     words = [_label_name(w) for w in words]
-    informative = [w for w in words if w not in TOTAL_NAMES]
+    # '출생지 유형-계'처럼 '-계' 앞말이 분류 이름이면 그 분류의 합계다 (이름에 넣지 않는다).
+    # '통학-계'(통학 전체)처럼 앞말이 분류 이름이 아니면 뜻이 있는 칸이다
+    whole = {_norm(re.sub(r"별$", "", d.name)) for d in named}
+    informative = [w for w in words if w not in TOTAL_NAMES and _norm(w) not in whole]
     words = informative or words
     for source in ("term", "indicator"):
         term = parsed.get(source)
@@ -1410,14 +1432,25 @@ def _plain_name(
         needed = informative if source == "term" else words
         fits_target = bool(informative) or not about or about in _norm(named)
         if fits_target and all(_norm(w) in _norm(named) for w in needed):
-            return _without_age_words(named) if strip_age else named
+            return (_without_age_words(named) if strip_age else named), False
     if not informative and target:
         words = [_label_name(target)]
     name = " ".join(words)
     head = (_label_name(target).split() or [""])[-1] if target else ""
     if head in COUNTED_UNITS and COUNT_CLASS.match(name) and head not in name:
         name = f"{name} {head}"
-    return f"{name} 수" if counted and not name.endswith("수") else name
+    joined = len(informative) >= 2 or "-" in name
+    if not counted:
+        return name, joined
+    # 끝말은 표가 세는 대상과 단위를 따른다 (칸 이름 + '수'가 다른 뜻으로 읽히지 않게, 11/30)
+    subject = table_subject(tbl_nm)
+    if unit == "건" and subject and _norm(subject) not in _norm(name):
+        return f"{name} {subject} 건수", joined  # '30대 남자 수 … 건' → '30대 남자 혼인 건수'
+    if unit in ("명", "천명") and subject.endswith("인구") and _norm(subject) not in _norm(name):
+        return f"{name} {subject}", joined  # '내국인-이혼 수' → '내국인-이혼 인구'
+    if any(w.endswith("수") for w in name.split()):
+        return name, joined  # 칸 이름에 이미 '수'가 있다 ('이동자수 경기도 수'가 되지 않게)
+    return f"{name} 수", joined
 
 
 def _cells(plan: Plan, dims: list[Dim]) -> str:
@@ -1608,8 +1641,11 @@ def build(
         and not PCT_ASK.search(question)
     )
     places = [cell for _, cell in chosen_places]
+    base_name, joined = _name_joined(
+        parsed, dims, plan, counted, strip_age, unit, target, question, tbl_nm
+    )
     name = _place_name(
-        _name(parsed, dims, plan, counted, strip_age, unit, target, question, tbl_nm),
+        base_name,
         mentions,
         places,
         target,
@@ -1629,6 +1665,10 @@ def build(
     }
     if len(child_counts := agegroup.child_counts(question)) == 1:
         spec["child_count"] = list(next(iter(child_counts)))
+    axis = next((d.name for d in dims if d.no == region_dim), "")
+    if cell_name.needs(joined, axis):
+        # 칸 이름을 이어 붙인 이름 · 역할이 있는 지역 분류: _try_once 가 HCX-DASH-002 로 다시 짓는다
+        spec["name_cells"] = {"rule": name, "table": tbl_nm, "axis": axis, "unit": display_unit}
     kind = parsed.get("type")
     if plan.split_sex and (plan.multi or kind == "composition" or PCT_ASK.search(question)):
         return None, f"{plan.sex_dim.name}에서 칸을 고르지 못함"
@@ -3295,6 +3335,14 @@ async def _try_once(
         step["skip_kind"] = SKIP_CELLS
         return None, why if isinstance(why, Ask) else None
     step["cells"] = spec["cells"]
+    if (nc := spec.pop("name_cells", None)) and spec.get("name") == nc["rule"]:
+        # 이름이 그사이 비율 · 구성비 이름으로 바뀌지 않았을 때만
+        region = (parsed.get("regions") or [None])[0]
+        spec["name"] = await cell_name.name(
+            nc["table"], spec["cells"], nc["axis"], nc["unit"], nc["rule"], region
+        )
+        if spec["name"] != nc["rule"]:
+            step["named"] = {"rule": nc["rule"], "llm": spec["name"]}
     if spec.get("ignore_ages") and notice:
         notice = AGE_NOTICE.sub("", notice).strip(" .") or None  # 연령 칸 없는 표라 연령을 뺐다
     notice = table_notice(notice, bool(spec.get("couple")))
