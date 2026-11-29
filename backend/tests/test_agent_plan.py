@@ -235,3 +235,33 @@ def test_different_measures_or_conditions_are_not_merged() -> None:
     }  # fmt: skip
     assert pl.merge_same_measure("2016년 남자 인구와 2025년 인구, 출생아 수", p) == []
     assert len(p["indicators"]) == 3
+
+
+def test_same_measure_split_by_region_scope_becomes_one_indicator() -> None:
+    """'전국 고령인구 비율' · '시도별 고령인구 비율'은 같은 측정이다"""
+    p = {
+        "shared": {"region_level": "시도"},
+        "indicators": [
+            {"span": "전국 고령인구 비율", "search": "전국 고령인구 비율", "scope": "in"},
+            {"span": "시도별 고령인구 비율", "search": "시도별 고령인구 비율", "scope": "in"},
+        ],
+        "combine": {"op": "compare"},
+    }
+    assert pl.merge_same_measure("고령인구 비율이 전국보다 높은 시도는?", p)
+    assert [i["span"] for i in p["indicators"]] == ["고령인구 비율"]
+    assert p["combine"]["op"] == "none"
+
+
+def test_spans_naming_different_regions_are_not_merged() -> None:
+    p = {
+        "shared": {},
+        "indicators": [
+            {"span": "2020년 서울 인구", "search": "시도별 인구", "scope": "in",
+             "override": {"year_from": 2020, "year_to": 2020}},
+            {"span": "2025년 부산 인구", "search": "시도별 인구", "scope": "in",
+             "override": {"year_from": 2025, "year_to": 2025}},
+        ],
+        "combine": {"op": "diff"},
+    }  # fmt: skip
+    assert pl.merge_same_measure("2020년 서울 인구와 2025년 부산 인구 차이", p) == []
+    assert len(p["indicators"]) == 2

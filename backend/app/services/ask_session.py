@@ -2048,8 +2048,12 @@ async def _new(
         return refused, {}, None
     _prefetch(question)
     res = await qa.ask(question, adjust=adjust)
-    if alt := await _composite(question, res, state):
+    # 복합 답은 질문 글로 계획해 계산한다: 앞 질문에서 이어받은 조건(기간 · 지역 · 성별)이 아니라
+    # 질문 그대로의 이해로 값을 가져오고, 이어받았다고 알리지 않는다
+    stated = kept.get("original") or res.get("parsed") or {}
+    if alt := await _composite(question, {**res, "parsed": stated}, state):
         res = alt
+        kept["sources"] = sources_of(question, stated)
     parsed = res.get("parsed") or {}
     sources = kept.get("sources") or sources_of(question, parsed)
     notice = inherited_notice(parsed, sources)
