@@ -3872,7 +3872,18 @@ def failed_retryable(res: dict) -> str | None:
         tried and all(str(st.get("skip") or "").startswith("통계표 찾기 조건") for st in tried)
     ):
         return agent_action.NO_VALUE_CHECKS
-    return agent_action.NO_VALUE_CELLS
+    # 실패 종류로 행동을 나눈다 (11/29 PR 검토 #265: 칸과 무관한 실패도 '칸 다시'로 가, 값이
+    # 비공개 · 결측인 질문에 다른 칸 값을 답으로 낼 수 있었다). 종류가 없으면 전처럼 칸 실패
+    d = dynamic_indicator
+    kinds = {st.get("skip_kind") or d.SKIP_CELLS for st in tried if st.get("skip")}
+    kinds.discard(d.SKIP_CHECKS)  # 조건 ✘ 후보는 다시 볼 거리가 아니다 (다른 실패가 정한다)
+    if d.SKIP_CELLS in kinds or not kinds:
+        return agent_action.NO_VALUE_CELLS
+    if d.SKIP_TABLE in kinds:
+        return agent_action.NO_VALUE_TABLE  # 값이 없던 표가 섞여도 다른 표에는 있을 수 있다
+    if d.SKIP_PLAN in kinds:
+        return agent_action.NO_VALUE_PLAN
+    return None  # 모두 값이 비공개 · 결측: 칸을 바꾸면 다른 값을 답하게 되니 처음 안내 그대로
 
 
 def _failure_missing(res: dict) -> str:

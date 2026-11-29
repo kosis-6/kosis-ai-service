@@ -106,3 +106,10 @@ def test_trace_shape_and_helpers() -> None:
     assert aa.failed_at_cell({"dynamic": [{"skip": "질문의 말과 맞는 칸이 없음"}]})
     assert not aa.failed_at_cell({"dynamic": [{"skip": "적재 안 됨"}]})
     assert set(aa.ACTIONS) == {aa.REPICK, aa.RETABLE, aa.REPLAN, aa.GIVE_UP}
+
+
+def test_no_value_table_retables_and_plan_replans() -> None:
+    """값 없는 실패의 종류 (11/29): 표가 맞지 않으면 다른 표, 계획 문제면 계획 다시"""
+    assert _pick(aa.NO_VALUE_TABLE, cells=True) == (aa.RETABLE, aa.REPLAN)
+    assert _pick(aa.NO_VALUE_PLAN) == (aa.REPLAN, aa.RETABLE)
+    assert aa.NO_VALUE_TABLE not in aa.REPICK_REASONS
