@@ -3665,6 +3665,11 @@ async def _replan_compute(
         return None, how
     if (new_plan.get("combine") or {}).get("op") == replan.NOT_COMPUTABLE:
         # 공표되지 않고 만들 수도 없는 값: 숫자를 만들지 않고 답변 불가 사유로 (설계서 B-1 예외)
+        if (found or {}).get("status") == "out_of_scope" and found.get("answer"):
+            # 이 질문의 통계표 찾기가 이미 '제공 범위 밖'으로 판정했다: 그 사유가 맞는 사유다.
+            # 11/29 점검: '외국인 근로자 임금 통계 어디서 봐?' → 표 찾기 범위 밖 → 계획 다시가
+            # '공표되지 않는 값'으로 덮어 평균연령 · 중위연령을 권했다
+            return _out_of_scope_answer(res, found, new_plan.get("changed") or ""), how
         return _refusal_answer(res, replan.REFUSAL_CODE, new_plan.get("changed") or ""), how
     sid = table_guide.new_search_session()  # 새 계획은 새 질문처럼 찾는다 (되묻기 상태를 잇지 않음)
     found2 = await table_guide.find_tables(asked, sid, None, user_id, plan=new_plan)
@@ -3781,6 +3786,22 @@ def _refusal_answer(res: dict, code: str, why: str) -> dict:
         "sources": [],
         "trace": {"refusal": {"from": res.get("status"), "to": code, "why": why}},
     }
+
+
+def _out_of_scope_answer(res: dict, found: dict, why: str) -> dict:
+    """다시 계산 대신 통계표 찾기의 '제공 범위 밖' 답으로 끝낸 답 (그 찾기의 문장, 숫자 없음)"""
+    return {
+        "status": "out_of_scope",
+        "answer": found["answer"],
+        "parsed": dict(res.get("parsed") or {}),
+        "result": {"status": "out_of_scope", "refusal": "out_of_scope", "why": why},
+        "sources": [],
+        "trace": {"refusal": {"from": res.get("status"), "to": "out_of_scope", "why": why}},
+    }
+
+
+# 다시 계산이 이것으로 끝나면 판정 없이 그 사유로 바꾼다 (설계서 4절 B-1 예외)
+REFUSAL_ENDS = {*refusal.TEMPLATES, "out_of_scope"}
 
 
 async def _act(
@@ -4004,7 +4025,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             flow.add("다시 계산", "실패", f"{how}: {again.get('status')} → 다음 행동")
             attempt["fail_status"] = again.get("status")
             continue
-        if again.get("status") in refusal.TEMPLATES:
+        if again.get("status") in REFUSAL_ENDS:
             if no_value or record.get("keep_first"):
                 # 값 없는 실패를 다른 답변 불가로 바꾸지 않는다 (처음 답이 이미 표 안내 · 사유)
                 flow.add(
