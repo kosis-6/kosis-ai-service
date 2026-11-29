@@ -340,7 +340,7 @@ def test_streak_uses_whole_period() -> None:
 def test_sub_area_and_ungrounded_region() -> None:
     q = "2015년부터 2020년까지 송도의 65세 이상 인구의 증감율은 어떻게 되나요?"
     p = qa.correct(q, parsed(type="trend", indicator="총인구", regions=["인천광역시"]), TODAY)
-    assert p["sub_area"] == ["송도", "인천 연수구"]
+    assert p["sub_area"][:2] == ["송도", "인천 연수구"]  # 셋째: 같은 이름 동이 있는 다른 곳 (11/29)
     assert p["ungrounded_region"] == "인천광역시"
     p1 = qa.correct("2025년 부산 해운대구랑 수영구 합친 65세 이상 인구는?", parsed(), TODAY)
     p2 = qa.correct("2025년 성남시 분당구 인구는?", parsed(), TODAY)

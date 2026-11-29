@@ -366,6 +366,61 @@ def find_sub_area(question):
     return None
 
 
+def _code_of(name):
+    try:
+        place = indicators.resolve_region(name)
+    except Exception:
+        return None
+    return place if place.get("status") == "ok" else None
+
+
+def _placed_sub_area(question, area, mapped):
+    """생활권 이름(SUB_AREAS) → [이름, 속한 시군구, 같은 이름 동이 있는 다른 곳들].
+    같은 이름의 동이 다른 곳에도 있다 ('중동' = 부천 · 부산 해운대구 · 대구 수성구). 11/29 PR 검토
+    #268: '부산 해운대구 중동'을 부천시로 안내했다.
+      질문이 다른 지역을 말함   그 지역 안의 동으로 (시군구면 그곳, 시도면 그 시도 안 같은 이름 동의
+                               시군구가 하나일 때 그곳, 아니면 속한 곳 없음)
+      지역 없이 이름만         고정한 곳 + 같은 이름 동이 있는 다른 곳 (답에 밝힌다, 세진 '가')"""
+    try:
+        places = substitute.same_name_places(area, _dong_labels())
+    except Exception:
+        places = []
+    first = _code_of(mapped.split(",")[0].strip())
+    home = str((first or {}).get("region_code") or "")[:4]
+
+    def holds(place):  # 말한 지역이 고정한 곳을 품는가 ('경기 중동', '부천 중동')
+        code = str(place.get("region_code") or "")
+        n = min(len(code), len(home))
+        return bool(home) and code[:n] == home[:n]
+
+    def local(label):  # '경상북도 포항시 남구' → {'포항'} (시도 말 · 한 글자는 뺀다)
+        words = re.split(r"[\s,·]+", label)[1:] if " " in label else [label]
+        stems = {re.sub(r"(특별자치시|광역시|특별시|시|군|구)$", "", w) for w in words}
+        return {w for w in stems if len(w) >= 2}
+
+    if any(w in question for w in local(mapped)):
+        return [area, mapped, []]  # 고정한 곳을 말했다 ('부천 중동')
+    hits = [
+        label
+        for code, label in places
+        if not code.startswith(home) and any(w in question for w in local(label))
+    ]
+    if len(hits) == 1:
+        return [area, hits[0], []]  # 같은 이름 동이 있는 다른 곳을 말했다 ('포항 송도동')
+    said = [p for n in indicators.find_regions(question) if n != "전국" and (p := _code_of(n))]
+    if said and not any(holds(p) for p in said):
+        place = said[-1]
+        if place.get("kind") != "시도":
+            return [area, place.get("display"), []]
+        sido = str(place.get("region_code") or "")[:2]
+        inside = [label for code, label in places if code.startswith(sido)]
+        return [area, inside[0] if len(inside) == 1 else None, []]
+    if said:
+        return [area, mapped, []]  # 고정한 곳을 품는 지역을 말했다 ('경기 광교')
+    others = [label for code, label in places if home and not code.startswith(home)]
+    return [area, mapped, others]
+
+
 YEAR_EXTREME = {
     "min": re.compile(r"(가장|제일)\s*(낮|적)\S*(\s+\S+){0,2}\s*해(\s|$|[?가는를]|\d)"),
     "max": re.compile(r"(가장|제일)\s*(높|많)\S*(\s+\S+){0,2}\s*해(\s|$|[?가는를]|\d)"),
@@ -1130,7 +1185,7 @@ def correct(question, parsed, today=None):
     if parsed.get("level") in ("구", "시군구별", "구별", "군", "시군"):
         fix("level", "시군구", "지역 수준 정리")
     if sub := find_sub_area(question):
-        parsed["sub_area"] = list(sub)
+        parsed["sub_area"] = _placed_sub_area(question, *sub)
     merged = _merge_regions(parsed.get("regions") or [], question)
     if merged != (parsed.get("regions") or []):
         fix("regions", merged, "시도와 시군구를 한 지역으로")
@@ -3172,12 +3227,15 @@ def _compute(q):
         q["year"] = None if kind == "trend" else q.get("year")
 
     if area := q.get("sub_area"):
-        return {
+        out = {
             "status": "unknown_region",
             "region": area[0],
             "reason": f"'{area[0]}'처럼 동·생활권 단위 자료는 없습니다.",
             "alternative": area[1],
         }
+        if len(area) > 2 and area[2]:
+            out["also"] = substitute.also_text(area[0], area[2])
+        return out
     if bad := q.get("ungrounded_region"):
         return {
             "status": "unknown_region",
@@ -4357,6 +4415,8 @@ def _refusal_text(r):
         guide = r["alternative"] + again
     if status == "unknown_region" and r.get("alternative"):
         guide = f"속한 시군구({r['alternative']})로 다시 질문해 주세요."
+        if r.get("also"):
+            guide += " " + r["also"]
     if status == "out_of_range" and r.get("available_years"):
         lo, hi = r["available_years"]
         asked = r.get("asked_year")
