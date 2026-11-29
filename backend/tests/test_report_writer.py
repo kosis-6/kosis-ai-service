@@ -394,22 +394,6 @@ def test_series_change(vals, direction, steady):
     )
 
 
-def test_steady_words_need_steady_derived():
-    its = items(fig("추이", 15, "%", kind="series", rows=rows(10, 9, 15)))
-    cmp = rc.compare(its)
-    allowed = w._allowed_numbers("t", None, its, cmp)
-    _, bad, _ = w.check(
-        {"summary": [s("꾸준히 늘어 {r1.value}입니다.", ["r1", "c1"])]}, its, cmp, allowed
-    )
-    assert bad
-    its = items(fig("추이", 15, "%", kind="series", rows=rows(10, 12, 15)))
-    cmp = rc.compare(its)
-    _, good, _ = w.check(
-        {"summary": [s("꾸준히 늘어 {r1.value}입니다.", ["r1", "c1"])]}, its, cmp, allowed
-    )
-    assert not good
-
-
 def test_limits_name_results_not_ids():
     out = rc.compare(
         items(
@@ -423,18 +407,6 @@ def test_limits_name_results_not_ids():
     )
     assert not any("고령인구" in x for x in out["limits"])  # 단위가 다른 쌍은 적지 않는다
     assert "r1" not in " ".join(out["limits"])
-
-
-def test_trend_word_blocked_without_three_periods():
-    its = items(fig("추이", 15, "%", kind="series", rows=rows(10, 15)))
-    cmp = rc.compare(its)
-    _, problems, _ = w.check(
-        {"summary": [s("{c1.value} 늘어 증가세입니다.", ["c1"])]},
-        its,
-        cmp,
-        w._allowed_numbers("t", None, its, cmp),
-    )
-    assert any("추세" in p for p in problems)
 
 
 def test_comparison_needs_derived_ref():
@@ -520,14 +492,6 @@ def test_unknown_time_comparison_is_dropped():
     assert not kept["summary"] and dropped and any("{cN.statement}" in p for p in problems)
 
 
-def test_series_opposite_direction_is_caught():
-    its = items(fig("추이", 15, "%", kind="series", rows=rows(10, 12, 15)))
-    cmp = rc.compare(its)
-    out = {"summary": [s("{r1.value}로 하락했습니다.", ["r1", "c1"])]}
-    _, problems, _ = w.check(out, its, cmp, w._allowed_numbers("t", None, its, cmp))
-    assert any("방향이 계산과 반대" in p for p in problems)
-
-
 def test_different_ages_and_regions_not_a_gap():
     """서울 20대와 부산 30대를 지역 차이로 계산하지 않는다"""
     a = fig("서울 20대 1인가구", 100)
@@ -550,3 +514,110 @@ def test_invalid_json_twice_falls_back(monkeypatch):
     content, calls = run_write(monkeypatch, [None, "not json"])
     assert len(calls) == 2 and content["generated_by"] == "fallback"
     assert content["summary"]
+
+
+# ---- 추이 결과 하나: 코드가 문장을 쓴다 (11/29) ------------------------------------------
+# 대표 값({rN.value})은 마지막 시점 값뿐이다. 전에는 LLM이 "처음~끝 구간의 값은 {r1.value}"로 썼다.
+
+
+def series_items(*vals, unit="명", period=None):
+    labels = [f"{2015 + i}년" for i in range(len(vals))]
+    f = fig(
+        f"{labels[0]}~{labels[-1]} 서울특별시 인구",
+        vals[-1],
+        unit,
+        ind="인구",
+        period=period or f"{labels[0]}~{labels[-1]}",
+        kind="series",
+        rows=rows(*vals),
+    )
+    its = items(f)
+    cmp = rc.compare(its)
+    return its, cmp, w._allowed_numbers("t", None, its, cmp)
+
+
+def filled(line, its, cmp):
+    values = {it["id"]: rc.value_text(it) for it in its}
+    values |= {d["id"]: rc.value_text(d) for d in cmp["derived"]}
+    return w.fill(line["text"], values)
+
+
+def test_series_statement_names_every_period_and_the_change():
+    its, cmp, _ = series_items(300, 200, 100)
+    (line,) = w._change_statements(its, cmp).values()
+    assert filled(line, its, cmp) == (
+        "서울특별시 인구는 2015년(300명)에서 2016년(200명)을 거쳐 2017년(100명)으로"
+        " 감소했습니다 (증감 -200명(-66.7%))."
+    )
+    assert line["refs"] == ["c1", "r1"]
+
+
+def test_long_series_names_only_both_ends():
+    vals = list(range(100, 100 + w.MAX_LISTED_ROWS + 1))
+    its, cmp, _ = series_items(*vals)
+    (line,) = w._change_statements(its, cmp).values()
+    assert "거쳐" not in line["text"] and "2015년(100명)에서" in line["text"]
+
+
+@pytest.mark.parametrize(
+    ("text", "refs"),
+    [
+        ("2015년부터 2017년까지 서울특별시 인구는 {r1.value}였습니다.", ["r1"]),  # 구간 = 끝 값
+        ("{r1.value}로 늘었습니다.", ["r1", "c1"]),  # 방향 반대
+        ("꾸준히 늘어 {r1.value}입니다.", ["r1", "c1"]),
+        ("{c1.value} 줄어 감소세입니다.", ["c1"]),
+        ("{c1.statement}", []),
+        ("2015년부터 2017년까지 서울특별시 인구는 변동하였습니다.", ["r1"]),  # 값 없이 근거만
+    ],
+)
+def test_sentences_about_a_series_become_the_code_statement(text, refs):
+    its, cmp, allowed = series_items(300, 200, 100)
+    kept, problems, dropped = w.check({"summary": [s(text, refs)]}, its, cmp, allowed)
+    assert problems == [] and dropped == []
+    (line,) = kept["summary"]
+    assert line == w._change_statements(its, cmp)["c1"]
+
+
+def test_series_and_its_other_sentences_written_once(monkeypatch):
+    f = fig(
+        "2015년~2017년 서울특별시 인구",
+        100,
+        "명",
+        ind="인구",
+        period="2015년~2017년",
+        kind="series",
+        rows=rows(300, 200, 100),
+    )
+    out = {
+        "summary": [s("2015년부터 2017년까지 서울특별시 인구는 {r1.value}였습니다.")],
+        "analysis": [s("서울특별시 인구가 {c1.direction}했습니다.", ["c1", "r1"])],
+    }
+    content, _ = run_write(monkeypatch, [out], figs=[f])
+    texts = [x["text"] for x in content["summary"] + content["analysis"]]
+    assert texts == [
+        "서울특별시 인구는 2015년(300명)에서 2016년(200명)을 거쳐 2017년(100명)으로"
+        " 감소했습니다 (증감 -200명(-66.7%))."
+    ]
+    assert content["warnings"] == []
+
+
+def test_series_sentence_with_a_gap_keeps_the_usual_checks():
+    """추이 결과와 다른 지역 값의 차이(gap)를 함께 단 문장은 추이 문장으로 바꾸지 않는다"""
+    a = fig(
+        "2015년~2017년 서울특별시 인구",
+        100,
+        "명",
+        ind="인구",
+        period="2017년",
+        kind="series",
+        rows=rows(300, 200, 100),
+    )
+    b = fig("2017년 부산광역시 인구", 80, "명", ind="인구", region="부산광역시", period="2017년")
+    its = items(a, b)
+    cmp = rc.compare(its)
+    gap = next(d["id"] for d in cmp["derived"] if d["kind"] == "gap")
+    text = f"서울특별시와 부산광역시의 인구 차이는 {{{gap}.value}}입니다."
+    kept, _, _ = w.check(
+        {"summary": [s(text, ["r1", "r2", gap])]}, its, cmp, w._allowed_numbers("t", None, its, cmp)
+    )
+    assert kept["summary"][0]["text"] == text

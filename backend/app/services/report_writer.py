@@ -35,6 +35,8 @@ STEADY = ("꾸준히", "계속", "지속", "줄곧", "매년")
 PROJECTION = ("예상", "전망", "추계")
 GUESS = ("예상", "전망", "추계", "것으로 보", "것으로 예측", "될 것")
 SECTIONS = ("summary", "analysis")
+# 추이 문장에 중간 시점 값을 모두 적는 최대 시점 수 (넘으면 처음 · 끝만, 시점별 값은 보고서 그림에)
+MAX_LISTED_ROWS = 6
 
 
 def llm_input(title: str, purpose: str | None, items: list[dict], cmp: dict) -> dict[str, Any]:
@@ -61,15 +63,11 @@ def llm_input(title: str, purpose: str | None, items: list[dict], cmp: dict) -> 
                 "of": d["of"],
                 "meaning": d["meaning"],
                 "unit": d["unit"],
+                # 추이 결과의 변화도 코드가 문장을 쓴다 (11/29: 전에는 direction_ref 만 줬다)
                 **(
                     {"statement": f"{{{d['id']}.statement}}"}
-                    if d["kind"] == "change"
+                    if d["kind"] in ("change", "series_change")
                     else {"direction": d["direction"]}
-                ),
-                **(
-                    {"direction_ref": f"{{{d['id']}.direction}}"}
-                    if d["kind"] == "series_change" and d["direction"] in ("증가", "감소")
-                    else {}
                 ),
                 **({"steady": d["steady"]} if "steady" in d else {}),
             }
@@ -90,29 +88,63 @@ def _allowed_numbers(title: str, purpose: str | None, items: list[dict], cmp: di
     return {n for w in words for n in NUMBER.findall(w)}
 
 
+def _subject(figure: dict) -> str:
+    conditions = figure.get("conditions") or {}
+    parts = (
+        conditions.get("region"),
+        conditions.get("sex"),
+        conditions.get("ages"),
+        figure.get("indicator"),
+    )
+    return " ".join(s for s in parts if s) or "값"
+
+
+def _num(value: float, unit: str) -> str:
+    return report_compare.value_text({"figure": {"value": value, "unit": unit}})
+
+
+def _series_statement(it: dict, d: dict) -> dict | None:
+    """추이 결과 하나: 처음 → 끝 증감과 시점별 값 (11/29 세진).
+    대표 값({rN.value})은 마지막 시점 값뿐이다. LLM이 '처음~끝 구간의 값'처럼 쓰지 않게
+    코드가 쓴다"""
+    f = it["figure"]
+    unit = f.get("unit") or ""
+    rows = [r for r in f.get("rows") or [] if r.get("value") is not None]
+    if len(rows) < 2:
+        return None
+    mark = "추계값 " if f.get("is_projection") else ""
+    first, last = rows[0], rows[-1]
+    source = f"{first['label']}({mark}{_num(first['value'], unit)})"
+    target = f"{last['label']}({mark}{{{it['id']}.value}})"
+    change = (
+        f"{target}까지 같은 값이었습니다."
+        if d["direction"] == "같음"
+        else f"{target}으로 {d['direction']}했습니다 (증감 {{{d['id']}.value}})."
+    )
+    middle = ""
+    if 2 < len(rows) <= MAX_LISTED_ROWS:
+        middle = ", ".join(f"{r['label']}({mark}{_num(r['value'], unit)})" for r in rows[1:-1])
+        middle += "을 거쳐 "
+    text = f"{josa(_subject(f), '은는')} {source}에서 {middle}{change}"
+    return {"text": text, "refs": sorted([it["id"], d["id"]])}
+
+
 def _change_statements(items: list[dict], cmp: dict) -> dict[str, dict]:
-    """두 시점과 해당 수치, 증감 방향을 한 단위로 렌더링한다."""
+    """두 시점과 해당 수치, 증감 방향을 한 단위로 렌더링한다. 추이 결과 하나의 변화도 같다"""
     figures = {it["id"]: it["figure"] for it in items}
+    by_id = {it["id"]: it for it in items}
     statements = {}
     for d in cmp["derived"]:
+        if d["kind"] == "series_change":
+            if line := _series_statement(by_id[d["of"][0]], d):
+                statements[d["id"]] = line
+            continue
         if d["kind"] != "change":
             continue
         start, end = d["of"]
         a, b = figures[start], figures[end]
         conditions = a["conditions"]
-        subject = (
-            " ".join(
-                s
-                for s in (
-                    conditions.get("region"),
-                    conditions.get("sex"),
-                    conditions.get("ages"),
-                    a.get("indicator"),
-                )
-                if s
-            )
-            or "값"
-        )
+        subject = _subject(a)
         source_value = f"{'추계값 ' if a.get('is_projection') else ''}{{{start}.value}}"
         target_value = f"{'추계값 ' if b.get('is_projection') else ''}{{{end}.value}}"
         source = f"{conditions['period']}({source_value})"
@@ -147,6 +179,13 @@ def check(
     }
     statements = _change_statements(items, cmp)
     change_pairs = {d["id"]: set(d["of"]) for d in cmp["derived"] if d["kind"] == "change"}
+    # 추이 결과의 값({rN.value})은 마지막 시점 값뿐이다.
+    # 그 결과를 근거로 단 문장은 코드 추이 문장으로 바꾼다
+    series_of = {
+        d["of"][0]: d["id"]
+        for d in cmp["derived"]
+        if d["kind"] == "series_change" and d["id"] in statements
+    }
     used_statements: set[str] = set()
     blocked = [set(x["pair"]) for x in cmp["not_comparable"]]
     steady = {d["id"] for d in cmp["derived"] if d.get("steady")}
@@ -171,6 +210,9 @@ def check(
             )
             statement_ids = set(STATEMENT_PLACEHOLDER.findall(text)) | (refs & statements.keys())
             statement_ids.update(key for key, pair in change_pairs.items() if pair <= refs)
+            # 추이 결과를 근거로 단 문장 (지역 · 성별 차이(gap)를 함께 단 문장은 원래 검사로)
+            if not refs & (known - set(by_id) - statements.keys()):
+                statement_ids.update(series_of[r] for r in refs if r in series_of)
             if statement_ids:
                 if len(statement_ids) != 1 or not statement_ids <= statements.keys():
                     bad(text, "한 문장에는 확인된 시점 비교 {cN.statement} 하나만 쓰세요.")
