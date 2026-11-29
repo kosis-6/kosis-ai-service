@@ -34,7 +34,11 @@ def _run(monkeypatch, question, parsed, result, dims, understanding):
     async def cond(q):
         return understanding
 
+    async def no_vocabulary():
+        return None
+
     monkeypatch.setattr(dict_binding, "_conditions", cond)
+    monkeypatch.setattr(dict_binding, "_vocabulary", no_vocabulary)
     return asyncio.run(dict_binding.shadow(question, parsed, result))
 
 
@@ -183,3 +187,29 @@ def test_age_substitution_checks_remaining_conditions(monkeypatch, topic, condit
     assert {b["value"] for b in rec["bound"] if b["cond"] == "age"} == {"35~39세"}
     if topic == "등록외국인 수":
         assert rec["requested_indicator"] == topic
+
+
+PET_DIMS = [Dim(0, "항목", {"T0": "일반가구", "T1": "1인"}), Dim(1, "시도", {"00": "전국"})]
+VOCAB = {"고양이", "단일고양이", "개", "아파트", "1인", "가구"}
+
+
+@pytest.mark.parametrize(
+    ("question", "missed"),
+    [
+        # 조건 뽑기가 놓친 말도 다른 표의 칸이면 조건이다: 답한 표에 그 칸이 없으면 버린 것
+        ("1인가구 중 고양이 키우는 가구 수", ["고양이"]),
+        ("강아지 키우는 1인 가구", ["개"]),  # 일상어는 표의 말로
+        ("2020년 서울 1인 가구 수", []),  # 표의 칸 · 지표 이름 · 지역 · 연도는 조건이 아님
+        ("1인 가구 비율 변화", []),  # 값의 종류 · 변화를 묻는 말
+    ],
+)
+def test_question_word_from_another_table_is_an_unreflected_condition(
+    monkeypatch, question, missed
+) -> None:
+    monkeypatch.setattr(dict_binding.indicators, "find_in_text", lambda text: [])
+    monkeypatch.setattr(
+        dict_binding.indicators, "find_regions", lambda t: [r for r in ("서울",) if r in t]
+    )
+    monkeypatch.setattr(d, "schema", lambda tbl_id: (PET_DIMS, 1, "시도"))
+    words = ["1인가구수", "1인가구"]
+    assert dict_binding.unreflected_words(question, "DT_1JC1502", words, VOCAB) == missed
