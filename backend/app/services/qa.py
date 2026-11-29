@@ -311,6 +311,8 @@ REGION_GROUPS = {
 _HAP = r"합(?!계\s*출[산생])"
 SUM_WORDS = re.compile(
     r"합계(?!\s*출[산생])|합친|합쳐|합하면|합치면|합산|총\s*몇|더하면|총합|총\s*인원"
+    # '인구의 합' · '인구 합은' (11/28: 묶음과 지역을 따로 답하게 바꾸며 합을 물은 말을 넓힘)
+    r"|(?<=[의\s])합(?=$|[은는이가을를도]|\s)"
     rf"|(?:모두|전부)\s*(?:몇|더|해서|{_HAP})|(?<![가-힣])다\s*(?:해서|더해|{_HAP})|통틀|누적"
 )
 COUNT_ASK = re.compile(r"몇\s*(명|건|가구|곳|개)|인구는|인구가|인구\s*수|수는|수가|건수")
@@ -371,8 +373,10 @@ YEAR_EXTREME = {
 STREAK = re.compile(r"연속")
 REBOUND = re.compile(r"다시\s*(오르|늘|증가|올라)|반등")
 PER_YEAR = re.compile(r"해마다|매년|연평균|1년에|한 해에")
-PREV_YEAR = re.compile(r"(작년|전년|지난해)\s*(보다|대비|에 비해)")
+# 재작년 · 지지난해 안의 작년 · 지난해는 아님 (P-040 '재작년보다'를 전년 대비로 읽었다)
+PREV_YEAR = re.compile(r"(?<![재지])(작년|전년|지난해)\s*(보다|대비|에 비해)")
 RATIO_ASK = re.compile(r"몇\s*배")
+REGISTERED_POPULATION = re.compile(r"주민\s*등록")
 SURVEY_ASK = [
     (
         "장래인구추계",
@@ -461,11 +465,12 @@ UNSUPPORTED_MEASURE = re.compile(
     r"\d+\s*년\s*반|\d+\s*개월|(?:결혼|혼인|동거|거주|근속|재직)\s*기간|체중|몸무게|키가|"
     r"임신\s*(?:기간|주수|\d+\s*주)|\d+\s*주\s*(?:차|에서|부터|\s*~|\s*사이|\s*만에|\s*미만|\s*이상)"
 )
-PREDICT = re.compile(
-    r"앞으로|향후|미래에?|전망|예측|예상(?!보다)|"
-    r"(오를|내릴|늘|줄|늘어날|줄어들|증가할|감소할|떨어질|올라갈|내려갈|회복할|반등할)\s*(까|지)"
-)
+WILL_CHANGE = r"(오를|내릴|늘|줄|늘어날|줄어들|증가할|감소할|떨어질|올라갈|내려갈|회복할|반등할)"
+PREDICT = re.compile(rf"앞으로|향후|미래에?|전망|예측|예상(?!보다)|{WILL_CHANGE}\s*(까|지)")
 GUESS_TAIL = re.compile(r"(?:것|거)\s*같|(?:될|할)\s*(?:거|것)\s*래")
+# '반등할 것 같아?': 앞으로 바뀔지를 짐작해 달라는 말 ('반등할까'와 같다). 11/28 변형셋 P-149
+# '출산율 언젠가 반등할 것 같아?'가 '까 · 지'로 끝나지 않아 추이로 답했다
+PREDICT_GUESS = re.compile(rf"{WILL_CHANGE}\s*(?:것|거)\s*같")
 FUTURE_WORDS = re.compile(r"내년|내후년|앞으로|향후|장차|\d+\s*년\s*(?:뒤|후)")
 DIRECTION_WORDS = re.compile(r"더\s|다시|계속|여전히")
 
@@ -552,6 +557,12 @@ BIRTH_RATIO_OPPOSITE = {
 BIRTH_SEX_RATIO_WORDS = re.compile(r"(?:태어|출생|신생아|아기|아이)\S*\s*(?:\S+\s*){0,2}성비")
 MALE_BIRTH_WORDS = r"남아|남자|아들"
 FEMALE_BIRTH_WORDS = r"여아|여자|딸"
+# 태어난 아이의 성별은 '아들 · 딸 · 남아 · 여아'로도 말한다 (11/28 변형셋 P-060 '출생아 중에
+# 아들이 많았어 딸이 많았어?'가 남녀를 나누지 않고 출생아 전체 수로 답했다)
+BIRTH_GENDER_WORDS = {
+    "여": re.compile(rf"여성|{FEMALE_BIRTH_WORDS}"),
+    "남": re.compile(rf"남성|{MALE_BIRTH_WORDS}"),
+}
 SINO_DIGITS = {"일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7, "팔": 8, "구": 9}
 SMALL_UNITS = {"십": 10, "백": 100, "천": 1000}
 BIG_UNITS = {"만": 10**4, "억": 10**8, "조": 10**12}
@@ -867,8 +878,11 @@ def _ratio_sibling(question, parsed, fix):
         fix("unsupported", True, "지표 안의 일부 비율은 통계표의 칸으로 계산")
         return None
     base = re.sub(r"\s*수$", "", current)
-    for sibling in (f"{base} 비율", f"{base} 비중"):
-        if sibling in indicators.specs():
+    for name in (f"{base} 비율", f"{base} 비중"):
+        # 별칭으로도 찾는다: '다문화 출생아 비중'은 '다문화 출생 비중'의 별칭이다 (11/28 변형셋
+        # P-087 '다문화 가정 아이는 몇 퍼센트야?'가 비율 지표를 못 찾아 다문화 출생아 수로 답했다)
+        sibling = indicators.canonical_name(name)
+        if sibling and sibling != current and sibling in indicators.specs():
             fix("indicator", sibling, "비율(몇 프로)을 물음")
             return sibling
     return None
@@ -915,16 +929,22 @@ def survey_missing(question, parsed):
     return said if own and said not in own else None
 
 
-def set_survey(question, parsed):
-    asked = {
-        k: v
-        for k, v in (parsed.get("asked") or {}).items()
-        if k not in ("survey", "survey_missing")
-    }
+def _add_survey_conditions(question, parsed, asked):
     if survey := survey_for(question, parsed):
         asked["survey"] = survey
     elif missing := survey_missing(question, parsed):
         asked["survey_missing"] = missing
+    if REGISTERED_POPULATION.search(question or ""):
+        asked["registered_population"] = True
+
+
+def set_survey(question, parsed):
+    asked = {
+        k: v
+        for k, v in (parsed.get("asked") or {}).items()
+        if k not in ("survey", "survey_missing", "registered_population")
+    }
+    _add_survey_conditions(question, parsed, asked)
     if asked:
         parsed["asked"] = asked
     else:
@@ -1155,6 +1175,10 @@ def correct(question, parsed, today=None):
             and not _past_foreign_residents(question, today)
         ):
             names = {"외국인주민 수"}
+        population_question = without_survey(question)
+        plain = _plain_people_question(population_question)
+        if not names and plain:
+            names.add("총인구")
         name = _pick_indicator(question, names)
         if name is None and len(asked_indicators(question)) <= 1:
             if population := indicators.population_spec(question):
@@ -1189,11 +1213,8 @@ def correct(question, parsed, today=None):
             # 질문에 지표 이름 · 별칭이 글자로 없을 뿐이다. 이 경우만 사전 게이트가 조건을 검사해
             # 사전 답을 둘지 정한다 (사전 지름길 D1). 아래의 다른 이유는 검사 없이 넘긴다
             parsed["ungrounded_by"] = "name"
-        population_question = without_survey(question)
-        plain = _plain_people_question(population_question) or (
-            _both_sexes(question) and not OTHER_PEOPLE.search(question)
-        )
-        if chosen == "총인구" and parsed["grounded"] is False and plain:
+        both_sexes = _both_sexes(question) and not OTHER_PEOPLE.search(question)
+        if chosen == "총인구" and parsed["grounded"] is False and (plain or both_sexes):
             parsed["grounded"] = True
             parsed.pop("ungrounded_by", None)
         if chosen == "총인구":
@@ -1207,8 +1228,17 @@ def correct(question, parsed, today=None):
 
     sp = indicators.spec(parsed.get("indicator"))
     is_comp = sp is not None and lookup.kind_of(sp) == "composition"
+    group_compare = False
     if is_comp and kind not in ("composition", "causal"):
         fix("type", "composition", "구성비 지표")
+    elif kind in ("value", "rank", "compare") and not is_comp and _by_group_members(question):
+        # '영남권 시도별 … 비교' · '수도권 지역별' · '광역시별': 묶음 지역끼리 비교 (11/28 PR 검토).
+        # 지역별 목록(_read_region_list)으로 가면 전국 순위가 되거나('시별' → 첫 시도의 구 순위)
+        # 묶음이 사라졌다
+        group_compare = True
+        if kind != "compare":
+            fix("type", "compare", "묶음 안 지역별 비교")
+            kind = "compare"
     elif kind == "composition" and not is_comp:
         population = sp is None or sp["name"] == "총인구"
         if not (population and COMPOSITION_WORDS.search(question) and not ages):
@@ -1217,7 +1247,9 @@ def correct(question, parsed, today=None):
             if new == "rank":
                 _region_list(question, parsed, fix)
     _apply_time(question, parsed, fix, today)
-    by_region_change = not is_comp and _read_region_list(question, parsed, fix)
+    by_region_change = (
+        not is_comp and not group_compare and _read_region_list(question, parsed, fix)
+    )
     kind = parsed.get("type")
     _read_question(question, parsed, fix)
 
@@ -1229,7 +1261,8 @@ def correct(question, parsed, today=None):
             fix("sex", "계", "출생성비의 성별은 분자와 분모에 적용")
         parsed.pop("split_sex", None)
     else:
-        genders = [sex for sex, pattern in GENDER_WORDS.items() if pattern.search(gender_question)]
+        words = BIRTH_GENDER_WORDS if agegroup.BIRTH.search(question) else GENDER_WORDS
+        genders = [sex for sex, pattern in words.items() if pattern.search(gender_question)]
         if len(genders) == 1 and (
             parsed.get("sex") in (None, "", "계") or gender_question != question
         ):
@@ -1301,6 +1334,16 @@ def correct(question, parsed, today=None):
             kind = "value"
             if parsed.get("year") != ref.year:
                 fix("year", ref.year, ref.describe(today))
+        elif kind == "trend" and not SPAN.search(question) and _word_years(parsed) == {ref.year}:
+            # 낱말 시점 하나에 변화를 물었다('작년에 얼마나 줄었어?' · '작년 한 해 감소 폭'):
+            # 그해 한 해의 변화 = 전년 대비. 전에는 이 갈래가 비어 HCX의 연도(2024)가 남고
+            # 추이 기본 창으로 답했다 (11/28 변형셋 P-074가 2023 → 2024 순위로 답했다)
+            if parsed.get("year") != ref.year:
+                fix("year", ref.year, ref.describe(today))
+            if parsed.get("start_year") != ref.year - 1:
+                fix("start_year", ref.year - 1, f"{ref.describe(today)}의 한 해 변화")
+            if parsed.get("end_year") != ref.year:
+                fix("end_year", ref.year, f"{ref.describe(today)}의 한 해 변화")
     if spans and kind in ("value", "trend", "compare"):
         said = {int(y) for y in YEAR.findall(question)}
         start = min([lo for lo, _ in spans] + list(said))
@@ -1555,6 +1598,10 @@ def _cross(question, parsed, fix):
     found = cross_indicator.detect(question) or cross_indicator.detect_partial(question)
     if found is None or parsed.get("type") in ("causal", "composition"):
         return
+    if parsed.get("share_base"):
+        # '서울 인구 중 강남3구 비율'은 지역 묶음 ÷ 시도 (_group_against_others): '강남3구 인구'를
+        # 다른 지표로 읽어 두 지표를 나누면 묶음이 사라진다 (11/28)
+        return
     if found.official:
         if parsed.get("indicator") != found.official:
             fix("indicator", found.official, f"{found.formula}의 공식 지표")
@@ -1591,12 +1638,15 @@ POPULATION_PARTICLE = re.compile(r"(의|은|는|이|가|에서|에|별)$")
 
 
 PEOPLE_WORD = re.compile(r"사람|주민")
+PEOPLE_YEAR = re.compile(YEAR.pattern + r"(?:에(?:는|도)?|당시)?")
 PLAIN_PEOPLE_WORD = re.compile(
-    r"^(?:사람들?|주민들?|인구수?|몇|몇명|명(?:이야|이에요|입니까|인가요|인지|이나)?|수|얼마|얼마나|"
+    r"^(?:사람들?|주민들?|인구수?|몇|몇명|"
+    r"명(?:이야|이에요|입니까|인가요|인지|이나|이었어(?:요)?|이었나요|이었는지)?|수|얼마|얼마나|"
     r"총|전체|모두|다|더|제일|가장|어디|어느|쪽|중|누가|"
     r"순|순서|순위|위|등|상위|하위|곳|군데|개|구|시|군|도|동|읍|면|지역|도시|시도|시군구|전국|우리나라|"
     r"한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|\d+|top\d*|"
-    r"살아요?|사는|살고|살지|사나요?|삽니까|많아요?|많은|많이|많나요?|많습니까|많을까|"
+    r"살아요?|사는|살던|살고|살지|사나요?|삽니까|살았어(?:요)?|살았나요|살았는지|"
+    r"있었어(?:요)?|있었나요|있었는지|당시|많아요?|많은|많이|많나요?|많습니까|많을까|"
     r"적어요?|적은|적게|적나요?|있어요?|있나요?|있는|있습니까|돼요?|되나요?|되지|됩니까|되는지|"
     r"알려줘|알려|줘|보여줘|비교해줘|비교해|비교|차이|현재|지금|요즘|최근)$",
     re.IGNORECASE,
@@ -1629,7 +1679,7 @@ def _hard_ungrounded(parsed, why):
 def _plain_people_question(question):
     if not PEOPLE_WORD.search(question) or OTHER_PEOPLE.search(question):
         return False
-    text = YEAR.sub(" ", question)
+    text = PEOPLE_YEAR.sub(" ", question)
     for ref in timeref.find(question):
         text = text.replace(ref["expr"], " ")
     tokens = re.findall(r"[가-힣A-Za-z0-9]+", text)
@@ -1646,16 +1696,59 @@ def population_modifier(question):
     for m in POPULATION_NOUN.finditer(question):
         if BY_REGION.fullmatch(m[1]):
             continue
-        words = {m[1], POPULATION_PARTICLE.sub("", m[1]) or m[1]}
-        if any(w in PLAIN_POPULATION or re.search(r"\d", w) for w in words):
-            continue
-        if any(
-            indicators.find_regions(w) or agegroup.resolve(w) or _resolve_short_region(w)
-            for w in words
+        if word := _modifier_word(m[1]):
+            return word
+        # '가구의 85세 이상 인구' · '외국인 30대 인구': 숫자 연령은 이름 연령(노인 · 청년)과 달리
+        # 위에서 지우지 않아 '인구' 바로 앞이 '이상' · '세'가 된다. 그 숫자 연령을 건너뛰고 앞의
+        # 말을 같은 기준으로 본다 (P-144: 세대구성 조건을 버리고 85세 이상 총인구로 답했다)
+        if (before := _word_before_numeric_age(question[: m.start(1)], m[1])) and (
+            word := _modifier_word(before)
         ):
-            continue
-        return min(words, key=len)
+            return word
     return None
+
+
+def _modifier_word(token):
+    """'인구'를 꾸미는 말이면 그 말 (조사를 뗀 짧은 쪽), 지역 · 연령 · 때 · 흔한 말이면 None"""
+    words = {token, POPULATION_PARTICLE.sub("", token) or token}
+    if any(w in PLAIN_POPULATION or re.search(r"\d", w) or _time_word(w) for w in words):
+        return None
+    if any(
+        indicators.find_regions(w) or agegroup.resolve(w) or _resolve_short_region(w) for w in words
+    ):
+        return None
+    return min(words, key=len)
+
+
+NUMERIC_AGE_TAIL = {"이상", "이하", "미만", "초과", "세", "살", "대", "만", "~", "-"}
+TIME_ANCHOR = {"기준", "당시", "때"}  # '작년 기준' · '그 당시': 앞의 때를 붙잡는 말
+
+
+def _time_word(word):
+    """때를 말하는 낱말: 질문의 때를 읽는 규칙(timeref · LATEST · FUTURE_WORDS)이 통째로
+    알아보는 말. '요즘 인구' · '내년 인구'의 '요즘' · '내년'은 인구를 꾸미지 않는다 (11/28:
+    P-126 '수성구 내년 인구'가 '인구에 수식어'로 근거 없음이 됐다)"""
+    if word in TIME_ANCHOR or LATEST.fullmatch(word) or FUTURE_WORDS.fullmatch(word):
+        return True
+    ref = timeref.resolve(word)
+    return bool(ref and ref.expr == word)
+
+
+def _word_before_numeric_age(text, tail):
+    """'…가구의 85세 이상' + '인구' 바로 앞 말(tail)에서 '가구의'. 건너뛴 말이 숫자 연령
+    (agegroup.NUMERIC_AGE: 85세 · 30대 · 65살)이 아니거나('3개'), 그 앞이 비었거나
+    '와 · 랑'처럼 다른 대상을 잇는 말이면 None"""
+    tokens = text.split()
+    skipped = []
+    while tokens and (re.search(r"\d", tokens[-1]) or tokens[-1] in NUMERIC_AGE_TAIL):
+        skipped.insert(0, tokens.pop())
+    numeric = bool(agegroup.NUMERIC_AGE.search(" ".join(skipped) + tail))
+    # '1인 가구의 작년 기준 85세 이상': 숫자 연령과 꾸미는 말 사이의 때 말도 건너뛴다
+    while tokens and _time_word(POPULATION_PARTICLE.sub("", tokens[-1]) or tokens[-1]):
+        tokens.pop()
+    if not numeric or not tokens or re.search(r"(와|과|하고|랑|및|,)$", tokens[-1]):
+        return None
+    return tokens[-1]
 
 
 def _resolve_short_region(word):
@@ -2222,7 +2315,36 @@ def region_group(question):
     for m in COUNTED_GROUP.finditer(question):
         if (whole := f"{m[1]} 전체") in REGION_GROUPS:
             return m[0], REGION_GROUPS[whole]
+    if METROS_BY.search(question):
+        # '광역시별 인구': 광역시 6곳 (11/28 PR 검토: '시별'에 걸려 부산 구 · 군 순위가 됐다)
+        return "광역시", REGION_GROUPS["광역시 전체"]
     return None
+
+
+METROS_BY = re.compile(r"광역시\s*(?:별|마다)")
+
+
+def _by_group_members(question):
+    """'○○별'이 묶음 지역의 단위와 같은가 ('영남권 시도별', '수도권 지역별', '강남3구 구별',
+    '광역시별'). 그러면 지역별 목록(전국)이 아니라 묶음 지역끼리 비교. 시도 묶음을 시군구로
+    나누는 말('수도권 시군구별')은 아직 계산 길이 없어 여기서 다루지 않는다"""
+    if not (group := region_group(question)):
+        return False
+    if METROS_BY.search(question):
+        return True
+    if not (m := BY_REGION.search(question)) or not m[1]:
+        return False
+    kinds = {indicators.resolve_region(r).get("kind") for r in group[1]}
+    unit = m[1]
+    if kinds == {"시도"}:
+        return unit in ("시도", "지역", "시")
+    if kinds == {"시군구"}:
+        return unit in ("구", "시", "시군", "시군구", "지역")
+    return False
+
+
+# 묶음 앞에 지역을 나란히 든 말 ('서울과 6대 광역시', '서울, 6대 광역시')
+JOINED_BEFORE = re.compile(r"^\s*(?:와|과|랑|이랑|하고|및|,|·)\s*$")
 
 
 def _with_named_regions(question, word, members):
@@ -2232,19 +2354,115 @@ def _with_named_regions(question, word, members):
     11/27 PR 리뷰: 묶음을 찾으면 지역을 묶음으로 덮어써 따로 말한 지역을 버렸다"""
     at = question.find(word)
     rest = question.replace(word, " ")
-    have = {indicators.resolve_region(m).get("region_code") for m in members}
-    out, end = list(members), at + len(word)
+    resolved = [(m, indicators.resolve_region(m)) for m in members]
+    have = {r.get("region_code") for _, r in resolved}
+    parents = {r.get("sido_code") for _, r in resolved if r.get("sido_code")}
+    out, start, end = list(members), at, at + len(word)
     for name in indicators.find_regions(rest):
         reg = indicators.resolve_region(name)
-        if reg["status"] == "ok" and reg["region_code"] not in have:
-            have.add(reg["region_code"])
-            out.append(name)
-            if (i := question.find(name, at)) >= 0:
-                end = max(end, i + len(name))
-    if len(out) == len(members):
+        if reg["status"] != "ok" or reg["region_code"] in have:
+            continue
+        if reg.get("kind") == "전국" and not indicators.NATIONAL_WORDS.search(question):
+            # '서울 전체인구와 강남3구'의 '전체'는 전국의 별칭으로 잡히지만 전국을 든 말이 아니다
+            # (11/28 PR 검토: 비교에 전국이 끼어 1위가 전국). '전국 · 우리나라'를 말했을 때만 더한다
+            continue
+        i = question.find(name)
+        if (
+            reg.get("kind") == "시도"
+            and reg["region_code"] in parents
+            and _qualifies(question, i, name, at)
+        ):
+            # 묶음을 꾸미는 상위 시도 ('서울 강남3구', '경기 특례시'): 더하지 않고 그 시도 안의
+            # 묶음 지역만 남긴다. 11/28 PR 검토: 서울을 따로 더해 서울 전체 + 세 구를 합했다
+            out = [m for m, r in resolved if r.get("sido_code") == reg["region_code"]]
+            start = min(start, i) if i >= 0 else start
+            continue
+        have.add(reg["region_code"])
+        out.append(name)
+        if 0 <= i < at and JOINED_BEFORE.match(question[i + len(name) : at]):
+            # '서울과 6대 광역시': 앞에 나란히 든 지역도 이름에 넣는다 ('6대 광역시는 서울 … 기준'이
+            # 서울을 광역시로 보이게 했다, 11/28)
+            start = min(start, i)
+        if (i := question.find(name, at)) >= 0:
+            end = max(end, i + len(name))
+    if out == list(members):
         return word, out
-    label = question[at:end] if at >= 0 else ""
+    label = question[start:end] if start >= 0 else ""
     return (label if len(label) < len(word) + 12 else word), out
+
+
+# 상위 시도가 묶음을 꾸미는 말 ('서울 강남3구', '서울의 · 서울 안의 · 서울 내 강남3구'):
+# 시도 바로 뒤에 묶음 말이 오고 사이에 이 말만 있을 때. 그 밖의 말이 끼면
+# ('서울 전체 인구와 강남3구', '서울 인구 중 강남3구') 서울을 따로 든 것이라 더한다
+# (비교 · 비율의 한쪽)
+QUALIFIER_GAP = re.compile(r"^\s*(?:의|안|안의|내|내의|속|속의|에서|에\s*있는)?\s*$")
+
+
+def _qualifies(question, i, name, at):
+    """상위 시도 name(질문 위치 i)이 묶음 말(위치 at)을 꾸미나.
+    시도가 앞에 있고 사이가 QUALIFIER_GAP 일 때"""
+    if i < 0 or at < 0 or i > at:
+        return False
+    return bool(QUALIFIER_GAP.match(question[i + len(name) : at]))
+
+
+# 도시 목록 묶음 (11/28 세진 분류): '이 도시들'이라는 뜻이라 다른 지역과 함께 물으면 한 곳씩 본다.
+# 여기 없는 묶음(권역 · 서울 구 묶음)은 한 덩어리라 합계로 세운다. '7개 광역시'처럼 개수를 붙인
+# 말(COUNTED_GROUP)도 도시 목록
+CITY_LIST_GROUPS = frozenset(
+    {
+        "5대 광역시",
+        "6대 광역시",
+        "지방 광역시",
+        "지방광역시",
+        "광역시 전체",
+        "모든 광역시",
+        "광역시 모두",
+        "특례시",
+        "9개 도",
+        "9개도",
+    }
+)
+
+
+def _city_list(word):
+    return word in CITY_LIST_GROUPS or bool(COUNTED_GROUP.fullmatch(word))
+
+
+def _group_against_others(parsed, members, regions, label, kind, fix, question=""):
+    """묶음과 묶음 밖에서 따로 든 지역을 함께 물은 비교 · 비율 (11/28 PR 검토 '나').
+    비교: 묶음을 합계 하나로 세워 따로 든 지역과 견준다 ('서울 전체 인구와 강남3구 인구 비교' →
+    강남3구 합계 vs 서울). 이 표시가 없으면 묶음을 풀어 한 곳씩 견줘 판정이 '합산해야 함'으로
+    막았다. 비율: '서울 인구 중 강남3구 비율'처럼 따로 든 지역이 묶음의 상위 시도 하나이면
+    묶음 합계 ÷ 그 시도.
+    → 바뀐 유형"""
+    inside = [r for r in regions if r in members]
+    others = [r for r in regions if r not in members]
+    if not inside or not others:
+        return kind
+    city_list = _city_list(label)
+    if kind == "value" and not SUM_WORDS.search(question):
+        # '수도권과 강원 인구': 합을 묻지 않았으면 묶음 합계와 그 지역을 따로 답한다 (11/28 세진).
+        # '수도권과 강원 인구의 합'처럼 합을 물으면 지금처럼 모두 더한 값 하나.
+        # 도시 목록('5대 광역시와 세종')은 한 곳씩
+        why = "한 곳씩" if city_list else f"'{label}' 합계와 따로 든 지역"
+        fix("type", "compare", f"묶음과 다른 지역을 함께 물음 ({why})")
+        kind = "compare"
+    if city_list:
+        return kind  # 한 곳씩 비교 (묶음 합계를 세우지 않음 · 비율로 바꾸지 않음)
+    if kind == "compare":
+        parsed["group_split"] = {"members": inside, "label": label}
+        return kind
+    if kind == "composition" and len(others) == 1:
+        base = indicators.resolve_region(others[0])
+        parents = {indicators.resolve_region(m).get("sido_code") for m in inside}
+        if base.get("kind") == "시도" and parents == {base.get("region_code")}:
+            fix("regions", inside, f"'{others[0]}' 중 '{label}'의 비율")
+            fix("type", "value", f"'{label}' 합계 ÷ {others[0]}")
+            parsed["share_base"] = others[0]
+            parsed.pop("unsupported", None)
+            return "value"
+    return kind
 
 
 def _read_question(question, parsed, fix):
@@ -2253,6 +2471,7 @@ def _read_question(question, parsed, fix):
         word, regions = _with_named_regions(question, *group)
         fix("regions", regions, f"'{word}'")
         parsed["group"] = word
+        kind = _group_against_others(parsed, group[1], regions, group[0], kind, fix, question)
     if SUM_WORDS.search(question) or (parsed.get("group") and kind == "value"):
         parsed["aggregate"] = "sum"
     if parsed.get("group") and kind == "compare":
@@ -2266,7 +2485,8 @@ def _read_question(question, parsed, fix):
     guess = asks_guess(question)
     if guess:
         parsed["guess"] = True
-    if PREDICT.search(question) and kind not in ("other", "parse_error"):
+    predicts = PREDICT.search(question) or PREDICT_GUESS.search(question)
+    if predicts and kind not in ("other", "parse_error"):
         lo, hi = indicators._data_years()
         years = [y for y in (parsed.get("year"), parsed.get("end_year")) if y]
         if not any(y > hi for y in years):
@@ -2375,10 +2595,7 @@ def _read_question(question, parsed, fix):
             fix("end_year", year, "전년 대비")
     if RATIO_ASK.search(question):
         asked["ratio"] = True
-    if survey := survey_for(question, parsed):
-        asked["survey"] = survey
-    elif missing := survey_missing(question, parsed):
-        asked["survey_missing"] = missing
+    _add_survey_conditions(question, parsed, asked)
     focus = [label for word, label in FOCUS_WORDS.items() if word in question]
     if focus:
         asked["focus"] = list(dict.fromkeys(focus))
@@ -2642,6 +2859,7 @@ def compute(q):
     if q.get("split_sex") and _splits_by_sex(q):
         return _combine([compute({**q, "sex": s, "split_sex": False}) for s in ("남", "여")])
     result = _compute(q)
+    result = _original_census_value(q, result)
     asked = q.get("asked") or {}
     if asked.get("birth_explain") and result.get("status") == "ok":
         for r in _leaves(result):
@@ -2680,6 +2898,52 @@ def compute(q):
     return _substituted(q, result)
 
 
+def _original_census_value(q, result):
+    """주민등록 자료 수록 전이면 같은 연도의 검증된 인구총조사 판을 조회한다."""
+    year = q.get("year")
+    asked = q.get("asked") or {}
+    span = result.get("available_years") or []
+    if (
+        result.get("status") != "out_of_range"
+        or len(span) != 2
+        or not isinstance(year, int)
+        or not isinstance(span[0], int)
+        or year >= span[0]
+        or q.get("type") != "value"
+        or q.get("indicator") != "총인구"
+        or q.get("grounded") is not True
+        or any(
+            q.get(k)
+            for k in (
+                "dynamic_spec",
+                "ages",
+                "born",
+                "months",
+                "start_year",
+                "end_year",
+                "also_asked",
+                "cross",
+            )
+        )
+        or len(q.get("indicators") or []) > 1
+        or any(asked.get(k) for k in ("survey", "survey_missing", "registered_population"))
+    ):
+        return result
+    sp = indicators.spec(q["indicator"])
+    if not sp or not (
+        edition := indicators.alt_spec(sp, "인구총조사", year=year, exact_edition=True)
+    ):
+        return result
+    census = _compute_lookup(
+        q, edition, "value", q.get("regions") or [], year, q.get("sex") or "계", None
+    )
+    if census.get("status") != "ok" or census.get("value") is None:
+        return result
+    census["lead_basis"] = "인구총조사 기준"
+    flow.add("동일 연도 자료", "ok", f"{year}년 인구총조사 · {census['tbl_id']}")
+    return census
+
+
 def _dong_labels():
     try:
         return lookup._dim_labels(substitute.DONG_TABLE, "c1")
@@ -2691,6 +2955,12 @@ def _dong_labels():
 def _substituted(q, result):
     """답변 불가면 조건 하나를 가장 가까운 것으로 바꿔 한 번 더 계산한다 (대안 답변)"""
     if not get_settings().alternative_answer:
+        return result
+    if q.get("dynamic_spec"):
+        # 표 경로의 후보 표 하나를 계산하는 중이다: 여기서 바꾸면 다른 후보를 다 보기 전에 그 표
+        # 혼자 조건을 바꿔 '성공'이 된다. 표 경로는 후보를 모두 정확히 계산해 본 뒤 자기 대안
+        # 단계(dynamic_indicator._substituted)로 간다. 11/28: '2020년 서울 25~29세 미혼'에서
+        # 10세 구간 표가 혼자 20~29세로 바꿔 32초를 쓰고, 순위가 높았다면 대안이 나갈 뻔했다
         return result
     swap = substitute.plan(q, result, _dong_labels)
     if swap is None:
@@ -2707,7 +2977,14 @@ def _substituted(q, result):
         )
         return result
     flow.add("대안 답변", "ok", f"{swap.name} {swap.before} → {swap.after}")
-    return substitute.mark(again, swap)
+    marked = substitute.mark(again, swap)
+    if swap.name == "연도" and result.get("status") == "out_of_range":
+        # 사전 표가 물은 해보다 늦게 시작할 뿐, 다른 통계표에는 그해가 있을 수 있다.
+        # 대안을 내기 전에 통계표를 먼저 찾는다 (ask_session._table_for_asked_year).
+        # 11/28 PR 검토: 2020년 미혼 인구를 사전 표의 첫해 2022년으로 답해, 2020년이 있는
+        # 인구총조사 표로 가던 길을 막았다 (#268)
+        marked["changed_condition"]["tables_first"] = True
+    return marked
 
 
 def _monthly_empty(result):
@@ -2756,6 +3033,8 @@ def _add_definition_note(result):
         return
     for r in _leaves(result):
         if r.get("method") == "dynamic" or r.get("status", "ok") != "ok":
+            continue
+        if r.get("indicator") == "총인구" and r.get("survey"):
             continue
         sp = indicators.spec(r.get("indicator"))
         if not sp or not (definition := sp.get("definition")):
@@ -2999,7 +3278,7 @@ def _compute(q):
         }
 
     survey = (q.get("asked") or {}).get("survey")
-    if survey and not dyn and (alt := indicators.alt_spec(sp, survey)):
+    if survey and not dyn and (alt := indicators.alt_spec(sp, survey, year=q.get("year"))):
         if sex in ("남", "여") and not any(s.get("by_sex") for s in alt["sources"]):
             return {
                 "status": "unknown_indicator",
@@ -3009,6 +3288,12 @@ def _compute(q):
             }
         sp = alt
         if not any(s.get("age_dim") for s in alt["sources"]):
+            if ages and any(s.get("years") for s in alt["sources"]):
+                return {
+                    "status": "band_mismatch",
+                    "indicator": alt["name"],
+                    "reason": "해당 연도 자료에서 질문한 연령 구간을 확인할 수 없습니다.",
+                }
             ages = None
         if kind not in ("value", "trend", "compare", "rank"):
             kind = "value"
@@ -3056,16 +3341,25 @@ def _compute(q):
             for r in _leaves(result):
                 note = f"{josa(repr_q(term), '을를')} {ro(sp['name'])} 보고 답했습니다"
                 r["notes"] = [note] + r.get("notes", [])
-    if result.get("status") == "ok" and (group := q.get("age_group")) and group.get("basis"):
+    # 연령 칸이 없는 표라 연령 말을 빼고 계산했으면(ignore_ages) 연령 안내를 붙이지 않는다
+    # (11/28 P-093 '미성년 자녀'의 '미성년'에 '0~18세로 계산했습니다'가 붙었다)
+    ages_ignored = bool((q.get("dynamic_spec") or {}).get("ignore_ages"))
+    group = None if ages_ignored else q.get("age_group")
+    if result.get("status") == "ok" and group and group.get("basis"):
         note = age_basis_note(group)
         for r in _leaves(result):
             if note not in r.get("notes", []):
                 r["notes"] = [note] + r.get("notes", [])
-    if result.get("status") == "ok" and (note := q.get("age_note")):
+    if result.get("status") == "ok" and not ages_ignored and (note := q.get("age_note")):
         for r in _leaves(result):
             if note not in r.get("notes", []):
                 r["notes"] = [note] + r.get("notes", [])
-    if (group := q.get("group")) and result.get("status") == "ok" and "values" in result:
+    if (
+        (group := q.get("group"))
+        and result.get("status") == "ok"
+        and "values" in result
+        and "group_members" not in result  # 묶음 합계 vs 지역 (_group_vs) 은 합계 줄이 따로 있다
+    ):
         names = ", ".join(v["region"] for v in result["values"])
         scope = f"{_josa(group, '은는')} {names} 기준입니다."
         result["answer_note"] = " ".join(filter(None, [scope, result.get("answer_note")]))
@@ -3229,7 +3523,8 @@ def _compute_population(q, ind, kind, regions, year, sex, ages, hi):
         ages = born_ages(point, year)
         q["age_group"] = point.get("age_group")
     if kind == "value" and len(regions) > 1 and q.get("aggregate") == "sum":
-        return _sum_regions(indicators.compare(ind, regions, year, sex, ages), q)
+        summed = _sum_regions(indicators.compare(ind, regions, year, sex, ages), q)
+        return _share_in(summed, q, lambda base: indicators.value(ind, base, year, sex, ages))
     if kind == "value":
         return indicators.value(ind, regions[0], year, sex, ages)
     if kind == "trend":
@@ -3256,7 +3551,7 @@ def _compute_population(q, ind, kind, regions, year, sex, ages, hi):
                 end = hi
         return indicators.trend(ind, regions[0], start, end, sex, ages)
     if kind == "compare":
-        return indicators.compare(ind, regions, year, sex, ages)
+        return _group_vs(indicators.compare(ind, regions, year, sex, ages), q)
     if kind == "rank":
         return indicators.rank(
             ind,
@@ -3335,7 +3630,8 @@ def _compute_lookup(q, sp, kind, regions, year, sex, ages):
     if kind == "composition":
         return lookup.composition(sp, regions[0], year, sex, ages, q.get("top"))
     if kind == "value" and q.get("aggregate") == "sum" and len(regions) > 1:
-        return _sum_regions(lookup.compare(sp, regions, year, sex, ages), q)
+        summed = _sum_regions(lookup.compare(sp, regions, year, sex, ages), q)
+        return _share_in(summed, q, lambda base: lookup.value(sp, base, year, sex, ages))
     if kind == "value" and q.get("share_of"):
         return _share_of(lookup.value(sp, regions[0], year, sex, ages), sp, year, sex, ages)
     if kind == "value" and (months := q.get("months")) and len(regions) == 1:
@@ -3359,7 +3655,7 @@ def _compute_lookup(q, sp, kind, regions, year, sex, ages):
     if kind == "trend":
         return _lookup_trend(q, sp, regions[0], year, sex, ages)
     if kind == "compare":
-        return lookup.compare(sp, regions, year, sex, ages)
+        return _group_vs(lookup.compare(sp, regions, year, sex, ages), q)
     if kind == "rank":
         return lookup.rank(
             sp,
@@ -3600,6 +3896,56 @@ def _sum_regions(result, q):
         members = ", ".join(v["region"] for v in values)
         out["notes"] = [f"{name}: {members}의 합계"] + out.get("notes", [])
     return out
+
+
+def _group_vs(result, q):
+    """묶음 합계 vs 따로 든 지역 비교 (_group_against_others 의 group_split).
+    묶음 지역 값을 합계 하나로 세워 비교 목록 · 가장 큰 곳 · 차이 · 몇 배를 다시 낸다.
+    수(명 · 건)가 아니면 더할 수 없어 그대로"""
+    split = q.get("group_split")
+    if not split or result.get("status") != "ok":
+        return result
+    if result.get("kind", "count") != "count" and result.get("unit") not in ("명", "건"):
+        return result
+    names = {indicators.resolve_region(m).get("display") for m in split["members"]}
+    inside = [v for v in result["values"] if v["region"] in names]
+    outside = [v for v in result["values"] if v["region"] not in names]
+    if len(inside) != len(names) or not outside or any(v["value"] is None for v in inside):
+        return result
+    label = split["label"]
+    values = [{"region": label, "value": sum(v["value"] for v in inside)}, *outside]
+    values.sort(key=lambda x: (x["value"] is None, -(x["value"] or 0)))
+    valid = [v for v in values if v["value"] is not None]
+    out = {k: v for k, v in result.items() if k != "ratio"}
+    out.update(
+        values=values,
+        highest=valid[0]["region"],
+        lowest=valid[-1]["region"],
+        gap=valid[0]["value"] - valid[-1]["value"] if len(valid) >= 2 else None,
+        group_members=inside,  # 'members' 는 합계 값 하나짜리 답(_sum_regions)의 표시라 쓰지 않는다
+    )
+    if len(valid) == 2 and valid[-1]["value"]:
+        times = round(analysis.times(valid[0]["value"], valid[-1]["value"]), 2)
+        out["ratio"] = {"a": valid[0]["region"], "b": valid[-1]["region"], "value": times}
+    member_names = ", ".join(v["region"] for v in inside)
+    out["notes"] = [f"{label}: {member_names}의 합계"] + (result.get("notes") or [])
+    return out
+
+
+def _share_in(result, q, value_of):
+    """'서울 인구 중 강남3구 비율'(share_base): 묶음 합계를 그 시도 값으로 나눈 비율.
+    _share_of 와 같은 모양"""
+    base = q.get("share_base")
+    if not base or result.get("status") != "ok" or result.get("value") is None:
+        return result
+    total = value_of(base)
+    if total.get("status") == "ok" and total.get("value"):
+        result["share"] = {
+            "base": total.get("region") or base,
+            "base_value": total["value"],
+            "value": round(analysis.share(result["value"], total["value"]), 2),
+        }
+    return result
 
 
 def _sum_region_periods(parts, q):
@@ -4074,9 +4420,10 @@ def _split_text(r):
 
 def summary(r):
     text = _summary(r)
+    if r.get("lead_basis") and text:
+        text = f"{r['lead_basis']} {text}"
     if r.get("lead") and text:
-        basis = f"{r['lead_basis']} " if r.get("lead_basis") else ""
-        return f"{r['lead']}\n{basis}{text}"
+        return f"{r['lead']}\n{text}"
     return text
 
 
@@ -4393,11 +4740,20 @@ async def answer(parsed, trace=None, question=""):
     progress.now(progress.COMPUTE)
     trace = {} if trace is None else trace
     start = time.perf_counter()
+    child_counts = agegroup.child_counts(question)
+    condition_reason = None
     if slots.entry_cohort_years(question) and not _dynamic_fits(parsed):
+        condition_reason = "입국연도로 나눈 통계표를 찾아야 합니다."
+    if len(child_counts) == 1:
+        expected = list(next(iter(child_counts)))
+        supplied = (parsed.get("dynamic_spec") or {}).get("child_count")
+        if supplied != expected or not _dynamic_fits(parsed):
+            condition_reason = "자녀 수 조건에 해당하는 항목을 집계한 통계표를 찾아야 합니다."
+    if condition_reason:
         result = {
             "status": "unknown_indicator",
             "indicator": parsed.get("indicator"),
-            "reason": "입국연도로 나눈 통계표를 찾아야 합니다.",
+            "reason": condition_reason,
         }
     elif ask_followup.needs_year(question) and indicators.spec(parsed.get("indicator") or ""):
         result = await run_in_threadpool(ask_followup.missing_year, parsed)

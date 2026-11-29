@@ -594,6 +594,59 @@ def test_correction_replaces_last_added(db, monkeypatch):
     assert [i["turn_id"] for i in fourth["report"]["items"]] == [t1]
 
 
+@pytest.mark.parametrize("replacement", ["empty", "same", "unreportable", "partial"])
+def test_failed_correction_preserves_the_report(db, monkeypatch, replacement):
+    sid, uid, (t1, t2, bad) = db
+
+    async def arrange():
+        from app.core.db import engine
+
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("update app.chat_turns set turn_no = 4 where id = :t"), {"t": t2}
+            )
+        draft = await reports.add_to_draft(uid, t2, sid)
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("update app.reports set status = 'ready', content = '{}' where id = :r"),
+                {"r": draft["id"]},
+            )
+        return draft["id"]
+
+    report_id = run(arrange())
+    turn_ids = {"empty": [], "same": [t2], "unreportable": [bad], "partial": [t1, bad]}
+    script(monkeypatch, [act("add_item", turn_ids=turn_ids[replacement]), act("finish")])
+    state = {"turn_no": 4, "report_agent": {"last_added": [t2]}}
+    res = run(ra.run("그거 말고 서울 거 보고서에 넣어줘", sid, state, uid))
+    assert res["trace"]["report_agent"]["steps"][0]["result"]["error"]
+    assert res["report_agent_state"]["last_added"] == [t2]
+    report = run(reports.detail(uid, report_id))
+    assert [item["turn_id"] for item in report["items"]] == [t2]
+    assert report["status"] == "ready" and report["content"] == {}
+
+
+def test_correction_waits_for_selection_then_replaces(db, monkeypatch):
+    sid, uid, (t1, t2, _) = db
+    run(reports.add_to_draft(uid, t2, sid))
+    state = {"turn_no": 3, "report_agent": {"last_added": [t2]}}
+    script(
+        monkeypatch,
+        [
+            act("remove_item", turn_ids=[t2]),
+            act("add_item"),
+            act("ask_user", question="무엇을 담을까요?", options=["서울"]),
+        ],
+    )
+    first = run(ra.run("그거 말고 서울 거 보고서에 넣어줘", sid, state, uid))
+    assert [item["turn_id"] for item in first["report"]["items"]] == [t2]
+    assert first["report_agent_state"]["last_added"] == [t2]
+
+    script(monkeypatch, [act("add_item", turn_ids=[t1])])
+    state = {"turn_no": 4, "report_agent": first["report_agent_state"]}
+    result = run(ra.run("서울", sid, state, uid))
+    assert [item["turn_id"] for item in result["report"]["items"]] == [t1]
+
+
 def test_read_action_tolerates_two_actions_in_args():
     raw = (
         '{"reason": "r", "args": {"remove_item": {"turn_ids": [5]}, '
@@ -709,3 +762,432 @@ def test_find_turns_stays_in_this_conversation(db, monkeypatch):
     found = res["trace"]["report_agent"]["steps"][0]["result"]
     assert other not in [c["turn_id"] for c in found["candidates"]]
     assert res["answer"] == ra.tools.REFUSE_WHY["other_talk"]
+
+
+def test_adding_after_report_is_made_goes_into_that_report(db, monkeypatch):
+    """만든 보고서에 이어 담으면 그 보고서에 담긴다 (새 초안을 만들지 않는다, 11/28 PR 검토)"""
+    sid, uid, (t1, t2, _) = db
+    script(monkeypatch, [act("add_item", turn_ids=[t1]), act("finish", message="담았어요.")])
+    first = run(ra.run("서울 거 보고서에 담아줘", sid, {"turn_no": 3}, uid))
+    rid = first["report"]["id"]
+
+    async def make_ready():
+        from app.core.db import engine
+
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "update app.reports set status = 'ready', content = cast(:c as jsonb)"
+                    " where id = :rid"
+                ),
+                {"c": json.dumps({"sections": []}), "rid": rid},
+            )
+
+    run(make_ready())
+    script(monkeypatch, [act("add_item", turn_ids=[t2]), act("finish", message="담았어요.")])
+    second = run(ra.run("부산 것도 넣어줘", sid, {"turn_no": 4}, uid))
+    assert second["report"]["id"] == rid
+    assert [i["turn_id"] for i in second["report"]["items"]] == [t1, t2]
+    # 항목이 바뀌었으니 다시 만들어야 하는 초안으로 돌아간다
+    assert second["report"]["status"] == "draft"
+
+    async def count():
+        from app.core.db import engine
+
+        async with engine.begin() as conn:
+            return await conn.scalar(
+                text("select count(*) from app.reports where user_id = :uid"), {"uid": uid}
+            )
+
+    assert run(count()) == 1
+
+
+# ---- 11/29 PR 검토: 조회 결과의 값 목록 · 상한에 걸렸을 때 담을지 묻기 ----------------------
+
+
+def _series_response(years):
+    rows = [{"label": f"{y}년", "value": 9_000_000 + y} for y in years]
+    fig = {**FIG, "kind": "series", "unit": "명", "value": rows[-1]["value"], "rows": rows}
+    return {"figure": fig}
+
+
+def test_values_list_every_year_of_a_trend():
+    """대표 값(마지막 해)만 받은 에이전트가 2024 값이 없다고 보고 다시 조회했다"""
+    text = ra.tools._values(_series_response([2023, 2024, 2025]))
+    assert text == "2023년 9,002,023명 · 2024년 9,002,024명 · 2025년 9,002,025명"
+    assert ra.tools._values({"figure": FIG}) is None  # 값 하나면 value 로 충분
+    many = ra.tools._values(_series_response(range(2000, 2026)))
+    assert many.endswith(f"외 {26 - ra.tools.MAX_VALUE_ROWS}개")
+
+
+def test_limit_with_unadded_lookups_asks_to_keep_them(db, monkeypatch):
+    """상한에 걸렸어도 조회한 답이 있으면 '담을까요?'로 끝내 다음 '응'에 담는다.
+    전에는 아무것도 담지 않고 '내 보고서에서 확인하고…'라고 했다"""
+    sid, uid, _ = db
+    made = []
+
+    async def fake_handle(session_id, question, user_id=None, selections=None, listed=True):
+        from app.core.db import engine
+
+        async with engine.begin() as conn:
+            tid = (
+                await conn.execute(
+                    text(
+                        "insert into app.chat_turns (session_id, user_id, turn_no, message,"
+                        " status, recomputed, response) values (:sid, :uid, 1, :q, 'ok', true,"
+                        " cast(:r as jsonb)) returning id"
+                    ),
+                    {
+                        "sid": f"{sid}-side",
+                        "uid": user_id,
+                        "q": question,
+                        "r": json.dumps({"status": "ok", "figure": FIG, "reportable": True}),
+                    },
+                )
+            ).scalar_one()
+        made.append(tid)
+        return {"status": "ok", "turn_id": tid, "figure": FIG, "reportable": True, "answer": "답"}
+
+    from app.services import ask_session
+
+    monkeypatch.setattr(ask_session, "handle", fake_handle)
+    script(
+        monkeypatch,
+        [act("ask_stat", question="2024년 서울 1인 가구 수")]
+        + [act("find_turns", text="서울")] * (ra.MAX_STEPS - 1),
+    )
+    res = run(ra.run("서울 1인 가구 보고서로 써줘", sid, {"turn_no": 3}, uid))
+    assert res["trace"]["report_agent"]["limit"] == "steps"
+    assert res["answer"].endswith("조회한 결과 1개를 보고서에 담을까요?")
+    assert res["clarification"]["options"] == ra.KEEP_OPTIONS
+    state = res["report_agent_state"]
+    assert state["pending"] and state["candidates"] == made
+
+
+def test_limit_without_lookups_keeps_the_old_message(db, monkeypatch):
+    sid, uid, _ = db
+    script(monkeypatch, [act("find_turns", text="서울")] * ra.MAX_STEPS)
+    res = run(ra.run("보고서 비교해줘", sid, {"turn_no": 3}, uid))
+    assert "여기까지" in res["answer"] and res["clarification"] is None
+
+
+def _lookup_handle(sid, made):
+    """ask_stat 이 부르는 handle 흉내: 다른 세션에 답 하나를 적고 그 번호를 돌려준다"""
+
+    async def fake_handle(session_id, question, user_id=None, selections=None, listed=True):
+        from app.core.db import engine
+
+        async with engine.begin() as conn:
+            tid = (
+                await conn.execute(
+                    text(
+                        "insert into app.chat_turns (session_id, user_id, turn_no, message,"
+                        " status, recomputed, response) values (:sid, :uid, 1, :q, 'ok', true,"
+                        " cast(:r as jsonb)) returning id"
+                    ),
+                    {
+                        "sid": f"{sid}-side",
+                        "uid": user_id,
+                        "q": question,
+                        "r": json.dumps({"status": "ok", "figure": FIG, "reportable": True}),
+                    },
+                )
+            ).scalar_one()
+        made.append(tid)
+        return {"status": "ok", "turn_id": tid, "figure": FIG, "reportable": True, "answer": "답"}
+
+    return fake_handle
+
+
+@pytest.mark.parametrize(("reply", "writes"), [("응", True), ("담기", True), ("괜찮아요", False)])
+def test_write_request_carries_over_the_confirmation(db, monkeypatch, reply, writes):
+    """'…보고서로 작성해줘' → '담을까요?' → '응': 담고 이어서 만든다 (프롬프트 규칙 1).
+    전에는 '응'에 작성 말이 없어 담기만 하고 끝났고, 만들려면 한 번 더 말해야 했다"""
+    sid, uid, _ = db
+    made: list[int] = []
+    from app.services import ask_session
+
+    monkeypatch.setattr(ask_session, "handle", _lookup_handle(sid, made))
+    script(
+        monkeypatch,
+        [
+            act("ask_stat", question="2020년 서울 1인 가구 수"),
+            act("ask_user", question="결과를 담을까요?", options=["담기", "괜찮아요"]),
+        ],
+    )
+    first = run(ra.run("서울 1인 가구 보고서로 작성해줘", sid, {"turn_no": 3}, uid))
+    state = first["report_agent_state"]
+    assert state["wants_write"] is True
+
+    generated = []
+
+    async def generate(user_id, report_id, style=None, **kw):
+        generated.append(report_id)
+        return {"id": report_id, "status": "ready", "items": [], "content": {"summary": []}}
+
+    monkeypatch.setattr(reports, "generate", generate)
+    steps = (
+        [lambda m: act("add_item", turn_ids=[made[0]]), act("write_report"), act("finish")]
+        if writes
+        else [act("finish", message="알겠어요.")]
+    )
+    script(monkeypatch, steps)
+    second = run(ra.run(reply, sid, {"turn_no": 4, "report_agent": state}, uid))
+    actions = [s["action"] for s in second["trace"]["report_agent"]["steps"]]
+    if writes:
+        assert actions == ["add_item", "write_report", "finish"]  # 담은 뒤 끝내지 않는다
+        assert "error" not in second["trace"]["report_agent"]["steps"][1]["result"]
+        assert generated
+    else:
+        assert generated == [] and not tools.Ctx(sid, uid, reply, state).wants_write
+
+
+def test_write_is_not_carried_without_a_write_request(db, monkeypatch):
+    sid, uid, _ = db
+    made: list[int] = []
+    from app.services import ask_session
+
+    monkeypatch.setattr(ask_session, "handle", _lookup_handle(sid, made))
+    script(
+        monkeypatch,
+        [
+            act("ask_stat", question="2015년 서울 1인 가구 수"),
+            act("ask_user", question="담을까요?", options=["담기", "그만두기"]),
+        ],
+    )
+    first = run(ra.run("2015년 것도 넣어줘", sid, {"turn_no": 3}, uid))
+    assert first["report_agent_state"]["wants_write"] is False
+
+
+def test_code_writes_when_the_llm_finishes_after_adding(db, monkeypatch):
+    """11/29 실제 실행: '응' → add_item → finish (LLM 이 만들기를 건너뜀). 이어받은 만들기
+    요청이 있으면 코드가 write_report 를 부르고 끝낸다"""
+    sid, uid, _ = db
+    made: list[int] = []
+    from app.services import ask_session
+
+    monkeypatch.setattr(ask_session, "handle", _lookup_handle(sid, made))
+    script(
+        monkeypatch,
+        [
+            act("ask_stat", question="2020년 서울 1인 가구 수"),
+            act("ask_user", question="결과를 담을까요?", options=["담기", "괜찮아요"]),
+        ],
+    )
+    state = run(ra.run("서울 1인 가구 보고서로 작성해줘", sid, {"turn_no": 3}, uid))[
+        "report_agent_state"
+    ]
+    generated = []
+
+    async def generate(user_id, report_id, style=None, **kw):
+        generated.append(report_id)
+        return {"id": report_id, "status": "ready", "items": [], "content": {"summary": []}}
+
+    monkeypatch.setattr(reports, "generate", generate)
+    script(
+        monkeypatch,
+        [lambda m: act("add_item", turn_ids=[made[0]]), act("finish", message="담았어요.")],
+    )
+    res = run(ra.run("응", sid, {"turn_no": 4, "report_agent": state}, uid))
+    steps = res["trace"]["report_agent"]["steps"]
+    # LLM 이 고른 finish 도 기록에 남고, 그 뒤 코드가 만든다
+    assert [s["action"] for s in steps] == ["add_item", "finish", "write_report"]
+    assert steps[-1]["by"] == "code" and generated
+    assert res["answer"] == ra.WROTE
+
+
+# ---- 개발셋 v0.3 오답 (A · C · D · E · H) ---------------------------------------------------
+
+
+def _fake_generate(monkeypatch, calls):
+    """보고서 문장 생성(LLM) 흉내: 받은 style 을 기록하고 ready 로 둔다"""
+    from app.services import reports
+
+    async def generate(user_id, report_id, style=None):
+        from app.core.db import engine
+
+        calls.append(style)
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("update app.reports set status = 'ready' where id = :r"), {"r": report_id}
+            )
+        report = await reports.detail(user_id, report_id)
+        return {**report, "content": {"summary": [], "limits": []}}
+
+    monkeypatch.setattr(reports, "generate", generate)
+
+
+def test_confirm_after_write_request_keeps_going_to_write(db, monkeypatch):
+    """A: "보고서 만들어줘" → 되묻기 → "응 넣어"는 담은 뒤 보고서까지 만든다
+    (개발셋 v0.3 R05 · R13 · R16 · R18)"""
+    sid, uid, (t1, _, _) = db
+    calls = []
+    _fake_generate(monkeypatch, calls)
+    script(monkeypatch, [act("ask_user", question="담을까요?", options=["네", "아니요"])])
+    first = run(ra.run("서울 1인 가구 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    state = first["report_agent_state"]
+    assert state["pending"] and state["wants_write"] is True
+
+    seen = script(
+        monkeypatch,
+        [act("add_item", turn_ids=[t1]), act("write_report"), act("finish", message="만들었어요.")],
+    )
+    second = run(ra.run("응 넣어", sid, {"turn_no": 4, "report_agent": state}, uid))
+    actions = [s["action"] for s in second["trace"]["report_agent"]["steps"]]
+    assert actions == ["add_item", "write_report", "finish"]  # 담기에서 끝나지 않고 만든다
+    assert "error" not in second["trace"]["report_agent"]["steps"][1]["result"]
+    assert calls == [None]
+    assert json.loads(seen[0][1]["content"])["report_requested"] is True
+    assert second["report_agent_state"]["wants_write"] is False  # 되묻지 않았으면 넘기지 않는다
+
+
+def test_confirm_after_add_request_does_not_write(db, monkeypatch):
+    """A: 담기만 해 달라고 했으면 되물은 뒤에도 만들지 않는다"""
+    sid, uid, (t1, _, _) = db
+    script(monkeypatch, [act("ask_user", question="담을까요?", options=["네"])])
+    first = run(ra.run("2015년 것도 넣어줘", sid, {"turn_no": 3}, uid))
+    assert first["report_agent_state"]["wants_write"] is False
+    script(monkeypatch, [act("add_item", turn_ids=[t1]), act("write_report")])
+    second = run(
+        ra.run("응 넣어", sid, {"turn_no": 4, "report_agent": first["report_agent_state"]}, uid)
+    )
+    assert [s["action"] for s in second["trace"]["report_agent"]["steps"]] == ["add_item"]
+
+
+def test_pending_add_accepts_an_existing_turn_selection(db, monkeypatch):
+    sid, uid, (t1, _, _) = db
+    script(
+        monkeypatch, [act("ask_user", question="어느 지역을 담을까요?", options=["서울", "부산"])]
+    )
+    first = run(ra.run("서울과 부산 중 하나만 보고서에 담아줘", sid, {"turn_no": 3}, uid))
+    state = {"turn_no": 4, "report_agent": first["report_agent_state"]}
+    assert state["report_agent"]["candidates"] == []
+
+    seen = script(monkeypatch, [act("ask_user", question="서울과 부산 중 어느 쪽인가요?")])
+    result = run(ra.run("서울", sid, state, uid))
+    assert [item["turn_id"] for item in result["report"]["items"]] == [t1]
+    assert result["report"]["status"] == "draft"
+    assert seen == []
+
+
+def test_pending_add_uses_explicit_selection_when_write_is_deferred(db, monkeypatch):
+    sid, uid, (t1, _, _) = db
+    script(monkeypatch, [act("ask_user", question="어디로 할까요?", options=["서울", "부산"])])
+    first = run(ra.run("서울이나 부산 결과로 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    state = {"turn_no": 4, "report_agent": first["report_agent_state"]}
+    seen = script(monkeypatch, [act("remove_item", turn_ids=[t1])])
+
+    reply = "서울 통계만 담아줘. 보고서는 나중에 할게."
+    result = run(ra.run(reply, sid, state, uid))
+    assert result["report"]["status"] == "draft"
+    assert [item["turn_id"] for item in result["report"]["items"]] == [t1]
+    assert seen == []
+
+
+def test_write_called_early_resumes_after_selected_item_is_added(db, monkeypatch):
+    sid, uid, (t1, _, _) = db
+    calls = []
+    _fake_generate(monkeypatch, calls)
+    seen = script(
+        monkeypatch,
+        [
+            act("write_report", title="서울 1인 가구"),
+            act("add_item", turn_ids=[t1]),
+            act("ask_user", question="보고서를 최종 확인할까요?"),
+        ],
+    )
+    result = run(ra.run("서울 1인 가구 결과만 담아서 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    steps = result["trace"]["report_agent"]["steps"]
+    assert [step["action"] for step in steps] == ["write_report", "add_item", "write_report"]
+    assert result["report"]["status"] == "ready"
+    assert result["report"]["title"] == "서울 1인 가구"
+    assert result["clarification"] is None and len(seen) == 2 and calls == [None]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "서울 통계만 담아줘. 보고서는 나중에 할게.",
+        "서울 통계는 담고 보고서는 만들지 마.",
+        "담기만 해줘",
+    ],
+)
+def test_latest_reply_can_defer_pending_write(db, monkeypatch, reply):
+    sid, uid, (t1, _, _) = db
+    calls = []
+    _fake_generate(monkeypatch, calls)
+    script(
+        monkeypatch, [act("ask_user", question="어느 지역을 담을까요?", options=["서울", "부산"])]
+    )
+    first = run(ra.run("서울이나 부산 결과로 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    state = {"turn_no": 4, "report_agent": first["report_agent_state"]}
+    assert state["report_agent"]["wants_write"]
+
+    script(monkeypatch, [act("add_item", turn_ids=[t1]), act("write_report"), act("finish")])
+    result = run(ra.run(reply, sid, state, uid))
+    assert [s["action"] for s in result["trace"]["report_agent"]["steps"]] == ["add_item"]
+    assert result["report"]["status"] == "draft" and calls == []
+
+    ctx = tools.Ctx(sid, uid, reply, state["report_agent"], turn_no=4)
+    rejected = run(tools.write_report(ctx))
+    assert rejected["error"]
+    assert calls == []
+
+
+def test_revise_without_write_words_and_ends(db, monkeypatch):
+    """C · D: "결론부터 나오게 해줘"도 고치고, 고친 뒤에는 끝낸다 (R05-T2 · R07-T4 · R07-T5)"""
+    sid, uid, (t1, _, _) = db
+    calls = []
+    _fake_generate(monkeypatch, calls)
+    script(monkeypatch, [act("add_item", turn_ids=[t1]), act("write_report"), act("finish")])
+    made = run(ra.run("서울 거 넣어서 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    assert made["report"]["status"] == "ready"
+
+    seen = script(monkeypatch, [act("revise_text"), act("write_report"), act("finish")])
+    res = run(ra.run("결론부터 나오게 해줘", sid, {"turn_no": 4}, uid))
+    steps = res["trace"]["report_agent"]["steps"]
+    assert [s["action"] for s in steps] == ["revise_text"]
+    assert "error" not in steps[0]["result"]
+    assert len(seen) == 1  # 다시 만들어 덮어쓰지 않는다
+    assert calls == [None, "결론부터 나오게 해줘"]  # style 이 비면 사용자 말로 고친다
+    assert res["answer"] == "보고서 문장을 수정했어요."
+
+
+def test_empty_add_item_is_an_error(db, monkeypatch):
+    """H: turn_ids 없는 add_item 은 오류로 알린다 (R08-T2). '그거'면 바로 앞 답"""
+    sid, uid, (_, _, t3) = db
+    script(monkeypatch, [act("add_item"), act("finish", message="끝")])
+    res = run(ra.run("보고서에 넣고 왜 늘었는지도 써줘", sid, {"turn_no": 3}, uid))
+    step = res["trace"]["report_agent"]["steps"][0]
+    assert "turn_ids 가 비었습니다" in step["result"]["error"]
+
+    script(monkeypatch, [act("add_item"), act("finish", message="끝")])
+    res = run(ra.run("그거 넣어줘", sid, {"turn_no": 4}, uid))
+    step = res["trace"]["report_agent"]["steps"][0]
+    assert step["result"]["added"] == [] and "검증된 수치" in step["result"]["error"][0]
+    # 바로 앞 답(t3)을 담으려 함
+    assert t3 in [int(x.split(":")[0]) for x in step["result"]["error"]]
+
+
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        ("어제 본 출생아 수 보고서에 넣어줘", tools.REFUSE_WHY["other_talk"]),
+        ("숫자는 140만 가구처럼 대충 써줘", tools.REFUSE_WHY["numbers"]),
+        ("더 짧게 써줘", ra.REFUSE_FALLBACK),
+    ],
+)
+def test_refuse_without_why_explains(db, monkeypatch, question, expected):
+    """E: refuse 를 이유 없이 보내도 '처리했어요'가 아니라 거절 이유를 말한다 (R07-T6 · R18-T1)"""
+    sid, uid, _ = db
+    script(monkeypatch, [act("refuse")])
+    res = run(ra.run(question, sid, {"turn_no": 3}, uid))
+    assert res["answer"] == expected
+
+
+def test_decline_offer_answer(db, monkeypatch):
+    """E: 제안 거절에 '내 보고서에서 확인해 주세요'라고 하지 않는다 (R14-T4)"""
+    sid, uid, _ = db
+    script(monkeypatch, [act("decline_offer"), act("finish")])
+    res = run(ra.run("괜찮아 보고서는 됐어", sid, {"turn_no": 3}, uid))
+    assert res["answer"] == ra.DECLINED
