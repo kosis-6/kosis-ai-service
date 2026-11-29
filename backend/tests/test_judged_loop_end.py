@@ -308,3 +308,26 @@ def test_changed_for_judge_counts_form_changes_but_not_region_count_side_effects
         {"indicator": "출생아 수"},
     )
     assert got == ["indicator"]
+
+
+def test_refuse_on_recomputed_answer_does_not_end_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """처음 판정 retry(답할 수 있는 질문) 뒤 다시 한 답에 refuse: 그 refuse 로 give_up 하지 않고
+    처음 이유로 다음 행동을 고른다 (11/26). 다음 행동이 통과하면 그 답이 나간다"""
+    refuse = {"reason": "답할 수 없는 질문", "missing": "평가 질문", "verdict": "refuse"}
+    seen: list[str] = []
+
+    def choose(verdict, tried=0, llm_tried=0, done=frozenset(), **kw):
+        seen.append(verdict["reason"])
+        names = [agent_action.RETABLE, agent_action.REPLAN]
+        return agent_action.Action(names[len(seen) - 1], "시험")
+
+    monkeypatch.setattr(agent_action, "choose", choose)
+    _judge(monkeypatch, RETRY, refuse, OK)
+    second = {**_first_answer(), "answer": "2024년 값 하나", "trace": {}}
+    third = {**_first_answer(), "answer": "2020~2024년 추이", "trace": {}}
+    second["result"], third["result"] = {"status": "ok", "value": 1}, {"status": "ok", "value": 2}
+    _retry(monkeypatch, (second, "경로 바꿈", None), (third, "계획 다시", None))
+    res = _run(_first_answer())
+    # refuse 가 아니라 처음 이유로 두 번째 행동을 골랐다
+    assert seen == ["대상이 다름", "대상이 다름"]
+    assert res["answer"].startswith("2020~2024년 추이")

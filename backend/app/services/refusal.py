@@ -273,6 +273,8 @@ async def finalize(res: dict[str, Any], question: str) -> None:
             f"'{name}' 같은 읍면동 단위로는 이 통계가 집계되지 않습니다."
             f"{where or ' 속한 시군구나 시도 이름으로'} 다시 질문해 주세요."
         )
+        if where and result.get("also"):
+            text += " " + result["also"]  # 같은 이름의 동이 다른 곳에도 있다 (11/29)
         _set(res, "no_region_level", text, "읍면동 단위를 물음")
         return
 

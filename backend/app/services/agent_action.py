@@ -42,7 +42,9 @@ PLAN_REASONS = ("계산이 빠짐", "형태가 다름", "기간이 다름")
 # 값 없는 실패 (판정 없이 코드가 실패 기록으로 낸 이유, ask_session.failed_retryable)
 NO_VALUE_CELLS = "값 없음: 칸 일부만 이어짐"
 NO_VALUE_CHECKS = "값 없음: 후보 모두 조건 ✘"
-NO_VALUE = (NO_VALUE_CELLS, NO_VALUE_CHECKS)
+NO_VALUE_TABLE = "값 없음: 표가 질문과 맞지 않음"  # 추계 · 기간 · 여러 표 · 모집단 (11/29)
+NO_VALUE_PLAN = "값 없음: 계산 계획 문제"  # 거를 지표가 없음 (11/29)
+NO_VALUE = (NO_VALUE_CELLS, NO_VALUE_CHECKS, NO_VALUE_TABLE, NO_VALUE_PLAN)
 # 이 이유일 때만 '칸 있음'을 본다 (검사를 돌린다)
 REPICK_REASONS = (MISSING, TARGET, NO_VALUE_CELLS)
 
@@ -99,6 +101,10 @@ def _rule(reason: str, cells: bool, fits: bool) -> tuple[tuple[str, ...], str]:
         if cells:
             return (REPICK, RETABLE), "값 없음 · 칸이 일부만 이어짐 + 칸 있음 → 칸 다시"
         return (RETABLE, REPLAN), "값 없음 · 칸이 일부만 이어짐 + 칸 없음 → 다른 표"
+    if reason == NO_VALUE_TABLE:
+        return (RETABLE, REPLAN), "값 없음 · 표가 질문과 맞지 않음 → 다른 표"
+    if reason == NO_VALUE_PLAN:
+        return (REPLAN, RETABLE), "값 없음 · 계산 계획 문제 → 계획 다시"
     if reason == NO_VALUE_CHECKS:
         return (REPLAN, GIVE_UP), "값 없음 · 후보 모두 조건 ✘ → 계획 · 검색어 다시"
     return (RETABLE, REPLAN), f"이유 없음('{reason or '-'}') → 다른 표"

@@ -35,8 +35,9 @@ class Settings(BaseSettings):
     # 내고 통계표 안내(또는 표 경로에서 온 partial_match)로 끝난 새 질문을 Gemma 판정 없이 실패
     # 이유 + 검사(table_check)로 행동(repick · retable · replan)을 골라 다시 계산한다.
     # ANSWER_JUDGE 와 따로 켠다 (판정을 끈 채로도 돈다: 고친 값을 판정 없이 받는다).
-    # 기본은 끔 (AGENT_ON_FAILURE=true 로 켠다). 측정 뒤 기본값을 정한다
-    agent_on_failure: bool = False
+    # 기본은 켬 (AGENT_ON_FAILURE=false 로 끈다). 값이 비공개 · 결측뿐인 실패는 들이지 않는다
+    # (실패 종류 skip_kind 로 행동을 나눈다)
+    agent_on_failure: bool = True
     # 이어 묻는 말 판단을 LLM이 먼저: 직전 질문 · 조건 · 답을 주고
     # followup / new / unclear 와 혼자 서는 완전한 질문 한 문장을 받아 새 질문 경로에 넣는다.
     # 켜지면 ratio_followup 부터 뒤의 코드 규칙(비율 후속 · 지역만 바꾸기 · 구별로 · 구성비로 ·

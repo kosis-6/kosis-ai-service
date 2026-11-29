@@ -340,7 +340,7 @@ def test_streak_uses_whole_period() -> None:
 def test_sub_area_and_ungrounded_region() -> None:
     q = "2015년부터 2020년까지 송도의 65세 이상 인구의 증감율은 어떻게 되나요?"
     p = qa.correct(q, parsed(type="trend", indicator="총인구", regions=["인천광역시"]), TODAY)
-    assert p["sub_area"] == ["송도", "인천 연수구"]
+    assert p["sub_area"][:2] == ["송도", "인천 연수구"]  # 셋째: 같은 이름 동이 있는 다른 곳 (11/29)
     assert p["ungrounded_region"] == "인천광역시"
     p1 = qa.correct("2025년 부산 해운대구랑 수영구 합친 65세 이상 인구는?", parsed(), TODAY)
     p2 = qa.correct("2025년 성남시 분당구 인구는?", parsed(), TODAY)
@@ -666,6 +666,23 @@ def test_unknown_island_name_stays_unknown() -> None:
     ],
 )
 def test_region_word_before_population_is_not_a_modifier(question: str, modifier) -> None:
+    assert qa.population_modifier(question) == modifier
+
+
+@pytest.mark.parametrize(
+    ("question", "modifier"),
+    [
+        # 11/29 점검: '성별'은 남녀로 나눈 인구라 인구를 좁히지 않는다 ('연령대별'과 같다)
+        ("2023년 부산 성별 인구 구성비", None),
+        ("서울 성별 인구 몇 명", None),
+        ("2020년 서울 연령대별 인구 구성비", None),
+        # 성별 앞의 수식어는 그대로 본다. 성별이 아닌 '…성별'(특성별)도 그대로 수식어다
+        ("외국인 성별 인구", "외국인"),
+        ("외국인 남녀 인구", "외국인"),
+        ("가구 특성별 인구", "특성"),
+    ],
+)
+def test_sex_breakdown_word_is_not_a_population_modifier(question: str, modifier) -> None:
     assert qa.population_modifier(question) == modifier
 
 

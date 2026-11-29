@@ -126,7 +126,7 @@ def test_answer_runs_plan_and_falls_back_to_none_on_failure(monkeypatch) -> None
         }
 
     class FakeGetter(composite.Getter):
-        async def __call__(self, ind, regions, years):
+        async def __call__(self, ind, regions, years, sex=None):
             self.calls += 1
             self.sources.append(
                 {"source": f"출처{ind}", "basis": "b", "tbl_id": f"DT_{ind}", "url": "u"}
@@ -162,3 +162,77 @@ def test_answer_runs_plan_and_falls_back_to_none_on_failure(monkeypatch) -> None
         )
         is None
     )
+
+
+def test_getter_fetches_one_sex_when_the_step_says_so(monkeypatch) -> None:
+    """get step 의 sex(남 · 여): 같은 지표를 성별로 따로 가져온다 (남녀 격차, 11/26).
+    질문 전체의 '남녀'로 켜진 split_sex 는 끄고, target 조건에도 성별을 둔다"""
+    from app.services import multi_indicator
+
+    seen: list[tuple] = []
+
+    async def one(asked, p, found, target, kind=None):
+        seen.append((p.get("sex"), p.get("split_sex"), target["conditions"].get("sex")))
+        v = 33.0 if p.get("sex") == "남" else 31.0
+        res = {
+            "status": "ok",
+            "result": {
+                "status": "ok",
+                "year": 2025,
+                "unit": "세",
+                "ranking": [{"region": "서울", "value": v}],
+                "tbl_id": "DT_X",
+            },
+        }
+        return res, {"dynamic": []}
+
+    monkeypatch.setattr(multi_indicator, "_one", one)
+    targets = [{"span": "평균 초혼연령", "question": "평균 초혼연령", "conditions": {}}]
+    parsed = {"sex": "계", "split_sex": True}
+    getter = composite.Getter("남녀 초혼연령 격차", parsed, {}, targets, {})
+    male = asyncio.run(getter(0, "all", ["latest"], "남"))
+    female = asyncio.run(getter(0, "all", ["latest"], "여"))
+    assert seen == [("남", False, "남"), ("여", False, "여")]
+    assert male.label == "평균 초혼연령 (남)" and male.single("서울") == 33.0
+    assert female.single("서울") == 31.0
+
+
+def test_result_gives_tied_regions_the_same_rank_and_says_so() -> None:
+    from app.services import answer_judge
+
+    class G:
+        sources = []
+
+    rows = {"전북": {"2025": 2.71}, "전남": {"2025": 2.71}}
+    t = Table(rows, unit="세", label="격차", order=["전북", "전남"])
+    t.meta["total_regions"] = 17
+    r = composite._result(t, G(), "시도")
+    assert [(x["rank"], x["region"]) for x in r["ranking"]] == [(1, "전북"), (1, "전남")]
+    assert "공동 1위" in qa.summary(r) and "2곳은" not in qa.summary(r)
+    assert "공동 1위" in answer_judge.describe(r, {"type": "rank", "top": 1})
+
+
+def test_filter_result_is_a_condition_list_not_a_ranking() -> None:
+    """조건 걸러내기(filter) 결과: 순위 문장이 아니라 조건을 만족하는 지역 목록, 0곳이면 없다고"""
+    from app.services import answer_judge
+
+    class G:
+        sources = []
+
+    t = Table(
+        {"천안시": {"2016→2025": 34.9}, "김해시": {"2016→2025": 141.5}}, unit="%", label="상쇄 비율"
+    )
+    t.meta.update(cond={"ge": 30}, total_regions=230, period="2016→2025")
+    r = composite._result(t, G(), "시군구")
+    assert r["filtered"] == {"cond": "30%" + " 이상", "count": 2, "total": 230}
+    text = qa.summary(r)
+    assert "30% 이상인 시군구는 전체 230곳 중 2곳입니다" in text and "가장 높은" not in text
+    assert "김해시(141.5%)" in text and "- 김해시: 141.5%" in qa.render(r)
+    judge = answer_judge.describe(r, {"type": "rank"})
+    assert "조건 걸러내기" in judge and "순위가 아님" in judge
+    empty = Table({}, unit="건", label="황혼이혼 변화")
+    empty.meta.update(cond={"gt": 0}, total_regions=16, period="2021→2025")
+    r0 = composite._result(empty, G(), "시도")
+    assert r0["as_of"] == "2021년→2025년" and r0["ranking"] == []
+    assert "0건 초과인 시도는 없습니다 (전체 16곳 중)" in qa.summary(r0)
+    assert "latest" not in qa.summary(r0)

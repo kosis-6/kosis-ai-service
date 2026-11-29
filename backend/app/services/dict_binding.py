@@ -1,10 +1,12 @@
+import json
 import logging
 import re
 from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
-from app.services import binding, indicators, substitute
+from app.prompts import dict_meaning
+from app.services import binding, indicators, llm_calls, search_llm, substitute
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +57,7 @@ def _source(
     src = qa.sources(result)
     tbl_id = src[0]["tbl_id"] if src else None
     if not tbl_id:
-        return None, {}, {}, {}
+        return None, {}, {}, {}, set()
     sp = _spec_for(parsed, tbl_id, result)
     source = next((s for s in sp.get("sources") or [] if s.get("table") == tbl_id), {})
     sex = result.get("sex") or parsed.get("sex") or "계"
@@ -76,7 +78,31 @@ def _source(
             decided[int(m[1])] = set(codes)
             if len(codes) == 1:
                 forced[int(m[1])] = codes[0]
-    return tbl_id, forced, decided, sp
+    return tbl_id, forced, decided, sp, _split_dims(tbl_id, result, source)
+
+
+def _split_dims(tbl_id: str, result: dict, source: dict) -> set[int]:
+    """구성 답이 항목으로 나눠 보인 표의 분류 번호. 그 분류 전체를 가리키는 조건('연령대별')은
+    사전 답이 담은 것이다 ('연령대별 인구 구성비'를 유소년 · 생산연령 · 고령 구성으로 냈으면
+    '연령대'는 쓰지 않은 칸이 아니다)"""
+    if not result.get("parts"):
+        return set()
+    from app.services import dynamic_indicator as di
+    from app.services import lookup
+
+    if col := source.get("parts_dim"):
+        return {lookup._dim_no(col)}
+
+    dims, region_dim, _ = di.schema(tbl_id)
+    # 인구 구성(indicators.composition)은 by로 성별 또는 연령대를 나눈다. 표에서 그 분류를 찾는
+    # 기준은 binding.bind와 같다
+    if result.get("by") == "sex":
+        found = (d for d in dims if d.no != region_dim and d.sex_codes())
+    elif result.get("by") == "age":
+        found = (d for d in dims if d.no not in (0, region_dim) and d.is_age() and d.total())
+    else:
+        return set()
+    return {d.no for d in [next(found, None)] if d is not None}
 
 
 def _indicator_words(sp: dict, parsed: dict) -> list[str]:
@@ -95,7 +121,11 @@ def _in_indicator(value: str, words: list[str]) -> bool:
 
 
 def _ignored(
-    b: "binding.Binding", tbl_id: str, decided: dict[int, set[str]], words: list[str]
+    b: "binding.Binding",
+    tbl_id: str,
+    decided: dict[int, set[str]],
+    words: list[str],
+    split: set[int] = frozenset(),
 ) -> list[str]:
     from app.services import dynamic_indicator as di
 
@@ -105,6 +135,8 @@ def _ignored(
         if x.dim is None or x.dim == 0:
             continue
         if x.by in ("forced", "total", "default", "region", "period"):
+            continue
+        if x.by == "dim" and x.dim in split:
             continue
         if x.dim in decided:
             if x.by != "dim" and set(x.codes or []) <= decided[x.dim]:
@@ -208,7 +240,7 @@ def judge(
 ) -> dict[str, Any] | None:
     from app.services import qa
 
-    tbl_id, forced, decided, sp = _source(result, parsed)
+    tbl_id, forced, decided, sp, split = _source(result, parsed)
     if not tbl_id:
         return None
     cond = dict(u.get("conditions") or {})
@@ -233,7 +265,7 @@ def judge(
     }
     b = binding.bind(tbl_id, question, {**parsed, "sex": None}, slots, forced)
     words = _indicator_words(sp, parsed)
-    reasons = _unbound_reasons(b, parsed, words) + _ignored(b, tbl_id, decided, words)
+    reasons = _unbound_reasons(b, parsed, words) + _ignored(b, tbl_id, decided, words, split)
     if vocab and (missed := unreflected_words(question, tbl_id, words, vocab)):
         reasons.append(f"질문의 '{', '.join(missed)}'이 사전 지표 표의 칸에 없음")
     requested = None
@@ -262,6 +294,51 @@ def judge(
     if requested:
         out["requested_indicator"] = requested
     return out
+
+
+@llm_calls.staged("dict_meaning")
+async def _meaning_llm(text: str) -> dict[str, Any] | None:
+    result = await search_llm.GemmaClient(retry_waits=()).chat(
+        "HCX-007",
+        [
+            {"role": "system", "content": dict_meaning.SYSTEM},
+            {"role": "user", "content": text},
+        ],
+        thinking={"effort": "none"},
+        maxCompletionTokens=120,
+        temperature=0,
+        responseFormat={"type": "json", "schema": dict_meaning.SCHEMA},
+    )
+    try:
+        out = json.loads(result.content)
+    except (TypeError, ValueError):
+        return None
+    return out if isinstance(out, dict) else None
+
+
+async def same_meaning(
+    question: str, understanding: dict[str, Any], spec: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """사전 지름길의 뜻 대조: 질문이 묻는 대상과 사전 지표가 같은 통계인가 (Gemma 1회).
+    문지기는 조건(지역 · 연도 · 성별 · 구분)만 보므로 '귀화 허가 건수 ↔ 귀화자 수'처럼 뜻이 다른
+    지표는 여기서 가른다. 판단을 못 받으면 None (유지)"""
+    if not spec:
+        return None
+    text = dict_meaning.user_text(
+        question,
+        str(understanding.get("topic") or ""),
+        understanding.get("target"),
+        spec.get("name") or "",
+        spec.get("definition") or spec.get("desc") or "",
+    )
+    try:
+        out = await _meaning_llm(text)
+    except Exception as e:
+        logger.warning("사전 뜻 대조 실패: %s: %s", type(e).__name__, e)
+        return None
+    if out is None or "same" not in out:
+        return None
+    return {"same": bool(out["same"]), "why": str(out.get("why") or "")[:160]}
 
 
 async def shadow(question: str, parsed: dict, result: dict) -> dict[str, Any] | None:

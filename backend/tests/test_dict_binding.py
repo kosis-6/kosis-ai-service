@@ -213,3 +213,54 @@ def test_question_word_from_another_table_is_an_unreflected_condition(
     monkeypatch.setattr(d, "schema", lambda tbl_id: (PET_DIMS, 1, "시도"))
     words = ["1인가구수", "1인가구"]
     assert dict_binding.unreflected_words(question, "DT_1JC1502", words, VOCAB) == missed
+
+
+AGES = Dim(
+    2,
+    "연령별",
+    {"000": "계", "005": "0 - 4세", "010": "5 - 9세", "015": "10 - 14세", "020": "15 - 19세"},
+)
+POP_ITEMS = Dim(0, "항목", {"T2": "총인구수"})
+AGE_SHARES = {
+    **RESULT,
+    "by": "age",
+    "parts": [{"label": "유소년인구(0~14세)", "share": 10.0}, {"label": "그 밖", "share": 90.0}],
+}
+
+
+def _pop_spec(monkeypatch, source=None):
+    monkeypatch.setattr(
+        dict_binding.indicators,
+        "spec",
+        lambda n: {"name": "총인구", "sources": [source or {"table": "DT_X"}]},
+    )
+    monkeypatch.setattr("app.services.qa.sources", lambda r: [{"tbl_id": "DT_X"}])
+
+
+def test_age_breakdown_asked_by_a_composition_split_by_age_keeps_the_answer(monkeypatch) -> None:
+    # 11/29 로컬 점검: '2020년 서울 연령대별 인구 구성비'를 사전이 연령 구성으로 냈는데
+    # '연령대'를 사전이 쓰지 않은 칸으로 보고 넘겨 15세이상 표로 답을 못 했다
+    _pop_spec(monkeypatch)
+    u = {"topic": "인구 구성비", "conditions": {"items": [], "classes": ["연령대"]}}
+    q = "2020년 서울 연령대별 인구 구성비"
+    parsed = {"indicator": "총인구", "term": "인구 구성비"}
+    rec = _run(monkeypatch, q, parsed, AGE_SHARES, [POP_ITEMS, AGES], u)
+    assert rec["decision"] == dict_binding.KEEP and rec["reasons"] == []
+    # 나눠 보이지 않은 답(값 하나)이면 같은 조건을 여전히 넘긴다
+    one = {**RESULT, "value": 100}
+    rec = _run(monkeypatch, q, parsed, one, [POP_ITEMS, AGES], u)
+    assert rec["decision"] == dict_binding.HAND_OFF
+    assert any("지표 사전이 쓰지 않는 칸" in r for r in rec["reasons"])
+
+
+def test_composition_parts_dim_covers_only_that_breakdown(monkeypatch) -> None:
+    order = Dim(3, "출산순위별", {"00": "계", "01": "첫째", "02": "둘째"})
+    _pop_spec(monkeypatch, {"table": "DT_X", "parts_dim": "c3", "parts_total": "00"})
+    parts = {**RESULT, "parts": [{"label": "첫째", "share": 60.0}, {"label": "둘째", "share": 40}]}
+    parsed = {"indicator": "총인구"}
+    u = {"topic": "출생 구성", "conditions": {"items": [], "classes": ["출산순위"]}}
+    rec = _run(monkeypatch, "출산순위별 구성", parsed, parts, [POP_ITEMS, AGES, order], u)
+    assert rec["decision"] == dict_binding.KEEP
+    u = {"topic": "출생 구성", "conditions": {"items": [], "classes": ["연령대"]}}
+    rec = _run(monkeypatch, "연령대별 구성", parsed, parts, [POP_ITEMS, AGES, order], u)
+    assert rec["decision"] == dict_binding.HAND_OFF

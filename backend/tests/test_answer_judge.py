@@ -238,6 +238,28 @@ def test_describe_orders_categories_by_value_and_says_top_n() -> None:
     assert "값이 큰 순으로 (나, 다, 가)" in answer_judge.describe(res)
 
 
+def test_describe_composition_lists_its_parts_not_one_value() -> None:
+    # 11/29 점검: 구성비 답이 '형태: 값 하나'로 보여 판정이 "값 하나로 답함"으로 막았다
+    res = {
+        "status": "ok",
+        "indicator": "인구 구성",
+        "region": "서울특별시",
+        "year": 2020,
+        "by": "age",
+        "parts": [
+            {"label": "유소년인구(0~14세)", "share": 10.3},
+            {"label": "생산연령인구(15~64세)", "share": 73.56},
+            {"label": "고령인구(65세 이상)", "share": 16.15},
+        ],
+    }
+    text = answer_judge.describe(res, {"type": "composition"})
+    assert "형태: 값 하나" not in text
+    assert (
+        "형태: 구성비 — 전체를 3개 항목으로 나눈 비중 (유소년인구(0~14세) 10.3%,"
+        " 생산연령인구(15~64세) 73.56%, 고령인구(65세 이상) 16.15%)"
+    ) in text
+
+
 def test_describe_month_sum_says_all_months_were_added() -> None:
     # 달 묶음 합: 달 이름을 넷만 적으면 판정이 "1~4월만 더함"으로 봤다 → 범위와 달 수를 적는다
     res = {

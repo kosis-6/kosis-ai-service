@@ -19,7 +19,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.prompts.answer_judge import REASONS, SYSTEM
-from app.services import figure, llm_calls, llm_json, search_llm
+from app.services import figure, llm_calls, llm_json, search_llm, substitute
 
 logger = logging.getLogger(__name__)
 
@@ -53,13 +53,25 @@ def leaves(result: dict[str, Any]) -> list[dict[str, Any]]:
 def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     """답의 형태(와 기간). 무엇을 주는지 적어야 판정이 '변화를 물었는데 값만 줬다'고 보지 않는다"""
     notes = [str(n) for n in p.get("notes") or []]
+    if f := p.get("filtered"):
+        # 복합 질문의 조건 걸러내기 결과: 순위로 읽혀 "하나를 물었는데 N곳" · "걸러야 하는데 순위"로
+        # 막히지 않게
+        return [
+            f"형태: 조건 걸러내기 — {f.get('cond')}인 {p.get('level') or ''} 전부 "
+            f"({f.get('count')}곳, 전체 {f.get('total')}곳 중). 순위가 아님"
+        ]
     if p.get("ranking"):
         shown = top or len(p["ranking"])
         names = ", ".join(str(x.get("region")) for x in p["ranking"][:3])
-        return [
+        tied = [x for x in p["ranking"] if x.get("rank") == 1]
+        line = (
             f"형태: {p.get('level') or ''} 순위 ({p.get('order') or '높은 순'}), "
             f"전체 {p.get('total_regions')}곳 중 상위 {shown}곳을 답함 (위에서부터 {names})"
-        ]
+        )
+        if len(tied) > 1:
+            # 값이 같아 공동 1위인 지역들: "하나를 물었는데 둘을 답함"으로 막지 않게
+            line += f" — 1위 {len(tied)}곳은 값이 같은 공동 1위"
+        return [line]
     if p.get("series"):
         years = [x["year"] for x in p["series"]]
         rate = " · 증감률" if "rate" in (p.get("change") or {}) else ""
@@ -81,6 +93,12 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
             # 묶음 합계 vs 지역 (qa._group_vs): 묶음을 더해 한 값으로 견줬다는 것을 적는다
             line += f" — {summed}"
         return [line]
+    if parts := p.get("parts"):
+        # 구성비 (indicators.composition · lookup.composition): 항목마다 비중을 냈다. 이 칸이 없으면
+        # '형태: 값 하나'로 보여 판정이 "구성비를 물었으나 값 하나로 답함"으로 막는다
+        shown = ", ".join(f"{x.get('label')} {x.get('share')}%" for x in parts[:8])
+        more = f" 외 {len(parts) - 8}개" if len(parts) > 8 else ""
+        return [f"형태: 구성비 — 전체를 {len(parts)}개 항목으로 나눈 비중 ({shown}{more})"]
     if cats := p.get("categories"):
         # 값이 큰 순으로 보여 준다: 분류 순위("어느 나라 사람이 제일 많아")의 답은 categories 에
         # 모든 구분이 표 순서대로 들어 있어, 앞 다섯 개만 보이면 판정이 순위를 못 뽑았다고 봤다
@@ -158,11 +176,17 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         lines.insert(0, f"계산 순서(코드가 차례로 계산함): {result['steps_text']}")
         for n in [str(x) for x in result.get("notes") or []][:3]:
             lines.insert(1, f"앞 단계 결과: {n}")
-    if cc := result.get("changed_condition"):
+    if cc := substitute.common_change(result):
         # 대안 답변 (substitute): 판정이 바꾼 조건을 틀린 것으로 보지 않게
         lines.append(
             f"바꾼 조건: {cc.get('name')} {cc.get('from')} → {cc.get('to')} "
             "(물은 조건의 자료가 없어 바꾸고 답 첫 문장에 밝힘)"
+        )
+    for st in result.get("settled") or []:
+        # 칸을 정하지 못해 합계 · 첫 후보로 답한 분류: 판정이 어느 칸이어야 하는지 짚을 수 있게
+        names = " · ".join(name for _, name in st.get("options") or [])
+        lines.append(
+            f"정하지 못한 칸: {st.get('dim_name')} — {names} 중 하나 (합계나 첫 후보로 답함)"
         )
     if len(parts) > 1:
         if len({p.get("sex") for p in parts}) > 1:

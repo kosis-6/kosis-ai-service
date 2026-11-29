@@ -3527,3 +3527,55 @@ def test_inherited_question_names_every_split_indicator() -> None:
         "indicators": ["강아지 키우는 집", "고양이 키우는 집"],
     }
     assert s.inherited_question(parsed) == "서울 강아지 키우는 집과 고양이 키우는 집"
+
+
+@pytest.mark.parametrize(
+    ("before", "changes", "within", "sido"),
+    [
+        ({"level": "시군구", "within": "수원시"}, {"level": "시도"}, None, None),
+        ({"level": "시군구", "sido": "경기도"}, {"level": "시도"}, None, None),
+        ({"level": "시군구", "within": "수원시"}, {"level": "시군구"}, "수원시", None),  # 단위 같음
+        ({"level": "시", "within": "수원시"}, {"level": "시군구"}, None, None),
+        ({"level": "시", "sido": "경기도"}, {"level": "시군구"}, None, "경기도"),
+        (
+            {"level": "시군구", "sido": "경기도"},
+            {"level": "시도", "sido": "경기도"},
+            None,
+            "경기도",
+        ),
+    ],
+)
+def test_level_change_clears_the_old_scope(before, changes, within, sido) -> None:
+    """'수원시 구별 …' → '시도별로는?': 앞 범위가 남아 수원시 구 순위가 다시 나왔다 (11/29 #261)"""
+    base = {"type": "rank", "indicator": "총인구", "regions": [], "within": None, "sido": None}
+    out, _ = s.apply_changes({**base, **before}, changes)
+    assert (out["level"], out["within"], out["sido"]) == (changes["level"], within, sido)
+
+
+def test_report_agent_state_survives_a_refusal_turn() -> None:
+    """거절한 보고서 제안 · 보고서 번호가 답변 불가 · 표 안내 답 뒤에도 남는다 (11/29 #256)"""
+    prev = {"turn_no": 3, "report_agent": {"declined": True, "offered": True, "report_id": 7}}
+    refused = {"status": "out_of_scope", "result": {"status": "out_of_scope"}, "question": "q"}
+    valued = {"status": "ok", "result": {"status": "ok", "value": 1}, "parsed": {}, "question": "q"}
+    for res in (refused, valued):
+        after = s.next_state(prev, "q", res, {})
+        assert after["report_agent"]["declined"] is True and after["report_agent"]["report_id"] == 7
+    assert "report_agent" not in s.next_state({"turn_no": 1}, "q", valued, {})
+
+
+def test_report_answer_keeps_the_last_statistics_answer() -> None:
+    """'지금까지 정리해줘'(로그인 → 대화 보고서) 뒤 '막대로' · '자세히'는 앞 통계 답을 가리킨다
+    (11/29 PR 검토 #249/#250: 보고서 글이 직전 답이 되어 '값이 하나라 그래프로 그릴 수 없습니다')"""
+    last = {"status": "ok", "answer": "서울 출생아 수 추이", "chart": {"type": "line"}}
+    prev = {"turn_no": 1, "last": last, "history": ["추이"], "conditions": {"type": "trend"}}
+    report = {
+        "status": "ok",
+        "answer": "통계 분석 보고서 …",
+        "request_type": s.REPORT,
+        "result": {"status": "ok", "reused": True},
+        "parsed": {},
+        "chart": None,
+    }
+    after = s.next_state(prev, "지금까지 정리해줘", report, {})
+    assert after["last"] == last and after["history"] == ["추이"]
+    assert after["conditions"] == {"type": "trend"} and after["turn_no"] == 2

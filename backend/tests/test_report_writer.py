@@ -621,3 +621,54 @@ def test_series_sentence_with_a_gap_keeps_the_usual_checks():
         {"summary": [s(text, ["r1", "r2", gap])]}, its, cmp, w._allowed_numbers("t", None, its, cmp)
     )
     assert kept["summary"][0]["text"] == text
+
+
+# ---- 숫자 검증 우회 막기 (11/29 PR 검토 #256) ----------------------------------------------
+
+
+def two_regions():
+    its = items(
+        fig("2020년 서울특별시 1인가구", 100),
+        fig("2020년 부산광역시 1인가구", 80, region="부산광역시"),
+    )
+    cmp = rc.compare(its)
+    return its, cmp
+
+
+def test_title_numbers_other_than_years_are_not_allowed() -> None:
+    its, cmp = two_regions()
+    allowed = w._allowed_numbers("서울 1인가구 1,000만 시대 2020년", "목적 30%", its, cmp)
+    assert "2020" in allowed and "1,000" not in allowed and "30" not in allowed
+    _, problems, _ = w.check(
+        {"summary": [s("서울 1인가구는 1,000만입니다.", ["r1"])]}, its, cmp, allowed
+    )
+    assert any("숫자를 직접" in p for p in problems)
+
+
+@pytest.mark.parametrize(
+    "text", ["서울은 부산의 두 배입니다.", "부산은 서울의 절반입니다.", "1.25배입니다."]
+)
+def test_multiples_in_words_are_rejected(text) -> None:
+    its, cmp = two_regions()
+    allowed = w._allowed_numbers("t", None, its, cmp)
+    _, problems, _ = w.check({"summary": [s(text, ["r1", "r2", "c1"])]}, its, cmp, allowed)
+    assert any("배수" in p or "숫자를 직접" in p for p in problems)
+
+
+@pytest.mark.parametrize(
+    ("text", "ok"),
+    [
+        ("2020년 서울특별시 1인가구는 {r1.value}였습니다.", True),
+        ("2025년 서울특별시 1인가구는 {r1.value}였습니다.", False),  # 근거에 없는 연도
+        ("2020년 부산 1인가구는 {r1.value}였습니다.", False),  # 다른 결과(r2)의 지역
+        ("2020년 부산광역시 1인가구는 {r2.value}였습니다.", True),
+    ],
+)
+def test_placeholder_sentence_must_match_its_result(text, ok) -> None:
+    its, cmp = two_regions()
+    allowed = w._allowed_numbers("t", None, its, cmp) | {"2025"}
+    refs = ["r1"] if "{r1" in text else ["r2"]
+    kept, problems, _ = w.check({"summary": [s(text, refs)]}, its, cmp, allowed)
+    assert bool(kept["summary"]) is ok
+    if not ok:
+        assert any("근거 결과" in p for p in problems)

@@ -59,6 +59,17 @@ def no_talk_split_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_dict_meaning_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """사전 지름길의 뜻 대조(Gemma)는 테스트에서 늘 '같음' (네트워크 없이)"""
+    from app.services import dict_binding
+
+    async def same(question, understanding, spec):
+        return {"same": True, "why": "테스트"}
+
+    monkeypatch.setattr(dict_binding, "same_meaning", same)
+
+
+@pytest.fixture(autouse=True)
 def no_recell_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services import recell
 
