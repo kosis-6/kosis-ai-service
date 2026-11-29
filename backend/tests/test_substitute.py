@@ -94,6 +94,17 @@ def test_region_swap_from_unknown_dong():
     assert swap.lead == "'반포동' 같은 읍면동 단위 자료는 없어 서초구 값으로 답합니다."
 
 
+def test_region_swap_when_understanding_left_regions_empty():
+    """질문 이해가 지역을 비우고 계산이 질문 글에서 생활권을 찾았어도 같은 대안 (11/30)"""
+    q = {"regions": [], "sub_area": ["판교", "경기 성남시 분당구", []]}
+    result = {"status": "unknown_region", "region": "판교", "alternative": "경기 성남시 분당구"}
+    swap = sb.plan(q, result, LABELS)
+    assert swap.change["regions"] == ["경기 성남시 분당구"]
+    assert swap.lead == "'판교' 같은 읍면동 단위 자료는 없어 분당구 값으로 답합니다."
+    # 다른 지역을 뽑았으면 바꾸지 않는다
+    assert sb.plan({**q, "regions": ["서울"]}, result, LABELS) is None
+
+
 def test_table_region_swap_needs_region_level_only():
     def resolve(name, year=None):
         return {
