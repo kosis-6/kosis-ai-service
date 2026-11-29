@@ -20,7 +20,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.prompts.answer_judge import REASONS, SYSTEM
-from app.services import figure, llm_calls, llm_json, search_llm
+from app.services import figure, llm_calls, llm_json, search_llm, substitute
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +166,7 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         lines.insert(0, f"계산 순서(코드가 차례로 계산함): {result['steps_text']}")
         for n in [str(x) for x in result.get("notes") or []][:3]:
             lines.insert(1, f"앞 단계 결과: {n}")
-    if cc := result.get("changed_condition"):
+    if cc := substitute.common_change(result):
         # 대안 답변 (substitute): 판정이 바꾼 조건을 틀린 것으로 보지 않게 (11/28)
         lines.append(
             f"바꾼 조건: {cc.get('name')} {cc.get('from')} → {cc.get('to')} "

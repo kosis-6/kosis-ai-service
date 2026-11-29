@@ -165,6 +165,27 @@ def test_all_candidates_failing_checks_enter_as_no_value_checks() -> None:
     assert _retryable(res) == agent_action.NO_VALUE_CHECKS
 
 
+def _failed(tbl: str, kind: str) -> dict:
+    return {"tbl_id": tbl, "skip": f"시험 실패 ({kind})", "skip_kind": kind}
+
+
+@pytest.mark.parametrize(
+    ("kinds", "reason"),
+    [
+        (["cells", "missing"], agent_action.NO_VALUE_CELLS),  # 칸 실패가 있으면 칸 다시
+        (["table"], agent_action.NO_VALUE_TABLE),  # 추계 · 기간 · 여러 표 · 모집단 → 다른 표
+        (["missing", "table"], agent_action.NO_VALUE_TABLE),  # 값 없던 표 + 맞지 않는 표
+        (["plan"], agent_action.NO_VALUE_PLAN),
+        (["missing"], None),  # 값이 비공개 · 결측뿐: 칸을 바꾸면 다른 값을 답하게 된다
+        (["missing", "checks"], None),
+    ],
+)
+def test_failure_kind_picks_the_entry_reason(kinds, reason) -> None:
+    """11/29 PR 검토 #265: 칸과 무관한 실패도 '칸 다시'로 가던 것"""
+    res = _tables_answer(*[_failed(f"T{i}", k) for i, k in enumerate(kinds)])
+    assert _retryable(res) == reason
+
+
 def test_what_does_not_enter() -> None:
     assert _retryable(_tables_answer()) is None  # 계산을 시도하지 않은 통계표 안내
     assert _retryable(_tables_answer(CELL_FAIL), found=None) is None  # 꾸러미 없음

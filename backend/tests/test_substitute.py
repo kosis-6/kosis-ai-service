@@ -223,3 +223,140 @@ def test_table_band_swap_skips_when_the_asked_band_exists() -> None:
     five = [(20, 24), (25, 29), (30, 34)]
     checks = {"class:연령": True, "item:25~29세": False}
     assert sb.table_band_swap(q, checks, five, "표") is None
+
+
+def _part(name: str, cc: dict | None) -> dict:
+    lead = (
+        "세종특별자치시는 2012년에 생겨 1980년 자료가 없어 2012년 값으로 답합니다." if cc else None
+    )
+    return {
+        "status": "ok",
+        "indicator": name,
+        "value": 1,
+        "unit": "명",
+        "region": "세종특별자치시",
+        "year": 2012,
+        **({"changed_condition": cc, "lead": lead} if cc else {}),
+    }
+
+
+CC = {"name": "연도", "from": "1980년", "to": "2012년", "because": "region_not_in_year"}
+
+
+def test_split_answer_states_the_shared_change_once() -> None:
+    """지표 여럿으로 나눈 답이 값마다 같은 대안(연도)을 했으면 바꾼 사실은 한 번 (11/29 #268)"""
+    from app.services import qa
+
+    split = {
+        "status": "ok",
+        "split_by": "indicator",
+        "split": [_part("총인구", CC), _part("세대수", dict(CC))],
+    }
+    text = qa.summary(split)
+    assert text.count("2012년에 생겨") == 1 and text.startswith("세종특별자치시는 2012년에 생겨")
+    assert "총인구" in text and "세대수" in text
+    assert sb.common_change(split) == CC
+
+
+def test_split_answer_with_one_changed_part_keeps_its_own_lead() -> None:
+    from app.services import qa
+
+    split = {
+        "status": "ok",
+        "split_by": "indicator",
+        "split": [_part("총인구", CC), _part("x", None)],
+    }
+    assert qa.summary(split).count("2012년에 생겨") == 1
+    assert sb.common_change(split) is None  # 한 값만 바꿨으면 답 전체의 대안이 아니다
+
+
+def test_judge_sees_the_shared_change_of_a_split_answer() -> None:
+    from app.services import answer_judge, ask_session
+
+    split = {
+        "status": "ok",
+        "split_by": "indicator",
+        "split": [_part("총인구", CC), _part("세대수", dict(CC))],
+    }
+    assert "바꾼 조건: 연도 1980년 → 2012년" in answer_judge.describe(split, {})
+    res = {"result": split}
+    assert ask_session._disclosed_change(res, {"reason": "기간이 다름"})
+
+
+# ---- 생활권 이름과 같은 이름의 동 (11/29 PR 검토 #268) ---------------------------------------
+# 지어 쓴 코드: 41 경기 · 41190 부천시 · 26 부산 · 26350 해운대구 · 47110 포항시 · 47111 남구
+DONGS = [
+    ("41", "경기도"),
+    ("41190", "부천시"),
+    ("4119010100", "중동"),
+    ("26", "부산광역시"),
+    ("26350", "해운대구"),
+    ("2635010100", "중1동"),
+    ("47", "경상북도"),
+    ("47110", "포항시"),
+    ("47111", "남구"),
+    ("4711110100", "송도동"),
+]
+
+
+def test_same_name_places_lists_every_sigungu_with_that_dong() -> None:
+    assert sb.same_name_places("중동", DONGS) == [
+        ("41190", "경기도 부천시"),
+        ("26350", "부산광역시 해운대구"),
+    ]
+    assert sb.same_name_places("송도", DONGS) == [
+        ("47111", "경상북도 포항시 남구")
+    ]  # 일반구는 시까지
+
+
+@pytest.fixture
+def places(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import indicators
+
+    codes = {"경기 부천시": "41190", "부산": "26", "해운대구": "26350", "경기": "41"}
+    kinds = {"26": "시도", "41": "시도"}
+    monkeypatch.setattr(qa, "_dong_labels", lambda: DONGS)
+
+    def resolve(name, *a, **k):
+        code = codes.get(name)
+        if code is None:
+            return {"status": "unknown_region"}
+        return {
+            "status": "ok",
+            "region_code": code,
+            "kind": kinds.get(code, "시군구"),
+            "display": name,
+        }
+
+    monkeypatch.setattr(indicators, "resolve_region", resolve)
+    monkeypatch.setattr(
+        indicators, "find_regions", lambda q: [n for n in ("부산", "해운대구", "경기") if n in q]
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "placed"),
+    [
+        ("중동 인구", ["중동", "경기 부천시", ["부산광역시 해운대구"]]),  # 이름만: 다른 곳도 밝힌다
+        ("부천 중동 인구", ["중동", "경기 부천시", []]),
+        ("경기 중동 인구", ["중동", "경기 부천시", []]),
+        ("해운대 중동 인구", ["중동", "부산광역시 해운대구", []]),  # 다른 곳의 동
+        ("부산 중동 인구", ["중동", "부산광역시 해운대구", []]),  # 시도 안 같은 이름 동이 하나
+    ],
+)
+@pytest.mark.usefixtures("places")
+def test_sub_area_is_placed_by_the_region_said(question, placed) -> None:
+    """'부산 해운대구 중동'을 부천시로 안내했다"""
+    assert qa._placed_sub_area(question, "중동", "경기 부천시") == placed
+
+
+def test_swap_lead_says_it_assumed_the_sub_area() -> None:
+    q = {"regions": ["중동"], "sub_area": ["중동", "경기 부천시", ["부산광역시 해운대구"]]}
+    result = {"status": "unknown_region", "region": "중동", "alternative": "경기 부천시"}
+    swap = sb.region_swap(q, result, [])
+    assert swap.lead == (
+        "'중동'을 부천시 중동으로 보고 부천시 값으로 답합니다. 부산광역시 해운대구에도 '중동'이 "
+        "있으니, 다른 곳이면 지역을 함께 말씀해 주세요."
+    )
+    plain = sb.region_swap({**q, "sub_area": ["중동", "경기 부천시", []]}, result, [])
+    assert plain.lead == "'중동' 같은 읍면동 단위 자료는 없어 부천시 값으로 답합니다."

@@ -35,6 +35,13 @@ STEADY = ("꾸준히", "계속", "지속", "줄곧", "매년")
 PROJECTION = ("예상", "전망", "추계")
 GUESS = ("예상", "전망", "추계", "것으로 보", "것으로 예측", "될 것")
 SECTIONS = ("summary", "analysis")
+# 말로 쓴 배수 · 절반: 숫자 검사를 비껴간다. 계산된 비교(c*)에도 배수는 없다 (11/29 PR 검토 #256)
+MULTIPLE = re.compile(
+    r"(?:두|세|네|다섯|여섯|일곱|여덟|아홉|열|몇|\d+(?:\.\d+)?)\s*배(?!경|치|우|달|구|추)|절반|곱절|갑절"
+)
+YEAR_WORD = re.compile(r"((?:19|20)\d{2})\s*년")
+YEAR_ONLY = re.compile(r"(?:19|20)\d{2}")
+REGION_TAIL = re.compile(r"(특별자치시|특별자치도|특별시|광역시|도)$")
 # 추이 문장에 중간 시점 값을 모두 적는 최대 시점 수 (넘으면 처음 · 끝만, 시점별 값은 보고서 그림에)
 MAX_LISTED_ROWS = 6
 
@@ -79,7 +86,9 @@ def llm_input(title: str, purpose: str | None, items: list[dict], cmp: dict) -> 
 
 
 def _allowed_numbers(title: str, purpose: str | None, items: list[dict], cmp: dict) -> set[str]:
-    words = [title, purpose or ""]
+    """문장에 직접 써도 되는 숫자: 결과의 이름 · 조건 · 비교 뜻에 있는 숫자. 제목 · 목적은 연도만
+    (11/29 PR 검토 #256: 제목에 '1,000만'을 쓰면 LLM 문장의 '1,000만'도 통과했다)"""
+    words = [" ".join(YEAR_ONLY.findall(f"{title} {purpose or ''}"))]
     for it in items:
         f = it["figure"]
         words += [f.get("label") or "", f.get("indicator") or ""]
@@ -233,6 +242,12 @@ def check(
             if stray := [n for n in NUMBER.findall(PLACEHOLDER.sub("", text)) if n not in allowed]:
                 bad(text, f"숫자를 직접 썼습니다 ({', '.join(stray)}). 자리표시자를 쓰세요.")
                 continue
+            if MULTIPLE.search(PLACEHOLDER.sub("", text)):
+                bad(text, f"배수 · 절반을 말로 썼습니다. 계산된 값만 자리표시자로 쓰세요: {text}")
+                continue
+            if why := _other_result(text, refs, by_id, cmp):
+                bad(text, f"{why}: {text}")
+                continue
             if any(w in text for w in CAUSAL):
                 bad(text, f"원인이나 영향을 썼습니다: {text}")
                 continue
@@ -273,6 +288,37 @@ def check(
             f"값이 있는 결과는 {{rN.value}}로 한 번씩은 쓰세요. 빠진 것: {', '.join(missing)}"
         )
     return kept, problems, dropped
+
+
+def _region_stem(name: str | None) -> str:
+    return REGION_TAIL.sub("", (name or "").split()[-1] if name else "")
+
+
+def _other_result(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | None:
+    """{rN.value}를 쓴 문장이 그 결과가 아닌 다른 결과의 연도 · 지역을 말하는가 (11/29 PR 검토 #256:
+    r1이 '2025년 서울'인데 '2020년 부산 인구는 {r1.value}'가 통과했다)"""
+    used = {u for u in PLACEHOLDER.findall(text) if u in by_id}
+    if not used:
+        return None
+    mine = [by_id[r]["figure"] for r in refs if r in by_id]
+    mine_words = " ".join(
+        [f.get("label") or "" for f in mine]
+        + [str((f.get("conditions") or {}).get("period") or "") for f in mine]
+        + [r.get("label") or "" for f in mine for r in f.get("rows") or []]
+        + [d["meaning"] for d in cmp["derived"] if d["id"] in refs]
+    )
+    years = set(YEAR_ONLY.findall(mine_words))
+    if wrong := [y for y in YEAR_WORD.findall(PLACEHOLDER.sub("", text)) if y not in years]:
+        return f"근거 결과에 없는 연도({', '.join(wrong)})를 썼습니다"
+    own = {_region_stem((f.get("conditions") or {}).get("region")) for f in mine}
+    others = {
+        _region_stem((it["figure"].get("conditions") or {}).get("region"))
+        for i, it in by_id.items()
+        if i not in refs
+    }
+    if wrong := sorted(s for s in others - own if len(s) >= 2 and s in text):
+        return f"근거 결과가 아닌 다른 결과의 지역({', '.join(wrong)})을 썼습니다"
+    return None
 
 
 def _wrong_direction(text: str, refs: set[str], cmp: dict) -> str | None:

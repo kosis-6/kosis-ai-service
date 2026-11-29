@@ -42,6 +42,7 @@ from app.services import (
     reports,
     search_llm,
     slots,
+    substitute,
     table_check,
     table_guide,
     timeref,
@@ -377,6 +378,14 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         c["ascending"] = changes["ascending"]
         changed.add("view")
     if changes.get("level") in ("시도", "시군구"):
+        if changes["level"] != c.get("level"):
+            # 단위만 바꾼 말('시도별로는?'): 앞 질문의 범위를 지운다. 범위 계산은 within(시 안의
+            # 구)을 단위보다 먼저 봐 수원시 구 순위가 다시 나왔고, sido 가 남으면 시도 순위가
+            # 그 시도 한 곳이 됐다 (11/29 PR 검토 #261). 범위를 함께 말하면 아래에서 그 말대로
+            if "within" not in changes:
+                c["within"] = None
+            if changes["level"] == "시도" and "sido" not in changes:
+                c["sido"] = None
         c["level"] = changes["level"]
         changed.add("view")
     if "sido" in changes and (changes["sido"] is None or isinstance(changes["sido"], str)):
@@ -2735,6 +2744,12 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
     if res.get("request_type") in (CHART, SUMMARY, DETAIL, SOURCE):
         last = {**prev["last"], "chart": res.get("chart") or prev["last"].get("chart")}
         return {**prev, "last": last, "recent": recent, "turn_no": turn_no}
+    if res.get("request_type") == REPORT:
+        # 대화 보고서('지금까지 정리해줘', 로그인)는 앞 답들을 묶은 글이다: 직전 통계 답 · 답 기록 ·
+        # 조건을 그대로 둬 다음 '막대로' · '자세히'가 그 통계 답을 가리킨다. 11/29 PR 검토
+        # #249/#250: 보고서 글이 직전 답이 되어 '값이 하나라 그래프로 그릴 수 없습니다'가 나왔다
+        # (보고서 에이전트 길 _agent_turn 과 같다)
+        return {**prev, "recent": recent, "turn_no": turn_no}
     if res.get(ASK_INDICATOR):
         pending = {"missing": "indicator", "place": res[ASK_INDICATOR]}
         return {**prev, "pending": pending, "recent": recent, "turn_no": turn_no}
@@ -2773,6 +2788,7 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
             or prev.get("search_session"),
             "recent": recent,
             "turn_no": turn_no,
+            **_kept_report_agent(prev),
         }
     asked = res.get("question") or question
     conditions = effective(res.get("parsed") or {}, res.get("result") or {})
@@ -2796,7 +2812,15 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
         "search_session": prev.get("search_session"),
         "recent": recent,
         "turn_no": turn_no,
+        **_kept_report_agent(prev),
     }
+
+
+def _kept_report_agent(prev: dict) -> dict:
+    """보고서 에이전트 · 제안 상태(제안했음 · 거절함 · 본 지표 · 보고서 번호)는 다음 답에도 옮긴다.
+    11/29 PR 검토 #256: 답변 불가 · 표 안내처럼 보고서에 못 담는 답 뒤에 이 상태가 사라져 거절한
+    제안이 다시 떴다 (담을 수 있는 답은 report_offer.update 가 다시 합쳐 넣어 드러나지 않았다)"""
+    return {"report_agent": prev["report_agent"]} if prev.get("report_agent") else {}
 
 
 async def _attach_tables(res: dict, state: dict | None, question: str, user_id: int | None) -> None:
@@ -2877,20 +2901,22 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
 
 
 def _tables_first(res: dict) -> bool:
-    """사전의 연도 대안(수록 기간 전 → 첫해)인데 통계표에서 물은 해를 먼저 찾아볼 답"""
-    cc = (res.get("result") or {}).get("changed_condition") or {}
+    """사전의 연도 대안(수록 기간 전 → 첫해) · 연령 구간 대안인데 통계표에서 물은 조건을 먼저
+    찾아볼 답"""
+    cc = substitute.common_change(res.get("result")) or {}
     return bool(cc.get("tables_first")) and res.get("request_type") in (NEW, REPLY)
 
 
 async def _table_for_asked_year(
     res: dict, state: dict | None, asked: str, user_id: int | None, searched: str | None = None
 ) -> bool:
-    """물은 해의 값을 통계표에서 계산하면 그 답으로 바꾼다. 못 하면 사전 대안을 그대로 둔다
-    (통계표 목록 안내로 바꾸지 않는다: 값으로 답할 수 있으면 값이 낫다, 11/28 세진)"""
+    """물은 해 · 연령 구간의 값을 통계표에서 계산하면 그 답으로 바꾼다. 못 하면 사전 대안을 그대로
+    둔다 (통계표 목록 안내로 바꾸지 않는다: 값으로 답할 수 있으면 값이 낫다, 11/28 세진)"""
     sid = (state or {}).get("search_session") or table_guide.new_search_session()
     trace = res.setdefault("trace", {})
-    parsed = res.get("parsed") or {}
-    cc = (res.get("result") or {}).get("changed_condition") or {}
+    cc = substitute.common_change(res.get("result")) or {}
+    # 응답의 parsed 에는 대안이 바꾼 조건이 덮여 있다: 물은 조건으로 되돌려 찾는다
+    parsed = {**(res.get("parsed") or {}), **(cc.get("asked") or {})}
     try:
         found = _keep(await table_guide.find_tables(searched or asked, sid, None, user_id))
         computed = await dynamic_indicator.compute_from_handoff(
@@ -3274,8 +3300,9 @@ CHANGE_REASONS = {
 
 
 def _disclosed_change(res: dict, verdict: dict) -> bool:
-    """판정 '다시'의 이유가 대안 답변에서 밝히고 바꾼 조건에 관한 것인가"""
-    cc = (res.get("result") or {}).get("changed_condition") or {}
+    """판정 '다시'의 이유가 대안 답변에서 밝히고 바꾼 조건에 관한 것인가. 지표 여럿 · 남녀 따로로
+    나눈 답은 값마다 같은 조건을 바꿨을 때 (substitute.common_change)"""
+    cc = substitute.common_change(res.get("result")) or {}
     return verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set())
 
 
@@ -3893,7 +3920,18 @@ def failed_retryable(res: dict) -> str | None:
         tried and all(str(st.get("skip") or "").startswith("통계표 찾기 조건") for st in tried)
     ):
         return agent_action.NO_VALUE_CHECKS
-    return agent_action.NO_VALUE_CELLS
+    # 실패 종류로 행동을 나눈다 (11/29 PR 검토 #265: 칸과 무관한 실패도 '칸 다시'로 가, 값이
+    # 비공개 · 결측인 질문에 다른 칸 값을 답으로 낼 수 있었다). 종류가 없으면 전처럼 칸 실패
+    d = dynamic_indicator
+    kinds = {st.get("skip_kind") or d.SKIP_CELLS for st in tried if st.get("skip")}
+    kinds.discard(d.SKIP_CHECKS)  # 조건 ✘ 후보는 다시 볼 거리가 아니다 (다른 실패가 정한다)
+    if d.SKIP_CELLS in kinds or not kinds:
+        return agent_action.NO_VALUE_CELLS
+    if d.SKIP_TABLE in kinds:
+        return agent_action.NO_VALUE_TABLE  # 값이 없던 표가 섞여도 다른 표에는 있을 수 있다
+    if d.SKIP_PLAN in kinds:
+        return agent_action.NO_VALUE_PLAN
+    return None  # 모두 값이 비공개 · 결측: 칸을 바꾸면 다른 값을 답하게 되니 처음 안내 그대로
 
 
 def _failure_missing(res: dict) -> str:

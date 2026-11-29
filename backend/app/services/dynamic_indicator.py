@@ -1912,7 +1912,11 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         failed = [k for k, ok in checks if not ok and not _age_check(k, parsed)]
         if failed:
             steps.append(
-                {"tbl_id": tbl_id, "skip": f"통계표 찾기 조건 불충족 ({', '.join(failed)})"}
+                {
+                    "tbl_id": tbl_id,
+                    "skip": f"통계표 찾기 조건 불충족 ({', '.join(failed)})",
+                    "skip_kind": SKIP_CHECKS,
+                }
             )
             continue
         res, ask = await _try(
@@ -2070,6 +2074,15 @@ ITEM_CHECK = "item:"
 
 
 EXACT_SKIP = "검토가 고른 표를 '모두 충족'으로 봄"
+NO_CHECKS_SKIP = "고른 표가 아닌데 확인한 조건이 없음"
+# 계산 기록(trace["dynamic"])의 실패 종류 (step["skip_kind"]). 값 없는 실패 입구
+# (ask_session.failed_retryable)가 다시 할 행동을 고를 때 본다 (11/29 PR 검토 #265: 문장만 남겨
+# 칸과 무관한 실패도 '칸 다시'로 갔다). 종류가 없는 실패는 전처럼 칸 실패로 본다
+SKIP_CHECKS = "checks"  # 통계표 찾기 조건 ✘
+SKIP_CELLS = "cells"  # 질문 조건을 표 칸에 잇지 못함
+SKIP_MISSING = "missing"  # 칸은 이었는데 값이 비공개 · 결측
+SKIP_TABLE = "table"  # 표가 질문과 맞지 않음 (추계 · 기간 · 여러 표 · 모집단)
+SKIP_PLAN = "plan"  # 계산 계획 문제 (거를 지표가 없음)
 
 
 def skip_reason(
@@ -2086,7 +2099,7 @@ def skip_reason(
         return None
     if entry["kind"] == "other":
         if not entry.get("checks"):
-            return "고른 표가 아닌데 확인한 조건이 없음"
+            return NO_CHECKS_SKIP
         if picked_exact:
             return EXACT_SKIP
     return None
@@ -2156,7 +2169,9 @@ async def compute_from_handoff(
 
     if res and multi_indicator.TOP_REGION_OF.search(question):
         if "value" in (res.get("result") or {}) and "ranking" not in (res.get("result") or {}):
-            trace["dynamic"].append({"skip": "'가장 많은 지역의 값'인데 거르는 지표가 없음"})
+            trace["dynamic"].append(
+                {"skip": "'가장 많은 지역의 값'인데 거르는 지표가 없음", "skip_kind": SKIP_PLAN}
+            )
             return None
     return res
 
@@ -2197,7 +2212,9 @@ async def _compute_target(
     h = found["handoff"]
     trace.setdefault("dynamic", [])
     if target.get("together"):
-        trace["dynamic"].append({"skip": "한 통계가 여러 표로 나뉨 (함께 볼 표)"})
+        trace["dynamic"].append(
+            {"skip": "한 통계가 여러 표로 나뉨 (함께 볼 표)", "skip_kind": SKIP_TABLE}
+        )
         return None
     u = h.get("understanding") or {}
     if multi:
@@ -2468,12 +2485,17 @@ async def _compute_target(
         sub: dict = {"dynamic": []}
         tbl_id = entry["tbl_id"]
         if why := skip_reason(entry, exact, q, multi):
-            sub["dynamic"].append({"tbl_id": tbl_id, "kind": entry["kind"], "skip": why})
+            step = {"tbl_id": tbl_id, "kind": entry["kind"], "skip": why}
+            if why != EXACT_SKIP:
+                step["skip_kind"] = SKIP_TABLE if why == NO_CHECKS_SKIP else SKIP_CHECKS
+            sub["dynamic"].append(step)
             return None, None, sub
         if recent and entry.get("end_year") and entry["end_year"] < recent:
             said = "지금을 물었는데" if now_asked else "연도를 말하지 않았는데"
             why = f"{said} {entry['end_year']}년까지인 표"
-            sub["dynamic"].append({"tbl_id": tbl_id, "kind": entry["kind"], "skip": why})
+            sub["dynamic"].append(
+                {"tbl_id": tbl_id, "kind": entry["kind"], "skip": why, "skip_kind": SKIP_TABLE}
+            )
             return None, None, sub
         if u.get("projection"):
             try:
@@ -2482,7 +2504,11 @@ async def _compute_target(
                 projection = True
             if not projection:
                 sub["dynamic"].append(
-                    {"tbl_id": tbl_id, "skip": "장래 추계를 물었는데 추계 표가 아님"}
+                    {
+                        "tbl_id": tbl_id,
+                        "skip": "장래 추계를 물었는데 추계 표가 아님",
+                        "skip_kind": SKIP_TABLE,
+                    }
                 )
                 return None, None, sub
         res, ask = await compute(entry, q, sub, llm=False)
@@ -2668,7 +2694,8 @@ async def _compute_target(
         merge(sub)
         return res
 
-    if (swapped := await _substituted(entries, q, run, trace)) is not None:
+    computed = {e["tbl_id"]: res for e, (res, _, _) in zip(entries, outcomes, strict=True)}
+    if (swapped := await _substituted(entries, q, run, trace, computed)) is not None:
         return swapped
 
     attempts = [
@@ -2694,6 +2721,17 @@ async def _compute_target(
 MAX_SUBSTITUTE = 3  # 대안 답변을 찾아볼 후보 표 수 (순위 순)
 
 
+def _band_mismatch_swap(q: dict, res: dict | None):
+    """물은 조건 그대로 계산한 답이 연령 구간 불일치면 가장 가까운 구간 (사전 경로와 같은 규칙)"""
+    result = (res or {}).get("result") or {}
+    if (res or {}).get("status") != "band_mismatch" or not result.get("available_band_ranges"):
+        return None
+    swap = substitute.band_swap(q, result)
+    if swap is None or swap.before == swap.after:
+        return None
+    return swap
+
+
 def _age_bands(tbl_id: str) -> list[tuple[int, int | None]]:
     dims, region_dim, _ = schema(tbl_id)
     for d in dims:
@@ -2704,9 +2742,12 @@ def _age_bands(tbl_id: str) -> list[tuple[int, int | None]]:
     return []
 
 
-async def _substituted(entries: list[dict], q: dict, run, trace: dict) -> dict | None:
+async def _substituted(
+    entries: list[dict], q: dict, run, trace: dict, computed: dict | None = None
+) -> dict | None:
     """후보 표가 조건 하나(연령 구간 · 지역 단위)만 못 맞추면 그 조건을 가장 가까운 것으로 바꿔
-    계산한다 (대안 답변, docs/clarify_refusal_spec_2026-11-27.md)"""
+    계산한다 (대안 답변, docs/clarify_refusal_spec_2026-11-27.md). computed: 표마다 물은 조건
+    그대로 계산한 답 — 검사는 통과했는데 계산이 연령 구간 불일치(band_mismatch)로 끝난 표도 본다"""
     from app.core.config import get_settings
 
     if not get_settings().alternative_answer or q.get("substituted"):
@@ -2720,6 +2761,14 @@ async def _substituted(entries: list[dict], q: dict, run, trace: dict) -> dict |
         if swap is None and age_items:
             bands = await run_in_threadpool(_age_bands, entry["tbl_id"])
             swap = substitute.table_band_swap(q, checks, bands, name)
+        if swap is None and (swap := _band_mismatch_swap(q, (computed or {}).get(entry["tbl_id"]))):
+            # 검사는 연령 ✔였는데 계산해 보니 표 구간과 안 맞음 ('23~27세' · 5세 구간 표).
+            # 11/29 PR 검토: 사전은 대안을 내는데 표 경로는 구간 안내로 끝났다
+            age_items = [
+                k.removeprefix("item:")
+                for k in checks
+                if k.startswith("item:") and substitute.is_age_item(k.removeprefix("item:"))
+            ]
         if swap is None:
             continue
         fixed = {**entry, "checks": {**checks}}
@@ -2962,6 +3011,7 @@ async def _try_once(
                 tbl_nm = ""
         if limit := age_limit(tbl_nm, question, kind):
             step["skip"] = f"{limit}만 집계해 질문의 모집단과 다름"
+            step["skip_kind"] = SKIP_TABLE
             return population_limit_answer(parsed, tbl_id, org_id, tbl_nm, limit), None
     extra = {"fetch_sem": fetch_sem} if fetch_sem is not None else {}
     spec, why = await _build(tbl_id, org_id, question, parsed, step, forced, slots, **extra)
@@ -2970,6 +3020,7 @@ async def _try_once(
         return await run_in_threadpool(band_answer, parsed, tbl_id, why), None
     if spec is None:
         step["skip"] = str(why)
+        step["skip_kind"] = SKIP_CELLS
         return None, why if isinstance(why, Ask) else None
     step["cells"] = spec["cells"]
     if spec.get("ignore_ages") and notice:
@@ -2984,6 +3035,7 @@ async def _try_once(
         if res["status"] == "ok":
             return res, None
         step["skip"] = res.get("answer", "")[:60]
+        step["skip_kind"] = SKIP_MISSING if res["status"] == "missing_data" else SKIP_CELLS
         return None, None
     flags: list = []
     flag_scope = lookup.EMPTY_FLAGS.set(flags)
@@ -2994,6 +3046,7 @@ async def _try_once(
     step["status"] = res["status"]
     if res["status"] == "ok" and not has_values(res.get("result") or {}):
         step["skip"] = "값이 없음 (비공개·결측)"
+        step["skip_kind"] = SKIP_MISSING
         if "X" in flags:
             step["flag"] = "X"
         return None, None

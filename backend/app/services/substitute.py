@@ -14,7 +14,7 @@ from fractions import Fraction
 from typing import Any
 
 from app.services import agegroup
-from app.services.josa import josa
+from app.services.josa import josa, ro
 
 DONG_TABLE = "DT_1B04005N"  # 행정구역(읍면동)별 인구: 읍면동 → 시군구를 찾는 데 쓴다
 DONG = re.compile(r"^([가-힣]{1,6}?)(?:\d*|본)?(동|읍|면)$")
@@ -194,6 +194,28 @@ def dong_parent(name: str, labels: list[tuple[str, str]]) -> str | None:
     return f"{sido} {sigungu}" if sido else sigungu
 
 
+def same_name_places(area: str, labels: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """'중동' · '일산'과 같은 이름의 읍면동이 있는 시군구 → [(시군구 코드 5자리, '시도 시군구')].
+    생활권 이름(qa.SUB_AREAS)이 다른 곳의 동 이름이기도 한지 본다 (11/29 PR 검토 #268)"""
+    stem = area[:-1] if area.endswith("동") else area
+    by_code = dict(labels)
+    pattern = re.compile(rf"{re.escape(stem)}(?:\d*|본|제\d+)?(?:\d+가)?[동읍면]")
+    out: dict[str, str] = {}
+    for code, label in labels:
+        if len(code) == 10 and pattern.fullmatch(label):
+            sido, sigungu = by_code.get(code[:2], ""), by_code.get(code[:5], "")
+            city = by_code.get(code[:4] + "0", "") if code[4] != "0" else ""  # 일반구의 시
+            out.setdefault(code[:5], " ".join(x for x in (sido, city, sigungu) if x))
+    return list(out.items())
+
+
+def also_text(name: str, also: list[str]) -> str:
+    """같은 이름의 동이 다른 곳에도 있다는 안내 한 문장"""
+    where = " · ".join(also[:3]) + (" 등" if len(also) > 3 else "")
+    quoted = f"'{name}'"
+    return f"{where}에도 {josa(quoted, '이가')} 있으니, 다른 곳이면 지역을 함께 말씀해 주세요."
+
+
 def region_swap(q: dict, result: dict, labels: list[tuple[str, str]]) -> Swap | None:
     """읍면동 → 속한 시군구"""
     if result.get("status") != "unknown_region":
@@ -207,6 +229,12 @@ def region_swap(q: dict, result: dict, labels: list[tuple[str, str]]) -> Swap | 
         return None
     short = parent.split()[-1]
     lead = f"'{name}' 같은 읍면동 단위 자료는 없어 {short} 값으로 답합니다."
+    sub = q.get("sub_area") or []
+    if len(sub) > 2 and sub[2]:
+        # 같은 이름의 동이 다른 곳에도 있다: 생활권으로 보고 답했다고 밝힌다 (11/29 세진 '가')
+        quoted = f"'{name}'"
+        lead = f"{josa(quoted, '을를')} {ro(f'{short} {name}')} 보고 {short} 값으로 답합니다. "
+        lead += also_text(name, sub[2])
     change = {"regions": [parent], "sub_area": None}
     return Swap("지역", name, parent, change, lead, because="unknown_region")
 
@@ -228,6 +256,39 @@ def mark(result: dict, swap: Swap) -> dict:
     lead = result.get("lead")
     result["lead"] = f"{swap.lead} {lead}" if lead else swap.lead
     return result
+
+
+def _parts(result: dict) -> list[dict]:
+    if result.get("split"):
+        return [leaf for part in result["split"] for leaf in _parts(part)]
+    return [result]
+
+
+def _same_change(a: dict, b: dict) -> bool:
+    return all(a.get(k) == b.get(k) for k in ("name", "from", "to"))
+
+
+def common_change(result: dict | None) -> dict | None:
+    """답에서 바꾼 조건 (changed_condition). 여러 값으로 나눈 답(지표 여럿 · 남녀 따로)은 값마다
+    대안 답변을 하므로, 모든 값이 같은 조건을 같게 바꿨을 때 그 조건 (11/29 PR 검토 #268:
+    '1980년 세종 총인구와 세대수'가 바꾼 사실을 두 번 쓰고, 최상위에 없어 판정이 몰랐다)"""
+    result = result or {}
+    if cc := result.get("changed_condition"):
+        return cc
+    if not result.get("split"):
+        return None
+    changes = [p.get("changed_condition") for p in _parts(result)]
+    if not changes or not all(changes) or not all(_same_change(changes[0], c) for c in changes):
+        return None
+    return changes[0]
+
+
+def shared_lead(parts: list[dict]) -> str | None:
+    """나눈 값들이 모두 같은 '바꾼 사실' 첫 문장을 가지면 그 문장 (답에 한 번만 쓴다)"""
+    leads = [p.get("lead") for p in parts]
+    if len(parts) > 1 and all(leads) and len(set(leads)) == 1:
+        return leads[0]
+    return None
 
 
 def applied_conditions(parsed: dict, result: dict) -> dict:
