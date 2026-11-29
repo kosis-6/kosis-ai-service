@@ -42,6 +42,7 @@ from app.services import (
     reports,
     search_llm,
     slots,
+    substitute,
     table_check,
     table_guide,
     timeref,
@@ -2887,7 +2888,7 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
 def _tables_first(res: dict) -> bool:
     """사전의 연도 대안(수록 기간 전 → 첫해) · 연령 구간 대안인데 통계표에서 물은 조건을 먼저
     찾아볼 답"""
-    cc = (res.get("result") or {}).get("changed_condition") or {}
+    cc = substitute.common_change(res.get("result")) or {}
     return bool(cc.get("tables_first")) and res.get("request_type") in (NEW, REPLY)
 
 
@@ -2898,7 +2899,7 @@ async def _table_for_asked_year(
     둔다 (통계표 목록 안내로 바꾸지 않는다: 값으로 답할 수 있으면 값이 낫다, 11/28 세진)"""
     sid = (state or {}).get("search_session") or table_guide.new_search_session()
     trace = res.setdefault("trace", {})
-    cc = (res.get("result") or {}).get("changed_condition") or {}
+    cc = substitute.common_change(res.get("result")) or {}
     # 응답의 parsed 에는 대안이 바꾼 조건이 덮여 있다: 물은 조건으로 되돌려 찾는다
     parsed = {**(res.get("parsed") or {}), **(cc.get("asked") or {})}
     try:
@@ -3284,8 +3285,9 @@ CHANGE_REASONS = {
 
 
 def _disclosed_change(res: dict, verdict: dict) -> bool:
-    """판정 '다시'의 이유가 대안 답변에서 밝히고 바꾼 조건에 관한 것인가"""
-    cc = (res.get("result") or {}).get("changed_condition") or {}
+    """판정 '다시'의 이유가 대안 답변에서 밝히고 바꾼 조건에 관한 것인가. 지표 여럿 · 남녀 따로로
+    나눈 답은 값마다 같은 조건을 바꿨을 때 (substitute.common_change)"""
+    cc = substitute.common_change(res.get("result")) or {}
     return verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set())
 
 

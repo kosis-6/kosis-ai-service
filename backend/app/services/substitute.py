@@ -230,6 +230,39 @@ def mark(result: dict, swap: Swap) -> dict:
     return result
 
 
+def _parts(result: dict) -> list[dict]:
+    if result.get("split"):
+        return [leaf for part in result["split"] for leaf in _parts(part)]
+    return [result]
+
+
+def _same_change(a: dict, b: dict) -> bool:
+    return all(a.get(k) == b.get(k) for k in ("name", "from", "to"))
+
+
+def common_change(result: dict | None) -> dict | None:
+    """답에서 바꾼 조건 (changed_condition). 여러 값으로 나눈 답(지표 여럿 · 남녀 따로)은 값마다
+    대안 답변을 하므로, 모든 값이 같은 조건을 같게 바꿨을 때 그 조건 (11/29 PR 검토 #268:
+    '1980년 세종 총인구와 세대수'가 바꾼 사실을 두 번 쓰고, 최상위에 없어 판정이 몰랐다)"""
+    result = result or {}
+    if cc := result.get("changed_condition"):
+        return cc
+    if not result.get("split"):
+        return None
+    changes = [p.get("changed_condition") for p in _parts(result)]
+    if not changes or not all(changes) or not all(_same_change(changes[0], c) for c in changes):
+        return None
+    return changes[0]
+
+
+def shared_lead(parts: list[dict]) -> str | None:
+    """나눈 값들이 모두 같은 '바꾼 사실' 첫 문장을 가지면 그 문장 (답에 한 번만 쓴다)"""
+    leads = [p.get("lead") for p in parts]
+    if len(parts) > 1 and all(leads) and len(set(leads)) == 1:
+        return leads[0]
+    return None
+
+
 def applied_conditions(parsed: dict, result: dict) -> dict:
     change = (result.get("changed_condition") or {}).get("applied")
     return {**parsed, **change} if change else parsed

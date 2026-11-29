@@ -223,3 +223,61 @@ def test_table_band_swap_skips_when_the_asked_band_exists() -> None:
     five = [(20, 24), (25, 29), (30, 34)]
     checks = {"class:연령": True, "item:25~29세": False}
     assert sb.table_band_swap(q, checks, five, "표") is None
+
+
+def _part(name: str, cc: dict | None) -> dict:
+    lead = (
+        "세종특별자치시는 2012년에 생겨 1980년 자료가 없어 2012년 값으로 답합니다." if cc else None
+    )
+    return {
+        "status": "ok",
+        "indicator": name,
+        "value": 1,
+        "unit": "명",
+        "region": "세종특별자치시",
+        "year": 2012,
+        **({"changed_condition": cc, "lead": lead} if cc else {}),
+    }
+
+
+CC = {"name": "연도", "from": "1980년", "to": "2012년", "because": "region_not_in_year"}
+
+
+def test_split_answer_states_the_shared_change_once() -> None:
+    """지표 여럿으로 나눈 답이 값마다 같은 대안(연도)을 했으면 바꾼 사실은 한 번 (11/29 #268)"""
+    from app.services import qa
+
+    split = {
+        "status": "ok",
+        "split_by": "indicator",
+        "split": [_part("총인구", CC), _part("세대수", dict(CC))],
+    }
+    text = qa.summary(split)
+    assert text.count("2012년에 생겨") == 1 and text.startswith("세종특별자치시는 2012년에 생겨")
+    assert "총인구" in text and "세대수" in text
+    assert sb.common_change(split) == CC
+
+
+def test_split_answer_with_one_changed_part_keeps_its_own_lead() -> None:
+    from app.services import qa
+
+    split = {
+        "status": "ok",
+        "split_by": "indicator",
+        "split": [_part("총인구", CC), _part("x", None)],
+    }
+    assert qa.summary(split).count("2012년에 생겨") == 1
+    assert sb.common_change(split) is None  # 한 값만 바꿨으면 답 전체의 대안이 아니다
+
+
+def test_judge_sees_the_shared_change_of_a_split_answer() -> None:
+    from app.services import answer_judge, ask_session
+
+    split = {
+        "status": "ok",
+        "split_by": "indicator",
+        "split": [_part("총인구", CC), _part("세대수", dict(CC))],
+    }
+    assert "바꾼 조건: 연도 1980년 → 2012년" in answer_judge.describe(split, {})
+    res = {"result": split}
+    assert ask_session._disclosed_change(res, {"reason": "기간이 다름"})

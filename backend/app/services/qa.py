@@ -4397,7 +4397,17 @@ def _region_trend_end(r):
 
 def _split_text(r):
     parts = r["split"]
+    if lead := substitute.shared_lead(parts):
+        # 값마다 같은 대안 답변(같은 연도로 바꿈): 바꾼 사실은 맨 앞에 한 번만 (11/29 #268)
+        text = " ".join(summary({**p, "lead": None}) for p in parts)
+        return lead + "\n" + text + _split_tail(r, parts)
     text = " ".join(summary(p) for p in parts)
+    return text + _split_tail(r, parts)
+
+
+def _split_tail(r, parts):
+    """나눈 값들 뒤에 붙는 말: 지역별 추이의 끝 · 두 값의 차이"""
+    text = ""
     if r.get("split_by") == "region":
         return text + _region_trend_end(r)
     vals = [p.get("value") for p in parts]
