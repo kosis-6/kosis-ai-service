@@ -1444,6 +1444,11 @@ def _plain_name(
         return name, joined
     # 끝말은 표가 세는 대상과 단위를 따른다 (칸 이름 + '수'가 다른 뜻으로 읽히지 않게, 11/30)
     subject = table_subject(tbl_nm)
+    event = re.sub(r"건수$", "", _norm(subject))
+    if unit == "건" and plan.couple and event in COUPLE_EVENTS and _couple_side(named, plan):
+        # 부부 단위 표에서 한쪽 성별을 고른 건수는 그 성별의 사람 수와 같다 (한 건에 남자 한 명 ·
+        # 여자 한 명): '30대 남자 혼인 건수' → '혼인한 30대 남자 수'
+        return f"{event}한 {name} 수", joined
     if unit == "건" and subject and _norm(subject) not in _norm(name):
         return f"{name} {subject} 건수", joined  # '30대 남자 수 … 건' → '30대 남자 혼인 건수'
     if unit in ("명", "천명") and subject.endswith("인구") and _norm(subject) not in _norm(name):
@@ -1451,6 +1456,19 @@ def _plain_name(
     if any(w.endswith("수") for w in name.split()):
         return name, joined  # 칸 이름에 이미 '수'가 있다 ('이동자수 경기도 수'가 되지 않게)
     return f"{name} 수", joined
+
+
+COUPLE_EVENTS = {"혼인", "이혼"}
+COUPLE_SIDES = {"남자", "여자", "남", "여", "남편", "아내"}
+
+
+def _couple_side(named: list[Dim], plan: Plan) -> bool:
+    """부부 단위 표에서 질문이 한쪽 성별 칸을 골랐나 (기본으로 붙인 남편 칸은 matched 에 없다)"""
+    return any(
+        _norm(_label_name(d.codes.get(plan.matched[d.no], ""))) in COUPLE_SIDES
+        for d in named
+        if d.no in plan.matched
+    )
 
 
 def _cells(plan: Plan, dims: list[Dim]) -> str:

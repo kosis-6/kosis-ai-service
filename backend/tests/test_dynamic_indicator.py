@@ -2155,6 +2155,20 @@ def test_couple_counted_sex_dimension_uses_male_cell() -> None:
     assert why is None and not plan.couple
 
 
+def test_couple_table_sex_cell_named_as_people() -> None:
+    """부부 단위 표에서 한쪽 성별을 고른 건수는 그 성별의 사람 수 ('혼인한 남자 수')"""
+    items = d.Dim(0, "항목", {"T3": "혼인"})
+    region = d.Dim(1, "시도별", {"00": "전국", "21": "부산광역시"})
+    sex = d.Dim(2, "성별", {"1": "남자", "2": "여자"})
+    title = "시도/성별 혼인"
+    plan, _ = d.choose("부산 혼인한 남자", {"sex": "남"}, [items, region, sex], 1, couple=True)
+    dims = [items, region, sex]
+    assert d._name({}, dims, plan, True, unit="건", tbl_nm=title) == "혼인한 남자 수"
+    # 성별을 묻지 않아 기본으로 남편 칸을 쓴 건수는 그대로 건수
+    plan, _ = d.choose("부산 혼인 건수", {"sex": "계"}, [items, region, sex], 1, couple=True)
+    assert d._name({}, dims, plan, True, unit="건", tbl_nm=title) != "혼인한 남자 수"
+
+
 def test_no_sex_total_split_builds_sexes_without_total(monkeypatch) -> None:
     items = d.Dim(0, "항목", {"1": "남자", "2": "여자"})
     region = d.Dim(1, "시도별", {"00": "전국", "11": "서울특별시"})
