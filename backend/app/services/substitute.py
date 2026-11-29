@@ -13,11 +13,17 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any
 
+from app.services import agegroup
 from app.services.josa import josa
 
 DONG_TABLE = "DT_1B04005N"  # 행정구역(읍면동)별 인구: 읍면동 → 시군구를 찾는 데 쓴다
 DONG = re.compile(r"^([가-힣]{1,6}?)(?:\d*|본)?(동|읍|면)$")
 RATE_WORDS = re.compile(r"율|률|비$|비율|지수|평균|중위|기대수명")
+AGE_RANGE = re.compile(
+    r"(?:만\s*)?(\d+)\s*(?:세|살)\s*(?:부터|에서)\s*(?:만\s*)?"
+    r"(\d+)\s*(?:세|살)\s*(?:까지|사이)?"
+)
+AGE_POINT = re.compile(r"(?:만\s*)?\d+\s*(?:세|살)")
 
 
 @dataclass
@@ -29,6 +35,7 @@ class Swap:
     lead: str  # 답 첫 문장
     others: list[str] = field(default_factory=list)  # 다른 대안 (후속 버튼용)
     why: str = ""  # 바꾼 이유만 (follow가 이어 쓸 때)
+    because: str = ""  # 바꾸게 된 원래 status (region_not_in_year · out_of_range …)
 
     def record(self) -> dict[str, Any]:
         return {
@@ -36,6 +43,8 @@ class Swap:
             "from": self.before,
             "to": self.after,
             "others": self.others,
+            "applied": self.change,
+            "because": self.because,
         }
 
 
@@ -58,7 +67,7 @@ def year_swap(q: dict, result: dict) -> Swap | None:
         where = result.get("region") or "이 지역"
         lead = f"{josa(where, '은는')} {born}년에 생겨 {y}년 자료가 없어 {born}년 값으로 답합니다."
         why = f"{josa(where, '은는')} {born}년에 생겼고"
-        return Swap("연도", f"{y}년", f"{born}년", {"year": born}, lead, why=why)
+        return Swap("연도", f"{y}년", f"{born}년", {"year": born}, lead, why=why, because=status)
     if status == "out_of_range" and (span := result.get("available_years")):
         lo, _ = span
         if not isinstance(lo, int) or y >= lo:
@@ -68,7 +77,7 @@ def year_swap(q: dict, result: dict) -> Swap | None:
             f"{josa(what, '은는')} {lo}년부터 자료가 있어 {y}년 대신 가장 가까운 {lo}년 값으로 "
             "답합니다."
         )
-        return Swap("연도", f"{y}년", f"{lo}년", {"year": lo}, lead)
+        return Swap("연도", f"{y}년", f"{lo}년", {"year": lo}, lead, because=status)
     return None
 
 
@@ -83,7 +92,8 @@ def follow(first: Swap, q: dict, again: dict) -> Swap | None:
         if first.why
         else second.lead.replace(second.before, first.before)
     )
-    return Swap("연도", first.before, second.after, second.change, lead)
+    # 두 번째로 바꾼 까닭(수록 기간 전)이 마지막 값을 정했으니 그 까닭을 남긴다
+    return Swap("연도", first.before, second.after, second.change, lead, because=second.because)
 
 
 OPEN_END = 100  # 'N세 이상' 구간의 끝으로 보는 나이
@@ -151,9 +161,10 @@ def band_swap(q: dict, result: dict) -> Swap | None:
         "연령",
         _label(asked),
         _label(band),
-        {"ages": new, "age_group": None},
+        {"ages": new, "age_group": None, "age_note": None, "born": None},
         lead,
         [_label(b) for b in others[:2]],
+        because=str(result.get("status") or ""),
     )
 
 
@@ -197,7 +208,7 @@ def region_swap(q: dict, result: dict, labels: list[tuple[str, str]]) -> Swap | 
     short = parent.split()[-1]
     lead = f"'{name}' 같은 읍면동 단위 자료는 없어 {short} 값으로 답합니다."
     change = {"regions": [parent], "sub_area": None}
-    return Swap("지역", name, parent, change, lead)
+    return Swap("지역", name, parent, change, lead, because="unknown_region")
 
 
 def plan(q: dict, result: dict, dong_labels=None) -> Swap | None:
@@ -219,18 +230,41 @@ def mark(result: dict, swap: Swap) -> dict:
     return result
 
 
+def applied_conditions(parsed: dict, result: dict) -> dict:
+    change = (result.get("changed_condition") or {}).get("applied")
+    return {**parsed, **change} if change else parsed
+
+
+def is_age_item(item: str) -> bool:
+    text = agegroup.native_to_digits(item).strip()
+    span = agegroup.span(text)
+    return bool(
+        AGE_RANGE.fullmatch(text) or AGE_POINT.fullmatch(text) or (span and span.expr == text)
+    )
+
+
+def age_band_items(checks: dict) -> list[str]:
+    """연령 구간만 맞지 않은 경우 바꿔도 되는 검색 항목을 돌려준다."""
+    failed = [key for key, ok in checks.items() if ok is False]
+    if checks.get("class:연령") is not True:
+        return []
+    items = []
+    for key in failed:
+        if not key.startswith("item:"):
+            return []
+        item = key.removeprefix("item:")
+        if not is_age_item(item):
+            return []
+        items.append(item)
+    return items
+
+
 def table_band_swap(
     q: dict, checks: dict, bands: list[tuple[int, int | None]], name: str
 ) -> Swap | None:
     """표 경로: 후보 표가 연령 칸만 ✘ (연령 분류는 있음) → 표의 가장 가까운 구간"""
-    from app.services.refusal import AGE_ITEM  # 답변 불가의 band_only 와 같은 기준
-
-    failed = [k for k, ok in (checks or {}).items() if ok is False]
-    if not failed or checks.get("class:연령") is not True:
-        return None
-    # 안 맞은 칸이 모두 연령 칸일 때만. 11/28 PR 검토: '미혼' 같은 칸이 ✘여도 연령 대안으로
-    # 들어가 그 칸을 연령 구간으로 바꿔 끼워 조건이 사라졌다 (swap_items)
-    if not all(k.startswith("item:") and AGE_ITEM.search(k) for k in failed):
+    # 안 맞은 칸이 모두 연령 칸일 때만 (11/28 PR 검토: '미혼' 칸이 ✘여도 연령 대안으로 들어갔다)
+    if not age_band_items(checks or {}):
         return None
     result = {"status": "band_mismatch", "available_band_ranges": bands, "indicator": name}
     swap = band_swap(q, result)
@@ -251,7 +285,8 @@ def table_region_swap(q: dict, checks: dict, resolve, name: str) -> Swap | None:
     sido = reg["sido_name"]
     what = f"'{name}' 통계는" if name else "이 통계는"
     lead = f"{what} 시도 단위까지만 집계돼 {sido} 값으로 답합니다."
-    return Swap("지역", reg.get("display") or regions[0], sido, {"regions": [sido]}, lead)
+    shown = reg.get("display") or regions[0]
+    return Swap("지역", shown, sido, {"regions": [sido]}, lead, because="region_level")
 
 
 def mark_response(res: dict, swap: Swap) -> dict:
@@ -259,6 +294,7 @@ def mark_response(res: dict, swap: Swap) -> dict:
     result = res.setdefault("result", {})
     if isinstance(result, dict):
         result["changed_condition"] = swap.record()
+        res["parsed"] = applied_conditions(res.get("parsed") or {}, result)
     answer = res.get("answer") or ""
     if not answer.startswith(swap.lead):
         res["answer"] = f"{swap.lead}\n{answer}" if answer else swap.lead

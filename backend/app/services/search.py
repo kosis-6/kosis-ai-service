@@ -166,6 +166,33 @@ def has_value(t: dict[str, Any], key: str) -> bool:
     return key in t["meta_n"] or key in t.get("values_n", ())
 
 
+def _child_count_values(t: dict[str, Any]) -> set[tuple[int, int | None]]:
+    counts = {
+        count
+        for item in t.get("items") or []
+        for count in agegroup.child_counts(item["name"], child_axis="자녀수" in t["name_n"])
+    }
+    for c in t.get("classifications") or []:
+        child_axis = bool(agegroup.CHILD_COUNT_AXES.search(c["name"]))
+        for label in c.get("values") or c.get("sample_values") or []:
+            counts.update(agegroup.child_counts(label, child_axis=child_axis))
+    return counts
+
+
+# '입국연도가 2024년'의 항목 '2024년'. 입국연도별 표는 칸 이름이 '2024'라 글자로는 맞지 않아,
+# 항목 검사가 ✘로 보고 '2024년 조건을 충족하지 않습니다'를 붙였다 (LLM 검토가 exact 라고 할 때만
+# 가려졌다, 11/28)
+YEAR_ITEM = re.compile(r"^((?:19|20)\d{2})년?$")
+
+
+def has_year_value(t: dict[str, Any], year: str) -> bool:
+    """표가 그 해를 분류 값(입국연도 · 귀화연도 같은 칸)으로 가졌는가.
+    이름이 정확히 그 해인 칸만 본다"""
+    names = {norm(i["name"]) for i in t.get("items") or []}
+    values = t.get("values_n", ())
+    return any(k in names or k in values for k in (year, f"{year}년"))
+
+
 def _set_family_last_year(tables: list[dict[str, Any]]) -> None:
     fam_last: dict[str, int] = {}
     for t in tables:
@@ -496,6 +523,7 @@ def ground_conditions(slots: dict[str, Any]) -> dict[str, Any]:
     text = norm(keyword_query(slots))
 
     age_said = bool(CLASS_SAID["연령"].search(question)) or agegroup.span(question) is not None
+    entry_years = slot_parser.entry_cohort_years(question)
 
     def seen(w: str) -> bool:
         return w in said or w in text or stem(w) in said
@@ -511,6 +539,8 @@ def ground_conditions(slots: dict[str, Any]) -> dict[str, Any]:
         if len(parts) > 1 and all(seen(w) for w in parts):
             return True
         if kind == "class":
+            if key == "입국연도" and entry_years:
+                return True
             axis = next(
                 (a for k in (norm(word), key) if (a := CLASS_ALIAS.get(k, k)) in CLASS_SAID), key
             )
@@ -584,6 +614,11 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
         else:
             key = CLASS_ALIAS.get(norm(cls).removesuffix("별"), norm(cls).removesuffix("별"))
             ok = any(key in n for n in t["class_n"]) or key in t["name_n"] or has_value(t, key)
+            if key == "미성년자녀유무" and not ok:
+                ok = has_value(t, "미성년자녀없음") or (
+                    any("미성년자녀수" in n for n in [t["name_n"], *t["class_n"]])
+                    and (0, 0) in _child_count_values(t)
+                )
             if key == "연령" and not ok:
                 ok = any("각세" in n for n in t["class_n"]) or "각세" in t["name_n"]
             if key == "연령" and ok and not has_age_axis(t):
@@ -594,8 +629,15 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
             )
         out[f"class:{cls}"] = ok
     question = slots.get("question") or ""
+    child_counts = agegroup.child_counts(question)
+    checked_child_items = set()
     for item in c["items"]:
         key = norm(item)
+        if len(child_counts) == 1 and child_counts == agegroup.child_counts(item, child_axis=True):
+            checked = f"item:{item}"
+            out[checked] = child_counts <= _child_count_values(t)
+            checked_child_items.add(checked)
+            continue
         if counted := agegroup.count_words(item, question):
             ok = all(
                 w in t["name_n"] or has_value(t, w) or stem(w) in t.get("words", ())
@@ -607,6 +649,8 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
             ok = has_value(t, key) or key in t["name_n"]
         if not ok and not counted:
             ok = stem(key) in t.get("words", ())
+        if not ok and (y := YEAR_ITEM.match(key)):
+            ok = has_year_value(t, y[1])
         if not ok and (a := agegroup.span(item)) and t["age_cov"] is not None:
             lo, hi = t["age_cov"]
             rest = norm(item.replace(a.expr, " "))
@@ -620,6 +664,9 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
             )
             ok = rest_ok and lo <= a.lo and (hi is None or (a.hi is not None and a.hi <= hi))
         out[f"item:{item}"] = ok
+    if len(child_counts) == 1 and not checked_child_items:
+        out["item:자녀 수"] = child_counts <= _child_count_values(t)
+        checked_child_items.add("item:자녀 수")
     if (age := slots.get("age")) and t["age_cov"] is not None:
         lo, hi = t["age_cov"]
         out["age"] = lo <= age["lo"] and (hi is None or (age["hi"] is not None and age["hi"] <= hi))
@@ -641,7 +688,12 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
         )
     for k, ok in out.items():
         kind, _, word = k.partition(":")
-        if not ok and kind in ("item", "class") and by_dictionary(t, word):
+        if (
+            not ok
+            and k not in checked_child_items
+            and kind in ("item", "class")
+            and by_dictionary(t, word)
+        ):
             out[k] = True
     return out
 

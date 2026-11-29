@@ -10,11 +10,6 @@ result는 질문 유형마다 모양이 다르다 (value / series / values / ran
 
 from typing import Any
 
-# 추계 표의 결과 안내문에 붙는 말 (dynamic_indicator.PROJECTION_NOTE · indicators.projection).
-# '장래추계'는 보지 않는다: 실측값에도 붙는 기준 안내(총인구 basis_note "…장래추계인구(7월 1일
-# 기준)와는 값이 다릅니다")에 들어 있어 주민등록 실측값을 추계로 봤다 (#266 버그 3, 11/29)
-PROJECTION_WORDS = ("추계값",)
-
 
 def _when(r: dict) -> str | None:
     if r.get("period_label") or r.get("as_of"):
@@ -46,12 +41,11 @@ def _ages(parsed: dict | None) -> str | None:
 
 def is_projection(r: dict) -> bool:
     """결과만 보고 추계값인지 판단한다 (DB 조회 없음)"""
+    if isinstance(r.get("is_projection"), bool):
+        return r["is_projection"]
     if r.get("scenario") or r.get("future_after"):
         return True
-    if "추계" in str(r.get("basis") or ""):  # cross_indicator 와 같은 기준
-        return True
-    text = " ".join(str(x or "") for x in (r.get("answer_note"), *(r.get("notes") or [])))
-    return any(w in text for w in PROJECTION_WORDS)
+    return "추계" in str(r.get("basis") or "")
 
 
 def _region(r: dict, rows: list[dict]) -> str | None:

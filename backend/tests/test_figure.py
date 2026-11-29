@@ -152,8 +152,7 @@ def test_no_figure(r):
     [
         {"scenario": "중위"},
         {"future_after": 2025},
-        # 통계표 경로 추계 표의 안내문 (dynamic_indicator.PROJECTION_NOTE)
-        {"notes": ["장래추계 표의 추계값입니다(실적 아님). 다음 추계 때 바뀔 수 있습니다"]},
+        {"is_projection": True},
         {"basis": "장래가구추계 기준"},
     ],
 )
@@ -170,7 +169,12 @@ POPULATION_BASIS_NOTE = (
 
 def test_basis_note_naming_projection_is_not_a_projection():
     r = ok(region="서울특별시", year=2023, value=9386034, notes=[POPULATION_BASIS_NOTE])
-    assert figure.is_projection(r) is False
+    assert figure.figure_of(r)["is_projection"] is False
+
+
+def test_projection_mentioned_in_resident_population_note_is_not_a_projection():
+    r = ok(region="서울", year=2025, value=9299548, basis="주민등록인구, 12월 31일 기준")
+    r["notes"] = ["집계 기준이 장래추계인구와 다릅니다"]
     assert figure.figure_of(r)["is_projection"] is False
 
 

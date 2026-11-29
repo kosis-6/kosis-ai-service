@@ -310,6 +310,11 @@ def _two(op: str, question: str, parsed: dict, ok, trace: dict, combine=None) ->
         trace.setdefault("multi", {})["ratio_by"] = by
         (tn, num), (td, den) = ((ta, a), (tb, b)) if a_is_num else ((tb, b), (ta, a))
         scale = 100 if RATE_WORDS.search(question) else 1
+        cell = num.get("source_cell")
+        if scale == 100 and cell and cell == den.get("source_cell") and _span(tn) != _span(td):
+            # 다른 대상을 물었는데 분자와 분모가 같은 원자료를 읽으면 조건이 빠진 계산이다.
+            trace.setdefault("multi", {})["ratio_skip"] = "분자와 분모가 같은 원자료 항목을 사용함"
+            return None
         c = cross_indicator.Cross(
             _span(tn), _span(td), scale, "within" if scale == 100 else "versus"
         )
@@ -360,6 +365,11 @@ def _record_more(trace: dict, targets, outcomes) -> None:
 async def _intersect(question, parsed, found, targets, trace) -> dict | None:
     names = [_span(t) for t in targets]
     if not REGION_FILTER.search(question) and parsed.get("type") != "rank":
+        # 일부 자연어 질문은 조건을 지표 두 개로 잘못 분해한다. 같은 표에 두 분류 축이
+        # 함께 있으면 원 질문 전체를 그 표에서 계산해 본 뒤에만 "공동 집계 표 없음"으로 끝낸다.
+        if candidates := joint_candidates(found.get("handoff") or {}, targets):
+            if result := await _one_table_intersection(question, parsed, found, candidates, trace):
+                return result
         joined = " · ".join(f"'{n}'" for n in names)
         text = (
             f"{joined} 조건을 함께 만족하는 대상을 따로 집계한 통계표를 찾지 못했습니다. "
@@ -398,6 +408,33 @@ async def _intersect(question, parsed, found, targets, trace) -> dict | None:
     out = _response(question, parsed, result, trace, (), names)
     out["answer"] = f"{lead}.\n\n{out['answer']}"
     return out
+
+
+async def _one_table_intersection(question, parsed, found, candidates, trace):
+    target = {
+        "span": question,
+        "question": question,
+        "conditions": {},
+        "candidates": candidates,
+    }
+    sub = {"dynamic": []}
+    try:
+        result = await dynamic_indicator._compute_target(
+            question,
+            {**parsed, "indicators": None, "unsupported": None},
+            found,
+            target,
+            sub,
+        )
+    except Exception:
+        logger.exception("한 표에서 교집합 조건 계산 실패")
+        result = None
+    trace["multi"]["joint_table"] = {
+        "tables": [c.get("tbl_id") for c in candidates],
+        "status": (result or {}).get("status"),
+    }
+    trace.setdefault("dynamic", []).extend(sub.get("dynamic") or [])
+    return result if _ok(result) else None
 
 
 JOINT_MAX = 3  # 한 표 비율로 시도할 표 수
@@ -501,6 +538,8 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
             _two, op, question, parsed, ok, trace, h.get("combine")
         ):
             return combined
+        if trace["multi"].get("ratio_skip"):
+            return None  # 분자가 조건을 잃었다: 같은 값 둘을 나란히 보여 주지 않는다
         notes.append("두 값의 단위나 기준이 달라 직접 계산하지 않고 나란히 보여 드립니다")
     if op == "sum" and not failed and not gap:
         # 더하기 (재계획 A_10): 같은 시점 · 같은 단위의 건수만. 사전 경로의 합계와 같은 모양

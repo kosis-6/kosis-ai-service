@@ -387,6 +387,22 @@ def _text_hits(
             continue
         if found := _word_hits(question, d, subject):
             hits[d.no] = found
+    for no, codes in _entry_year_cells(
+        dims, subject, qa.slots.entry_cohort_years(question)
+    ).items():
+        if no not in skip:
+            hits[no] = codes
+    if len(asked_counts := agegroup.child_counts(question)) == 1:
+        for d in dims:
+            if d.no not in skip and _child_count_axis(d, subject):
+                hits.pop(d.no, None)
+                exact = [
+                    code
+                    for code, label in d.codes.items()
+                    if agegroup.child_counts(label, child_axis=True) == asked_counts
+                ]
+                if exact:
+                    hits[d.no] = exact
     return hits
 
 
@@ -867,22 +883,33 @@ def uncovered(
     question: str = "",
     tbl_nm: str = "",
 ) -> "str | BandMiss | None":
+    cond = (slots or {}).get("conditions") or {}
+    items = cond.get("items") or []
+    asked_counts = agegroup.child_counts(question) or {
+        count for item in items for count in agegroup.child_counts(item)
+    }
+    if len(asked_counts) == 1:
+        asked = next(iter(asked_counts))
+        if not _child_count_covered(asked, _picked_child_counts(plan, dims, region_dim, tbl_nm)):
+            return "질문의 자녀 수 조건을 선택한 칸에 반영할 수 없음"
     if not slots:
         return None
-    cond = slots.get("conditions") or {}
-    names = [_norm(d.codes[c]) for d in dims for no, c in plan.pick.items() if no == d.no]
+    labels = [d.codes[c] for d in dims for no, c in plan.pick.items() if no == d.no]
     if plan.multi:
         md = plan.multi_dim or next(d for d in dims if d.no == plan.multi[0])
-        names += [_norm(md.codes[c]) for c in plan.multi[1]]
+        labels += [md.codes[c] for c in plan.multi[1]]
+    names = [_norm(label) for label in labels]
     read = [_norm(a) for a, _ in slots.get("read_as") or [] if len(_norm(a)) >= 2]
     titles = [_norm(w) for w in slots.get("table_words") or [] if w]
     by_cells = slots.get("cells_by_llm") or slots.get("cells_by_binding")
-    for item in [] if by_cells else cond.get("items") or []:
+    for item in [] if by_cells else items:
         if len(word := _norm(item)) >= 2 and any(word in t for t in titles):
             continue
         if region_dim is not None and _lives_in_asked_region(item, parsed):
             continue
         if not _item_left(item, names, read, plan, parsed, question):
+            continue
+        if _words_in_cells(item, labels):
             continue
         if any(u.label and _norm(item) in _norm(u.label) for u in _band_unions(plan)):
             continue  # 구간 합으로 이미 이었다 ("저체중아" → 2.5kg 미만 칸들)
@@ -900,7 +927,9 @@ def uncovered(
     classes = [
         c
         for c in cond.get("classes") or []
-        if _norm(c) not in skip and not _class_narrowed(c, plan, dims, said)
+        if _norm(c) not in skip
+        and not _class_narrowed(c, plan, dims, said)
+        and not (_norm(c) == "미성년자녀유무" and asked_counts == {(0, 0)})
     ]
     split = bool(slots.get("cells_by_binding") and plan.multi and plan.multi[2] in SPLIT_OPS)
     if classes and not split and parsed.get("type") not in ("composition", "rank", "trend"):
@@ -985,6 +1014,64 @@ def _lives_in_asked_region(item: str, parsed: dict) -> bool:
     return bool(place) and _is_place_cell(place) and _named_place(place, regions)
 
 
+DIVORCE_COUNT = re.compile(r"이혼\s*(?:의\s*)?건")
+
+
+def _child_count_axis(d: Dim, tbl_nm: str) -> bool:
+    return bool(
+        agegroup.CHILD_COUNT_AXES.search(d.name) or (d.no == 0 and "자녀수" in _norm(tbl_nm))
+    )
+
+
+def _picked_child_counts(plan, dims, region_dim, tbl_nm) -> set[tuple[int, int | None]]:
+    out = set()
+    for d in dims:
+        if d.no == region_dim or d.no not in plan.pick:
+            continue
+        codes = plan.multi[1] if plan.multi and plan.multi[0] == d.no else [plan.pick[d.no]]
+        child_axis = _child_count_axis(d, tbl_nm)
+        for code in codes:
+            out.update(agegroup.child_counts(d.codes[code], child_axis=child_axis))
+    return out
+
+
+def _child_count_covered(
+    asked: tuple[int, int | None], picked: set[tuple[int, int | None]]
+) -> bool:
+    """고른 칸을 순서대로 더한 범위가 질문과 정확히 같은가."""
+    if not picked:
+        return False
+    start, expected_end = asked
+    for lo, hi in sorted(picked, key=lambda count: count[0]):
+        if lo != start or (hi is not None and hi < lo):
+            return False
+        start = hi + 1 if hi is not None else None
+    return start == (expected_end + 1 if expected_end is not None else None)
+
+
+def _words_in_cells(item: str, names: list[str]) -> bool:
+    """'미성년 자녀가 없는'처럼 조사와 어미만 다른 낱말을 한 칸 안에서 잇는다."""
+    if asked := agegroup.child_counts(item):
+        if len(asked) != 1:
+            return False
+        count = next(iter(asked))
+        names = [name for name in names if _child_count_covered(count, agegroup.child_counts(name))]
+        item = agegroup.COUNT_BEFORE_UNIT.sub(lambda m: str(agegroup.NATIVE_COUNT[m[1]]), item)
+    words = [_norm(JOSA_TAIL.sub("", token)) for token in item.split()]
+    words = [w for w in words if w and w not in GENERIC_WORDS]
+    if len(words) < 2:
+        return False
+    # 활용형은 이어도 숫자를 줄이거나 단위를 떼면 다른 분류를 뜻한다.
+    parts = [
+        f"(?:{re.escape(w)}|{re.escape(w[:-1])})"
+        if len(w) >= 2 and not any(c.isdigit() for c in w)
+        else re.escape(w)
+        for w in words
+    ]
+    pattern = re.compile(".{0,2}".join(parts))
+    return any(pattern.search(_norm(name)) for name in names)
+
+
 def _item_left(
     item: str, names: list[str], read: list[str], plan: Plan, parsed: dict, question: str = ""
 ) -> bool:
@@ -1054,6 +1141,43 @@ def _sex_override(plan: Plan, sex: str) -> dict:
     return {"item_id": code} if d.no == 0 else {"filters": {d.col: code}}
 
 
+COHORT_AXIS = re.compile(r"(입국|귀화|출생|혼인|전입|전출)(?:기준)?(?:연도|년도|시기)")
+COHORT_YEAR = re.compile(r"^(?:19|20)\d{2}(?:\D|$)")
+
+
+def _cohort_axis(d: Dim, tbl_nm: str) -> str | None:
+    axis = COHORT_AXIS.search(_norm(d.name))
+    if not axis and d.no == 0 and _is_cohort_dim(d):
+        axis = COHORT_AXIS.search(_norm(tbl_nm))
+    return axis[1] if axis else None
+
+
+def _entry_year_cells(dims: list[Dim], tbl_nm: str, years: set[int]) -> dict[int, list[str]]:
+    if not years:
+        return {}
+    labels = {label for y in years for label in (str(y), f"{y}년")}
+    return {
+        d.no: codes
+        for d in dims
+        if _cohort_axis(d, tbl_nm) == "입국"
+        if (codes := [code for code, label in d.codes.items() if _norm(label) in labels])
+    }
+
+
+def _cohort_dimensions(question: str, tbl_nm: str, dims: list[Dim]) -> list[Dim]:
+    """코호트를 말하지 않으면 수록 연도가 코호트의 연도 칸을 고르지 못하게 한다."""
+    out = []
+    asked = _norm(question)
+    for d in dims:
+        axis = _cohort_axis(d, tbl_nm)
+        if not axis or axis in asked or (axis == "출생" and qa.slots.birth_years(question)):
+            out.append(d)
+        else:
+            codes = {c: n for c, n in d.codes.items() if _norm(n) in TOTAL_NAMES or is_subtotal(n)}
+            out.append(Dim(d.no, d.name, codes))
+    return out
+
+
 def _without_age_words(term: str) -> str:
     for start, end, _ in sorted(qa.age_spans(term), reverse=True):
         rest = re.sub(r"^\s*(사이|까지|의)", "", term[end:])
@@ -1069,11 +1193,67 @@ def _name(
     strip_age: bool = False,
     unit: str = "",
     target: str = "",
+    question: str = "",
+    tbl_nm: str = "",
 ) -> str:
     named = [d for d in dims if d.no in plan.matched and d.no not in plan.bands]
+    table_cohort = COHORT_AXIS.search(_norm(tbl_nm))
+    asked_cohort = bool(table_cohort and table_cohort[1] in _norm(question))
+    cohort = None
+    if asked_cohort:
+        # 코호트 칸('2025')은 낱말로 두면 '2025 수'가 되고, 빼기만 하면 '2025년 서울 외국인 수'처럼
+        # 전체 외국인으로 읽힌다 (11/28). 칸 이름 대신 '2025년 입국'으로 이름 앞에 붙인다
+        named = [d for d in named if not _is_cohort_dim(d)]
+        cohort = _cohort_label(dims, plan, table_cohort[1])
+    name = _plain_name(parsed, named, dims, plan, counted, strip_age, unit, target, asked_cohort)
+    return _with_cohort(name, cohort)
+
+
+def _is_cohort_dim(d: Dim) -> bool:
+    return bool(COHORT_AXIS.search(_norm(d.name))) or (
+        d.no == 0 and sum(bool(COHORT_YEAR.match(n)) for n in d.codes.values()) > 1
+    )
+
+
+def _cohort_label(dims: list[Dim], plan: Plan, axis: str) -> tuple[str, str] | None:
+    """고른 코호트 칸의 말과 축: ('2025년', '입국'). 합계 · 소계 칸이면 None"""
+    for d in dims:
+        if not _is_cohort_dim(d) or (code := plan.pick.get(d.no)) is None:
+            continue
+        label = _label_name(d.codes.get(code) or "")
+        if not label or _norm(label) in TOTAL_NAMES or is_subtotal(label):
+            continue
+        if re.fullmatch(r"[\d\s~]+", label):
+            label = f"{label.strip()}년"
+        return label, axis
+    return None
+
+
+def _with_cohort(name: str, cohort: tuple[str, str] | None) -> str:
+    """'외국인 수' → '2025년 입국 외국인 수' (이름에 '입국'이 있으면 연도만, 연도가 없는 칸은
+    '입국연도 미상 외국인 수')"""
+    if not cohort:
+        return name
+    label, axis = cohort
+    if not re.search(r"\d", label):
+        return f"{axis}연도 {label} {name}"
+    return f"{label} {name}" if axis in name else f"{label} {axis} {name}"
+
+
+def _plain_name(
+    parsed: dict,
+    named: list[Dim],
+    dims: list[Dim],
+    plan: Plan,
+    counted: bool,
+    strip_age: bool,
+    unit: str,
+    target: str,
+    asked_cohort: bool,
+) -> str:
     named = [d for d in named if len(d.codes) > 1] or named
     words = [d.codes[plan.matched[d.no]] for d in named]
-    words = words or [dims[0].codes[plan.pick[0]]]
+    words = words or ([dims[0].codes[plan.pick[0]]] if not asked_cohort else [])
     if unit:
         tail = re.compile(rf"\s*\(\s*{re.escape(unit)}\s*\)\s*$")
         words = [tail.sub("", w) or w for w in words]
@@ -1116,6 +1296,10 @@ def build(
     forced: dict[int, str] | None = None,
     slots: dict | None = None,
 ) -> tuple[dict | None, "str | Ask | None"]:
+    if (population := indicators.population_spec(question)) and (
+        _norm(indicators._survey_of(tbl_id) or "") != _norm(population["population_survey"])
+    ):
+        return None, f"'{population['name']}'의 집계 대상과 다른 조사"
     dims, region_dim, level = schema(tbl_id)
     if not dims or dims[0].no != 0:
         return None, "항목 정보가 없음"
@@ -1136,6 +1320,26 @@ def build(
         tbl_nm = lookup._table(tbl_id)["tbl_nm"]
     except Exception:
         tbl_nm = ""
+    if agegroup.child_counts(question):
+        divorce_count = DIVORCE_COUNT.search(question) or parsed.get("indicator") == "이혼 건수"
+        divorce_table = "이혼" in tbl_nm or any("이혼" in name for name in dims[0].codes.values())
+        if divorce_count and not divorce_table:
+            return None, "이혼 건수를 물었는데 이 통계표는 이혼 건수를 집계하지 않음"
+        if (
+            divorce_table
+            and "이혼" in question
+            and qa.slots.spouse_of(tbl_nm)
+            and not re.search(r"외국인?|다문화", question)
+        ):
+            return None, "질문에 없는 외국인 배우자 조건으로 집계 대상을 좁힌 표"
+    dims = _cohort_dimensions(question, tbl_nm, dims)
+    if any(not d.codes for d in dims):
+        return None, "코호트를 지정하지 않았는데 전체를 집계한 칸이 없음"
+    entry_years = qa.slots.entry_cohort_years(question)
+    entry_cells = _entry_year_cells(dims, tbl_nm, entry_years)
+    entry_dim, entry_codes = next(iter(entry_cells.items()), (None, []))
+    if entry_years and (len(entry_cells) != 1 or len(entry_codes) != len(entry_years)):
+        return None, "질문의 입국연도 조건을 표의 칸에 반영할 수 없음"
     target = _table_target(tbl_nm)
     housing = qa.housing_population_condition(question) or parsed.get("housing_condition")
     if housing and "고령자" in target:
@@ -1162,7 +1366,17 @@ def build(
         logger.exception("부부 단위 표 확인 실패: %s", tbl_id)
         couple = False
     multi = (slots or {}).get("binding_multi")
+    if multi and any(d.no == multi[0] and not set(multi[1]) <= d.codes.keys() for d in dims):
+        multi = None
     quiet = (slots or {}).get("binding_quiet")
+    if entry_dim is not None:
+        forced = {no: code for no, code in (forced or {}).items() if no != entry_dim}
+        if len(entry_codes) == 1:
+            forced[entry_dim] = entry_codes[0]
+        if multi and multi[0] == entry_dim:
+            multi = None
+        if quiet is not None:
+            quiet = {no: value for no, value in quiet.items() if no != entry_dim}
     # 숫자 구간 축의 구간 합: "2.5kg 미만" · "고령산모(35세 이상)"가 덮는 칸들을 그 축에 잇는다
     items = list(((slots or {}).get("conditions") or {}).get("items") or [])
     literal = set(
@@ -1176,6 +1390,14 @@ def build(
     plan, why = choose(
         question, parsed, dims, region_dim, forced, tbl_nm, couple, multi, quiet, bands or None
     )
+    if plan and entry_dim is not None:
+        picked = (
+            plan.multi[1]
+            if plan.multi and plan.multi[0] == entry_dim
+            else [plan.pick.get(entry_dim)]
+        )
+        if set(picked) != set(entry_codes):
+            return None, "질문의 입국연도 조건을 선택한 칸에 반영할 수 없음"
     if (seen := (slots or {}).get("seen")) is not None:
         seen["plan"] = plan
     _report_cells(slots, plan, dims, parsed, region_dim)
@@ -1243,7 +1465,7 @@ def build(
     )
     places = [cell for _, cell in chosen_places]
     name = _place_name(
-        _name(parsed, dims, plan, counted, strip_age, unit, target),
+        _name(parsed, dims, plan, counted, strip_age, unit, target, question, tbl_nm),
         mentions,
         places,
         target,
@@ -1261,6 +1483,8 @@ def build(
         **({"couple": True} if plan.couple else {}),
         **({"elsewhere": elsewhere} if (elsewhere := _elsewhere(parsed, places, mentions)) else {}),
     }
+    if len(child_counts := agegroup.child_counts(question)) == 1:
+        spec["child_count"] = list(next(iter(child_counts)))
     kind = parsed.get("type")
     if plan.split_sex and (plan.multi or kind == "composition" or PCT_ASK.search(question)):
         return None, f"{plan.sex_dim.name}에서 칸을 고르지 못함"
@@ -1295,7 +1519,10 @@ def build(
             ):
                 return None, why
     spec["fixed"] = {"sex": parsed.get("sex") or "계"} if "by_sex" not in src else {}
-    if spec["kind"] == "ratio":
+    if spec["kind"] == "ratio" and not ignore_ages:
+        # 연령 분류가 없는 표라 연령 말을 뺐으면(ignore_ages) 적지 않는다: 질문에 남은 연령과
+        # 달라 _dynamic_fits 가 이 계산을 버렸다 (11/28 변형셋 P-093 '미성년 자녀가 없는 비율'의
+        # '미성년'이 0~18세로 읽혀, 56.06%를 계산하고도 지원하지 않는 지표로 답했다)
         spec["fixed"]["ages"] = parsed.get("ages") or None
     if spec["kind"] == "composition":
         spec["fixed"]["type"] = "composition"
@@ -1518,9 +1745,16 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
     if population_sex and not qa.GENDER_WORDS[sex].search(name):
         name = f"{'남성' if sex == '남' else '여성'} {name}"
     whole_label = population_label if age_dim and col == age_dim.col and population_label else None
+    whole_name = whole_label or _label_name(whole.get(den, "")) if isinstance(den, str) else ""
+    # '계산: A ÷ B' 줄의 이름 · 단위 (없으면 칸 코드 · '명'이 나왔다: 'T2 49,404명 ÷ T1 88,130명')
+    num_src.setdefault("num_label", _label_name(part))
+    if whole_name:
+        num_src.setdefault("den_label", whole_name)
+    if spec.get("unit") and spec["unit"] != "%":
+        num_src.setdefault("operand_unit", spec["unit"])
     out = {
         **spec,
-        "name": _ratio_name(name, _label_name(part)),
+        "name": _ratio_name(name, _label_name(part), whole_name),
         "unit": "%",
         "kind": "ratio",
         "formula": f"{part} ÷ {whole_label or whole.get(den, '합계')} × 100",
@@ -1531,11 +1765,14 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
     return out, None
 
 
-def _ratio_name(name: str, part: str) -> str:
+def _ratio_name(name: str, part: str, whole: str = "") -> str:
     if re.search(r"비율|비중|%", name):
         return name
     subject = re.sub(r"\s*수$", "", name)
-    subject = " ".join(w for w in subject.split() if _norm(w) != _norm(part)) or subject
+    # 부분 칸 이름을 빼면 남는 말이 없으면('미성년자녀-없음' 칸 하나를 고름) 합계 칸 이름을 쓴다
+    # (11/28 P-093이 '미성년자녀-없음 중 미성년자녀-없음 비율'로 답했다)
+    rest = " ".join(w for w in subject.split() if _norm(w) != _norm(part))
+    subject = rest or whole or subject
     return f"{subject} 중 {part} 비율"
 
 
@@ -1853,6 +2090,11 @@ def skip_reason(
         if picked_exact:
             return EXACT_SKIP
     return None
+
+
+# handoff_notice 가 붙이는 연령 안내 한 문장
+# ("'미성년'은(는) 0~18세으로 계산했습니다 (민법 19세 미만)")
+AGE_NOTICE = re.compile(r"(?:^|\.\s*)'[^']+'은\(는\) [^.]*?으로 계산했습니다 \([^)]*\)")
 
 
 def handoff_notice(entry: dict, understanding: dict, combine: dict, found_notice) -> str | None:
@@ -2296,11 +2538,12 @@ async def _compute_target(
             if not is_ok(res) or not has_values(res.get("result") or {}):
                 record[by] = (res or {}).get("status") or last.get("skip") or "못 함"
                 return False
-            if wrong and last.get("cells") == wrong:
-                record[by] = "앞 답과 같은 칸"
-                return False
-            if (same := repick.get("same")) and same(res.get("result")):
-                record[by] = "앞 답과 같은 값"  # 사전 답은 칸 기록이 없어 값으로 견준다
+            if wrong and (cells := last.get("cells")):
+                if cells == wrong:
+                    record[by] = "앞 답과 같은 칸"
+                    return False
+            elif (same := repick.get("same")) and same(res.get("result")):
+                record[by] = "앞 답과 같은 값"  # 칸 기록이 없을 때만 값으로 견준다
                 return False
             record[by] = "ok"
             return True
@@ -2473,15 +2716,18 @@ async def _substituted(entries: list[dict], q: dict, run, trace: dict) -> dict |
         checks = entry.get("checks") or {}
         name = entry.get("tbl_nm") or ""
         swap = substitute.table_region_swap(q, checks, indicators.resolve_region, name)
-        if swap is None and checks.get("class:연령") is True:
+        age_items = substitute.age_band_items(checks)
+        if swap is None and age_items:
             bands = await run_in_threadpool(_age_bands, entry["tbl_id"])
             swap = substitute.table_band_swap(q, checks, bands, name)
         if swap is None:
             continue
-        fixed = {**entry, "checks": {k: True for k in checks}}
+        fixed = {**entry, "checks": {**checks}}
         if swap.name == "연령":
-            failed = [k for k, ok in checks.items() if ok is False and k.startswith("item:")]
-            fixed["swap_items"] = {k.split(":", 1)[1]: swap.after for k in failed}
+            fixed["checks"].update((f"item:{item}", True) for item in age_items)
+            fixed["swap_items"] = dict.fromkeys(age_items, swap.after)
+        else:
+            fixed["checks"]["region_level"] = True
         res = await run(fixed, {**q, **swap.change, "substituted": True})
         ok = bool(res) and res.get("status") == "ok"
         log.append({"tbl_id": entry["tbl_id"], "what": f"{swap.before} → {swap.after}", "ok": ok})
@@ -2726,6 +2972,8 @@ async def _try_once(
         step["skip"] = str(why)
         return None, why if isinstance(why, Ask) else None
     step["cells"] = spec["cells"]
+    if spec.get("ignore_ages") and notice:
+        notice = AGE_NOTICE.sub("", notice).strip(" .") or None  # 연령 칸 없는 표라 연령을 뺐다
     notice = table_notice(notice, bool(spec.get("couple")))
     if notice and (notice := notice.strip(" .")):
         spec["note"] = f"{spec['note'].rstrip(' .')}. {notice}"
@@ -2857,7 +3105,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         "region": first.get("region"),
         "value": value,
         "categories": rows,
-        **{k: first.get(k) for k in ("source", "basis", "tbl_id", "url")},
+        **{k: first.get(k) for k in ("source", "basis", "tbl_id", "url", "is_projection")},
     }
     notes = [spec.get("note")] if spec.get("note") else []
     tail = [f"※ {n}" for n in notes]
