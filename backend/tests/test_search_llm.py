@@ -280,3 +280,50 @@ def test_fallback_does_not_wait_for_retries(monkeypatch) -> None:
     monkeypatch.setattr(HcxClient, "chat", hcx)
     _, answered = asyncio.run(search_llm.ask("HCX-007", _request))
     assert answered == "hcx" and len(tried) == 1
+
+
+@pytest.fixture
+def auto_gemma(monkeypatch):
+    settings = search_llm.get_settings()
+    monkeypatch.setattr(settings, "search_llm", "auto", raising=False)
+    monkeypatch.setattr(settings, "gemma_base_url", "http://gemma.test/v1", raising=False)
+    monkeypatch.setattr(search_llm, "_down_until", 0.0)
+
+
+def test_direct_gemma_call_does_not_wait_while_gemma_is_down(auto_gemma, monkeypatch) -> None:
+    """11/29 점검: Gemma 가 꺼진 동안 답 판정처럼 GemmaClient 를 바로 부르는 곳은 ask 의 '건너뜀'
+    기록을 보지 않아 답마다 연결 시간 초과(5초)를 기다렸다. 기록이 있으면 부르지 않고 바로
+    실패한다"""
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json=OK_BODY)
+
+    monkeypatch.setattr(search_llm, "_down_until", search_llm.time.monotonic() + 60)
+    with pytest.raises(HcxError) as e:
+        asyncio.run(make_client(handler, retry_waits=()).chat("HCX-007", MESSAGES))
+    assert e.value.code == "gemma_unreachable" and sent == []
+
+
+def test_direct_gemma_connect_failure_marks_gemma_down(auto_gemma) -> None:
+    """바로 부른 곳의 연결 실패도 기록한다: 다음 ask 는 Gemma 를 기다리지 않고 HCX 로 간다"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("timed out", request=request)
+
+    with pytest.raises(HcxError):
+        asyncio.run(make_client(handler, retry_waits=()).chat("HCX-007", MESSAGES))
+    assert search_llm.falling_back()
+
+
+def test_fixed_gemma_is_not_skipped_by_the_down_record(monkeypatch) -> None:
+    """SEARCH_LLM=gemma(고정)는 비교 실험이라 건너뛰지 않는다"""
+    settings = search_llm.get_settings()
+    monkeypatch.setattr(settings, "search_llm", "gemma", raising=False)
+    monkeypatch.setattr(settings, "gemma_base_url", "http://gemma.test/v1", raising=False)
+    monkeypatch.setattr(search_llm, "_down_until", search_llm.time.monotonic() + 60)
+    result = asyncio.run(
+        make_client(lambda r: httpx.Response(200, json=OK_BODY)).chat("HCX-007", MESSAGES)
+    )
+    assert result.content == '{"a": 1}'

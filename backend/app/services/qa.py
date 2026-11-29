@@ -2357,34 +2357,42 @@ def _with_named_regions(question, word, members):
     resolved = [(m, indicators.resolve_region(m)) for m in members]
     have = {r.get("region_code") for _, r in resolved}
     parents = {r.get("sido_code") for _, r in resolved if r.get("sido_code")}
-    out, start, end = list(members), at, at + len(word)
+    named = []
     for name in indicators.find_regions(rest):
         reg = indicators.resolve_region(name)
-        if reg["status"] != "ok" or reg["region_code"] in have:
+        if reg["status"] == "ok" and reg["region_code"] not in have:
+            named.append((name, reg))
+    # 묶음을 함께 꾸밀 수 있는 상위 시도들 ('경기·경남 특례시'의 경기 · 경남)
+    siblings = [n for n, r in named if r.get("kind") == "시도" and r["region_code"] in parents]
+    qualifying: set = set()
+    added: list[str] = []
+    start, end = at, at + len(word)
+    for name, reg in named:
+        if reg["region_code"] in have:
             continue
         if reg.get("kind") == "전국" and not indicators.NATIONAL_WORDS.search(question):
             # '서울 전체인구와 강남3구'의 '전체'는 전국의 별칭으로 잡히지만 전국을 든 말이 아니다
             # (11/28 PR 검토: 비교에 전국이 끼어 1위가 전국). '전국 · 우리나라'를 말했을 때만 더한다
             continue
         i = question.find(name)
-        if (
-            reg.get("kind") == "시도"
-            and reg["region_code"] in parents
-            and _qualifies(question, i, name, at)
-        ):
+        if name in siblings and _qualifies(question, i, name, at, siblings):
             # 묶음을 꾸미는 상위 시도 ('서울 강남3구', '경기 특례시'): 더하지 않고 그 시도 안의
-            # 묶음 지역만 남긴다. 11/28 PR 검토: 서울을 따로 더해 서울 전체 + 세 구를 합했다
-            out = [m for m, r in resolved if r.get("sido_code") == reg["region_code"]]
+            # 묶음 지역만 남긴다. 11/28 PR 검토: 서울을 따로 더해 서울 전체 + 세 구를 합했다.
+            # 꾸미는 시도가 여럿이면 모두의 지역을 남긴다 ('경기·경남 특례시', 11/29 PR 검토:
+            # 시도를 만날 때마다 지역을 덮어써 마지막 시도의 특례시만 남았다)
+            qualifying.add(reg["region_code"])
             start = min(start, i) if i >= 0 else start
             continue
         have.add(reg["region_code"])
-        out.append(name)
+        added.append(name)
         if 0 <= i < at and JOINED_BEFORE.match(question[i + len(name) : at]):
             # '서울과 6대 광역시': 앞에 나란히 든 지역도 이름에 넣는다 ('6대 광역시는 서울 … 기준'이
             # 서울을 광역시로 보이게 했다, 11/28)
             start = min(start, i)
         if (i := question.find(name, at)) >= 0:
             end = max(end, i + len(name))
+    kept = [m for m, r in resolved if r.get("sido_code") in qualifying] if qualifying else members
+    out = [*kept, *added]
     if out == list(members):
         return word, out
     label = question[start:end] if start >= 0 else ""
@@ -2395,15 +2403,25 @@ def _with_named_regions(question, word, members):
 # 시도 바로 뒤에 묶음 말이 오고 사이에 이 말만 있을 때. 그 밖의 말이 끼면
 # ('서울 전체 인구와 강남3구', '서울 인구 중 강남3구') 서울을 따로 든 것이라 더한다
 # (비교 · 비율의 한쪽)
-QUALIFIER_GAP = re.compile(r"^\s*(?:의|안|안의|내|내의|속|속의|에서|에\s*있는)?\s*$")
+QUALIFIER_TAIL = r"\s*(?:의|안|안의|내|내의|속|속의|에서|에\s*있는)?\s*$"
+QUALIFIER_GAP = re.compile(rf"^{QUALIFIER_TAIL}")
+# 묶음을 함께 꾸미는 시도들 사이의 말 ('경기·경남 특례시', '경기와 경남 특례시')
+SIBLING_JOINER = r"\s*(?:와|과|랑|이랑|하고|및|,|·|ㆍ|/)\s*"
 
 
-def _qualifies(question, i, name, at):
+def _qualifies(question, i, name, at, siblings=()):
     """상위 시도 name(질문 위치 i)이 묶음 말(위치 at)을 꾸미나.
-    시도가 앞에 있고 사이가 QUALIFIER_GAP 일 때"""
+    시도가 앞에 있고 사이가 QUALIFIER_GAP 일 때. 사이에 묶음을 함께 꾸미는 다른 상위 시도만
+    나란히 있어도 꾸민다 ('경기·경남 특례시'의 경기). '경기와 특례시'처럼 시도와 묶음을 나란히
+    든 말은 꾸미는 말이 아니다 (경기도 전체를 따로 든 것)"""
     if i < 0 or at < 0 or i > at:
         return False
-    return bool(QUALIFIER_GAP.match(question[i + len(name) : at]))
+    gap = question[i + len(name) : at]
+    others = [re.escape(s) for s in siblings if s != name]
+    if not others:
+        return bool(QUALIFIER_GAP.match(gap))
+    chain = rf"^(?:{SIBLING_JOINER}(?:{'|'.join(others)}))*{QUALIFIER_TAIL}"
+    return bool(re.match(chain, gap))
 
 
 # 도시 목록 묶음 (11/28 세진 분류): '이 도시들'이라는 뜻이라 다른 지역과 함께 물으면 한 곳씩 본다.

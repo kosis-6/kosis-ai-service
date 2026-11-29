@@ -4,7 +4,7 @@ from datetime import date
 from typing import Any
 
 from app.prompts.plan import SCHEMA, SYSTEM, SYSTEM_GEMMA
-from app.services import llm_calls, search, search_llm, timeref
+from app.services import agegroup, llm_calls, search, search_llm, timeref
 from app.services import slots as slot_parser
 
 MODEL = "HCX-007"
@@ -114,6 +114,20 @@ def ground_plan(question: str, p: Plan) -> list[tuple[str, Any]]:
     male, female = bool(MALE.search(question)), bool(FEMALE.search(question))
     both = male and female or "성별" in question or "성비" in question
     dropped: list[tuple[str, Any]] = []
+    for ind in p.get("indicators") or []:
+        cond = ind.get("override") or {}
+        if (age := cond.get("age")) and not _is_age(str(age)):
+            # 나이가 아닌 말을 age 칸에 넣었다 (11/29 점검: '강아지나 고양이 키우는 집'의 강아지 ·
+            # 고양이가 age 로 가 칸을 고를 때 조건이 사라졌다). 프롬프트 규칙대로 search 에 남긴다
+            dropped.append(("age", age))
+            cond.pop("age")
+            text = str(ind.get("search") or "")
+            if search.norm(str(age)) not in search.norm(text):
+                ind["search"] = f"{age} {text}".strip()
+    shared = p.get("shared") or {}
+    if (age := shared.get("age")) and not _is_age(str(age)):
+        dropped.append(("age", age))
+        shared.pop("age")
     for cond in _conditions(p):
         for k in ("year_from", "year_to"):
             v = cond.get(k)
@@ -129,6 +143,11 @@ def ground_plan(question: str, p: Plan) -> list[tuple[str, Any]]:
             dropped.append(("age", age))
             cond.pop("age")
     return dropped
+
+
+def _is_age(age: str) -> bool:
+    """age 칸의 말이 나이인가 ('30대' · '65세 이상' · '청년' · '고령'). '강아지'는 아니다"""
+    return bool(agegroup.span(age) or AGE_NUMBER.search(age) or AGE_GROUP.search(age))
 
 
 def _age_grounded(age: str, question: str) -> bool:

@@ -35,6 +35,27 @@ def test_invented_conditions_are_dropped() -> None:
     assert {k for k, _ in dropped} == {"year_from", "year_to", "sex", "age"}
 
 
+def test_non_age_words_in_age_go_back_to_the_search() -> None:
+    """11/29 점검: 계획 LLM 이 '강아지 · 고양이'를 age 에 넣었다. 질문에 있는 말이라 근거 검사는
+    통과했고, 칸을 고를 때 연령으로 읽히지 않아 조건이 사라졌다. 나이가 아니면 search 에 남긴다"""
+    p = _plan(
+        [
+            _ind("강아지 키우는 집", "가구별 반려동물 보유 현황", age="강아지"),
+            _ind("고양이 키우는 집", "고양이 가구별 반려동물 보유 현황", age="고양이"),
+            _ind("30대 1인 가구", "연령별 1인 가구", age="30대"),
+        ],
+        age="반려동물",
+    )
+    dropped = pl.ground_plan("강아지나 고양이 키우는 집과 30대 1인 가구 반려동물", p)
+    assert [i["override"] for i in p["indicators"]] == [{}, {}, {"age": "30대"}]
+    assert [i["search"] for i in p["indicators"]] == [
+        "강아지 가구별 반려동물 보유 현황",
+        "고양이 가구별 반려동물 보유 현황",  # 이미 있으면 다시 붙이지 않는다
+        "연령별 1인 가구",
+    ]
+    assert p["shared"] == {} and ("age", "강아지") in dropped
+
+
 def test_conditions_the_question_states_are_kept() -> None:
     p = _plan([_ind("사망자 수", age="80세 이상")], year_from=2015, year_to=2025, sex="남")
     assert pl.ground_plan("2015~2025년 남성 80세 이상 사망자 수", p) == []

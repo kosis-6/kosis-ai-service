@@ -90,7 +90,7 @@ CHART_WORDS = {
     "chart": re.compile(r"그래프|차트|시각화|그림\s*으로|그려"),
 }
 CHART_REQUEST = re.compile(
-    r"보여|바꿔|바꾸|그려|볼래|볼\s*수|보고|줘|주세요|시각화"
+    r"보여|바꿔|바꾸|그려|볼래|볼\s*수|보고|줘|주세요|내놔|시각화"
     r"|(?:로|으로|그래프|차트|표|막대)\s*(?:는|은|도|요|가능)?\s*[?.!~]*$"
 )
 CHART_INSTEAD = re.compile(r"말고|대신|아니고|아니라")
@@ -106,6 +106,7 @@ _CHART_VERB = (
     r"보여(?:줘요?|주세요|줄래요?|줄|주라|봐)?|바꿔(?:서|줘요?|주세요|줄래요?|줄|봐)?|바꿀|바꾸어"
     r"|그려(?:서|줘요?|주세요|줄래요?|줄)?|볼래요?|볼|보고|싶어요?|싶은데|봐요?"
     r"|해(?:서|줘요?|주세요|줄래요?|줄|봐)?|줘요?|주세요|줄래요?|주라"
+    r"|내놔(?:요|봐)?|내\s*줘요?|내\s*주세요"
     r"|가능(?:해요?|할까요?|한가요?)?|수|있어요?|있나요|있을까요?|돼요?|되나요|될까요?|변경|전환"
 )
 _CHART_PARTICLE = r"으로|로|는|은|도|요|가|을|를|에|서|이"
@@ -1188,16 +1189,32 @@ WHOLE_TALK = re.compile(
     r".{0,15}?(?:요약|정리)"
 )
 HISTORY = 10
+# 이 대화에서 이미 묻고 답한 것을 가리키는 말 ('지금까지 물어본 서울 인구', '앞에서 본 혼인 건수',
+# '보고서로'). 이 말이 있으면 함께 말한 지표 · 지역 · 연도는 새로 물을 통계가 아니라 정리할 범위다.
+# '지금까지 · 그동안'만으로는 넣지 않는다: '지금까지 서울 인구 정리해줘'는 기간(추이)일 수 있다
+TALK_REFERENCE = re.compile(
+    r"물어본|물어봤|물었던|질문한|나눈|알려\s*준|보여\s*준|답한|답해\s*준"
+    r"|앞에서|앞서|위에서|아까|대화"
+    r"|(?<![가-힣])(?:본|나온)\s*(?:것|거|내용|결과|자료|통계|답|숫자|수치)"
+    r"|보고서|리포트"
+)
+YEAR_IN_TEXT = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
+
+
+def refers_to_talk(question: str) -> bool:
+    return bool(TALK_REFERENCE.search(question))
 
 
 def whole_talk_summary_request(question: str) -> bool:
+    """대화 전체를 정리해 달라는 말. 지표 · 지역 · 연도를 말했으면 새 통계를 묻는 말로 보되,
+    이 대화의 답을 가리키는 말이 있으면 그 말은 정리할 범위다
+    ('지금까지 물어본 서울 인구 정리해줘'). 11/29 점검: 범위를 말하면 정리 대신 최신 서울 인구를
+    새로 답했다"""
     q = question.strip()
-    return (
-        len(q) <= CHART_MAX_CHARS
-        and bool(WHOLE_TALK.search(q))
-        and not indicators.find_in_text(q)
-        and not indicators.find_regions(q)
-        and not ask_followup.has_explicit_year(q)
+    if len(q) > CHART_MAX_CHARS or not WHOLE_TALK.search(q):
+        return False
+    return refers_to_talk(q) or not (
+        any(talk_scope(q).values()) or ask_followup.has_explicit_year(q)
     )
 
 
@@ -1205,8 +1222,70 @@ def asks_new_numbers(question: str) -> bool:
     """지표 이름이나 연도를 말한 문장: 새 통계를 묻는 말이라 대화 보고서(report)가 아니다.
     11/29 PR 검토: 변경 추출(HCX)이 '서울 전체 인구 정리해줘'를 report 로 골라, 서울 인구 대신
     앞 답들을 모은 보고서를 만들었다. 대화 정리 판단(whole_talk_summary_request)과 같은 원칙.
-    지역만 말한 것은 막지 않는다 ('지금까지 본 서울 자료 보고서로': 지역은 보고서 범위로도 쓴다)"""
+    지역만 말한 것은 막지 않는다 ('지금까지 본 서울 자료 보고서로': 지역은 보고서 범위로도 쓴다).
+    이 대화의 답이나 보고서를 가리키는 말이 있으면 지표 · 연도는 보고서의 범위다
+    ('지금까지 물어본 서울 인구를 보고서로 정리해줘')"""
+    if refers_to_talk(question):
+        return False
     return bool(indicators.find_in_text(question) or ask_followup.has_explicit_year(question))
+
+
+def talk_scope(question: str) -> dict[str, set]:
+    """정리 요청이 말한 범위 ('지금까지 물어본 서울 인구' → 지표 {총인구}, 지역 {서울특별시}).
+    말하지 않은 것은 빈 집합 (그 조건으로는 거르지 않는다)"""
+    regions = set()
+    for name in indicators.find_regions(question):
+        reg = indicators.resolve_region(name)
+        if reg.get("status") != "ok":
+            continue
+        if reg.get("kind") == "전국":
+            # '전체 내용 요약해줘'의 '전체'는 전국의 별칭으로 잡히지만 범위를 든 말이 아니다
+            continue
+        regions.add(reg.get("display") or name)
+    if indicators.NATIONAL_WORDS.search(question):
+        regions.add("전국")  # '전국 · 우리나라'는 지역 찾기에 잡히지 않는다
+    return {
+        "indicators": {name for *_, name in indicators.find_in_text(question) or []},
+        "regions": regions,
+        "years": {int(y) for y in YEAR_IN_TEXT.findall(question)},
+    }
+
+
+def scope_text(scope: dict[str, set]) -> str:
+    years = [f"{y}년" for y in sorted(scope["years"])]
+    return " ".join([*sorted(scope["regions"]), *years, *sorted(scope["indicators"])])
+
+
+def in_scope(response: dict, scope: dict[str, set]) -> bool:
+    """저장된 답(figure)이 정리 범위 안에 드는가. 말한 조건마다 모두 맞아야 한다"""
+    fig = response.get("figure") or {}
+    cond = fig.get("conditions") or {}
+    if scope["indicators"]:
+        shown = str(fig.get("indicator") or "")
+        name = indicators.canonical_name(shown) or shown
+        if not any(n == name or n in shown for n in scope["indicators"]):
+            return False
+    if scope["regions"]:
+        labels = " ".join(
+            str(x)
+            for x in [cond.get("region"), *(r.get("label") for r in fig.get("rows") or [])]
+            if x
+        )
+        if not any(region in labels for region in scope["regions"]):
+            return False
+    if scope["years"]:
+        said = [int(y) for y in YEAR_IN_TEXT.findall(str(cond.get("period") or ""))]
+        if not said or not any(min(said) <= y <= max(said) for y in scope["years"]):
+            return False
+    return True
+
+
+def scoped_turns(turns: list[dict], question: str) -> tuple[list[dict], dict[str, set]]:
+    """정리할 답을 질문이 말한 범위로 거른다. 범위를 말하지 않았으면 그대로"""
+    scope = talk_scope(question)
+    if not any(scope.values()):
+        return turns, scope
+    return [t for t in turns if in_scope(t.get("response") or {}, scope)], scope
 
 
 TALK_MAX_CHARS = 100
@@ -1260,8 +1339,22 @@ async def _talk_summary(state: dict, question: str, user_id: int | None):
         res, sources, notice = await _report_turn(state, question, user_id)
         if res.get("answer") != REPORT_NO_TURNS:
             return res, sources, notice
-    flow.add("후속 질문", "대화 전체 요약", f"답 {len(state.get('history') or [1])}개")
-    return _reuse(state, whole_talk_text(state), None, SUMMARY), state["sources"], None
+    said = state.get("history") or [answer_line(state["last"])]
+    if any(talk_scope(question).values()) and (sid := _session_now.get()):
+        # 범위를 말한 정리 ('지금까지 물어본 서울 인구'): 저장된 답의 조건으로 거른다.
+        # 요약 줄(history)은 글이라 조건을 알 수 없다
+        kept, scope = scoped_turns(await _session_turns(sid, user_id), question)
+        flow.add("후속 질문", "대화 정리 범위", f"{scope_text(scope)}: 답 {len(kept)}개")
+        if not kept:
+            text = talk_scope_missing(scope)
+            return _reuse(state, text, None, SUMMARY), state["sources"], None
+        said = [answer_line(t["response"] or {}) for t in kept]
+    flow.add("후속 질문", "대화 전체 요약", f"답 {len(said)}개")
+    return _reuse(state, talk_lines(said), None, SUMMARY), state["sources"], None
+
+
+def talk_scope_missing(scope: dict[str, set]) -> str:
+    return f"지금까지의 답 중 '{scope_text(scope)}'에 해당하는 답이 없습니다."
 
 
 # 정리 + 질문으로 나눈 뒤 질문 부분을 다시 _turn 에 넣을 때 또 나누지 않게
@@ -1269,7 +1362,10 @@ _talk_split_inner: ContextVar[bool] = ContextVar("ask_talk_split_inner", default
 
 
 def whole_talk_text(state: dict) -> str:
-    said = state.get("history") or [answer_line(state["last"])]
+    return talk_lines(state.get("history") or [answer_line(state["last"])])
+
+
+def talk_lines(said: list[str]) -> str:
     if len(said) == 1:
         return said[0]
     return "\n".join([f"지금까지 본 내용 {len(said)}가지입니다.", *(f"- {s}" for s in said)])
@@ -1280,11 +1376,21 @@ def answer_line(last: dict) -> str:
     return (last.get("summary") or {}).get("headline") or lead(last.get("answer") or "")
 
 
-def redraw(chart: dict | None, view: str, status: str | None) -> tuple[dict | None, str]:
+def redraw(
+    chart: dict | None, view: str, status: str | None, split_by: str | None = None
+) -> tuple[dict | None, str]:
     """직전 차트를 view 모양으로. 그 모양으로 못 그리면 그릴 수 있는 기본 모양과 이유를 준다.
-    되묻지 않는다: 무엇을 원하는지(그림 바꾸기)는 분명하다"""
+    되묻지 않는다: 무엇을 원하는지(그림 바꾸기)는 분명하다.
+    split_by: 직전 답이 지표별로 나눈 답이면 "indicator" (값이 여럿이라 '값이 하나라'가 아니다)"""
     if not chart:
         prefix = f"{CHART_CANNOT[view]}. " if view in ("scatter", "pie") else ""
+        if status == "ok" and split_by == "indicator":
+            # 11/29 점검: 개 · 고양이 보유 가구 두 값을 답한 뒤 '차트로'에 '값이 하나라'고 답했다
+            return None, (
+                f"{prefix}직전 답은 지표마다 따로 계산한 값이라 한 그래프로 그리지 않습니다. "
+                "지표 하나를 '최근 5년 추이로'처럼 기간을 넓히거나 '서울도 같이'처럼 지역을 더하면 "
+                "그래프로 보여 드립니다."
+            )
         if status == "ok":
             return None, (
                 f"{prefix}직전 답은 값이 하나라 그래프로 그릴 수 없습니다. "
@@ -2308,6 +2414,17 @@ async def _turn(
         return _nothing_to_summarize(), {}, None
     if (
         not usable
+        and ((state or {}).get("last") or {}).get("answer")
+        and (shape := chart_request(question))
+    ):
+        # 그림만 바꾸는 말은 직전 답만 있으면 된다 (바꿀 조건이 필요 없다). 표 검색 경로 답은 조건
+        # 유형이 other 라 이어 갈 조건이 없다고 보고 새 질문으로 보내, '표로 줘'를 통계 질문이
+        # 아니라며 거절했다 (11/29 점검: 반려동물 가구 답 뒤 '차트로 내놔' · '표로 줘')
+        last = state["last"]
+        chart, text = redraw(last.get("chart"), shape, last.get("status"), last.get("split_by"))
+        return _reuse(state, text, chart, CHART), state.get("sources") or {}, None
+    if (
+        not usable
         and (pending or {}).get("missing") == "indicator"
         and (merged := await asyncio.to_thread(with_asked_place, question, pending["place"]))
     ):
@@ -2527,7 +2644,9 @@ async def _turn(
     if has_last and (view or (delta and delta["request_type"] == CHART)):
         last = state["last"]
         # 변경 추출이 모양을 비워 두면('그림 바꿔줘') 직전 차트의 기본 모양
-        chart, text = redraw(last.get("chart"), view or "chart", last.get("status"))
+        chart, text = redraw(
+            last.get("chart"), view or "chart", last.get("status"), last.get("split_by")
+        )
         return _reuse(state, text, chart, CHART), state["sources"], None
     if has_last and (delta is None or delta["request_type"] == SUMMARY):
         last = state["last"]
@@ -2633,8 +2752,14 @@ async def _talk_and_ask(
 ) -> tuple[dict, dict, str | None]:
     """정리 + 새 질문: 정리는 지금까지의 답으로, 질문은 그 말만 원래 후속 질문 흐름으로 계산하고
     말한 순서대로 답을 잇는다. 직전 답(state.last)은 질문의 답이 된다 (handle 의 next_state)"""
-    summary_res, _, _ = await _talk_summary(state, question, user_id)
-    asked = " ".join(r["text"] for r in reqs if r["kind"] == "question")
+    asks = [r["text"] for r in reqs if r["kind"] == "question"]
+    # 정리의 범위는 정리 말에서만 읽는다: '서울 출생아 수 구하고 지금까지 본 거 요약해줘'의
+    # '서울 출생아 수'는 새 질문이지 정리할 범위가 아니다
+    said = question
+    for part in asks:
+        said = said.replace(part, " ")
+    summary_res, _, _ = await _talk_summary(state, " ".join(said.split()), user_id)
+    asked = " ".join(asks)
     flow.add("후속 질문", "정리 + 질문", asked)
     token = _talk_split_inner.set(True)
     try:
@@ -2676,6 +2801,14 @@ async def _report_turn(
     if not turns:
         flow.add("대화 보고서", "담을 답 없음", "")
         return res, state["sources"], None
+    kept, scope = scoped_turns(turns, question)
+    if any(scope.values()):
+        # '지금까지 물어본 서울 인구를 보고서로': 말한 범위의 답만 담는다
+        flow.add("대화 보고서", "범위", f"{scope_text(scope)}: 답 {len(kept)}/{len(turns)}개")
+        if not kept:
+            res["answer"] = talk_scope_missing(scope)
+            return res, state["sources"], None
+        turns = kept
     if user_id is None:
         res["answer"] = headlines_text(turns)
         flow.add("대화 보고서", "요약 모음", f"답 {len(turns)}개 (로그인 안 함)")
@@ -2787,6 +2920,8 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
         "chart": res.get("chart"),
         "summary": res.get("summary"),
     }
+    if split_by := (res.get("result") or {}).get("split_by"):
+        last["split_by"] = split_by  # 그림 바꾸기 안내가 값이 여럿인 답을 알게 (redraw)
     return {
         "conditions": conditions,
         "sources": sources,

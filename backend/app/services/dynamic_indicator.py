@@ -152,6 +152,8 @@ class Plan:
     # 숫자 구간 축의 구간 합 (band.py): 분류 번호 → (칸 코드들, 답에 쓰는 말).
     # 건수면 합, 비율이면 합 ÷ 합계
     bands: dict[int, tuple[list[str], str]] = field(default_factory=dict)
+    # multi 가 질문 낱말 하나를 가진 칸들의 합일 때 그 말 ('개' → 단일-개 + 복합-개+고양이 + …)
+    multi_word: str | None = None
 
 
 def schema(tbl_id: str) -> tuple[list[Dim], int | None, str]:
@@ -362,6 +364,9 @@ def _text_hits(
 ) -> dict[int, list[str]]:
     q = table_words(question)
     spans = []
+    # 합계 칸을 '-계'를 뗀 단위 낱말로만 잡은 것 ('가구 수'의 '가구' → '가구-계'): 표의 단위를 말한
+    # 것일 수 있어 다른 말이 이 분류의 칸을 가리키면 버린다 (아래)
+    weak: set[tuple[int, str]] = set()
     for d in dims:
         if d.no in skip:
             continue
@@ -371,7 +376,10 @@ def _text_hits(
                 continue
             bare = TOTAL_SUFFIX.sub("", n)
             for word in {n, bare} if len(bare) >= 2 else {n}:
-                spans += [(m.start(), m.end(), d.no, code) for m in re.finditer(re.escape(word), q)]
+                found = [(m.start(), m.end(), d.no, code) for m in re.finditer(re.escape(word), q)]
+                if found and word == bare != n and bare in GENERIC_WORDS:
+                    weak.add((d.no, code))
+                spans += found
     kept = [
         a
         for a in spans
@@ -382,6 +390,16 @@ def _text_hits(
         hits.setdefault(no, [])
         if code not in hits[no]:
             hits[no].append(code)
+    for no, codes in list(hits.items()):
+        d = next(x for x in dims if x.no == no)
+        if (strong := [c for c in codes if (no, c) not in weak]) and len(strong) < len(codes):
+            # 칸 이름을 그대로 말했으면 단위 낱말로 잡은 합계는 버린다 ('단일 고양이 가구 수')
+            hits[no] = strong
+        elif all((no, c) in weak for c in codes) and _points_inside(question, d, set(codes)):
+            # 합계 칸을 단위 낱말로만 잡았다 ('고양이 키우는 가구 수'의 '가구' → '가구-계').
+            # 질문의 다른 말이 이 분류의 칸을 가리키면 합계를 물은 것이 아니다. 11/29 점검:
+            # 반려동물 표에서 '가구'가 들어간 질문은 모두 전체 가구 수(20,926,710)로 답했다
+            hits.pop(no)
     for d in dims:
         if d.no in skip or d.no in hits:
             continue
@@ -446,6 +464,65 @@ def _word_hits(question: str, d: Dim, subject: str = "") -> list[str]:
         if len(found) <= MAX_WORD_CELLS:
             out += [c for c in found if c not in out]
     return out
+
+
+# 칸 이름과 견줄 때 일상어를 표의 말로 (반려동물 표의 칸은 '단일-개' · '복합-개+고양이')
+CELL_WORDS = {
+    "강아지": "개", "반려견": "개", "애완견": "개", "멍멍이": "개",
+    "반려묘": "고양이", "애완묘": "고양이", "냥이": "고양이",
+    "애완동물": "반려동물",
+}  # fmt: skip
+CELL_TOKEN = re.compile(r"[0-9A-Za-z가-힣]+")
+
+
+def _points_inside(question: str, d: Dim, totals: set[str]) -> bool:
+    """질문 낱말이 이 분류의 합계(totals) 아닌 칸 이름에 들어 있나 ('고양이' → '단일-고양이' ·
+    '복합-개+고양이'). 칸 하나로 정하지 못해도(여럿) 합계가 아닌 칸을 가리킨 것이다.
+    칸 이름의 낱말과 똑같으면 한 글자도 센다 ('개' → '단일-개'), 일상어는 표의 말로 바꿔 본다"""
+    cells = [n for c, n in d.codes.items() if c not in totals and c != d.total()]
+    names = [_norm(n) for n in cells]
+    tokens = {t for n in cells for t in CELL_TOKEN.findall(n)}
+    for token in question.split():
+        w = _norm(JOSA_TAIL.sub("", token))
+        w = CELL_WORDS.get(w, w)
+        if w in tokens:
+            return True
+        if len(w) < 2 or w in GENERIC_WORDS or w.isdigit():
+            continue
+        if any(w in n for n in names):
+            return True
+    return False
+
+
+COUNT_BEFORE = {"몇", "한", "두", "세", "네"}  # '몇 개'의 '개'는 세는 말이다
+
+
+def _category_sum(question: str, dims: list[Dim], skip: set[int]) -> tuple | None:
+    """질문 낱말이 한 분류의 끝 칸 여럿에 낱말 그대로 들어 있으면 그 칸들의 합
+    → ((분류, 칸들, "sum"), 그 낱말).
+    '개 키우는 가구'의 개 → 단일-개 + 복합-개+고양이 + 복합-개+기타 + 복합-개+고양이+기타:
+    여러 마리를 함께 키우는 가구를 따로 나눈 표라, 그 말을 가진 칸을 모두 더해야 그 대상 전체다.
+    끝 칸(합계 · 소계가 아닌 칸)은 한 분류 안에서 겹치지 않는다. 11/29 점검: 칸을 하나만 골라
+    고양이 키우는 가구를 '단일-고양이'(571,045)로, 강아지를 반려동물 보유 가구 전체로 답했다"""
+    tokens = question.split()
+    words = []
+    for i, token in enumerate(tokens):
+        if i and tokens[i - 1] in COUNT_BEFORE:
+            continue
+        # 조사를 뗀 말과 그대로의 말 둘 다 본다 ('고양이'의 '이'는 조사가 아니다)
+        for w in (_norm(token), _norm(JOSA_TAIL.sub("", token))):
+            w = CELL_WORDS.get(w, w)
+            if w and w not in GENERIC_WORDS:
+                words.append(w)
+    for d in dims:
+        if d.no in skip:
+            continue
+        leaves = _leaf_codes(d)
+        for w in dict.fromkeys(words):
+            codes = [c for c in leaves if w in CELL_TOKEN.findall(d.codes[c])]
+            if len(codes) >= 2:
+                return (d.no, codes, "sum"), w
+    return None
 
 
 def _as_word(word: str, name: str) -> bool:
@@ -1382,6 +1459,9 @@ def build(
     literal = set(
         _text_hits(question, dims, {region_dim}, tbl_nm)
     )  # 칸 이름이 글자로 있으면 그 매칭이 맡는다
+    category = None
+    if multi is None and (summed := _category_sum(question, dims, {region_dim, *literal})):
+        multi, category = summed
     bands = {
         u.dim_no: (list(u.codes), u.label)
         for u in band.find([question, *items], dims, region_dim)
@@ -1390,6 +1470,8 @@ def build(
     plan, why = choose(
         question, parsed, dims, region_dim, forced, tbl_nm, couple, multi, quiet, bands or None
     )
+    if plan and category and plan.multi and list(plan.multi[1]) == list(multi[1]):
+        plan.multi_word = category
     if plan and entry_dim is not None:
         picked = (
             plan.multi[1]
@@ -1554,12 +1636,18 @@ def _parts_spec(spec: dict, src: dict, plan: Plan, dims: list[Dim], tbl_nm: str)
         if x.no in plan.matched and x.no != dim_no and plan.matched[x.no] != x.total()
     ]
     subject = " ".join(words) or re.sub(r"\(.*$|-[^-]*$", "", tbl_nm.split("별")[-1]).strip()
-    if not words and any(_norm(subject) in _norm(d.codes[c]) for c in codes):
+    if plan.multi_word:
+        # 한 낱말을 가진 칸들의 합: 그 말이 이름이다 ('개 보유 가구'). 이름이 '가구'뿐이면
+        # '2020년 전국의 가구는 2,423,417가구'처럼 무엇을 센 값인지 알 수 없었다 (11/29)
+        held = "보유" if "보유" in tbl_nm else ""
+        subject = " ".join(x for x in (plan.multi_word, held, subject) if x)
+    elif not words and any(_norm(subject) in _norm(d.codes[c]) for c in codes):
         subject = ""
     spec.update(
         name=subject or spec["name"],
         parts_op={"op": op, "col": d.col, "dim": d.name, "codes": codes, "subject": subject,
-                  "labels": [d.codes[c] for c in codes]},
+                  "labels": [d.codes[c] for c in codes],
+                  **({"word": plan.multi_word} if plan.multi_word else {})},
         fixed={"type": "parts"},
         cells=f"{d.name} {', '.join(d.codes[c] for c in codes[:5])}",
     )  # fmt: skip
@@ -3063,6 +3151,9 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         total = sum(x["value"] for x in valid)
         names = "·".join(x["label"] for x in rows)
         text = f"{where}의 {names} {qa._josa(name, '은는')} 합해서 {val(total)}입니다."
+        if op.get("word"):
+            # 한 낱말을 가진 칸들의 합 ('고양이 보유 가구'): 이름이 그 대상이라 칸 이름은 목록에만
+            text = f"{where}의 {qa._josa(name, '은는')} {val(total)}입니다."
         lines = [f"- {x['label']}: {val(x['value'])}" for x in rows] + [f"- 합계: {val(total)}"]
         value = total
     elif op["op"] == "compare":

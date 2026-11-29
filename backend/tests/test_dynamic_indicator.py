@@ -2615,3 +2615,79 @@ def test_age_notice_is_removed_when_ages_were_ignored() -> None:
     line = "'미성년'은(는) 0~18세으로 계산했습니다 (민법 19세 미만)"
     assert d.AGE_NOTICE.sub("", line) == ""
     assert d.AGE_NOTICE.sub("", f"표 안내. {line}") == "표 안내"
+
+
+PET_ITEMS = {
+    "T00": "가구-계",
+    "T10": "반려동물미보유가구-계",
+    "T20": "반려동물보유가구-계",
+    "T30": "단일-계",
+    "T31": "단일-개",
+    "T32": "단일-고양이",
+    "T33": "단일-기타",
+    "T40": "복합-개+고양이",
+    "T41": "복합-개+기타",
+    "T42": "복합-고양이+기타",
+    "T43": "복합-개+고양이+기타",
+    "T44": "복합-계",
+}
+DOG_CELLS = ["T31", "T40", "T41", "T43"]
+CAT_CELLS = ["T32", "T40", "T42", "T43"]
+
+
+@pytest.fixture
+def pet_table(monkeypatch, fake_table) -> str:
+    """실제 DT_1PH2011 「거처의종류별/반려동물보유유형별가구-시도」의 항목 칸 (11/29 확인)"""
+    table = "DT_PET"
+    dims = [
+        d.Dim(0, "항목", PET_ITEMS),
+        d.Dim(1, "행정구역별(시도)", {"00": "전국", "11": "서울특별시"}),
+        d.Dim(2, "거처의 종류별", {"00": "계", "10": "주택"}),
+    ]
+    fake_table["tables"][table] = (dims, 1, "시도")
+    fake_table["units"][table] = ("가구", True)
+    title = "거처의종류별/반려동물보유유형별가구-시도"
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": title})
+    return table
+
+
+def _pet(table: str, question: str):
+    parsed = {**BASE, "indicator": question, "regions": [], "year": None}
+    return d.build(table, question, parsed)
+
+
+def test_unit_word_does_not_pick_the_total_over_the_asked_cells(pet_table) -> None:
+    """11/29 점검: 질문에 '가구'가 있으면 '가구-계'(전체 가구 20,926,710)를 골랐다.
+    다른 말이 칸을 가리키면 합계를 물은 것이 아니다"""
+    spec, _ = _pet(pet_table, "2020년 전국 가구 수")
+    assert spec["sources"][0]["item_id"] == "T00"  # 단위만 말했으면 합계 그대로
+    spec, _ = _pet(pet_table, "반려동물 보유 가구 수")
+    assert spec["sources"][0]["item_id"] == "T20"
+    spec, why = _pet(pet_table, "반려동물 키우는 가구 수")
+    assert spec is None and "칸을 고르지 못함" in why  # 칸 고르기 LLM 으로 넘긴다
+    spec, _ = _pet(pet_table, "단일 고양이 가구 수")  # 칸 이름을 그대로 말하면 그 칸
+    assert spec["sources"][0]["item_id"] == "T32"
+
+
+@pytest.mark.parametrize(
+    ("question", "cells", "name"),
+    [
+        ("고양이 키우는 가구 수", CAT_CELLS, "고양이 보유 가구"),
+        ("개 키우는 가구", DOG_CELLS, "개 보유 가구"),
+        ("강아지 키우는 가구 수", DOG_CELLS, "개 보유 가구"),  # 일상어 → 표의 말
+        ("강아지 가구별 반려동물 보유 현황", DOG_CELLS, "개 보유 가구"),  # 계획이 바꿔 쓴 질문
+    ],
+)
+def test_word_in_several_leaf_cells_sums_them(pet_table, question, cells, name) -> None:
+    """한 마리만 · 여러 마리를 키우는 가구를 나눈 표: 그 말을 가진 끝 칸을 모두 더해야 그 대상
+    전체다. 11/29 점검: 칸을 하나만 골라 고양이를 '단일-고양이'(571,045)로 답했다
+    (맞는 값 717,221)"""
+    spec, why = _pet(pet_table, question)
+    assert spec is not None, why
+    assert spec["parts_op"]["op"] == "sum" and spec["parts_op"]["codes"] == cells
+    assert spec["name"] == name and spec["parts_op"]["word"] == name.split()[0]
+
+
+def test_counting_word_is_not_a_category(pet_table) -> None:
+    spec, _ = _pet(pet_table, "가구 몇 개야")
+    assert spec["sources"][0]["item_id"] == "T00" and "parts_op" not in spec
