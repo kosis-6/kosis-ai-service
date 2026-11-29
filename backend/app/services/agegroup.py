@@ -316,7 +316,7 @@ AGE_SPANS = [
     (AGE_OVER, lambda m: (lower_age(m[1], m[2]), None)),
     (re.compile(r"(\d+)\s*[~\-]\s*(\d+)\s*세"), lambda m: (int(m[1]), int(m[2]))),
     (re.compile(r"(\d+)\s*세\s*미만"), lambda m: (0, int(m[1]) - 1)),
-    # "스무 살 안 됐는데" · "열 살이 못 된": 그 나이 미만 (11/25, 사전이 연령 없이 답하던 것)
+    # "스무 살 안 됐는데" · "열 살이 못 된": 그 나이 미만
     (AGE_NOT_YET, lambda m: (0, int(m[1]) - 1)),
     (re.compile(r"(\d+)\s*세\s*이하"), lambda m: (0, int(m[1]))),
 ]

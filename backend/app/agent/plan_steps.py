@@ -1,4 +1,4 @@
-"""계산 계획의 steps (A_20 ②): JSON 스키마 · 코드 검증 · 지금 combine 과의 호환 변환.
+"""계산 계획의 steps: JSON 스키마 · 코드 검증 · 지금 combine 과의 호환 변환.
 
 계획기(LLM)가 내는 steps 는 plan_exec 의 연산 6개 순서다. 여기서는 LLM 없이
 - schema(): 계획 스키마에 steps · answer 칸을 더한 것 (복합 질문일 때만 이 스키마로 부른다)
@@ -36,7 +36,7 @@ STEP_SCHEMA: dict[str, Any] = {
             }
         ),
         "years": NULL_OR({"type": "array", "items": {"type": "string"}, "maxItems": 2}),
-        # 같은 지표를 남 · 여로 따로 가져올 때만 (남녀 격차, 11/26). 없으면 지표의 성별 그대로
+        # 같은 지표를 남 · 여로 따로 가져올 때만 (남녀 격차). 없으면 지표의 성별 그대로
         "sex": NULL_OR({"type": "string", "enum": ["남", "여", "계"]}),
         # change · rank · filter · pick
         "of": NULL_OR({"type": "integer"}),
@@ -119,9 +119,9 @@ def _clean(step: dict[str, Any]) -> dict[str, Any]:
 
 
 def _split_conds(raw: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[int]]:
-    """combine · rank 안에 끼워 넣은 cond 를 뒤따르는 filter 단계로 뺀다 (계획기가 "더 큰 지역"을
-    combine.cond 로 적어 조건이 버려졌다, 11/26). 뒤 단계의 번호(of · a · b · from_step · answer 는
-    호출부)는 끼운 만큼 민다. 참조는 앞 단계만 가리키므로 끼운 자리 뒤의 참조만 바뀐다"""
+    """combine · rank 안에 끼워 넣은 cond 를 뒤따르는 filter 단계로 뺀다 (combine.cond 로 적으면
+    조건이 버려진다). 뒤 단계의 번호(of · a · b · from_step · answer 는 호출부)는 끼운 만큼 민다.
+    참조는 앞 단계만 가리키므로 끼운 자리 뒤의 참조만 바뀐다"""
     out: list[dict[str, Any]] = []
     shift: list[int] = []  # 원래 i 번 → 새 번호
     for s in raw:

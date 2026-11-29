@@ -1,4 +1,4 @@
-"""복합 질문의 계산 계획 실행기 (A_20 설계, 11/26).
+"""복합 질문의 계산 계획 실행기.
 
 계획은 연산(step)의 순서다. 모든 step의 결과는 같은 모양 — 지역 × 시점 표(Table) — 라 서로 이어진다.
 LLM은 계획만 적고 숫자는 여기(코드)가 낸다. 값을 가져오는 get 은 바깥에서 받는다(사전 · 표 경로).
@@ -25,7 +25,7 @@ OPS = ("get", "change", "combine", "rank", "filter", "pick")
 CHANGE_HOW = ("diff", "rate", "ratio")
 COMBINE_HOW = ("diff", "ratio", "sum", "which_larger")
 FILTER_KEYS = ("ge", "gt", "le", "lt", "above", "below", "top_pct", "bottom_pct")
-MAX_STEPS = 8  # 11/26: 걸러내기 둘 + 변화 둘 + 합 + 순위 (6 → 8)
+MAX_STEPS = 8  # 걸러내기 둘 + 변화 둘 + 합 + 순위
 MAX_GETS = 4
 NATION = "전국"
 

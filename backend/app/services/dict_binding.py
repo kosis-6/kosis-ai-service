@@ -83,8 +83,8 @@ def _source(
 
 def _split_dims(tbl_id: str, result: dict, source: dict) -> set[int]:
     """구성 답이 항목으로 나눠 보인 표의 분류 번호. 그 분류 전체를 가리키는 조건('연령대별')은
-    사전 답이 담은 것이다 (11/29 점검: '2020년 서울 연령대별 인구 구성비'가 사전으로 유소년 ·
-    생산연령 · 고령 구성을 내고도 '연령대'를 쓰지 않은 칸으로 보고 넘겨 15세이상 표로 답을 못 함)"""
+    사전 답이 담은 것이다 ('연령대별 인구 구성비'를 유소년 · 생산연령 · 고령 구성으로 냈으면
+    '연령대'는 쓰지 않은 칸이 아니다)"""
     if not result.get("parts"):
         return set()
     from app.services import dynamic_indicator as di
@@ -165,6 +165,67 @@ def _unbound_reasons(b: "binding.Binding", parsed: dict, words: list[str]) -> li
     return out
 
 
+_vocab: set[str] = set()
+_vocab_for: list | None = None
+
+
+async def _vocabulary() -> set[str] | None:
+    """통계표 칸 낱말 (없으면 None: 칸에 없는 말 검사만 건너뛴다)"""
+    from app.services import search
+
+    try:
+        return _cell_vocabulary(await search.load_tables())
+    except Exception:
+        logger.warning("통계표 칸 낱말을 읽지 못해 칸에 없는 말 검사를 건너뜀", exc_info=True)
+        return None
+
+
+def _cell_vocabulary(tables: list[dict[str, Any]]) -> set[str]:
+    """모든 통계표의 분류 값 · 항목 이름과 그 낱말 ('단일-고양이' → 단일고양이 · 단일 · 고양이)"""
+    global _vocab, _vocab_for
+    if _vocab_for is not tables:
+        from app.services import search
+
+        words: set[str] = set()
+        for t in tables:
+            names = [v for c in t.get("classifications") or [] for v in c.get("values") or []]
+            names += [item.get("name") or "" for item in t.get("items") or []]
+            for name in names:
+                words |= search.value_keys(name)
+        words.discard("")
+        _vocab, _vocab_for = words, tables
+    return _vocab
+
+
+def unreflected_words(question: str, tbl_id: str, words: list[str], vocab: set[str]) -> list[str]:
+    """질문 낱말 중 어느 통계표에서 분류 값으로 쓰이는데(조건이 될 말) 답한 표의 칸에는 없는 말.
+    조건 뽑기가 그 말을 놓쳐도 사전 답이 그 조건을 버렸는지 안다
+    ('1인가구 중 고양이 키우는 가구 수'의 고양이: 반려동물 표의 칸, 가구원수별 가구 표에는 없음).
+    지역 · 연령 · 성별 · 숫자 · 합계 · 지표 이름의 말은 다른 검사가 맡는다"""
+    from app.services import agegroup, qa, search
+    from app.services import dynamic_indicator as di
+
+    cells = {_norm(n) for d in di.schema(tbl_id)[0] for n in d.codes.values()}
+    sexes = {w for names in di.SEX_NAMES.values() for w in names}
+    # 질문에 함께 나온 다른 지표의 말도 지표 이름이다 ('출생아 수랑 1인 가구 수'의 가구)
+    named = [*words, *(_norm(n) for *_, n in indicators.find_in_text(question) or [])]
+    out: list[str] = []
+    for token in question.split():
+        if indicators.find_regions(token) or agegroup.span(token) or re.search(r"\d", token):
+            continue
+        if qa.PCT_ASK.search(token) or qa.CHANGE_ASK.search(token):
+            continue  # 값의 종류(비율) · 변화를 묻는 말은 조건이 아니다
+        for said in search.variants(search.norm(token)):
+            v = di.SAME_WORDS.get(said, said)  # 일상어 → 표의 말 ('강아지' → '개')
+            generic = v in di.TOTAL_NAMES or v in di.GENERIC_WORDS or v in sexes
+            if (len(v) < 2 and v == said) or generic or _in_indicator(v, named):
+                continue
+            if v in vocab and not any(v in c or (len(c) >= 2 and c in v) for c in cells):
+                out.append(v)
+                break
+    return list(dict.fromkeys(out))
+
+
 async def _conditions(question: str) -> dict[str, Any]:
     from app.services import search, table_guide
     from app.services import slots as slot_parser
@@ -174,7 +235,9 @@ async def _conditions(question: str) -> dict[str, Any]:
     return table_guide._understanding(found)
 
 
-def judge(question: str, parsed: dict, result: dict, u: dict) -> dict[str, Any] | None:
+def judge(
+    question: str, parsed: dict, result: dict, u: dict, vocab: set[str] | None = None
+) -> dict[str, Any] | None:
     from app.services import qa
 
     tbl_id, forced, decided, sp, split = _source(result, parsed)
@@ -203,6 +266,8 @@ def judge(question: str, parsed: dict, result: dict, u: dict) -> dict[str, Any] 
     b = binding.bind(tbl_id, question, {**parsed, "sex": None}, slots, forced)
     words = _indicator_words(sp, parsed)
     reasons = _unbound_reasons(b, parsed, words) + _ignored(b, tbl_id, decided, words, split)
+    if vocab and (missed := unreflected_words(question, tbl_id, words, vocab)):
+        reasons.append(f"질문의 '{', '.join(missed)}'이 사전 지표 표의 칸에 없음")
     requested = None
     if age_changed:
         topic = indicators.canonical_name(u.get("topic") or "")
@@ -254,9 +319,9 @@ async def _meaning_llm(text: str) -> dict[str, Any] | None:
 async def same_meaning(
     question: str, understanding: dict[str, Any], spec: dict[str, Any] | None
 ) -> dict[str, Any] | None:
-    """사전 지름길의 뜻 대조 (11/26): 질문이 묻는 대상과 사전 지표가 같은 통계인가 (Gemma 1회).
+    """사전 지름길의 뜻 대조: 질문이 묻는 대상과 사전 지표가 같은 통계인가 (Gemma 1회).
     문지기는 조건(지역 · 연도 · 성별 · 구분)만 보므로 '귀화 허가 건수 ↔ 귀화자 수'처럼 뜻이 다른
-    지표를 통과시켰다. 판단을 못 받으면 None (유지)"""
+    지표는 여기서 가른다. 판단을 못 받으면 None (유지)"""
     if not spec:
         return None
     text = dict_meaning.user_text(
@@ -281,7 +346,7 @@ async def shadow(question: str, parsed: dict, result: dict) -> dict[str, Any] | 
         return None
     try:
         u = await _conditions(question)
-        return await run_in_threadpool(judge, question, parsed, result, u)
+        return await run_in_threadpool(judge, question, parsed, result, u, await _vocabulary())
     except Exception as e:
         logger.exception("지표 사전 잇기 기록 실패")
         return {"error": f"{type(e).__name__}: {e}"}

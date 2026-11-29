@@ -1,4 +1,4 @@
-"""복합 질문 (A_20 ③): 복합 판별 → 계산 계획(steps, LLM) → plan_exec 실행 → 답.
+"""복합 질문: 복합 판별 → 계산 계획(steps, LLM) → plan_exec 실행 → 답.
 
 복합 = 지표 둘 · 시점 둘(상승폭 · 변화폭) · 걸러내기(이상인 지역 · 이면서) · 되가리킴(그 지역의) ·
 상위 N% 중 둘 이상. 단순 질문은 지금 경로 그대로다.
@@ -61,7 +61,7 @@ async def _gate(question: str) -> dict | None:
 
 
 async def is_composite(question: str, trace: dict | None = None) -> bool:
-    """복합 질문인가 (Gemma 판별, 11/26 비교: 복합 13/13 · 단순 40 중 2 잘못). 판별이 실패하면 아님.
+    """복합 질문인가 (Gemma 판별). 판별이 실패하면 아님.
     잘못 잡은 것은 계획 뒤 simple_plan 이 지금 경로로 돌려보낸다"""
     try:
         out = await prefetch.take(prefetch.COMPOSITE_GATE, question)
@@ -191,7 +191,7 @@ class Getter:
             # 보이기(split_sex)는 끄고 한 성별 값만 받는다
             p["sex"], p["split_sex"] = sex, False
         # 지표마다 통계표 찾기가 만든 그 지표만의 질문 글(target.question)을 쓴다. 질문 전체를 주면
-        # 다른 지표의 조건(저체중아 …)까지 칸에 잇어 비율의 분자 · 분모가 둘이 된다 (11/26 손 확인)
+        # 다른 지표의 조건(저체중아 …)까지 칸에 잇어 비율의 분자 · 분모가 둘이 된다
         base = YEARS_IN_TEXT.sub("", target.get("question") or self.question).strip()
         span = _span(target)
         if RATIO_WORD.search(span) and not RATIO_WORD.search(base):
@@ -297,9 +297,9 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
     ]
     regions = table.regions()
     if (cond := table.meta.get("cond")) is not None:
-        # 조건 걸러내기 결과 (filter): 순위가 아니다. 판정이 "걸러야 하는데 상위 N곳 순위로
-        # 답함"으로 거절했고(V3-016), 0곳이면 "순위를 매길 자료가 없습니다"가 나왔다(V3-007).
-        # 문장은 뒤에 LLM 이 맡을 것이라 표시(filtered)와 조건 · 개수만 싣는다 (11/27)
+        # 조건 걸러내기 결과 (filter): 순위가 아니다 (순위로 실으면 판정이 "걸러야 하는데 상위
+        # N곳 순위로 답함"으로 거절하고, 0곳이면 "순위를 매길 자료가 없습니다"가 된다).
+        # 문장은 뒤에 LLM 이 맡을 것이라 표시(filtered)와 조건 · 개수만 싣는다
         regions = sorted(regions, key=lambda r: (table.single(r) is None, -(table.single(r) or 0)))
         return {
             **base,

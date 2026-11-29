@@ -46,7 +46,11 @@ PROJECTION_ANSWER = "장래추계에 따른 예상값으로, 실제 통계가 �
 TOTAL_NAMES = {"계", "합계", "전체", "총계", "소계", "총", "전국"}
 SEX_NAMES = {"남": {"남자", "남", "남성", "남편"}, "여": {"여자", "여", "여성", "아내"}}
 COUNT_UNITS = {"명", "가구", "건", "개", "세대", "호", "곳", "개소", "천명", "천가구"}
-SAME_WORDS = {"출퇴근": "통근", "출근": "통근"}
+SAME_WORDS = {
+    "출퇴근": "통근", "출근": "통근",
+    "강아지": "개", "반려견": "개", "애완견": "개", "반려묘": "고양이", "애완묘": "고양이",
+    "애완동물": "반려동물",
+}  # fmt: skip
 UNIT_TAIL = re.compile(r"\s*\([^()]*\)\s*$")
 SCHOOL_GOING = re.compile(r"(?:^|(?<=\s))학교\s*(?:에\s*)?(?:가는|가고|간|다니는|다니고|다닌)")
 MOVE_CONTEXT = re.compile(
@@ -152,7 +156,9 @@ class Plan:
     # 숫자 구간 축의 구간 합 (band.py): 분류 번호 → (칸 코드들, 답에 쓰는 말).
     # 건수면 합, 비율이면 합 ÷ 합계
     bands: dict[int, tuple[list[str], str]] = field(default_factory=dict)
-    # 칸을 정하지 못해 합계로 둔 분류: 분류 번호 → 질문에 걸린 (코드, 이름)들 (묻지 않음, 11/26)
+    # multi 가 질문 낱말 하나를 가진 칸들의 합일 때 그 말 ('개' → 단일-개 + 복합-개+고양이 + …)
+    multi_word: str | None = None
+    # 칸을 정하지 못해 합계로 둔 분류: 분류 번호 → 질문에 걸린 (코드, 이름)들 (묻지 않음)
     # 답 판정이 거절하면 후보를 하나씩 다시 계산한다 (ask_session._repick_compute)
     settled: dict[int, list[tuple[str, str]]] = field(default_factory=dict)
 
@@ -247,8 +253,8 @@ MEMBER_UNITS = {"가구": "명", "천가구": "천명", "세대": "명"}
 
 def _member_unit(plan: Plan, dims: list[Dim], unit: str) -> str:
     """가구 표는 단위가 표 전체에 '가구'로 붙어 가구원(사람) 칸도 '가구'로 나온다 (DT_1JD1501 의
-    다문화가구_가구원_계). 가구원 · 세대원 칸은 사람 수다: 판정이 "사람 수를 물었는데 가구 수"로
-    막고 맞는 답을 버렸다 (11/26)"""
+    다문화가구_가구원_계). 가구원 · 세대원 칸은 사람 수로 본다 (가구 수로 보이면 판정이 맞는 답을
+    "사람 수를 물었는데 가구 수"로 막는다)"""
     if unit not in MEMBER_UNITS:
         return unit
     name = _label_name(dims[0].codes.get(plan.pick.get(0, ""), ""))
@@ -380,6 +386,10 @@ def _text_hits(
 ) -> dict[int, list[str]]:
     q = table_words(question)
     spans = []
+    # 표가 세는 대상의 이름으로만 잡은 칸 ('…유형별가구' 표의 '가구-계'를 '가구 수'의 '가구'로):
+    # 무엇을 세는지 말했을 뿐이라, 다른 말이 이 분류의 칸을 가리키면 버린다 (아래)
+    counted = _norm(table_subject(subject))
+    weak: set[tuple[int, str]] = set()
     for d in dims:
         if d.no in skip:
             continue
@@ -389,7 +399,10 @@ def _text_hits(
                 continue
             bare = TOTAL_SUFFIX.sub("", n)
             for word in {n, bare} if len(bare) >= 2 else {n}:
-                spans += [(m.start(), m.end(), d.no, code) for m in re.finditer(re.escape(word), q)]
+                found = [(m.start(), m.end(), d.no, code) for m in re.finditer(re.escape(word), q)]
+                if found and word == bare != n and bare == counted:
+                    weak.add((d.no, code))
+                spans += found
     kept = [
         a
         for a in spans
@@ -400,6 +413,12 @@ def _text_hits(
         hits.setdefault(no, [])
         if code not in hits[no]:
             hits[no].append(code)
+    for no, codes in list(hits.items()):
+        d = next(x for x in dims if x.no == no)
+        if (strong := [c for c in codes if (no, c) not in weak]) and len(strong) < len(codes):
+            hits[no] = strong  # 칸 이름을 그대로 말했다 ('단일 고양이 가구 수')
+        elif not strong and _points_inside(question, d, set(codes), counted):
+            hits.pop(no)  # 다른 말이 칸을 가리킨다 ('고양이 키우는 가구 수')
     for d in dims:
         if d.no in skip or d.no in hits:
             continue
@@ -464,6 +483,56 @@ def _word_hits(question: str, d: Dim, subject: str = "") -> list[str]:
         if len(found) <= MAX_WORD_CELLS:
             out += [c for c in found if c not in out]
     return out
+
+
+CELL_TOKEN = re.compile(r"[0-9A-Za-z가-힣]+")
+
+
+def _cell_words(question: str, counted: str) -> list[str]:
+    """칸 이름과 견줄 질문 낱말: 조사를 뗀 말과 그대로의 말 ('고양이'의 '이'는 조사가 아니다),
+    일상어는 표의 말로. 표가 세는 대상('가구')과 세는 말('몇 개'의 '개')은 뺀다"""
+    tokens = question.split()
+    words = []
+    for i, token in enumerate(tokens):
+        before = tokens[i - 1] if i else ""
+        if before == "몇" or before in agegroup.NATIVE_COUNT or before.isdigit():
+            continue
+        for w in (_norm(token), _norm(JOSA_TAIL.sub("", token))):
+            w = SAME_WORDS.get(w, w)
+            if w and w != counted and not w.isdigit():
+                words.append(w)
+    return list(dict.fromkeys(words))
+
+
+def _points_inside(question: str, d: Dim, totals: set[str], counted: str) -> bool:
+    """질문 낱말이 이 분류의 합계(totals) 아닌 칸 이름에 들어 있나 ('고양이' → '단일-고양이' ·
+    '복합-개+고양이'). 칸 하나로 정하지 못해도(여럿) 합계가 아닌 칸을 가리킨 것이다.
+    칸 이름의 낱말과 똑같으면 한 글자도 센다 ('개' → '단일-개')"""
+    cells = [n for c, n in d.codes.items() if c not in totals and c != d.total()]
+    names = [_norm(n) for n in cells]
+    tokens = {t for n in cells for t in CELL_TOKEN.findall(n)}
+    for w in _cell_words(question, counted):
+        if w in tokens or (len(w) >= 2 and any(w in n for n in names)):
+            return True
+    return False
+
+
+def _category_sum(question: str, dims: list[Dim], skip: set[int], tbl_nm: str = "") -> tuple | None:
+    """질문 낱말이 한 분류의 끝 칸 여럿에 낱말 그대로 들어 있으면 그 칸들의 합
+    → ((분류, 칸들, "sum"), 그 낱말).
+    '개 키우는 가구'의 개 → 단일-개 + 복합-개+고양이 + 복합-개+기타 + 복합-개+고양이+기타:
+    여러 마리를 함께 키우는 가구를 따로 나눈 표라, 그 말을 가진 칸을 모두 더해야 그 대상 전체다.
+    끝 칸(합계 · 소계가 아닌 칸)끼리 겹치지 않는지는 _leaves_overlap 이 자료로 확인한다"""
+    words = _cell_words(question, _norm(table_subject(tbl_nm)))
+    for d in dims:
+        if d.no in skip:
+            continue
+        leaves = _leaf_codes(d)
+        for w in words:
+            codes = [c for c in leaves if w in CELL_TOKEN.findall(d.codes[c])]
+            if len(codes) >= 2:
+                return (d.no, codes, "sum"), w
+    return None
 
 
 def _as_word(word: str, name: str) -> bool:
@@ -544,7 +613,7 @@ def _leaf_codes(d: Dim) -> list[str]:
 RANK_AXIS_WORDS = {"국적": re.compile(r"어느\s*(?:나라|국가)|무슨\s*나라|나라\s*별|국가\s*별")}
 
 
-# 순위 축으로 말한 일상어 → 표 분류 이름의 어간 (11/24, 적재된 표의 분류 이름에서 고름).
+# 순위 축으로 말한 일상어 → 표 분류 이름의 어간 (적재된 표의 분류 이름에서 고름).
 # 글자가 겹치는 말(국적 · 직업 · 산업 · 종교 · 전입지 · 사유 …)은 포함 매칭으로 맞으니 적지 않는다.
 # 여기 없는 말이 들어오면 _rank_dim 이 "축에 맞는 분류 없음"을 남기고 지역 순위로 떨어지지 않는다
 AXIS_SYNONYMS = {
@@ -678,7 +747,7 @@ def choose(
     ranked = _rank_dim(question, dims, region_dim, tbl_nm, axis)
     if axis and ranked is None:
         # 지역이 아닌 분류의 순위를 물었는데 이 표에 그 분류가 없다: 지역 순위로 조용히 떨어지지
-        # 않고 멈춘다 (다음 출처 표 · 재계획 · 표 안내로). 11/24: '나라' 축 → 시군구 순위를 냈다
+        # 않고 멈춘다 (다음 출처 표 · 재계획 · 표 안내로)
         return None, AXIS_UNMATCHED.format(axis=axis)
     if ranked is not None and len(leaves := _leaf_codes(ranked)) >= 2:
         plan.multi, plan.multi_dim = (ranked.no, leaves, "rank"), ranked
@@ -816,13 +885,13 @@ def _unsettled(d: Dim, codes: list[str]) -> str:
 
 
 def _settle(plan: Plan, d: Dim, codes: list[str], tbl_nm: str, household_table) -> str | None:
-    """질문 말에 칸 여럿이 걸렸는데 더하기 · 비교 뜻이 없을 때. 사용자에게 묻지 않는다(11/26 세진):
+    """질문 말에 칸 여럿이 걸렸는데 더하기 · 비교 뜻이 없을 때. 사용자에게 묻지 않는다:
     합계 칸이 있으면 합계로 답하고 그렇게 했다고 안내, 없으면 고르지 못한 이유(답변 불가)"""
     total = d.total() or (_item_whole(d, tbl_nm) if household_table else None)
     names = " · ".join(d.codes[c] for c in codes[:MAX_ASK_OPTIONS])
     plan.settled[d.no] = [(c, d.codes[c]) for c in codes]
     if total is None:
-        # 합계 칸이 없어도 표를 버리지 않는다 (11/27 세진): 첫 후보로 답하고 후보를 남겨 판정이
+        # 합계 칸이 없어도 표를 버리지 않는다: 첫 후보로 답하고 후보를 남겨 판정이
         # 거절하면 repick 이 나머지 후보를 하나씩 계산한다
         plan.pick[d.no] = codes[0]
         plan.defaults.append(
@@ -995,6 +1064,7 @@ def uncovered(
         if _norm(c) not in skip
         and not _class_narrowed(c, plan, dims, said)
         and not (_norm(c) == "미성년자녀유무" and asked_counts == {(0, 0)})
+        and _norm(c) != _norm(table_subject(tbl_nm))  # 표가 세는 대상('가구')은 나눌 분류가 아니다
     ]
     split = bool(slots.get("cells_by_binding") and plan.multi and plan.multi[2] in SPLIT_OPS)
     if classes and not split and parsed.get("type") not in ("composition", "rank", "trend"):
@@ -1267,7 +1337,7 @@ def _name(
     cohort = None
     if asked_cohort:
         # 코호트 칸('2025')은 낱말로 두면 '2025 수'가 되고, 빼기만 하면 '2025년 서울 외국인 수'처럼
-        # 전체 외국인으로 읽힌다 (11/28). 칸 이름 대신 '2025년 입국'으로 이름 앞에 붙인다
+        # 전체 외국인으로 읽힌다. 칸 이름 대신 '2025년 입국'으로 이름 앞에 붙인다
         named = [d for d in named if not _is_cohort_dim(d)]
         cohort = _cohort_label(dims, plan, table_cohort[1])
     name = _plain_name(parsed, named, dims, plan, counted, strip_age, unit, target, asked_cohort)
@@ -1447,6 +1517,9 @@ def build(
     literal = set(
         _text_hits(question, dims, {region_dim}, tbl_nm)
     )  # 칸 이름이 글자로 있으면 그 매칭이 맡는다
+    category = None
+    if multi is None and (summed := _category_sum(question, dims, {region_dim, *literal}, tbl_nm)):
+        multi, category = summed
     bands = {
         u.dim_no: (list(u.codes), u.label)
         for u in band.find([question, *items], dims, region_dim)
@@ -1455,6 +1528,8 @@ def build(
     plan, why = choose(
         question, parsed, dims, region_dim, forced, tbl_nm, couple, multi, quiet, bands or None
     )
+    if plan and category and plan.multi and list(plan.multi[1]) == list(multi[1]):
+        plan.multi_word = category
     if plan and entry_dim is not None:
         picked = (
             plan.multi[1]
@@ -1586,8 +1661,7 @@ def build(
     spec["fixed"] = {"sex": parsed.get("sex") or "계"} if "by_sex" not in src else {}
     if spec["kind"] == "ratio" and not ignore_ages:
         # 연령 분류가 없는 표라 연령 말을 뺐으면(ignore_ages) 적지 않는다: 질문에 남은 연령과
-        # 달라 _dynamic_fits 가 이 계산을 버렸다 (11/28 변형셋 P-093 '미성년 자녀가 없는 비율'의
-        # '미성년'이 0~18세로 읽혀, 56.06%를 계산하고도 지원하지 않는 지표로 답했다)
+        # 달라 _dynamic_fits 가 이 계산을 버린다 ('미성년 자녀가 없는 비율'의 '미성년')
         spec["fixed"]["ages"] = parsed.get("ages") or None
     if spec["kind"] == "composition":
         spec["fixed"]["type"] = "composition"
@@ -1616,6 +1690,8 @@ def _parts_spec(spec: dict, src: dict, plan: Plan, dims: list[Dim], tbl_nm: str)
     d = plan.multi_dim or next(x for x in dims if x.no == dim_no)
     if op == "sum" and d.total() and (why := part_within_whole(src, d.col, codes, d.total())):
         return None, why
+    if plan.multi_word and (why := _leaves_overlap(src, d, tbl_nm)):
+        return None, why
     if plan.sex_dim is not None and d is not plan.sex_dim:
         src["by_sex"] = {s: _sex_override(plan, s) for s in ("계", "남", "여")}
     words = [
@@ -1623,17 +1699,48 @@ def _parts_spec(spec: dict, src: dict, plan: Plan, dims: list[Dim], tbl_nm: str)
         for x in dims
         if x.no in plan.matched and x.no != dim_no and plan.matched[x.no] != x.total()
     ]
-    subject = " ".join(words) or re.sub(r"\(.*$|-[^-]*$", "", tbl_nm.split("별")[-1]).strip()
-    if not words and any(_norm(subject) in _norm(d.codes[c]) for c in codes):
+    subject = " ".join(words) or table_subject(tbl_nm)
+    if plan.multi_word:
+        # 한 낱말을 가진 칸들의 합: 그 말이 이름이다 ('개 보유 가구'). 이름이 '가구'뿐이면
+        # 무엇을 센 값인지 알 수 없다
+        held = "보유" if "보유" in tbl_nm else ""
+        subject = " ".join(x for x in (plan.multi_word, held, subject) if x)
+    elif not words and any(_norm(subject) in _norm(d.codes[c]) for c in codes):
         subject = ""
     spec.update(
         name=subject or spec["name"],
         parts_op={"op": op, "col": d.col, "dim": d.name, "codes": codes, "subject": subject,
-                  "labels": [d.codes[c] for c in codes]},
+                  "labels": [d.codes[c] for c in codes],
+                  **({"word": plan.multi_word} if plan.multi_word else {})},
         fixed={"type": "parts"},
         cells=f"{d.name} {', '.join(d.codes[c] for c in codes[:5])}",
     )  # fmt: skip
     return spec, None
+
+
+def _leaves_overlap(src: dict, d: Dim, tbl_nm: str) -> str | None:
+    """한 낱말을 가진 끝 칸들을 더해도 되는가: 끝 칸 전부의 합이 이 분류의 합계를 넘지 않아야
+    끝 칸끼리 겹치지 않는다 (복수응답처럼 한 대상이 여러 칸에 들어가면 넘는다).
+    합계 칸이 없으면 확인할 수 없어 더하지 않는다"""
+    counted = _norm(table_subject(tbl_nm))
+    whole = d.total() or next(
+        (
+            c
+            for c, n in d.codes.items()
+            if is_subtotal(n) and TOTAL_SUFFIX.sub("", _norm(n)) == counted
+        ),
+        None,
+    )
+    if whole is None:
+        return f"{d.name}의 칸을 더해도 되는지 확인할 합계 칸이 없음"
+    if part_within_whole(src, d.col, _leaf_codes(d), whole):
+        return f"{d.name}의 칸이 서로 겹쳐 더할 수 없음"
+    return None
+
+
+def table_subject(tbl_nm: str) -> str:
+    """표가 세는 대상 ('거처의종류별/반려동물보유유형별가구-시도' → '가구')"""
+    return re.sub(r"\(.*$|-[^-]*$", "", (tbl_nm or "").split("별")[-1]).strip()
 
 
 def _item_whole(d: Dim, tbl_nm: str) -> str | None:
@@ -1803,8 +1910,8 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
         num_src["den_item_id"] = src["item_id"]
         num_src["den_filters"] = {**filters, col: den}
     if plan.sex_dim is not None and plan.sex_dim.no != 0 and sex == "계" and not population_sex:
-        # 성별 '계' 칸을 분자 · 분모 조회에 붙인다. 건수 경로는 by_sex 로 붙지만 비율 경로는 빠져
-        # 계 + 남 + 여가 합산됐다 (값은 같은 비율이라 맞았지만 보이는 분자 · 분모가 2배, 11/26)
+        # 성별 '계' 칸을 분자 · 분모 조회에 붙인다. 건수 경로는 by_sex 로 붙지만 비율 경로는 빠지면
+        # 계 + 남 + 여가 합산된다 (보이는 분자 · 분모가 2배)
         whole_sex = {plan.sex_dim.col: plan.pick[plan.sex_dim.no]}
         num_src["filters"] = {**whole_sex, **num_src.get("filters", {})}
         num_src["den_filters"] = {**whole_sex, **num_src.get("den_filters", {})}
@@ -1816,7 +1923,7 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
         name = f"{'남성' if sex == '남' else '여성'} {name}"
     whole_label = population_label if age_dim and col == age_dim.col and population_label else None
     whole_name = whole_label or _label_name(whole.get(den, "")) if isinstance(den, str) else ""
-    # '계산: A ÷ B' 줄의 이름 · 단위 (없으면 칸 코드 · '명'이 나왔다: 'T2 49,404명 ÷ T1 88,130명')
+    # '계산: A ÷ B' 줄의 이름 · 단위 (없으면 칸 코드 · '명'이 나온다: 'T2 49,404명 ÷ T1 88,130명')
     num_src.setdefault("num_label", _label_name(part))
     if whole_name:
         num_src.setdefault("den_label", whole_name)
@@ -1840,7 +1947,7 @@ def _ratio_name(name: str, part: str, whole: str = "") -> str:
         return name
     subject = re.sub(r"\s*수$", "", name)
     # 부분 칸 이름을 빼면 남는 말이 없으면('미성년자녀-없음' 칸 하나를 고름) 합계 칸 이름을 쓴다
-    # (11/28 P-093이 '미성년자녀-없음 중 미성년자녀-없음 비율'로 답했다)
+    # ('미성년자녀-없음 중 미성년자녀-없음 비율'이 되지 않게)
     rest = " ".join(w for w in subject.split() if _norm(w) != _norm(part))
     subject = rest or whole or subject
     return f"{subject} 중 {part} 비율"
@@ -2146,8 +2253,8 @@ ITEM_CHECK = "item:"
 EXACT_SKIP = "검토가 고른 표를 '모두 충족'으로 봄"
 NO_CHECKS_SKIP = "고른 표가 아닌데 확인한 조건이 없음"
 # 계산 기록(trace["dynamic"])의 실패 종류 (step["skip_kind"]). 값 없는 실패 입구
-# (ask_session.failed_retryable)가 다시 할 행동을 고를 때 본다 (11/29 PR 검토 #265: 문장만 남겨
-# 칸과 무관한 실패도 '칸 다시'로 갔다). 종류가 없는 실패는 전처럼 칸 실패로 본다
+# (ask_session.failed_retryable)가 다시 할 행동을 고를 때 본다 (문장만으로는 칸과 무관한 실패도
+# '칸 다시'로 간다). 종류가 없는 실패는 칸 실패로 본다
 SKIP_CHECKS = "checks"  # 통계표 찾기 조건 ✘
 SKIP_CELLS = "cells"  # 질문 조건을 표 칸에 잇지 못함
 SKIP_MISSING = "missing"  # 칸은 이었는데 값이 비공개 · 결측
@@ -2258,7 +2365,11 @@ def _target_understanding(u: dict, target: dict) -> dict:
     for key in ("region", "region_level", "year", "year_end", "sex"):
         if own.get(key) not in (None, "", []):
             cond[key] = own[key]
-    cond["items"], cond["classes"] = [], []
+    # 질문 전체의 항목 · 분류 중 이 지표의 말에 든 것만 이 지표의 조건이다
+    # ('강아지나 고양이 키우는 집'의 '강아지'는 '강아지 키우는 집'의 조건)
+    said = _norm(f"{target.get('span') or ''} {target.get('question') or ''}")
+    for key in ("items", "classes"):
+        cond[key] = [v for v in cond.get(key) or [] if _norm(str(v)) in said]
     out = {**u, "conditions": cond}
     if target.get("unsaid_age") and not own.get("age_text"):
         out["age"] = None
@@ -2409,7 +2520,7 @@ async def _compute_target(
         return res, ask
 
     async def first_option(entry, q_used, sub, slots, notice, ask: Ask, by: str):
-        """칸을 못 골랐을 때 되묻지 않는다 (11/27 세진 나'): 첫 후보 칸으로 답하고 후보를 settled 에
+        """칸을 못 골랐을 때 되묻지 않는다: 첫 후보 칸으로 답하고 후보를 settled 에
         남긴다. 판정이 거절하면 repick(ask_session._repick_compute)이 나머지 후보를 하나씩 계산한다.
         표를 건너뛰면 정답 표를 두고 떠나는 것이라 그렇게도 하지 않는다"""
         code, name = ask.options[0]
@@ -2448,7 +2559,7 @@ async def _compute_target(
             return None, None
         b, step = partial
         # recell이 뜻으로도 잇지 못하면, 남은 조건이 모두 칸 고르기일 때 첫 후보로 답한다
-        # (되묻지 않음, 11/27 세진)
+        # (되묻지 않음)
         fallback = binding.ask_of(b, unsaid=True)
 
         async def no_recell():
@@ -2554,8 +2665,8 @@ async def _compute_target(
         preset: list[dict] = []
         first_notes: list[str] = []
         if picked.unsure:
-            # 칸 고르기 LLM 이 못 고른 분류: 묻지 않고(11/26) 표도 버리지 않는다(11/27 세진).
-            # 합계로 채우면 비율의 분자까지 합계가 되어 100%가 나왔으니(통근 중 자가용) 합계가
+            # 칸 고르기 LLM 이 못 고른 분류: 묻지 않고 표도 버리지 않는다.
+            # 합계로 채우면 비율의 분자까지 합계가 되어 100%가 되므로(통근 중 자가용) 합계가
             # 아니라 첫 후보 칸으로 답하고 후보를 settled 에 남긴다. 후보가 없는 분류면 건너뛴다
             cut = (sub["dynamic"][-1].get("cell_llm") or {}).get("result") == cell_pick.UNSURE_CUT
             if cut or any(not g.cells for g in picked.unsure):
@@ -2896,7 +3007,7 @@ async def _substituted(
             swap = substitute.table_band_swap(q, checks, bands, name)
         if swap is None and (swap := _band_mismatch_swap(q, (computed or {}).get(entry["tbl_id"]))):
             # 검사는 연령 ✔였는데 계산해 보니 표 구간과 안 맞음 ('23~27세' · 5세 구간 표).
-            # 11/29 PR 검토: 사전은 대안을 내는데 표 경로는 구간 안내로 끝났다
+            # 사전 경로처럼 표 경로도 가까운 구간으로 대안을 낸다
             age_items = [
                 k.removeprefix("item:")
                 for k in checks
@@ -3251,6 +3362,9 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         total = sum(x["value"] for x in valid)
         names = "·".join(x["label"] for x in rows)
         text = f"{where}의 {names} {qa._josa(name, '은는')} 합해서 {val(total)}입니다."
+        if op.get("word"):
+            # 한 낱말을 가진 칸들의 합 ('고양이 보유 가구'): 이름이 그 대상이라 칸 이름은 목록에만
+            text = f"{where}의 {qa._josa(name, '은는')} {val(total)}입니다."
         lines = [f"- {x['label']}: {val(x['value'])}" for x in rows] + [f"- 합계: {val(total)}"]
         value = total
     elif op["op"] == "compare":

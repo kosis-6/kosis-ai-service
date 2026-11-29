@@ -365,7 +365,7 @@ def build_handoff(
                 for ind in multi_result.get("indicators") or []
             ]
             # 질문 전체 검색 상위 표: 지표를 둘로 나눈 비율 질문에서 분자 · 분모가 한 표에 다 있는
-            # 표(1인 가구와 전체 가구)는 지표별 후보 어디에도 없었다 (11/25, 한 표 비율)
+            # 표(1인 가구와 전체 가구)는 지표별 후보에 없을 수 있다
             whole = _whole_candidates(result, by_id, families, slots, picked_id)
         else:
             targets = [_single_target(result, understanding, by_id, families, slots)]

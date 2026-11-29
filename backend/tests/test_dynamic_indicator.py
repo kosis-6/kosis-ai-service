@@ -2,8 +2,8 @@ import asyncio
 
 import pytest
 
+from app.services import cell_pick, indicators, lookup, qa, search
 from app.services import dynamic_indicator as d
-from app.services import indicators, lookup, qa, search
 from app.services import slots as search_slots
 
 AGES = {
@@ -2631,6 +2631,114 @@ def test_age_notice_is_removed_when_ages_were_ignored() -> None:
     line = "'미성년'은(는) 0~18세으로 계산했습니다 (민법 19세 미만)"
     assert d.AGE_NOTICE.sub("", line) == ""
     assert d.AGE_NOTICE.sub("", f"표 안내. {line}") == "표 안내"
+
+
+PET_ITEMS = {
+    "T00": "가구-계",
+    "T10": "반려동물미보유가구-계",
+    "T20": "반려동물보유가구-계",
+    "T30": "단일-계",
+    "T31": "단일-개",
+    "T32": "단일-고양이",
+    "T33": "단일-기타",
+    "T40": "복합-개+고양이",
+    "T41": "복합-개+기타",
+    "T42": "복합-고양이+기타",
+    "T43": "복합-개+고양이+기타",
+    "T44": "복합-계",
+}
+DOG_CELLS = ["T31", "T40", "T41", "T43"]
+CAT_CELLS = ["T32", "T40", "T42", "T43"]
+
+
+@pytest.fixture
+def pet_table(monkeypatch, fake_table) -> str:
+    """DT_1PH2011 「거처의종류별/반려동물보유유형별가구-시도」의 항목 칸"""
+    table = "DT_PET"
+    dims = [
+        d.Dim(0, "항목", PET_ITEMS),
+        d.Dim(1, "행정구역별(시도)", {"00": "전국", "11": "서울특별시"}),
+        d.Dim(2, "거처의 종류별", {"00": "계", "10": "주택"}),
+    ]
+    fake_table["tables"][table] = (dims, 1, "시도")
+    fake_table["units"][table] = ("가구", True)
+    title = "거처의종류별/반려동물보유유형별가구-시도"
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": title})
+    return table
+
+
+def _pet(table: str, question: str):
+    parsed = {**BASE, "indicator": question, "regions": [], "year": None}
+    return d.build(table, question, parsed)
+
+
+def test_unit_word_does_not_pick_the_total_over_the_asked_cells(pet_table) -> None:
+    """표가 세는 대상('가구')으로만 잡은 합계 칸은, 다른 말이 칸을 가리키면 고르지 않는다"""
+    spec, _ = _pet(pet_table, "2020년 전국 가구 수")
+    assert spec["sources"][0]["item_id"] == "T00"  # 단위만 말했으면 합계 그대로
+    spec, _ = _pet(pet_table, "반려동물 보유 가구 수")
+    assert spec["sources"][0]["item_id"] == "T20"
+    spec, why = _pet(pet_table, "반려동물 키우는 가구 수")
+    assert spec is None and cell_pick.needs_llm(why)  # 합계 대신 칸 고르기 LLM 으로 넘긴다
+    spec, _ = _pet(pet_table, "단일 고양이 가구 수")  # 칸 이름을 그대로 말하면 그 칸
+    assert spec["sources"][0]["item_id"] == "T32"
+
+
+@pytest.mark.parametrize(
+    ("question", "cells", "name"),
+    [
+        ("고양이 키우는 가구 수", CAT_CELLS, "고양이 보유 가구"),
+        ("개 키우는 가구", DOG_CELLS, "개 보유 가구"),
+        ("강아지 키우는 가구 수", DOG_CELLS, "개 보유 가구"),  # 일상어 → 표의 말
+        ("강아지 가구별 반려동물 보유 현황", DOG_CELLS, "개 보유 가구"),  # 계획이 바꿔 쓴 질문
+    ],
+)
+def test_word_in_several_leaf_cells_sums_them(pet_table, question, cells, name) -> None:
+    """한 마리만 · 여러 마리를 키우는 가구를 나눈 표: 그 말을 가진 끝 칸을 모두 더해야 그 대상
+    전체다"""
+    spec, why = _pet(pet_table, question)
+    assert spec is not None, why
+    assert spec["parts_op"]["op"] == "sum" and spec["parts_op"]["codes"] == cells
+    assert spec["name"] == name and spec["parts_op"]["word"] == name.split()[0]
+
+
+def test_counting_word_is_not_a_category(pet_table) -> None:
+    spec, _ = _pet(pet_table, "가구 몇 개야")
+    assert spec["sources"][0]["item_id"] == "T00" and "parts_op" not in spec
+
+
+def test_category_sum_needs_leaves_that_do_not_overlap(pet_table, fake_table) -> None:
+    """끝 칸 전부의 합이 분류 합계를 넘으면(복수응답처럼 겹치면) 더하지 않는다"""
+    fake_table["rows"]["rows"] = [(30.0, 20.0)]  # 끝 칸 합 > 합계
+    spec, why = _pet(pet_table, "고양이 키우는 가구 수")
+    assert spec is None and "겹쳐" in why
+
+
+def test_category_sum_needs_a_whole_to_check_against(monkeypatch, fake_table) -> None:
+    table = "DT_NO_WHOLE"
+    items = {k: v for k, v in PET_ITEMS.items() if k != "T00"}
+    fake_table["tables"][table] = ([d.Dim(0, "항목", items)], None, "전국")
+    fake_table["units"][table] = ("가구", True)
+    title = "반려동물보유유형별가구-시도"
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": title})
+    spec, why = _pet(table, "고양이 키우는 가구 수")
+    assert spec is None and "합계 칸이 없음" in why
+
+
+def test_unit_class_of_the_table_is_not_a_split(pet_table) -> None:
+    """조건 뽑기가 표가 세는 대상('가구')을 분류로 적어도 나눠 보기 요청이 아니다"""
+    parsed = {**BASE, "indicator": "고양이 키우는 가구 수", "regions": [], "year": None}
+    slots = {"conditions": {"items": ["고양이"], "classes": ["가구"]}}
+    spec, why = d.build(pet_table, "고양이 키우는 가구 수", parsed, None, slots)
+    assert spec is not None, why
+    assert spec["parts_op"]["codes"] == CAT_CELLS
+
+
+def test_split_target_keeps_its_own_items() -> None:
+    """질문 전체의 항목 중 이 지표의 말에 든 것은 그 지표의 조건으로 남긴다"""
+    u = {"conditions": {"items": ["강아지", "고양이"], "classes": ["가구"]}}
+    got = d._target_understanding(u, {"span": "강아지 키우는 집"})["conditions"]
+    assert got["items"] == ["강아지"] and got["classes"] == []
 
 
 def test_settle_without_total_answers_first_candidate() -> None:
