@@ -699,6 +699,49 @@ def test_rank_within_classification_skips_totals() -> None:
     assert "가장 많은 2개는 승용차 소형 승합차(9명), 걸어서(7명)입니다" in res["answer"]
 
 
+@pytest.mark.parametrize(
+    ("question", "over", "shape"),
+    [
+        (
+            "2010년 걸어서나 자전거로 출퇴근 통학한 사람은 몇 명이야?",
+            {},
+            "형태: 합계 — 걸어서, 자전거를 더한 값",
+        ),
+        (
+            "2010년 걸어서 통근한 사람과 자전거로 한 사람 차이는?",
+            {},
+            "형태: 두 구분 비교 — 걸어서가 자전거보다 6명 많음, 7.0배",
+        ),
+        (
+            "2010년 가장 많이 이용한 교통수단 top2는?",
+            {"type": "other"},
+            "구분별 순위 (값이 큰 순)",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("commute")
+def test_judge_summary_says_which_parts_calculation(question, over, shape) -> None:
+    """구분 합 · 비교 · 순위 답을 판정이 '구분별 값'으로 보지 않는다 (11/27 거짓 거절 10건)"""
+    from app.services import answer_judge
+
+    res = answer_for(question, **over)
+    text = answer_judge.describe(res["result"], res["parsed"])
+    assert shape in text and "형태: 구분별 값" not in text
+
+
+@pytest.mark.usefixtures("commute")
+def test_sum_over_years_shows_the_period_not_one_year() -> None:
+    from app.services import answer_judge
+
+    res = answer_for(
+        "2005~2010년 걸어서나 자전거로 출퇴근 통학한 사람은 모두 몇 명이야?",
+        start_year=2005,
+        end_year=2010,
+    )
+    text = answer_judge.describe(res["result"], res["parsed"])
+    assert "기간: 2005~2010년의 값을 모두 더함" in text and "연도: 2010년" not in text
+
+
 @pytest.mark.usefixtures("commute")
 def test_region_rank_is_not_category_rank() -> None:
     p = {**BASE, "regions": [], "year": 2010, "type": "rank"}

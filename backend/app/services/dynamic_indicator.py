@@ -3367,6 +3367,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
             text = f"{where}의 {qa._josa(name, '은는')} {val(total)}입니다."
         lines = [f"- {x['label']}: {val(x['value'])}" for x in rows] + [f"- 합계: {val(total)}"]
         value = total
+        done = {"op": "sum", "labels": [x["label"] for x in rows]}
     elif op["op"] == "compare":
         hi, lo = (
             sorted(valid, key=lambda x: -x["value"])[0],
@@ -3382,6 +3383,9 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         )
         lines = [f"- {x['label']}: {val(x['value'])}" for x in rows]
         value = diff
+        done = {"op": "compare", "higher": hi["label"], "lower": lo["label"], "diff": val(diff)}
+        if lo["value"]:
+            done["times"] = round(hi["value"] / lo["value"], 2)
     else:
         m = TOP_N.search(question)
         n = int(m[1] or m[2]) if m else (parsed.get("top") or 3)
@@ -3396,6 +3400,8 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         )
         lines = [f"{i}. {x['label']}: {val(x['value'])}" for i, x in enumerate(top, 1)]
         value = top[0]["value"]
+        done = {"op": "rank", "dim": op.get("dim"), "top": len(top), "of": len(valid)}
+        done["labels"] = [x["label"] for x in top]
     if spec.get("answer_note"):
         text += " " + spec["answer_note"]
     result = {
@@ -3407,6 +3413,9 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         "region": first.get("region"),
         "value": value,
         "categories": rows,
+        # 판정 요약에 무슨 계산을 했는지 보인다: categories 만 있으면 합 · 비교 답도 "구분별 값"으로
+        # 보여 판정이 "더해야 · 차이를 구해야"로 걸었다 (11/27 분석 10건, 11/29 세진)
+        "parts_op": {**done, **({"years": [years[0], years[-1]]} if len(years) > 1 else {})},
         **{k: first.get(k) for k in ("source", "basis", "tbl_id", "url", "is_projection")},
     }
     notes = [spec.get("note")] if spec.get("note") else []

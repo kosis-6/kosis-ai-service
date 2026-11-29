@@ -93,6 +93,8 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
             # 묶음 합계 vs 지역 (qa._group_vs): 묶음을 더해 한 값으로 견줬다는 것을 적는다
             line += f" — {summed}"
         return [line]
+    if done := p.get("parts_op"):
+        return _parts_shape(done)
     if parts := p.get("parts"):
         # 구성비 (indicators.composition · lookup.composition): 항목마다 비중을 냈다. 이 칸이 없으면
         # '형태: 값 하나'로 보여 판정이 "구성비를 물었으나 값 하나로 답함"으로 막는다
@@ -128,6 +130,29 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     return ["형태: 값 하나"]
 
 
+def _parts_shape(done: dict[str, Any]) -> list[str]:
+    """표 경로의 구분 계산(dynamic_indicator.parts_answer): 합 · 두 구분 비교 · 구분별 순위"""
+    years = done.get("years")
+    period = [f"기간: {years[0]}~{years[1]}년의 값을 모두 더함"] if years else []
+    if done["op"] == "sum":
+        names = ", ".join(str(x) for x in done.get("labels") or [])
+        return [f"형태: 합계 — {names}를 더한 값", *period]
+    if done["op"] == "compare":
+        times = f", {done['times']}배" if done.get("times") is not None else ""
+        return [
+            f"형태: 두 구분 비교 — {done['higher']}가 {done['lower']}보다 "
+            f"{done['diff']} 많음{times}",
+            *period,
+        ]
+    shown = ", ".join(str(x) for x in done.get("labels") or [])
+    dim = f"{done['dim']} " if done.get("dim") else ""
+    return [
+        f"형태: {dim}구분별 순위 (값이 큰 순), {done.get('of')}개 중 상위 {done.get('top')}개를 "
+        f"답함 ({shown})",
+        *period,
+    ]
+
+
 def _part(p: dict[str, Any], top: int | None) -> str:
     one = [f"지표: {p.get('indicator')}"]
     if p.get("source"):
@@ -137,7 +162,7 @@ def _part(p: dict[str, Any], top: int | None) -> str:
     if p.get("region"):
         one.append(f"지역: {p['region']}")
     one += _shape(p, top)
-    if not p.get("series") and p.get("year"):
+    if not p.get("series") and p.get("year") and not (p.get("parts_op") or {}).get("years"):
         one.append(f"연도: {p['year']}년" + (f" ({p['as_of']})" if p.get("as_of") else ""))
     if p.get("sex") and p["sex"] != "계":
         one.append(f"성별: {p['sex']}")
