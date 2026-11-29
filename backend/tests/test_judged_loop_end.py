@@ -315,9 +315,9 @@ def test_refuse_on_recomputed_answer_does_not_end_the_loop(monkeypatch: pytest.M
     refuse = {"reason": "답할 수 없는 질문", "missing": "평가 질문", "verdict": "refuse"}
     seen: list[str] = []
 
-    def choose(verdict, res, found, tried, llm_tried, done):
+    def choose(verdict, tried=0, llm_tried=0, done=frozenset(), **kw):
         seen.append(verdict["reason"])
-        names = [agent_action.REROUTE, agent_action.REPLAN]
+        names = [agent_action.RETABLE, agent_action.REPLAN]
         return agent_action.Action(names[len(seen) - 1], "시험")
 
     monkeypatch.setattr(agent_action, "choose", choose)
