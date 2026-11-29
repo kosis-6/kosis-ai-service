@@ -531,7 +531,7 @@ def test_revise_is_terminal_and_reports_the_actual_outcome(db, monkeypatch, can_
     assert generated == [(uid, draft["id"], "한 문장", True)]
     assert len(calls) == 1
     if can_shorten:
-        assert res["answer"] == "보고서를 더 짧게 줄였어요."
+        assert res["answer"].startswith("보고서를 더 짧게 줄였어요.")  # 그 아래 보고서 글
         assert res["report"]["content"]["summary"] == [{"text": "짧은 요약"}]
     else:
         assert res["answer"] == reports.ALREADY_SHORT
@@ -764,8 +764,8 @@ def test_find_turns_stays_in_this_conversation(db, monkeypatch):
     assert res["answer"] == ra.tools.REFUSE_WHY["other_talk"]
 
 
-def test_adding_after_report_is_made_goes_into_that_report(db, monkeypatch):
-    """만든 보고서에 이어 담으면 그 보고서에 담긴다 (새 초안을 만들지 않는다, 11/28 PR 검토)"""
+def _made_report(db, monkeypatch):
+    """서울 답(t1)을 담아 만든(ready) 보고서"""
     sid, uid, (t1, t2, _) = db
     script(monkeypatch, [act("add_item", turn_ids=[t1]), act("finish", message="담았어요.")])
     first = run(ra.run("서울 거 보고서에 담아줘", sid, {"turn_no": 3}, uid))
@@ -784,13 +784,10 @@ def test_adding_after_report_is_made_goes_into_that_report(db, monkeypatch):
             )
 
     run(make_ready())
-    script(monkeypatch, [act("add_item", turn_ids=[t2]), act("finish", message="담았어요.")])
-    second = run(ra.run("부산 것도 넣어줘", sid, {"turn_no": 4}, uid))
-    assert second["report"]["id"] == rid
-    assert [i["turn_id"] for i in second["report"]["items"]] == [t1, t2]
-    # 항목이 바뀌었으니 다시 만들어야 하는 초안으로 돌아간다
-    assert second["report"]["status"] == "draft"
+    return sid, uid, t1, t2, rid
 
+
+def _report_count(uid):
     async def count():
         from app.core.db import engine
 
@@ -799,7 +796,60 @@ def test_adding_after_report_is_made_goes_into_that_report(db, monkeypatch):
                 text("select count(*) from app.reports where user_id = :uid"), {"uid": uid}
             )
 
-    assert run(count()) == 1
+    return run(count())
+
+
+def test_adding_to_a_made_report_asks_existing_or_new(db, monkeypatch):
+    """만든 보고서가 있는데 '이것도 넣어줘': 담기 전에 기존 보고서에 더할지 새 보고서로 만들지
+    묻는다 (11/29 세진 '다'. 전에는 바로 더해 보고서가 초안으로 돌아가고 아무것도 안 보였다)"""
+    sid, uid, t1, t2, rid = _made_report(db, monkeypatch)
+    script(monkeypatch, [act("add_item", turn_ids=[t2]), act("finish", message="담았어요.")])
+    asked = run(ra.run("부산 것도 넣어줘", sid, {"turn_no": 4}, uid))
+    assert asked["clarification"]["options"] == ra.tools.WHERE_OPTIONS
+    assert "이미 만든 보고서" in asked["answer"]
+    state = asked["report_agent_state"]
+    assert state["pending"]["where"]["turn_ids"] == [t2]
+    assert state["pending"]["where"]["report_id"] == rid
+    assert _report_count(uid) == 1  # 아직 담지도 만들지도 않았다
+
+
+def _asked_where(db, monkeypatch):
+    sid, uid, t1, t2, rid = _made_report(db, monkeypatch)
+    script(monkeypatch, [act("add_item", turn_ids=[t2]), act("finish", message="담았어요.")])
+    asked = run(ra.run("부산 것도 넣어줘", sid, {"turn_no": 4}, uid))
+    return sid, uid, t1, t2, rid, asked["report_agent_state"]
+
+
+@pytest.mark.parametrize(
+    ("choice", "same_report", "items"),
+    [(ra.tools.WHERE_EXISTING, True, "both"), (ra.tools.WHERE_NEW, False, "new")],
+)
+def test_where_choice_adds_and_makes_the_report(db, monkeypatch, choice, same_report, items):
+    sid, uid, t1, t2, rid, state = _asked_where(db, monkeypatch)
+    made: list[int] = []
+
+    async def generate(user_id, report_id, style=None, **kw):
+        made.append(report_id)
+        full = await reports.detail(user_id, report_id)
+        content = {"title": "통계 분석 보고서", "summary": [{"text": "부산 요약"}]}
+        return {**full, "status": "ready", "content": content}
+
+    monkeypatch.setattr(reports, "generate", generate)
+    calls = script(monkeypatch, [])
+    res = run(ra.run(choice, sid, {"turn_no": 5, "report_agent": state}, uid))
+    assert calls == []  # 고른 뒤는 코드가 한다 (LLM 을 부르지 않는다)
+    assert (made[0] == rid) is same_report
+    got = [i["turn_id"] for i in res["report"]["items"]]
+    assert got == ([t1, t2] if items == "both" else [t2])
+    assert res["answer"].startswith(ra.WROTE) and "부산 요약" in res["answer"]
+    assert _report_count(uid) == (1 if same_report else 2)
+
+
+def test_where_choice_words() -> None:
+    w = ra.tools.where_choice
+    assert w("기존 보고서에 더하기") == "existing" and w("거기에 추가해줘") == "existing"
+    assert w("새 보고서로 만들기") == "new" and w("따로 만들어줘") == "new"
+    assert w("응") is None
 
 
 # ---- 11/29 PR 검토: 조회 결과의 값 목록 · 상한에 걸렸을 때 담을지 묻기 ----------------------
@@ -993,7 +1043,7 @@ def test_code_writes_when_the_llm_finishes_after_adding(db, monkeypatch):
     # LLM 이 고른 finish 도 기록에 남고, 그 뒤 코드가 만든다
     assert [s["action"] for s in steps] == ["add_item", "finish", "write_report"]
     assert steps[-1]["by"] == "code" and generated
-    assert res["answer"] == ra.WROTE
+    assert res["answer"].startswith(ra.WROTE)  # 그 아래 보고서 글 (11/29)
 
 
 # ---- 개발셋 v0.3 오답 (A · C · D · E · H) ---------------------------------------------------
@@ -1150,7 +1200,7 @@ def test_revise_without_write_words_and_ends(db, monkeypatch):
     assert "error" not in steps[0]["result"]
     assert len(seen) == 1  # 다시 만들어 덮어쓰지 않는다
     assert calls == [None, "결론부터 나오게 해줘"]  # style 이 비면 사용자 말로 고친다
-    assert res["answer"] == "보고서 문장을 수정했어요."
+    assert res["answer"].startswith("보고서 문장을 수정했어요.")
 
 
 def test_empty_add_item_is_an_error(db, monkeypatch):

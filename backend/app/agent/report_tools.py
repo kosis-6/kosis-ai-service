@@ -52,6 +52,24 @@ ASKS_SHORTER = re.compile(
     r"(?:짧게|간단히|간단하게|간결하게|간략히|축약|줄여)(?!\s*(?:말고|하지\s*마))"
 )
 # "아니 서울 거" · "부산 말고 서울"은 바꿔 담으라는 말 (개발셋 R15)
+# 만든 보고서에 담을 때 묻는 두 선택지 (11/29 세진 '다': 기존 보고서에 더할지 새 보고서로 만들지)
+WHERE_EXISTING, WHERE_NEW = "기존 보고서에 더하기", "새 보고서로 만들기"
+WHERE_OPTIONS = [WHERE_EXISTING, WHERE_NEW]
+PICKS_EXISTING = re.compile(r"기존|그\s*보고서|거기|원래|더해|더하|추가")
+PICKS_NEW = re.compile(r"새\s*보고서|새로|따로|새\s*거|별도")
+
+
+def where_choice(question: str) -> str | None:
+    """'기존 보고서에 더하기' · '새 보고서로 만들기'(또는 그런 뜻의 말) → existing · new"""
+    q = " ".join(question.split())
+    new, old = bool(PICKS_NEW.search(q)), bool(PICKS_EXISTING.search(q))
+    if new and not old:
+        return "new"
+    if old and not new:
+        return "existing"
+    return None
+
+
 ASKS_ADD = re.compile(r"담|넣|추가|포함|만들|써|작성|정리|보고서로|^\s*아니|말고")
 # "그거 · 이거"는 바로 앞 답 하나 (개발셋 R15). "다 · 모두 · 전부"가 있으면 여럿
 ONE_POINTED = re.compile(r"(그거|이거|그것|이것|저거)(?!들)")
@@ -103,6 +121,8 @@ class Ctx:
         self.report: dict | None = None
         self.declined = False
         self.turn_no = turn_no
+        self.ask_where: dict | None = None  # 만든 보고서에 담기 전 물을 것 (turn_ids · 보고서)
+        self.written = False  # 이번 요청에서 보고서를 만들었나 (답을 보고서 글로 보인다)
         self.added_now: list[int] = []
         pending = saved.get("pending") or {}
         original = pending.get("request") or ""
@@ -358,6 +378,17 @@ async def add_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
                 "report": report_view(ctx.report),
                 "removed_as_correction": replaced,
             }
+    current = await current_report(ctx) if valid else None
+    if current is not None and current["status"] == "ready":
+        # 이미 만든 보고서: 더하면 그 보고서가 초안으로 돌아간다. 기존에 더할지 새 보고서로 만들지
+        # 사용자에게 묻는다 (11/29 세진 '다'). 묻기 · 고른 뒤 담기 · 만들기는 코드가 한다
+        ctx.ask_where = {
+            "turn_ids": valid,
+            "report_id": current["id"],
+            "title": current["title"],
+            "count": len(current["items"]),
+        }
+        return {"waiting": "이미 만든 보고서가 있어 코드가 사용자에게 물었습니다. finish 하세요"}
     done = []
     for tid in valid:
         try:
@@ -454,6 +485,7 @@ async def _generate(ctx: Ctx, report_id: int, style: str | None, *, shorten: boo
     content = ctx.report.get("content") or {}
     if ctx.report["status"] != "ready":
         return {"error": content.get("error") or "보고서 문장을 만들지 못했습니다."}
+    ctx.written = True
     return {
         "status": ctx.report["status"],
         "summary": [s["text"] for s in content.get("summary") or []][:3],

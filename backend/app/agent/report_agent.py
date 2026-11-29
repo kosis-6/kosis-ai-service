@@ -20,7 +20,7 @@ from app.agent import report_tools as tools
 from app.agent.report_router import agent_state
 from app.core.config import get_settings
 from app.prompts import report_agent as prompt
-from app.services import llm_calls, llm_json, search_llm
+from app.services import llm_calls, llm_json, reports, search_llm
 from app.services.hcx_client import HcxClient
 
 logger = logging.getLogger(__name__)
@@ -157,6 +157,9 @@ def _pending_add_action(ctx: tools.Ctx, context: dict) -> dict | None:
 
 
 WROTE = "보고서를 만들었어요. 내 보고서에서 확인해 주세요."
+SHORTENED, REVISED = "보고서를 더 짧게 줄였어요.", "보고서 문장을 수정했어요."
+# 보고서를 만든 요청의 답 첫 줄로 쓰는 코드 문장 (그 아래 보고서 글을 붙인다)
+CODE_LEADS = (WROTE, SHORTENED, REVISED)
 
 
 async def _write_carried(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any] | None:
@@ -226,6 +229,9 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
         except TypeError as e:  # 도구에 없는 인자
             result = {"error": f"args 가 맞지 않습니다: {e}"}
         trace.append({"action": action, "args": args, "result": result})
+        if ctx.ask_where:
+            asked = _where_question(ctx.ask_where)
+            return {**asked, "seen": seen + asked["question"]}
         error = isinstance(result, dict) and result.get("error") and not result.get("added")
         wrote = wrote or (action == "write_report" and not error)
         if action == "write_report":
@@ -248,11 +254,7 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             elif result.get("unchanged"):
                 message = result["unchanged"]
             else:
-                message = (
-                    "보고서를 더 짧게 줄였어요."
-                    if result.get("shortened")
-                    else "보고서 문장을 수정했어요."
-                )
+                message = SHORTENED if result.get("shortened") else REVISED
             return {"end": "finish", "message": message, "seen": seen}
         if action in SMALL_EDITS and not error and _done_after(action, ctx):
             return {"end": "finish", "message": _report_line(ctx), "seen": seen + _report_line(ctx)}
@@ -268,6 +270,37 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             {"role": "user", "content": f"도구 결과: {observation}"},
         ]
     return {"end": "finish", "message": "", "seen": seen, "limit": "steps"}
+
+
+def _where_question(where: dict) -> dict:
+    question = (
+        f"이 대화에서 이미 만든 보고서('{where['title']}', 결과 {where['count']}개)가 있어요. "
+        f"그 보고서에 더해 다시 만들까요, 새 보고서로 만들까요?"
+    )
+    return {"end": "ask_user", "question": question, "options": tools.WHERE_OPTIONS}
+
+
+async def _resolve_where(ctx: tools.Ctx, where: dict, choice: str, trace: list[dict]) -> dict:
+    """'기존 보고서에 더하기' → 그 보고서에 담고 다시 만든다. '새 보고서로 만들기' → 담을 답만으로
+    새 보고서를 만든다 (11/29 세진 '다'). 담기 · 만들기는 코드가 한다 (LLM 을 부르지 않는다)"""
+    tids = [int(t) for t in where.get("turn_ids") or []]
+    try:
+        if choice == "existing":
+            for tid in tids:
+                ctx.report = await reports.add_item(ctx.user_id, int(where["report_id"]), tid)
+            report_id = int(where["report_id"])
+        else:
+            made = await reports.create(ctx.user_id, turn_ids=tids, session_id=ctx.sid)
+            report_id = made["id"]
+        ctx.added_now.extend(tids)
+        trace.append(
+            {"action": "add_item", "args": {"turn_ids": tids, "where": choice}, "by": "code"}
+        )
+        result = await tools._generate(ctx, report_id, None)
+    except reports.ReportError as e:
+        result = {"error": e.message}
+    trace.append({"action": "write_report", "args": {}, "result": result, "by": "code"})
+    return {"end": "finish", "message": ACTION_FAILED if result.get("error") else WROTE}
 
 
 KEEP_OPTIONS = ["담기", "괜찮아요"]
@@ -324,8 +357,13 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     ctx = tools.Ctx(sid, user_id, question, saved, (state or {}).get("turn_no"))
     trace: list[dict] = []
     started = time.monotonic()
+    where = (saved.get("pending") or {}).get("where")
+    choice = tools.where_choice(question) if where else None
     try:
-        end = await asyncio.wait_for(_loop(ctx, trace), timeout=TIMEOUT)
+        if where and choice:
+            end = await asyncio.wait_for(_resolve_where(ctx, where, choice, trace), timeout=TIMEOUT)
+        else:
+            end = await asyncio.wait_for(_loop(ctx, trace), timeout=TIMEOUT)
     except TimeoutError:
         end = {"end": "finish", "message": "", "limit": "time"}
     except Exception as e:
@@ -340,6 +378,13 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
         answer = "처리할 일이 많아 여기까지 했어요. 내 보고서에서 확인하고 이어서 말씀해 주세요."
     elif end.get("error"):
         answer = "보고서를 처리하지 못했어요. 잠시 후 다시 말씀해 주세요."
+    elif ctx.written and end.get("end") != "ask_user" and (ctx.report or {}).get("content"):
+        # 이번 요청에서 만든 보고서는 그 글을 답으로 보인다 (코드가 만든 문장이라 숫자 검사에 걸리지
+        # 않는다). 11/29: 만들어 놓고도 LLM 말의 숫자가 걸려 "처리했어요"만 보였다
+        from app.services.ask_session import report_text
+
+        lead = answer if answer in CODE_LEADS else WROTE
+        answer = lead + "\n\n" + report_text(ctx.report["content"])
     pending = None
     candidates: list[int] = []
     if end.get("end") == "ask_user":
@@ -350,6 +395,7 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
             "request": first,
             "question": answer,
             "options": (clar or {}).get("options") or [],
+            **({"where": ctx.ask_where} if ctx.ask_where else {}),
         }
         candidates = sorted(set(ctx.new_candidates) | ctx.confirmable)
     report = ctx.report
