@@ -396,3 +396,57 @@ def test_report_limits_tell_total_and_women_apart():
     items = report_compare.items_of([{"figure": total}, {"figure": women}])
     limits = report_compare.compare(items)["limits"]
     assert limits[0].startswith("'2020년 서울특별시 1인가구'와 '2020년 서울특별시 여성 1인가구'")
+
+
+def _split(*parts, by=None):
+    return {"status": "ok", "split": list(parts), **({"split_by": by} if by else {})}
+
+
+def test_one_indicator_split_by_sex_is_one_figure_with_rows():
+    """지표 하나를 남 · 여로 나눈 답: 지역 비교처럼 줄 두 개인 figure 하나로 담는다"""
+    base = {"indicator": "출생아 수", "unit": "명", "kind": "count", "region": "전국", "year": 2025}
+    f = figure.figure_of(
+        _split(ok(**base, sex="남", value=130749), ok(**base, sex="여", value=123592))
+    )
+    assert f["kind"] == "compare" and f["value"] is None
+    assert f["rows"] == [{"label": "남성", "value": 130749}, {"label": "여성", "value": 123592}]
+    assert f["label"] == "2025년 전국 출생아 수"
+    assert f["conditions"]["sex"] is None and f["tbl_ids"] == ["DT_TEST"]
+    assert figure.reportable({"status": "ok", "result": {}, "figure": f})
+
+
+def test_one_indicator_split_by_month():
+    base = {"indicator": "사망자 수", "unit": "명", "kind": "count", "region": "전국", "year": 2025}
+    f = figure.figure_of(
+        _split(
+            ok(**base, sex="계", value=39391, month_label="1월"),
+            ok(**base, sex="계", value=28082, month_label="7월"),
+            by="month",
+        )
+    )
+    assert [r["label"] for r in f["rows"]] == ["1월", "7월"]
+    assert f["conditions"]["period"] == "2025년" and f["label"] == "2025년 전국 사망자 수"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        # 지표가 여럿 (3단계에서 지표마다 담는다)
+        _split(
+            ok(indicator="출생아 수", value=1, year=2025),
+            ok(indicator="사망자 수", value=2, year=2025),
+        ),
+        # 값마다 추이 (지역별 추이)
+        _split(
+            ok(region="서울", series=[{"year": 2020, "value": 1}, {"year": 2021, "value": 2}]),
+            ok(region="부산", series=[{"year": 2020, "value": 3}, {"year": 2021, "value": 4}]),
+            by="region",
+        ),
+        # 무엇으로 나눴는지 가를 수 없음 (연령 구간은 값에 남지 않는다)
+        _split(ok(region="서울", year=2020, value=1), ok(region="서울", year=2020, value=2)),
+        # 한쪽이 실패
+        _split(ok(region="서울", year=2020, value=1), {"status": "missing_data"}),
+    ],
+)
+def test_split_that_stays_out_of_reports(result):
+    assert figure.figure_of(result) is None

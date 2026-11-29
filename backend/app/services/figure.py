@@ -129,9 +129,70 @@ def _label(
     return " ".join(x for x in (period, region, *who, indicator) if x)
 
 
+def _leaves(r: dict) -> list[dict]:
+    if not r.get("split"):
+        return [r]
+    return [leaf for p in r["split"] for leaf in _leaves(p)]
+
+
+def _leaf_label(r: dict) -> dict[str, str | None]:
+    """묶음의 한 값을 가르는 조건: 지역 · 성별 · 월 · 시점"""
+    sex = r.get("sex")
+    return {
+        "region": str(r["region"]) if r.get("region") else None,
+        "sex": SEX_WORD.get(str(sex), str(sex)) if sex not in (None, "계") else None,
+        "month": str(r["month_label"]) if r.get("month_label") else None,
+        "period": _when(r),
+    }
+
+
+def _merged(r: dict) -> dict | None:
+    """지표 하나를 지역 · 성별 · 월로 나눈 묶음 → 값마다 한 줄인 결과 하나.
+    지역 비교처럼 figure 하나에 줄(rows)로 담는다. 지표가 여럿이거나, 값마다 추이 · 비교처럼
+    여러 줄이거나, 무엇으로 나눴는지 가를 수 없으면 None (보고서에 담지 않는다)"""
+    leaves = _leaves(r)
+    if len(leaves) < 2 or any(x.get("status") != "ok" for x in leaves):
+        return None
+    if any(k in x for x in leaves for k in ("series", "values", "ranking", "parts", "split")):
+        return None
+    if any("value" not in x or x.get("op") or x.get("members") for x in leaves):
+        return None
+    first = leaves[0]
+    for key in ("indicator", "subject", "unit", "kind"):
+        if len({str(x.get(key) or "") for x in leaves}) > 1:
+            return None
+    marks = [_leaf_label(x) for x in leaves]
+    varies = [k for k in ("region", "sex", "month", "period") if len({m[k] for m in marks}) > 1]
+    if not varies:
+        return None
+    labels = [" ".join(m[k] for k in varies if m[k]) for m in marks]
+    if len(set(labels)) < len(labels) or not all(labels):
+        return None
+    same = {k: marks[0][k] for k in ("region", "sex", "period") if k not in varies}
+    tbl_ids = [x["tbl_id"] for x in leaves if x.get("tbl_id")]
+    return {
+        **{k: first[k] for k in ("indicator", "subject", "unit", "kind", "basis") if k in first},
+        "status": "ok",
+        "region": same.get("region"),
+        "sex": next((s for s, w in SEX_WORD.items() if w == same.get("sex")), None),
+        "period_label": same.get("period"),
+        "values": [
+            {"region": label, "value": x.get("value")}
+            for label, x in zip(labels, leaves, strict=True)
+        ],
+        "tbl_id": tbl_ids[0] if tbl_ids else None,
+        "extra_sources": [{"tbl_id": t} for t in tbl_ids[1:]],
+        "is_projection": any(is_projection(x) for x in leaves),
+    }
+
+
 def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
     r = result or {}
-    if r.get("status") != "ok" or r.get("split"):
+    if r.get("status") == "ok" and r.get("split"):
+        if (merged := _merged(r)) is None:
+            return None
+        r = merged
+    if r.get("status") != "ok":
         return None
     shape = _shape(r)
     if shape is None:
