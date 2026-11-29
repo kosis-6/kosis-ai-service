@@ -218,11 +218,16 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
 
 
 def _two_values(parts: list[dict[str, Any]]) -> str | None:
-    """값 두 개를 따로 답한 결과(남 · 여, 지역 둘)의 큰 쪽 · 차이 한 줄. 아니면 None"""
+    """값 두 개를 따로 답한 결과(남 · 여, 지역 둘)의 큰 쪽 · 차이 한 줄. 아니면 None.
+    대상(지표)이 같을 때만 비교한다: 단위만 같은 다른 지표('출생아 수랑 외국인주민 수', 둘 다
+    명)에 '큰 쪽 · 차이'를 붙이면 판정이 '두 값을 물었는데 비교로 답함 → 형태가 다름'으로 걸어
+    다시 계산하고 보고서에 담을 수 없는 답이 됐다 (11/29)"""
     if len(parts) != 2 or any(not isinstance(p.get("value"), (int, float)) for p in parts):
         return None
     a, b = parts
     if a.get("unit") != b.get("unit"):
+        return None
+    if str(a.get("indicator") or "") != str(b.get("indicator") or ""):
         return None
 
     def label(p: dict[str, Any]) -> str:
