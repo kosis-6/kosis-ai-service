@@ -183,6 +183,9 @@ def period_text(c: dict) -> str | None:
         return f"{start}~{end}년" if start != end else f"{start}년"
     if c.get("type") == "rank" and c.get("change_from") and c.get("year"):
         return f"{c['change_from']}년 → {c['year']}년"
+    if c.get("year") and len(months := c.get("months_each") or []) == 1:
+        m0, m1 = months[0]
+        return f"{c['year']}년 {m0}월" if m0 == m1 else f"{c['year']}년 {m0}~{m1}월"
     return f"{c['year']}년" if c.get("year") else None
 
 
@@ -347,6 +350,11 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
     elif year:
         c["year"], c["start_year"], c["end_year"] = year, None, None
         changed.add("period")
+    if (months := changes.get("months_each")) and isinstance(months, list):
+        _clear_dated_months(c)
+        c["months_each"] = [list(m) for m in months]
+        c["months"] = None
+        changed.add("period")
     if "period" in changed:
         _clear_period_questions(c)
         _clear_dated_months(c)
@@ -438,6 +446,29 @@ YEAR_ONLY_REPLY = re.compile(
     rf"\s*{slots.YEAR.pattern}\s*(?:년도?\s*)?(?:(?:으로|로)\s*)?(?:은|는|도|만)?\s*(?:이?요)?"
     r"(?:\s*(?:보여|알려|바꿔)\s*(?:줘요?|주세요))?\s*[?.!]*"
 )
+# 기간 말을 빼고 남은 말이 이것뿐이면 기간만 바꾸는 말이다 ('12월은?', '2026년 상반기로 보여줘')
+PERIOD_REPLY_REST = re.compile(
+    r"(?:(?:으로|로)\s*)?(?:은|는|도|만)?\s*(?:이?요)?(?:\s*(?:보여|알려|바꿔)\s*(?:줘요?|주세요))?\s*[?.!]*"
+)
+
+
+def month_reply(question: str) -> dict | None:
+    """달(과 연도)만 바꾸는 말 → 바꿀 조건 ('12월은?', '2026년 12월은?', '상반기는?', '3분기는?').
+    새 질문의 달은 코드(qa.months_asked)가 읽는다: 이어 묻는 말도 같은 코드로 읽는다"""
+    months = qa.months_asked(question)
+    if not months:
+        return None
+    rest = qa.MONTH_SPAN.sub(" ", question)
+    rest = qa.QUARTER.sub(" ", qa.MONTH_ONE.sub(" ", rest))
+    for word in qa.HALF:
+        rest = rest.replace(word, " ")
+    changes: dict = {"months_each": months}
+    if year := re.search(rf"{slots.YEAR.pattern}\s*년도?", rest):
+        changes["year"] = int(year[1])
+        rest = rest.replace(year[0], " ")
+    return changes if PERIOD_REPLY_REST.fullmatch(" ".join(rest.split())) else None
+
+
 BIRTH_RATIO_REVERSE_REPLY = re.compile(r"\s*(?:그럼\s*|그러면\s*)?반대(?:로)?(?:는|도)?\s*[?.!]*")
 BIRTH_RATIO_COUNT_REPLY = re.compile(
     rf"\s*(?:그럼\s*|그러면\s*)?(?P<count>{qa.BIRTH_RATIO_COUNT})\s*명"
@@ -1721,6 +1752,8 @@ async def _sure_rule(state: dict, question: str) -> str | None:
             return "출생성비 기준 인원"
     if YEAR_ONLY_REPLY.fullmatch(question):
         return "연도만"
+    if month_reply(question):
+        return "달만"
     if await asyncio.to_thread(ratio_followup, question, state):
         return "비율 후속"
     if await asyncio.to_thread(region_split_changes, question, state["conditions"]):
@@ -2588,6 +2621,9 @@ async def _turn(
                 "unclear": None,
             }
             flow.add("후속 질문", "연도 변경", f"{year_reply[1]}년")
+        elif months := month_reply(question):
+            delta = {"request_type": CHANGE, "changes": months, "chart": None, "unclear": None}
+            flow.add("후속 질문", "달 변경", str(months))
         elif period_length_reply(question) or recent_trend_reply(question, state["conditions"]):
             # 기간 길이는 아래 recent_years가 읽어 '자료 마지막 해까지 N년'으로 바꾼다
             delta = {"request_type": CHANGE, "changes": {}, "chart": None, "unclear": None}
@@ -2649,6 +2685,9 @@ async def _turn(
                 elif year:
                     changes["year"] = year
                 delta.update(request_type=CHANGE, unclear=None, changes=changes)
+            if not (anchor or recent) and (months := qa.months_asked(question)):
+                # 변경 추출 칸에는 달이 없다: 새 질문처럼 코드가 읽은 달을 바꾼다 ('부산 12월은?')
+                delta["changes"] = {**(delta.get("changes") or {}), "months_each": months}
         if delta["unclear"]:
             return _unclear(state, delta["unclear"]), state["sources"], None
         if delta["request_type"] == SUMMARY and delta["changes"]:

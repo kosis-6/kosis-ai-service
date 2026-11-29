@@ -3625,3 +3625,21 @@ def test_unanswered_turn_after_a_rate_limit_asks_to_retry(talk: Talk, monkeypatc
     assert raised.value.is_rate_limit and raised.value.retry_after == 38.0
     status["now"] = "ok"
     assert asyncio.run(s.handle(None, "서울 출생아 수"))["status"] == "ok"
+
+
+def test_month_reply_changes_the_month_like_a_year_reply() -> None:
+    """'12월은?' · '2026년 12월은?' · '상반기는?'은 달(과 연도)만 바꾸는 말이다. 다른 말이 섞이면
+    규칙이 잡지 않는다 (변경 추출로)"""
+    assert s.month_reply("12월은?") == {"months_each": [[12, 12]]}
+    assert s.month_reply("2026년 12월은?") == {"months_each": [[12, 12]], "year": 2026}
+    assert s.month_reply("상반기로 보여줘") == {"months_each": [[1, 6]]}
+    assert s.month_reply("8~10월은?") == {"months_each": [[8, 10]]}
+    assert s.month_reply("부산 12월은?") is None
+    assert s.month_reply("2020년은?") is None
+    value = {**BASE, "type": "value", "start_year": None, "end_year": None, "year": 2026}
+    c, changed = s.apply_changes(
+        {**value, "months_each": [[9, 9]], "asked": {"latest": True}},
+        {"months_each": [[12, 12]]},
+    )
+    assert c["months_each"] == [[12, 12]] and c["year"] == 2026 and "period" in changed
+    assert s.period_text(c) == "2026년 12월"

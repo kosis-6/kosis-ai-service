@@ -436,6 +436,15 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     if not targets or h.get("status") not in ("ok", "partial_match"):
         return None
     spans = [_span(t) for t in targets]
+    measures = [i for i in (h.get("plan") or {}).get("indicators") or [] if i.get("scope") != "out"]
+    if len(targets) == 1 and not targets[0].get("span") and len(measures) == 1:
+        # 지표 하나인 검색 꾸러미에는 지표 구절이 없어 질문 전체가 지표 이름이 된다. 그러면 계획이
+        # '…인구 증가율…'을 이미 비율인 지표로 읽어 변화 계산(change)을 빼먹는다: 검색 계획이 읽은
+        # 측정 구절('인구')을 준다
+        said = measures[0].get("span") or ""
+        if said and said in question:
+            # 값을 가져오는 쪽(Getter)도 같은 측정으로: 계획과 다른 지표 값을 가져오지 않게
+            spans, targets = [said], [{**targets[0], "span": said, "dict": measures[0].get("dict")}]
     record: dict[str, Any] = {"spans": spans}
     trace["composite"] = record
     try:

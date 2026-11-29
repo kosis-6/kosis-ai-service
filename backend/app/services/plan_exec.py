@@ -204,9 +204,8 @@ def change(t: Table, from_: str, to: str, how: str = "diff") -> Table:
     rows = {r: {label: _change_value(v.get(p0), v.get(p1), how)} for r, v in t.rows.items()}
     unit = {"diff": "%p" if t.unit == "%" else t.unit, "rate": "%", "ratio": "배"}[how]
     how_ko = {"diff": "변화", "rate": "증감률", "ratio": "배"}[how]
-    out = Table(
-        rows, t.indicator, unit, f"{t.label or t.indicator or ''} {p0}→{p1} {how_ko}".strip()
-    )
+    # 두 시점은 결과의 시점(period)이 말한다: 이름에 또 넣으면 '2016년→2025년 인구 2016→2025 증감률'
+    out = Table(rows, t.indicator, unit, f"{t.label or t.indicator or ''} {how_ko}".strip())
     # 답에 "41.36% → 45.83% (+4.47%p)"처럼 전 · 후 값을 같이 보이도록 남긴다
     out.meta["from_to"] = {r: (v.get(p0), v.get(p1)) for r, v in t.rows.items()}
     out.meta["from_to_unit"] = t.unit

@@ -720,3 +720,18 @@ def test_each_value_sits_next_to_its_own_year() -> None:
     text = "1인가구는 2025년 {r1.value}, 2020년 {r2.value}였습니다."
     _, problems, _ = w.check({"summary": [s(text, ["r1", "r2"])]}, its, cmp, allowed)
     assert any("그 결과가 아닌 연도" in p for p in problems), problems
+
+
+def test_a_series_and_a_single_year_are_not_a_change_between_two_points() -> None:
+    """같은 지표 · 지역의 한 해 값과 추이(2021년~2025년)는 두 시점의 변화가 아니다
+    (추이의 마지막 값과 한 해 값을 견주면 '2024년에서 2021년~2025년으로 증가'가 된다)"""
+    rows = [
+        {"label": f"{y}년", "value": v} for y, v in ((2021, 14446), (2024, 13063), (2025, 14010))
+    ]
+    its = items(
+        fig("2024년 부산 출생아 수", 13063, "명", ind="출생아 수", region="부산", period="2024년"),
+        fig("부산 출생아 수 추이", 14010, "명", ind="출생아 수", region="부산",
+            period="2021년~2025년", kind="series", rows=rows),
+    )  # fmt: skip
+    cmp = rc.compare(its)
+    assert not [d for d in cmp["derived"] if d["kind"] == "change" and set(d["of"]) == {"r1", "r2"}]

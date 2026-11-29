@@ -504,6 +504,9 @@ def _display(reg):
     name = _base_name(reg["region_name"])
     if reg["kind"] in ("전국", "시도") or not reg.get("sido_name"):
         return name
+    if name == _base_name(reg["sido_name"]):
+        # 시도와 이름이 같은 기초 단위(세종특별자치시 36110)는 한 번만
+        return name
     if reg["kind"] == "일반구":
         city = _rows(
             "select region_name from regions where kind = '시군구' and region_code = ?",

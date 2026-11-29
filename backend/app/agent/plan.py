@@ -51,8 +51,55 @@ def parse(content: str) -> Plan:
 def correct(question: str, p: Plan, today: date | None = None) -> Plan:
     p["_dropped"] = ground_plan(question, p)
     p["_fixed"] = fix_periods_and_level(question, p, today) + fix_indicators(question, p)
+    p["_fixed"] += merge_same_measure(question, p)
     fill_dict(p)
     return p
+
+
+YEAR_KEYS = ("year_from", "year_to")
+YEAR_WORDS = re.compile(r"(?:19|20)\d{2}\s*년도?\s*")
+
+
+def merge_same_measure(question: str, p: Plan) -> list[tuple]:
+    """같은 측정(search)을 연도만 달리해 나눈 지표는 한 지표의 두 시점이다 ('2016년 인구' ·
+    '2025년 인구'). 둘로 두면 계산 단계가 지표 둘로 읽어 두 시점의 변화를 구하지 못한다:
+    한 지표로 합치고 연도를 그 범위로 둔다. 두 시점끼리의 결합(비율 · 차이)은 계산 단계가 한다"""
+    shared = p.get("shared") or {}
+    inds = p.get("indicators") or []
+    groups: dict[tuple, list[dict]] = {}
+    for ind in inds:
+        if ind.get("scope") == "out":
+            continue
+        rest = {k: v for k, v in (ind.get("override") or {}).items() if k not in YEAR_KEYS}
+        key = (search.norm(ind.get("search") or ""), json.dumps(rest, sort_keys=True, default=str))
+        groups.setdefault(key, []).append(ind)
+    fixes: list[tuple] = []
+    for same in groups.values():
+        if len(same) < 2:
+            continue
+        years = [
+            y
+            for ind in same
+            for k in YEAR_KEYS
+            if (y := (ind.get("override") or {}).get(k) or shared.get(k))
+        ]
+        if len(set(years)) < 2:
+            continue
+        keep, spans = same[0], [i.get("span") for i in same]
+        bare = YEAR_WORDS.sub("", keep.get("span") or "").strip()
+        if bare and bare in question:
+            keep["span"] = bare
+        keep["override"] = {
+            **(keep.get("override") or {}),
+            "year_from": min(years),
+            "year_to": max(years),
+        }
+        p["indicators"] = inds = [i for i in inds if i is keep or i not in same]
+        combine = p.get("combine") or {}
+        if {combine.get("num"), combine.get("den")} <= set(spans) | {None} and len(inds) == 1:
+            p["combine"] = {"op": "none", "num": None, "den": None, "note": "한 지표의 두 시점"}
+        fixes.append(("같은 측정의 시점 합침", spans, keep["span"], min(years), max(years)))
+    return fixes
 
 
 # search 앞의 지역 단위 말과 분류 축 말 ("시도별 노년부양비", "국적별 결혼이민자 수"): 사전 이름을

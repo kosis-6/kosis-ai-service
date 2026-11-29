@@ -100,7 +100,11 @@ def _derive(a: dict, b: dict) -> dict | None:
     pa, pb = _cond(a, "period"), _cond(b, "period")
     if _same_series(a, b) and pa and pb and pa != pb:
         ka, kb = _period_key(pa), _period_key(pb)
-        if ka is not None and kb is not None and ka > kb:
+        if ka is None or kb is None:
+            # 한쪽이 기간(추이 '2021년~2025년')이면 두 시점의 변화가 아니다: 추이의 마지막 값과
+            # 한 해 값을 견주게 된다. 추이 안의 변화는 추이 결과의 문장이 말한다
+            return None
+        if ka > kb:
             a, b, va, vb, pa, pb = b, a, vb, va, pb, pa
         diff = vb - va
         out = {
