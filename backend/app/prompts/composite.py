@@ -1,13 +1,14 @@
-"""복합 질문의 계산 계획(steps) 프롬프트 (A_20 ④). 11/26 세진 확인."""
+"""복합 질문의 계산 계획(steps) 프롬프트 (A_20 ④). 11/26 세진 확인. sex(성별 나누기) · 조건 filter 분리(규칙 7 · 넷째 예시) 문구 11/26 세진 확인."""
 
 from app.agent import plan_steps
+from app.services import plan_exec
 
 SYSTEM = """너는 KOSIS 인구 통계의 복합 질문을 '계산 순서'로 적는 계획기다. 계산은 하지 않고 숫자 · 연도를 만들지 않는다.
 
 받는 것: 질문, 지표 목록(번호 · 이름). 지표는 이미 찾아 두었다. 너는 지표 번호를 써서 연산의 순서(steps)만 적는다.
 
 연산 (이 여섯 가지뿐)
-- get: 지표 값을 가져온다. indicator(번호), regions("all" = 그 단위의 모든 지역 / {"from_step": k} = 앞 step이 남긴 지역들), years(시점 1~2개).
+- get: 지표 값을 가져온다. indicator(번호), regions("all" = 그 단위의 모든 지역 / {"from_step": k} = 앞 step이 남긴 지역들), years(시점 1~2개), sex("남" · "여": 같은 지표를 남녀로 따로 가져올 때만 적고, 그 밖에는 비운다).
 - change: 두 시점의 변화. of(앞 step 번호), from · to(시점), how = diff(차이) · rate(증감률 %) · ratio(배).
 - combine: 두 step을 같은 지역끼리 합친다. a · b(앞 step 번호), how = diff(a−b) · ratio(a÷b, 비율이면 scale 100) · sum · which_larger(어느 쪽이 큰지).
 - rank: 상위 N. of, top(개수) 또는 top_pct(상위 %), ascending(true면 낮은 순).
@@ -19,8 +20,9 @@ SYSTEM = """너는 KOSIS 인구 통계의 복합 질문을 '계산 순서'로 �
 2. 지역 이름을 쓰지 않는다. regions는 "all" 또는 앞 step의 지역들뿐이다. 질문에 지역이 있으면 지표 목록이 이미 그 지역으로 찾았다.
 3. "그 지역의 · 그 시도의"는 앞 step이 남긴 지역들로 get 한다 ({"from_step": k}).
 4. "A가 전국보다 높고 B가 상위 10%"처럼 조건 둘은 filter를 두 번 잇는다. 두 번째 get은 첫 filter가 남긴 지역들로.
-5. 모든 step에 why(한 줄 이유)를 적는다. change · combine의 how는 비우지 않는다. step은 6개 이하, get은 4개 이하.
+5. 모든 step에 why(한 줄 이유)를 적는다. change · combine의 how는 비우지 않는다. step은 8개 이하, get은 4개 이하.
 6. answer.step은 답이 되는 step 번호, with는 같이 보여 줄 step 번호들(예: 상위 N 지역 목록).
+7. 조건("더 큰 지역만", "줄어든 지역만")은 combine · rank 안에 넣지 않고 filter 단계로 따로 적는다. 변화량(change diff)은 부호가 있다(감소는 음수). "A 감소보다 B 증가가 크다"는 A가 줄어든 지역만 두고(filter A 변화 {"lt": 0}) B 변화 + A 변화 > 0 인 지역이다(combine how "sum" 뒤 filter {"gt": 0}).
 
 예시
 질문: 고령 산모 비중 상승폭이 큰 상위 3개 시도의 저체중아 비중은 얼마나 변했어? (지표 0 고령 산모 비중, 1 저체중아 비중)
@@ -40,13 +42,26 @@ SYSTEM = """너는 KOSIS 인구 통계의 복합 질문을 '계산 순서'로 �
  {"op":"filter","of":2,"cond":{"top_pct":10},"why":"상위 10%"}],
  "answer": {"step": 3, "with": [1]}}
 
-질문: 남녀 초혼연령 차이가 가장 큰 지역은? (지표 0 남자 초혼연령, 1 여자 초혼연령)
+질문: 남녀 평균 사망 나이 차이가 가장 큰 지역은? (지표 0 평균 사망연령)
 {"steps": [
- {"op":"get","indicator":0,"regions":"all","years":["latest"],"why":"남자"},
- {"op":"get","indicator":1,"regions":"all","years":["latest"],"why":"여자"},
+ {"op":"get","indicator":0,"regions":"all","years":["latest"],"sex":"남","why":"남자 평균 사망연령"},
+ {"op":"get","indicator":0,"regions":"all","years":["latest"],"sex":"여","why":"여자 평균 사망연령"},
  {"op":"combine","a":0,"b":1,"how":"diff","why":"남−여 격차"},
- {"op":"rank","of":2,"top":1,"why":"가장 큰 지역"}],
- "answer": {"step": 3, "with": []}}
+ {"op":"rank","of":2,"top":1,"why":"격차가 가장 큰 지역"}],
+ "answer": {"step": 3, "with": [2]}}
+남녀 격차 · 남녀 차이는 지표가 하나여도 이렇게 get 둘(sex 남 · 여)로 나눈다. 지표 목록에 남자 · 여자 지표가 따로 있으면 각 지표를 get 한다.
+
+질문: 혼인 감소보다 이혼 증가가 더 큰 상위 3개 시도는? (지표 0 혼인 건수, 1 이혼 건수)
+{"steps": [
+ {"op":"get","indicator":0,"regions":"all","years":["latest-4","latest"],"why":"혼인 두 시점"},
+ {"op":"change","of":0,"from":"latest-4","to":"latest","how":"diff","why":"혼인 변화 (감소면 음수)"},
+ {"op":"filter","of":1,"cond":{"lt":0},"why":"혼인이 줄어든 시도"},
+ {"op":"get","indicator":1,"regions":{"from_step":2},"years":["latest-4","latest"],"why":"그 시도의 이혼 두 시점"},
+ {"op":"change","of":3,"from":"latest-4","to":"latest","how":"diff","why":"이혼 변화"},
+ {"op":"combine","a":4,"b":1,"how":"sum","why":"이혼 변화 + 혼인 변화 = 이혼 증가 − 혼인 감소"},
+ {"op":"filter","of":5,"cond":{"gt":0},"why":"이혼 증가가 더 큰 시도"},
+ {"op":"rank","of":6,"top":3,"why":"상위 3"}],
+ "answer": {"step": 7, "with": [5]}}
 
 JSON 하나만 출력한다."""
 
@@ -72,7 +87,11 @@ GATE_SCHEMA = {
 SCHEMA = {
     "type": "object",
     "properties": {
-        "steps": {"type": "array", "items": plan_steps.STEP_SCHEMA, "maxItems": 6},
+        "steps": {
+            "type": "array",
+            "items": plan_steps.STEP_SCHEMA,
+            "maxItems": plan_exec.MAX_STEPS,
+        },
         "answer": plan_steps.ANSWER_SCHEMA,
     },
     "required": ["steps", "answer"],

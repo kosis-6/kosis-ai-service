@@ -54,13 +54,25 @@ def leaves(result: dict[str, Any]) -> list[dict[str, Any]]:
 def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     """답의 형태(와 기간). 무엇을 주는지 적어야 판정이 '변화를 물었는데 값만 줬다'고 보지 않는다"""
     notes = [str(n) for n in p.get("notes") or []]
+    if f := p.get("filtered"):
+        # 복합 질문의 조건 걸러내기 결과: 순위로 읽혀 "하나를 물었는데 N곳" · "걸러야 하는데 순위"로
+        # 막히지 않게 (11/27)
+        return [
+            f"형태: 조건 걸러내기 — {f.get('cond')}인 {p.get('level') or ''} 전부 "
+            f"({f.get('count')}곳, 전체 {f.get('total')}곳 중). 순위가 아님"
+        ]
     if p.get("ranking"):
         shown = top or len(p["ranking"])
         names = ", ".join(str(x.get("region")) for x in p["ranking"][:3])
-        return [
+        tied = [x for x in p["ranking"] if x.get("rank") == 1]
+        line = (
             f"형태: {p.get('level') or ''} 순위 ({p.get('order') or '높은 순'}), "
             f"전체 {p.get('total_regions')}곳 중 상위 {shown}곳을 답함 (위에서부터 {names})"
-        ]
+        )
+        if len(tied) > 1:
+            # 값이 같아 공동 1위인 지역들: "하나를 물었는데 둘을 답함"으로 막지 않게
+            line += f" — 1위 {len(tied)}곳은 값이 같은 공동 1위"
+        return [line]
     if p.get("series"):
         years = [x["year"] for x in p["series"]]
         rate = " · 증감률" if "rate" in (p.get("change") or {}) else ""
@@ -171,6 +183,13 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         lines.append(
             f"바꾼 조건: {cc.get('name')} {cc.get('from')} → {cc.get('to')} "
             "(물은 조건의 자료가 없어 바꾸고 답 첫 문장에 밝힘)"
+        )
+    for st in result.get("settled") or []:
+        # 칸을 정하지 못해 합계 · 첫 후보로 답한 분류 (11/26 · 11/27): 판정이 어느 칸이어야
+        # 하는지 짚을 수 있게
+        names = " · ".join(name for _, name in st.get("options") or [])
+        lines.append(
+            f"정하지 못한 칸: {st.get('dim_name')} — {names} 중 하나 (합계나 첫 후보로 답함)"
         )
     if len(parts) > 1:
         if len({p.get("sex") for p in parts}) > 1:

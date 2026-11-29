@@ -1,10 +1,12 @@
+import json
 import logging
 import re
 from typing import Any
 
 from starlette.concurrency import run_in_threadpool
 
-from app.services import binding, indicators, substitute
+from app.prompts import dict_meaning
+from app.services import binding, indicators, llm_calls, search_llm, substitute
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +229,51 @@ def judge(question: str, parsed: dict, result: dict, u: dict) -> dict[str, Any] 
     if requested:
         out["requested_indicator"] = requested
     return out
+
+
+@llm_calls.staged("dict_meaning")
+async def _meaning_llm(text: str) -> dict[str, Any] | None:
+    result = await search_llm.GemmaClient(retry_waits=()).chat(
+        "HCX-007",
+        [
+            {"role": "system", "content": dict_meaning.SYSTEM},
+            {"role": "user", "content": text},
+        ],
+        thinking={"effort": "none"},
+        maxCompletionTokens=120,
+        temperature=0,
+        responseFormat={"type": "json", "schema": dict_meaning.SCHEMA},
+    )
+    try:
+        out = json.loads(result.content)
+    except (TypeError, ValueError):
+        return None
+    return out if isinstance(out, dict) else None
+
+
+async def same_meaning(
+    question: str, understanding: dict[str, Any], spec: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """사전 지름길의 뜻 대조 (11/26): 질문이 묻는 대상과 사전 지표가 같은 통계인가 (Gemma 1회).
+    문지기는 조건(지역 · 연도 · 성별 · 구분)만 보므로 '귀화 허가 건수 ↔ 귀화자 수'처럼 뜻이 다른
+    지표를 통과시켰다. 판단을 못 받으면 None (유지)"""
+    if not spec:
+        return None
+    text = dict_meaning.user_text(
+        question,
+        str(understanding.get("topic") or ""),
+        understanding.get("target"),
+        spec.get("name") or "",
+        spec.get("definition") or spec.get("desc") or "",
+    )
+    try:
+        out = await _meaning_llm(text)
+    except Exception as e:
+        logger.warning("사전 뜻 대조 실패: %s: %s", type(e).__name__, e)
+        return None
+    if out is None or "same" not in out:
+        return None
+    return {"same": bool(out["same"]), "why": str(out.get("why") or "")[:160]}
 
 
 async def shadow(question: str, parsed: dict, result: dict) -> dict[str, Any] | None:

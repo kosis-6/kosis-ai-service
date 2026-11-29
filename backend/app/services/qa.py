@@ -4338,7 +4338,20 @@ def _compare_text(r):
     )
 
 
+def _filtered_text(r):
+    """복합 질문의 조건 걸러내기 결과: 순위가 아니라 조건을 만족하는 지역 목록 (11/27)"""
+    f, unit = r["filtered"], r.get("unit", "")
+    head = f"{_when(r)} {_subject(r)}이(가) {f['cond']}인 {r['level']}"
+    if not r["ranking"]:
+        return f"{head}는 없습니다 (전체 {f['total']}곳 중)."
+    listed = ", ".join(f"{x['region']}({_val(x['value'], unit)})" for x in r["ranking"][:25])
+    more = f" 외 {len(r['ranking']) - 25}곳" if len(r["ranking"]) > 25 else ""
+    return f"{head}는 전체 {f['total']}곳 중 {f['count']}곳입니다: {listed}{more}."
+
+
 def _rank_text(r):
+    if r.get("filtered"):
+        return _filtered_text(r)
     name, unit = _subject(r), r.get("unit", "")
     items = r["ranking"]
     if not items:
@@ -4364,6 +4377,9 @@ def _rank_text(r):
             f"{r['level']} {r['total_regions']}곳 중 {r['order'].replace(' 순', '')} 순으로 "
             f"{target['rank']}위입니다."
         )
+    if len(items) > 1 and len({x.get("rank") for x in items}) == 1:
+        # 모두 같은 순위(공동 1위): "가장 높은 시도 2곳은"이 아니라 공동 1위로 말한다 (11/26)
+        return f"{_josa(head, '은는')} {listed}로 {len(items)}곳이 공동 1위입니다."
     if 1 < len(items) < r["total_regions"]:
         return f"{head} {len(items)}곳은 {listed}입니다."
     top = items[0]
@@ -4593,6 +4609,12 @@ def _body(r):
                 f"- 가장 높은 {r['highest']}와 가장 낮은 {r['lowest']}의 차이: "
                 f"{_num(r['gap'], r['gap_unit'])}"
             )
+        return lines
+    if r.get("filtered"):
+        f = r["filtered"]
+        head = f"{_when(r)} {name} {f['cond']}인 {r['level']}"
+        lines = [f"{head} ({f['count']}곳, 전체 {f['total']}곳 중)"]
+        lines += [f"- {x['region']}: {_num(x['value'], unit)}" for x in r["ranking"]]
         return lines
     if "ranking" in r:
         lines = [
@@ -4883,9 +4905,22 @@ async def answer(parsed, trace=None, question=""):
                             parsed["indicator"] = requested
                         result = {"status": "unknown_indicator", "indicator": parsed["indicator"]}
                 elif gate and shortcut and rec.get("decision") == dict_binding.KEEP:
-                    parsed["grounded"] = True
-                    parsed["dictionary_shortcut"] = True
-                    flow.add("사전 지름길", "사전 답 유지", "지표 이름은 없지만 조건을 모두 담음")
+                    # 조건은 다 이어졌다. 뜻이 같은 통계인지 한 번 더 (귀화 허가 ↔ 귀화자 수, 11/26)
+                    meaning = await dict_binding.same_meaning(
+                        question,
+                        rec.get("understanding") or {},
+                        indicators.spec(parsed.get("indicator") or ""),
+                    )
+                    trace["dict_meaning"] = meaning
+                    if meaning and meaning["same"] is False:
+                        parsed["grounded"] = False
+                        parsed["gate_reasons"] = [f"대상이 사전 지표와 다름: {meaning['why']}"]
+                        flow.add("사전 지름길", "넘김", parsed["gate_reasons"][0][:200])
+                    else:
+                        parsed["grounded"] = True
+                        parsed["dictionary_shortcut"] = True
+                        why = f" · 뜻 같음: {meaning['why']}" if meaning else ""
+                        flow.add("사전 지름길", "사전 답 유지", f"조건을 모두 담음{why}"[:200])
     return {
         "status": result.get("status"),
         "answer": f"{summary(result)}\n\n{render(result)}".strip(),
