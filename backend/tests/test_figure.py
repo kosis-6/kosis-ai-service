@@ -366,3 +366,33 @@ def test_replayed_conversation_keeps_turn_id():
     responses = [t["response"] for t in found["turns"]]
     assert responses[0]["turn_id"] == ids[0]
     assert "turn_id" not in responses[1]  # 담을 수 없는 답에는 붙이지 않는다
+
+
+def test_label_names_sex_and_ages():
+    """성별 · 연령도 이름에 넣는다. 이름이 같아 보고서 한계 문구가 '같은 이름 · 같은 이름'이었다
+    (11/29 보고서 개발셋 R01-T4: 1인 가구 수와 '그중 여성은?')"""
+    base = {"region": "서울특별시", "year": 2020, "value": 1}
+    assert figure.figure_of(ok(**base, sex="여"))["label"] == "2020년 서울특별시 여성 1인가구"
+    assert figure.figure_of(ok(**base, sex="남"))["label"] == "2020년 서울특별시 남성 1인가구"
+    aged = figure.figure_of(ok(**base, sex="여"), {"ages": [[65, None]]})
+    assert aged["label"] == "2020년 서울특별시 여성 65세 이상 1인가구"
+
+
+def test_label_does_not_repeat_what_the_indicator_says():
+    base = {"region": "서울특별시", "year": 2020, "value": 53.19, "unit": "%"}
+    said = figure.figure_of(ok(**base, sex="여", indicator="1인 가구 중 여자 비율"))
+    assert said["label"] == "2020년 서울특별시 1인 가구 중 여자 비율"
+    aged = figure.figure_of(ok(**base, indicator="65세 이상 인구 비율"), {"ages": [[65, None]]})
+    assert aged["label"] == "2020년 서울특별시 65세 이상 인구 비율"
+
+
+def test_report_limits_tell_total_and_women_apart():
+    from app.services import report_compare
+
+    total = figure.figure_of(ok(region="서울특별시", year=2020, sex="계", value=1390701))
+    women = figure.figure_of(
+        ok(region="서울특별시", year=2020, sex="여", value=739702, tbl_id="DT_OTHER")
+    )
+    items = report_compare.items_of([{"figure": total}, {"figure": women}])
+    limits = report_compare.compare(items)["limits"]
+    assert limits[0].startswith("'2020년 서울특별시 1인가구'와 '2020년 서울특별시 여성 1인가구'")

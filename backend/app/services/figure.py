@@ -8,6 +8,7 @@ result는 질문 유형마다 모양이 다르다 (value / series / values / ran
   reportable(res)             보고서에 담을 수 있는 답인가 (명세서 2.4)
 """
 
+import re
 from typing import Any
 
 
@@ -109,6 +110,25 @@ def _shape(r: dict) -> tuple[str, Any, list[dict], dict | None] | None:
     return None
 
 
+SEX_WORD = {"남": "남성", "여": "여성"}
+SEX_SAID = re.compile(r"남자|여자|남성|여성|남녀|남아|여아")
+AGE_SAID = re.compile(r"\d+\s*세|세\s*이상|세\s*미만|고령|노인|청년|유소년|아동|청소년")
+
+
+def _label(
+    period: str | None, region: str | None, sex: str | None, ages: str | None, indicator: str
+) -> str:
+    """'2020년 서울특별시 여성 1인 가구 수': 성별 · 연령도 이름에 넣는다. 이름이 같으면 보고서
+    비교 검사가 같은 지표로 보고 한계 문구를 '같은 이름 · 같은 이름'으로 적었다 (11/29 R01-T4).
+    지표 이름에 이미 있으면('1인 가구 중 여자 비율', '65세 이상 인구') 다시 붙이지 않는다"""
+    who = []
+    if sex and not SEX_SAID.search(indicator):
+        who.append(SEX_WORD.get(sex, sex))
+    if ages and not AGE_SAID.search(indicator):
+        who.append(ages)
+    return " ".join(x for x in (period, region, *who, indicator) if x)
+
+
 def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
     r = result or {}
     if r.get("status") != "ok" or r.get("split"):
@@ -132,7 +152,7 @@ def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
         "population": None,  # 단계 2: 표의 집계 대상
     }
     indicator = str(r.get("subject") or r.get("indicator") or "")
-    label = " ".join(x for x in (period, conditions["region"], indicator) if x)
+    label = _label(period, conditions["region"], conditions["sex"], conditions["ages"], indicator)
     tbl_ids = [r["tbl_id"]] if r.get("tbl_id") else []
     tbl_ids += [s["tbl_id"] for s in r.get("extra_sources") or [] if s.get("tbl_id")]
     return {
