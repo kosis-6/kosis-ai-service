@@ -689,13 +689,26 @@ def test_chart_with_a_sex_change_recomputes_and_keeps_the_shape(talk: Talk) -> N
     assert talk.answered[-1]["sex"] == "여" and res["chart"]["view"] == "bar"
 
 
-def test_new_question_with_a_chart_shape_keeps_the_shape(talk: Talk) -> None:
+def test_new_question_with_a_chart_shape_keeps_the_shape(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """차트 말과 함께 새 질문을 하면 새 질문 경로가 말한 모양을 버렸다 (11/26 점검)"""
+
+    async def accept_answer(_text: str) -> dict[str, str]:
+        return {"verdict": "ok", "reason": "없음", "missing": ""}
+
+    monkeypatch.setattr(s.answer_judge, "_ask", accept_answer)
     first = talk.say("부산 출생아 최근 5년 막대그래프로 보여 줘")  # 첫 질문
     assert first["request_type"] == "new" and first["chart"]["view"] == "bar"
+
+    talk.parsed = {**BASE, "regions": ["대구"]}
     res = talk.say("대구 출생아 수 최근 5년 막대그래프로", request_type="new")  # 이어 묻는 새 질문
+    assert res["result"]["region"] == "대구"
     assert res["request_type"] == "new" and res["chart"]["view"] == "bar"
+
+    talk.parsed = dict(BASE)
     plain = talk.say("부산 출생아 최근 5년 보여 줘", request_type="new")
+    assert plain["result"]["region"] == "부산"
     assert plain["chart"].get("view") is None  # 모양을 말하지 않으면 기본 차트 그대로
 
 
