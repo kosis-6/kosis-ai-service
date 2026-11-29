@@ -4091,7 +4091,8 @@ async def _retry(
         return None, how
     if again is None:
         last = _retry_outcome.get() or first
-        if first.get("clarification") and not last.get("clarification"):
+        if first.get("clarification"):
+            # 앞 행동(더 좁은 것)의 되묻기를 남긴다: 대체 행동의 되묻기로 덮지 않는다
             last = {**last, "clarification": first["clarification"]}
         _retry_outcome.set(last)
     return again, how
@@ -4252,8 +4253,18 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         tried += 1
         _retry_outcome.set(None)
         _retry_found.set(None)
+        # 행동 하나에 남은 시간만 준다: 상한 확인이 행동을 시작할 때만이면, 시작한 행동(표 여러 개를
+        # 새로 불러오는 retable 등)이 몇 분을 써도 끊기지 않는다 (11/30: 한 행동이 250초)
+        left = agent_action.MAX_SECONDS - (time.monotonic() - started)
         try:
-            again, how = await _retry(action, cur, verdict, state, asked, user_id, done)
+            # asyncio.timeout: 같은 작업 안에서 잘라 _retry 가 남기는 ContextVar(_retry_outcome ·
+            # _retry_found)가 그대로 보인다 (wait_for 는 판에 따라 따로 작업을 만든다)
+            async with asyncio.timeout(max(left, 1)):
+                again, how = await _retry(action, cur, verdict, state, asked, user_id, done)
+        except TimeoutError:
+            flow.add("다시 계산", "중단", f"{action.name}: {agent_action.MAX_SECONDS}초 넘음")
+            attempt["how"], attempt["computed"] = "timeout", False
+            return _loop_end(res, record, "timeout", asked_back, original)
         except Exception:
             logger.exception("답 판정 뒤 다시 계산 실패")
             attempt["error"] = True
@@ -4272,11 +4283,19 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             if outcome.get("status"):
                 attempt["fail_status"] = outcome["status"]
             if outcome.get("clarification"):
-                asked_back = outcome["clarification"]  # 뒤에 성공한 답이 없으면 이 되묻기를 낸다
+                # 뒤에 성공한 답이 없으면 이 되묻기를 낸다. 먼저 나온(더 좁은 행동의) 되묻기를
+                # 뒤 행동의 되묻기로 덮지 않는다
+                asked_back = asked_back or outcome["clarification"]
                 attempt["clarification"] = True
                 flow.add("다시 계산", "되묻기", f"{how}: 되물어야 함 → 다음 행동, 없으면 전달")
                 continue
             flow.add("다시 계산", "실패", f"{how}: 계산하지 못함 → 다음 행동")
+            continue
+        if not no_value and same_numbers(cur.get("result"), again.get("result")):
+            # 다른 칸 · 표 · 계획으로 다시 했는데 숫자가 지금 답과 같다: 판정을 다시 부르지 않고
+            # 다음 행동으로 (같은 숫자를 다른 표에서 다시 가져온 경우)
+            flow.add("다시 계산", "같은 답", f"{how}: 숫자가 지금 답과 같음 → 다음 행동")
+            attempt["same"] = True
             continue
         if no_value and again.get("status") != "ok":
             # 값 없는 실패를 다른 답변 불가 · 값 없는 답으로 바꾸지 않는다 (처음 답이 이미 표 안내)
@@ -4559,6 +4578,28 @@ def same_number(a: dict | None, b: dict | None) -> bool:
     if a.get("unit") != b.get("unit") or a.get("year") != b.get("year"):
         return False
     return abs(float(va) - float(vb)) <= max(1e-9, 1e-6 * abs(float(va)))
+
+
+def _numbers(result: dict | None) -> tuple | None:
+    """결과의 숫자 모양: 값 하나 · 연도별 값 · 지역 순위 · 지역 비교 (단위 · 연도 포함)"""
+    if not result or result.get("status") != "ok":
+        return None
+    head = (result.get("unit"), result.get("year"))
+    if series := result.get("series"):
+        return ("series", head, tuple((x.get("year"), x.get("value")) for x in series))
+    if ranking := result.get("ranking"):
+        return ("ranking", head, tuple((x.get("region"), x.get("value")) for x in ranking))
+    if isinstance(values := result.get("values"), list) and values:
+        return ("values", head, tuple((x.get("region"), x.get("value")) for x in values))
+    return None
+
+
+def same_numbers(a: dict | None, b: dict | None) -> bool:
+    """두 결과의 숫자가 같은가: 값 하나, 연도별 값 · 순위 · 지역 비교는 숫자 줄 전체"""
+    if same_number(a, b):
+        return True
+    na, nb = _numbers(a), _numbers(b)
+    return na is not None and na == nb
 
 
 def _one_indicator(computed: dict | None) -> bool:
