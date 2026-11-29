@@ -2027,3 +2027,24 @@ def test_region_founded_later_starts_at_its_founding(monkeypatch) -> None:
     sejong, ulsan = r["split"]
     assert sejong["start"] == 2012 and ulsan["start"] == 2008
     assert "세종특별자치시는 2012년에 생겨 2012년부터 봤습니다" in sejong["notes"]
+
+
+@pytest.mark.parametrize(
+    ("question", "top"),
+    [
+        ("등록외국인 많은 나라 두 곳만", 2),
+        ("출생아가 제일 적은 시도 네 군데", 4),
+        ("사망자 많은 시군구 상위 5개", 5),
+        ("고령인구 비율 높은 도시 다섯 곳 알려줘", 5),
+    ],
+)
+def test_count_said_in_native_words_sets_top(question: str, top: int) -> None:
+    """'두 곳' · '네 군데'처럼 한글 수로 말한 순위 개수 (11/30)"""
+    p = qa.correct(question, parsed(type="rank", top=3), TODAY)
+    assert p["top"] == top
+
+
+@pytest.mark.parametrize("question", ["두 곳 중 어디가 인구가 더 많아?", "한 곳씩 순위 보여줘"])
+def test_native_count_words_that_are_not_a_top(question: str) -> None:
+    p = qa.correct(question, parsed(type="rank", top=3), TODAY)
+    assert p["top"] == 3

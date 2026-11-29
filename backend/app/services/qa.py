@@ -461,6 +461,11 @@ ASCENDING = re.compile(r"꼴찌|최하위|가장\s*(낮|적)|제일\s*(낮|적)"
 DESCENDING = re.compile(r"(높|많)(은|게|을)|상위|1등|1위|top", re.I)
 DECREASE = re.compile(r"낮|적은|적게|감소|줄|유출|빠져")
 TOP_N = re.compile(r"(상위|하위)\s*(\d+)|(\d+)\s*(곳|개|위까지)(?!\s*\S*\s*중)")
+# '나라 두 곳' · '시도 세 군데': 한글 수로 말한 개수 ('한 곳씩' · '두 곳 중'은 개수가 아님)
+NATIVE_TOP_N = re.compile(
+    rf"(?<![가-힣])({'|'.join(sorted(agegroup.NATIVE_UNITS, key=len, reverse=True))})\s*"
+    r"(곳|군데|개|나라|지역|도시)(?![가-힣]*씩)(?!\s*\S*\s*중)"
+)
 RECENT = timeref.RECENT_N_YEARS
 UNIT_SUFFIX = re.compile(r"\s*\([^()]*\)\s*$")
 FEW_YEARS = r"요\s*몇\s*년|몇\s*년\s*(새|사이|동안)|근\s*몇\s*년"
@@ -2727,9 +2732,14 @@ def _read_question(question, parsed, fix):
         fix("top", None, "가장 높은 곳과 낮은 곳을 함께 물음")
         if parsed.get("ascending"):
             fix("ascending", False, "높은 순으로 보여줌")
-    if (m := TOP_N.search(question)) and parsed.get("type") in ("rank", "composition", "trend"):
-        n = int(m[2] or m[3])
-        if parsed.get("top") != n and n < 50:
+    if parsed.get("type") in ("rank", "composition", "trend"):
+        if m := TOP_N.search(question):
+            n = int(m[2] or m[3])
+        elif m := NATIVE_TOP_N.search(question):
+            n = agegroup.NATIVE_UNITS[m[1]]
+        else:
+            n = None
+        if n is not None and parsed.get("top") != n and n < 50:
             fix("top", n, "질문의 개수")
 
     if parsed.get("type") == "compare" and "전국" in question:
