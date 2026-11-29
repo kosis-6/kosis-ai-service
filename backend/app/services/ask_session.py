@@ -24,7 +24,6 @@ from app.services import (
     answer_judge,
     answer_summary,
     ask_followup,
-    asked,
     charts,
     conversations,
     cross_indicator,
@@ -49,6 +48,7 @@ from app.services import (
     timeref,
     understand_merged,
 )
+from app.services import asked as asked_mod
 from app.services.hcx_client import HcxClient, HcxError
 from app.services.josa import josa
 from app.services.log_redaction import mask, redact
@@ -1978,7 +1978,7 @@ def _prefetch(question: str) -> None:
     if get_settings().understand_merged != "gemma":
         slot_parser.begin(question)
     composite.begin(question)
-    asked.begin(question)
+    asked_mod.begin(question)
 
 
 async def _new(
@@ -3060,6 +3060,8 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
         res["request_type"], res["question"], res["trace"] = kind, asked, trace or {}
         res["search_session"] = sid
         return
+    if await _fill_asked(res, state, asked, user_id):
+        return
     if ungrounded(res) and await _dynamic_instead(res, state, asked, user_id):
         return
     if _tables_first(res) and await _table_for_asked_year(res, state, asked, user_id, searched):
@@ -3473,6 +3475,13 @@ def _disclosed_change(res: dict, verdict: dict) -> bool:
     나눈 답은 값마다 같은 조건을 바꿨을 때 (substitute.common_change)"""
     cc = substitute.common_change(res.get("result")) or {}
     return verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set())
+
+
+def _disclosed_left_out(res: dict, verdict: dict) -> bool:
+    """판정 '다시'가 짚은 빠진 것이 범위 밖이라 밝히고 뺀 지표인가 (질문 분해 2단계)"""
+    spans = (res.get("result") or {}).get("left_out") or []
+    said = indicators._norm(f"{verdict.get('missing') or ''} {verdict.get('reason') or ''}")
+    return any(indicators._norm(s) and indicators._norm(s) in said for s in spans)
 
 
 def judgeable(res: dict) -> bool:
@@ -4201,6 +4210,11 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         flow.add("답 판정", "대안 답변", f"판정 이유 '{first['reason']}'는 밝히고 바꾼 조건")
         record["disclosed_change"] = True
         return
+    if first["verdict"] == "retry" and _disclosed_left_out(res, first):
+        # 범위 밖 지표: 표를 찾지 않고 빼고 답 끝에 밝혔다. 다시 찾아도 범위 밖이다
+        flow.add("답 판정", "밝히고 뺀 지표", f"판정이 짚은 '{first['missing']}'는 범위 밖")
+        record["disclosed_left_out"] = True
+        return
     if first["verdict"] != "retry":
         return
     # 행동 고르기 (agent_action 3-3, 코드 규칙): 판정 · 실패 이유 × 검사(table_check)로 행동을
@@ -4503,6 +4517,44 @@ async def _with_also_asked(
     res["chart"] = charts.build(res.get("result"))
     await _attach_cards(res, asked)
     res["request_type"], res["question"], res["search_session"] = kind, asked, sid
+    return True
+
+
+async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | None) -> bool:
+    """질문 분해(services/asked.py)가 센 대상 가운데 사전 답에 없는 것을 채운다 (2단계).
+    범위 안인데 빠진 대상은 그 대상만 통계표로 계산해 나란히 놓고(함께 물은 지표와 같은 길),
+    범위 밖 대상은 표를 찾지 않고 '제공 범위 밖'이라고 알린다 (보고서에는 담지 않는다).
+    계획이 없거나 나란히 놓는 결합이 아니거나 복합 질문의 답이면 False (지금 경로).
+    11/29: '1인 가구 수랑 월평균 가구 소득'이 소득을 말없이 빼고 담을 수 있는 답이 됐고,
+    '출생아 수랑 난임 시술 건수'는 범위 밖 지표를 찾느라 LLM 을 13번 불렀다"""
+    parsed = res.get("parsed") or {}
+    if res.get("status") != "ok" or res.get("request_type") != NEW or parsed.get("composite"):
+        return False
+    try:
+        need = await asked_mod.gap(asked, parsed, res.get("result"))
+    except Exception:
+        logger.exception("질문 분해로 빠진 대상 찾기 실패")
+        return False
+    if not need or not (need["missing"] or need["out"]):
+        return False
+    trace = res.setdefault("trace", {})
+    trace["asked_gap"] = need
+    sid = (state or {}).get("search_session") or table_guide.new_search_session()
+    also = parsed.get("also_asked")
+    # 질문 이해가 '함께 물은 지표'로 읽은 낱말이 범위 밖 대상이면 표를 찾지 않는다
+    if also and asked_mod.said(also, need["out"]):
+        parsed["also_asked"] = None
+    for span in need["missing"][:2]:
+        await _with_also_asked(res, {**parsed, "also_asked": span}, asked, sid, user_id, trace)
+    if need["out"]:
+        res["answer"] = f"{res.get('answer') or ''}\n※ {asked_mod.out_note(need['out'])}"
+        if isinstance(res.get("result"), dict):
+            res["result"]["left_out"] = need["out"]  # 판정이 밝히고 뺀 지표로 본다
+        res["also_missing"] = res.get("also_missing") or need["out"][0]
+        res["reportable"] = False
+        res["unreportable"] = figure.ALSO_MISSING
+    flow.add("질문 분해", "채움", f"빠진 대상 {need['missing']} · 범위 밖 {need['out']}"[:200])
+    await _attach_cards(res, asked)
     return True
 
 

@@ -22,6 +22,7 @@ import logging
 from typing import Any
 
 from app.services import indicators, prefetch
+from app.services.josa import josa
 
 logger = logging.getLogger(__name__)
 
@@ -113,3 +114,59 @@ def match(
             left.remove(hit)
         pairs.append((part, hit))
     return pairs, left
+
+
+# 나란히 놓는 결합만 대상마다 채운다. 차이 · 비율 · 걸러내기 · 교집합은 지금 경로(통계표 여러 지표 ·
+# 복합 질문)가 한다
+SIDE_BY_SIDE = (None, "none", "compare")
+
+
+def answered(result: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """답이 담은 지표별 값 (지표마다 나눈 답이면 나눈 값마다, 아니면 답 하나)"""
+    r = result or {}
+    if r.get("status") != "ok":
+        return []
+    if r.get("split_by") == "indicator":
+        return [p for p in r.get("split") or [] if p.get("status") == "ok"]
+    return [r] if r.get("indicator") or r.get("subject") else []
+
+
+def said(term: str | None, spans: list[str]) -> str | None:
+    """질문 이해가 읽은 낱말(함께 물은 지표)이 대상 구절 가운데 어느 것인가"""
+    if not term:
+        return None
+    t = indicators._norm(term)
+    return next(
+        (s for s in spans if t and (t in indicators._norm(s) or indicators._norm(s) in t)), None
+    )
+
+
+async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | None) -> dict | None:
+    """물은 대상 가운데 답에 없는 것. 계획이 없거나 나란히 놓는 결합이 아니면 None (지금 경로).
+    missing: 범위 안인데 답에 없는 대상의 구절, out: 범위 밖 대상의 구절.
+    몇 개인지는 계획이 정한다: 답한 지표 수가 범위 안 대상 수 이상이면 빠진 것이 없다"""
+    p = await plan(question, call=False)
+    if not p or not p.get("indicators"):
+        return None
+    if (p.get("combine") or {}).get("op") not in SIDE_BY_SIDE:
+        return None
+    want = targets(p, parsed)
+    inside = [t for t in want if t["scope"] != "out"]
+    parts = answered(result)
+    _, left = match(parts, inside)
+    if len(parts) >= len(inside):
+        left = []
+    names = [str(x.get("indicator") or x.get("subject") or "") for x in parts]
+    out = [
+        t["span"]
+        for t in want
+        if t["scope"] == "out"
+        and not any(_same(t["span"], n) or _same(t["name"], n) for n in names)
+    ]
+    return {"missing": [t["span"] for t in left], "out": out, "targets": len(want)}
+
+
+def out_note(spans: list[str]) -> str:
+    """범위 밖 대상을 답에 넣지 않았다는 안내"""
+    names = ", ".join(f"'{s}'" for s in spans)
+    return f"{josa(names, '은는')} 인구 통계 제공 범위 밖이라 답에 넣지 않았습니다."
