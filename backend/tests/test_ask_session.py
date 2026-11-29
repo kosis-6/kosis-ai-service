@@ -3357,3 +3357,26 @@ def test_report_pick_without_indicator_or_year_still_makes_the_report(
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.say("지금까지 본 서울 자료 묶어줘", request_type="report")
     assert called == ["지금까지 본 서울 자료 묶어줘"]
+
+
+@pytest.mark.parametrize(
+    ("before", "changes", "within", "sido"),
+    [
+        ({"level": "시군구", "within": "수원시"}, {"level": "시도"}, None, None),
+        ({"level": "시군구", "sido": "경기도"}, {"level": "시도"}, None, None),
+        ({"level": "시군구", "within": "수원시"}, {"level": "시군구"}, "수원시", None),  # 단위 같음
+        ({"level": "시", "within": "수원시"}, {"level": "시군구"}, None, None),
+        ({"level": "시", "sido": "경기도"}, {"level": "시군구"}, None, "경기도"),
+        (
+            {"level": "시군구", "sido": "경기도"},
+            {"level": "시도", "sido": "경기도"},
+            None,
+            "경기도",
+        ),
+    ],
+)
+def test_level_change_clears_the_old_scope(before, changes, within, sido) -> None:
+    """'수원시 구별 …' → '시도별로는?': 앞 범위가 남아 수원시 구 순위가 다시 나왔다 (11/29 #261)"""
+    base = {"type": "rank", "indicator": "총인구", "regions": [], "within": None, "sido": None}
+    out, _ = s.apply_changes({**base, **before}, changes)
+    assert (out["level"], out["within"], out["sido"]) == (changes["level"], within, sido)

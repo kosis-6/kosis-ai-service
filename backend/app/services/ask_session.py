@@ -377,6 +377,14 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         c["ascending"] = changes["ascending"]
         changed.add("view")
     if changes.get("level") in ("시도", "시군구"):
+        if changes["level"] != c.get("level"):
+            # 단위만 바꾼 말('시도별로는?'): 앞 질문의 범위를 지운다. 범위 계산은 within(시 안의
+            # 구)을 단위보다 먼저 봐 수원시 구 순위가 다시 나왔고, sido 가 남으면 시도 순위가
+            # 그 시도 한 곳이 됐다 (11/29 PR 검토 #261). 범위를 함께 말하면 아래에서 그 말대로
+            if "within" not in changes:
+                c["within"] = None
+            if changes["level"] == "시도" and "sido" not in changes:
+                c["sido"] = None
         c["level"] = changes["level"]
         changed.add("view")
     if "sido" in changes and (changes["sido"] is None or isinstance(changes["sido"], str)):
