@@ -164,8 +164,7 @@ def _bar(
         )
         rows = _keep_ends(rows)
     elif len(rows) > MAX_BARS and (named := _named_below(result, items)):
-        # 답 문장이 말한 지역이 위에서 자른 막대에 없었다 (11/29 차트 점검: 시도별 고령인구
-        # 비율 비교 → '가장 낮은 곳은 세종', '세종은 몇 위?' → '17위').
+        # 답 문장이 말한 지역이 위에서 자른 막대에 없으면 ('가장 낮은 곳은 세종', '17위')
         # 위에서 하나 덜 그리고 그 지역을 붙인다
         at, said = named
         note = f"전체 {len(rows)}개 지역 중 위에서 {MAX_BARS - 1}개와 {said}만 그렸습니다."

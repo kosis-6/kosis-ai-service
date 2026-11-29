@@ -297,9 +297,9 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
     ]
     regions = table.regions()
     if (cond := table.meta.get("cond")) is not None:
-        # 조건 걸러내기 결과 (filter): 순위가 아니다. 판정이 "걸러야 하는데 상위 N곳 순위로
-        # 답함"으로 거절했고(V3-016), 0곳이면 "순위를 매길 자료가 없습니다"가 나왔다(V3-007).
-        # 문장은 뒤에 LLM 이 맡을 것이라 표시(filtered)와 조건 · 개수만 싣는다 (11/27)
+        # 조건 걸러내기 결과 (filter): 순위가 아니다 (순위로 실으면 판정이 "걸러야 하는데 상위
+        # N곳 순위로 답함"으로 거절하고, 0곳이면 "순위를 매길 자료가 없습니다"가 된다).
+        # 문장은 뒤에 LLM 이 맡을 것이라 표시(filtered)와 조건 · 개수만 싣는다
         regions = sorted(regions, key=lambda r: (table.single(r) is None, -(table.single(r) or 0)))
         return {
             **base,

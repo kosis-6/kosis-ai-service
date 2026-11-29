@@ -196,7 +196,7 @@ def dong_parent(name: str, labels: list[tuple[str, str]]) -> str | None:
 
 def same_name_places(area: str, labels: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """'중동' · '일산'과 같은 이름의 읍면동이 있는 시군구 → [(시군구 코드 5자리, '시도 시군구')].
-    생활권 이름(qa.SUB_AREAS)이 다른 곳의 동 이름이기도 한지 본다 (11/29 PR 검토 #268)"""
+    생활권 이름(qa.SUB_AREAS)이 다른 곳의 동 이름이기도 한지 본다"""
     stem = area[:-1] if area.endswith("동") else area
     by_code = dict(labels)
     pattern = re.compile(rf"{re.escape(stem)}(?:\d*|본|제\d+)?(?:\d+가)?[동읍면]")
@@ -231,7 +231,7 @@ def region_swap(q: dict, result: dict, labels: list[tuple[str, str]]) -> Swap | 
     lead = f"'{name}' 같은 읍면동 단위 자료는 없어 {short} 값으로 답합니다."
     sub = q.get("sub_area") or []
     if len(sub) > 2 and sub[2]:
-        # 같은 이름의 동이 다른 곳에도 있다: 생활권으로 보고 답했다고 밝힌다 (11/29 세진 '가')
+        # 같은 이름의 동이 다른 곳에도 있다: 생활권으로 보고 답했다고 밝힌다
         quoted = f"'{name}'"
         lead = f"{josa(quoted, '을를')} {ro(f'{short} {name}')} 보고 {short} 값으로 답합니다. "
         lead += also_text(name, sub[2])
@@ -270,8 +270,8 @@ def _same_change(a: dict, b: dict) -> bool:
 
 def common_change(result: dict | None) -> dict | None:
     """답에서 바꾼 조건 (changed_condition). 여러 값으로 나눈 답(지표 여럿 · 남녀 따로)은 값마다
-    대안 답변을 하므로, 모든 값이 같은 조건을 같게 바꿨을 때 그 조건 (11/29 PR 검토 #268:
-    '1980년 세종 총인구와 세대수'가 바꾼 사실을 두 번 쓰고, 최상위에 없어 판정이 몰랐다)"""
+    대안 답변을 하므로, 모든 값이 같은 조건을 같게 바꿨을 때 그 조건 (바꾼 사실을 한 번만 쓰고
+    판정도 알 수 있게)"""
     result = result or {}
     if cc := result.get("changed_condition"):
         return cc
