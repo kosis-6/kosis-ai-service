@@ -144,6 +144,18 @@ def _bar(
             " (가장 높은 곳과 가장 낮은 곳은 포함)."
         )
         rows = _keep_ends(rows)
+    elif len(rows) > MAX_BARS and len(items) == result.get("total_regions"):
+        # 지역 전체 순위: 답 문장이 마지막 곳('가장 적은 곳은 세종')을 말하므로 위에서
+        # MAX_BARS-1개 + 마지막 순위. 순서가 끊기는 것은 이름에 순위를 붙여 보인다
+        # (11/29 PR 검토 #259 · #261, 세진 결정)
+        last = rows[-1]
+        valued = [i for i in items if _number(i.get("value"))]
+        rank = valued[-1].get("rank") or len(rows)
+        note = (
+            f"전체 {len(rows)}개 지역 중 위에서 {MAX_BARS - 1}개와 "
+            f"마지막 순위({rank}위)를 그렸습니다."
+        )
+        rows = [*rows[: MAX_BARS - 1], {**last, "label": f"{last['label']} ({rank}위)"}]
     elif len(rows) > MAX_BARS:
         note = f"전체 {len(rows)}개 지역 중 위에서 {MAX_BARS}개만 그렸습니다."
         rows = rows[:MAX_BARS]

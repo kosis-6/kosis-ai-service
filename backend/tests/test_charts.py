@@ -229,7 +229,7 @@ def test_long_comparison_keeps_the_same_tied_lowest_as_the_answer() -> None:
 
 
 def test_ranking_cut_stays_the_top_fifteen() -> None:
-    """순위는 위에서부터 자른다 (중간에 꼴찌를 끼우면 순위가 이어지지 않는다)"""
+    """일부만 답한 순위는 위에서부터 자른다 (지역 전체 순위는 아래 시험)"""
     chart = _bars("ranking", charts.MAX_BARS + 5)
     assert [r["label"] for r in chart["rows"]] == [f"지역{i}" for i in range(charts.MAX_BARS)]
     assert f"위에서 {charts.MAX_BARS}개" in chart["note"]
@@ -292,3 +292,15 @@ def test_view_fits_matches_what_the_screen_offers():
     parts = {"type": "parts"}
     assert charts.view_fits(parts, "bar") and charts.view_fits(parts, "table")
     assert not charts.view_fits(parts, "line")
+
+
+def test_full_ranking_keeps_the_last_place_with_its_rank() -> None:
+    """지역 전체 순위: 답이 '가장 적은 곳'을 말하는데 막대에 없었다 (11/29 #259 · #261)"""
+    n = 17
+    items = [{"region": f"지역{i}", "value": 100 - i, "rank": i + 1} for i in range(n)]
+    chart = charts.build({**BASE, "year": 2024, "ranking": items, "total_regions": n})
+    labels = [r["label"] for r in chart["rows"]]
+    assert len(labels) == charts.MAX_BARS
+    assert labels[: charts.MAX_BARS - 1] == [f"지역{i}" for i in range(charts.MAX_BARS - 1)]
+    assert labels[-1] == "지역16 (17위)" and chart["rows"][-1]["value"] == 84
+    assert "위에서 14개와 마지막 순위(17위)" in chart["note"]
