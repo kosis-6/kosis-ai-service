@@ -20,7 +20,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.prompts.answer_judge import REASONS, SYSTEM
-from app.services import llm_calls, llm_json, search_llm
+from app.services import figure, llm_calls, llm_json, search_llm
 
 logger = logging.getLogger(__name__)
 
@@ -71,9 +71,17 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         ]
     if p.get("values") and p.get("highest"):
         values = p["values"] if isinstance(p["values"], list) else []
-        regions = ", ".join(str(v.get("region")) for v in values[:4])
+        # 지역을 다 적는다: 앞 네 곳만 보여 '5대 광역시와 세종'에서 세종이 빠졌다고 막았다 (11/28)
+        names = [str(v.get("region")) for v in values]
+        if len(names) > 12:
+            names = [*names[:8], f"외 {len(names) - 8}곳 (전체 {len(names)}곳)"]
+        regions = ", ".join(names)
         ratio = " + 몇 배" if p.get("ratio") else ""
-        return [f"형태: 지역 비교 ({regions}): 값마다 + 차이{ratio}"]
+        line = f"형태: 지역 비교 ({regions}): 값마다 + 차이{ratio}"
+        if summed := next((n for n in notes if n.endswith("의 합계")), None):
+            # 묶음 합계 vs 지역 (qa._group_vs): 묶음을 더해 한 값으로 견줬다는 것을 적는다 (11/28)
+            line += f" — {summed}"
+        return [line]
     if cats := p.get("categories"):
         # 값이 큰 순으로 보여 준다: 분류 순위("어느 나라 사람이 제일 많아")의 답은 categories 에
         # 모든 구분이 표 순서대로 들어 있어, 앞 다섯 개만 보이면 판정이 순위를 못 뽑았다고 봤다
@@ -118,6 +126,9 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         one.append(f"성별: {p['sex']}")
     if p.get("ages"):
         one.append(f"연령: {p['ages']}")
+    if share := p.get("share"):
+        # 'A 중 B 비율' (qa._share_of · _share_in): 값과 함께 그 비율을 냈다
+        one.append(f"계산: {share.get('base')} 값으로 나눈 비율 {share.get('value')}%")
     if p.get("unit"):
         one.append(f"단위: {p['unit']}")
     notes = " ".join(str(n) for n in p.get("notes") or [])
@@ -128,7 +139,9 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         # 표 경로가 부부 혼인 · 이혼 표에서 남편 쪽 · 아내 쪽 총계 칸을 함께 고른 답: 판정이
         # "둘 중 하나를 고르거나 합쳐야 함"으로 막았다 (11/24 평가, 51초). 둘은 같은 전체 건수다
         one.append("참고: 부부 단위 표라 남편 쪽과 아내 쪽 총계는 같은 전체 건수 (더하지 않음)")
-    if "장래추계" in notes:
+    if figure.is_projection(p):
+        # 대표 수치 · 보고서와 같은 규칙 (안내문의 '장래추계' 낱말로 보면 총인구 기준 안내가 붙은
+        # 실측값을 추계라고 알렸다, 11/29)
         one.append("참고: 장래추계 통계표의 추계값")
     return " / ".join(one)
 
@@ -146,6 +159,12 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         lines.insert(0, f"계산 순서(코드가 차례로 계산함): {result['steps_text']}")
         for n in [str(x) for x in result.get("notes") or []][:3]:
             lines.insert(1, f"앞 단계 결과: {n}")
+    if cc := result.get("changed_condition"):
+        # 대안 답변 (substitute): 판정이 바꾼 조건을 틀린 것으로 보지 않게 (11/28)
+        lines.append(
+            f"바꾼 조건: {cc.get('name')} {cc.get('from')} → {cc.get('to')} "
+            "(물은 조건의 자료가 없어 바꾸고 답 첫 문장에 밝힘)"
+        )
     if len(parts) > 1:
         if len({p.get("sex") for p in parts}) > 1:
             how = "남 · 여 따로"

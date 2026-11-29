@@ -160,6 +160,18 @@ def test_projection(extra):
     assert figure.figure_of(ok(region="서울", year=2040, value=1, **extra))["is_projection"]
 
 
+# 총인구 기준 안내 (config/catalog_notes.toml basis_note): 실측값에 붙는다
+POPULATION_BASIS_NOTE = (
+    "인구는 기준이 여럿입니다. 주민등록인구(내국인)로 답했습니다. 외국인을 포함하는 "
+    "인구총조사 인구(11월 1일 기준)나 장래추계인구(7월 1일 기준)와는 값이 다릅니다"
+)
+
+
+def test_basis_note_naming_projection_is_not_a_projection():
+    r = ok(region="서울특별시", year=2023, value=9386034, notes=[POPULATION_BASIS_NOTE])
+    assert figure.figure_of(r)["is_projection"] is False
+
+
 def test_projection_mentioned_in_resident_population_note_is_not_a_projection():
     r = ok(region="서울", year=2025, value=9299548, basis="주민등록인구, 12월 31일 기준")
     r["notes"] = ["집계 기준이 장래추계인구와 다릅니다"]
