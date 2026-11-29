@@ -311,3 +311,20 @@ def test_describe_does_not_call_a_measured_value_a_projection() -> None:
         {**base, "year": 2040, "value": 8000000, "scenario": "중위", "notes": []}
     )
     assert projected and "장래추계 통계표의 추계값" in projected
+
+
+def test_describe_couple_count_rewrites_the_sex_formula() -> None:
+    """성별 '계'가 없는 부부 단위 표의 남자 칸: 계산 줄 자체가 전체 건수라고 말한다 (11/29)"""
+    note = "말하지 않은 구분은 합계·기본값으로 계산했습니다 (성별: 남자 기준 (부부 단위 건수))"
+    res = {
+        "status": "ok",
+        "indicator": "이혼 건수",
+        "formula": "KOSIS 공표 값 (성별 남자)",
+        "notes": [note],
+        "value": 10,
+        "unit": "건",
+        "year": 2021,
+    }
+    text = answer_judge.describe(res)
+    assert "계산: 전체 이혼 건수 (부부 단위 표라 남자 칸이 곧 전체 건수, 성별 구분 아님)" in text
+    assert "(성별 남자)" not in text and "참고: 부부" not in text

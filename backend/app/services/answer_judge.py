@@ -157,8 +157,18 @@ def _part(p: dict[str, Any], top: int | None) -> str:
     one = [f"지표: {p.get('indicator')}"]
     if p.get("source"):
         one.append(f"통계표: {p['source']}")
-    if p.get("formula"):
-        one.append(f"계산: {p['formula']}")
+    notes = " ".join(str(n) for n in p.get("notes") or [])
+    formula = str(p.get("formula") or "")
+    if "부부 단위" in notes:
+        # 성별 '계'가 없는 혼인 · 이혼 표의 한쪽 성별 칸 = 전체 건수. '(성별 남자)' 계산 줄을 그대로
+        # 두고 '참고'를 끝에 붙이면 판정이 "남자 값만 사용함"으로 막아 계산 줄 자체를 바꾼다 (11/29)
+        side = "여자" if "성별 여자" in formula else "남자"
+        one.append(
+            f"계산: 전체 {p.get('indicator')} "
+            f"(부부 단위 표라 {side} 칸이 곧 전체 건수, 성별 구분 아님)"
+        )
+    elif formula:
+        one.append(f"계산: {formula}")
     if p.get("region"):
         one.append(f"지역: {p['region']}")
     one += _shape(p, top)
@@ -173,11 +183,7 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         one.append(f"계산: {share.get('base')} 값으로 나눈 비율 {share.get('value')}%")
     if p.get("unit"):
         one.append(f"단위: {p['unit']}")
-    notes = " ".join(str(n) for n in p.get("notes") or [])
-    formula = str(p.get("formula") or "")
-    if "부부 단위" in notes:
-        one.append("참고: 부부 단위 건수라 남자 칸 값이 전체 건수와 같음")
-    elif "남편" in formula and "아내" in formula:
+    if "부부 단위" not in notes and "남편" in formula and "아내" in formula:
         # 표 경로가 부부 혼인 · 이혼 표에서 남편 쪽 · 아내 쪽 총계 칸을 함께 고른 답: 판정이
         # "둘 중 하나를 고르거나 합쳐야 함"으로 막지 않게. 둘은 같은 전체 건수다
         one.append("참고: 부부 단위 표라 남편 쪽과 아내 쪽 총계는 같은 전체 건수 (더하지 않음)")
