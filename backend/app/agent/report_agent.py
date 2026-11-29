@@ -32,6 +32,11 @@ MAX_TOKENS = 600
 NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 ACTION = re.compile(r'"action"\s*:\s*"(\w+)"')
 COUNT = re.compile(r"\d{1,2}\s*(개|번째|가지)")  # 담은 개수 · 순서는 통계 값이 아니다
+SELECT_AND_ADD = re.compile(
+    r"^\s*(?P<choice>[가-힣A-Za-z0-9\s]+?)\s*(?:것|거|통계|결과|항목)?\s*(?:만|을|를|은|는)?\s*"
+    r"(?:담아|담고|넣어|넣고|추가해|추가하고|포함해|포함하고)\s*(?:줘(?:요)?|주세요)?"
+    r"(?=\s*(?:[.!?,]|보고서|리포트|그리고|$))"
+)
 DONE_FALLBACK = "요청한 내용을 처리했어요. 내 보고서에서 확인해 주세요."
 ACTION_FAILED = "요청한 보고서 작업을 완료하지 못했어요."
 DECLINED = "알겠어요. 보고서는 만들지 않을게요."
@@ -123,6 +128,34 @@ async def _context(ctx: tools.Ctx) -> dict[str, Any]:
     }
 
 
+def _choice_text(value: str) -> str:
+    return "".join(re.findall(r"[가-힣A-Za-z0-9]+", value)).casefold()
+
+
+def _pending_add_action(ctx: tools.Ctx, context: dict) -> dict | None:
+    pending = context.get("pending") or {}
+    choice = SELECT_AND_ADD.match(ctx.question)
+    reply = _choice_text(choice["choice"] if choice else ctx.question)
+    options = [_choice_text(option) for option in pending.get("options") or []]
+    selected = [option for option in options if option.startswith(reply)]
+    if not ctx.wants_add or len(reply) < 2 or len(selected) != 1:
+        return None
+    turns = [
+        (turn["turn_id"], _choice_text(turn["label"] or turn["question"] or ""))
+        for turn in context["turns"]
+        if turn["reportable"] and (not ctx.confirmable or turn["turn_id"] in ctx.confirmable)
+    ]
+    # 선택지들이 실제 통계 답을 각각 가리킬 때만 짧은 응답으로 대상을 확정한다.
+    choices = {}
+    for option in options:
+        matches = [tid for tid, label in turns if len(option) >= 2 and option in label]
+        if len(matches) == 1:
+            choices[option] = matches[0]
+    if len(set(choices.values())) >= 2 and (tid := choices.get(selected[0])) is not None:
+        return {"action": "add_item", "args": {"turn_ids": [tid]}}
+    return None
+
+
 WROTE = "보고서를 만들었어요. 내 보고서에서 확인해 주세요."
 
 
@@ -149,8 +182,12 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
     invalid = 0
     failed: str | None = None  # 바로 앞에 실패한 행동
     wrote = False  # 이번 요청에서 보고서를 만들었나
+    next_action = _pending_add_action(ctx, context)
+    deferred_write: dict | None = None  # 담기 전에 부른 write_report: 담은 뒤 다시 부른다
     for _ in range(MAX_STEPS):
-        out = await _ask(messages)
+        retrying_write = next_action is not None and next_action["action"] == "write_report"
+        out = next_action or await _ask(messages)
+        next_action = None
         action = (out or {}).get("action")
         args = (out or {}).get("args") or {}
         if not isinstance(args, dict):
@@ -191,6 +228,20 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
         trace.append({"action": action, "args": args, "result": result})
         error = isinstance(result, dict) and result.get("error") and not result.get("added")
         wrote = wrote or (action == "write_report" and not error)
+        if action == "write_report":
+            if result.get("needs_items"):
+                deferred_write = args
+            elif retrying_write and not error:
+                return {"end": "finish", "message": WROTE, "seen": seen}
+        if (
+            action == "add_item"
+            and not error
+            and ctx.wants_write
+            and deferred_write is not None
+            and len((ctx.report or {}).get("items") or []) == 1
+        ):
+            next_action = {"action": "write_report", "args": deferred_write}
+            deferred_write = None
         if action == "revise_text":
             if error:
                 message = ACTION_FAILED
@@ -270,8 +321,7 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
             "trace": {"report_agent": {"steps": [], "end": "login"}},
             "report_agent_state": {},
         }
-    ctx = tools.Ctx(sid, user_id, question, saved)
-    ctx.turn_no = (state or {}).get("turn_no")
+    ctx = tools.Ctx(sid, user_id, question, saved, (state or {}).get("turn_no"))
     trace: list[dict] = []
     started = time.monotonic()
     try:
@@ -303,6 +353,8 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
         }
         candidates = sorted(set(ctx.new_candidates) | ctx.confirmable)
     report = ctx.report
+    remaining = {item["turn_id"] for item in (report or {}).get("items") or []}
+    last_added = ctx.added_now or [tid for tid in ctx.previous_items if tid in remaining]
     res = {
         **base,
         "answer": answer,
@@ -322,7 +374,7 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
         "candidates": candidates,
         "declined": bool(saved.get("declined") or ctx.declined),
         "report_id": (report or {}).get("id") or saved.get("report_id"),
-        "last_added": ctx.added_now,
+        "last_added": last_added,
         # 되물었으면 이 요청이 보고서를 만들어 달라는 것이었는지 다음 요청(답)에 넘긴다
         "wants_write": bool(pending and ctx.wants_write),
     }
