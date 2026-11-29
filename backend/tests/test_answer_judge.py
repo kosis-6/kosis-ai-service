@@ -23,7 +23,10 @@ def trend(first: int, last: int) -> dict:
 
 def test_describe_tells_the_shape_of_a_trend() -> None:
     text = answer_judge.describe(trend(2019, 2023))
-    assert "형태: 연도별 값과 처음 → 끝 변화량 · 증감률" in text
+    # 처음 · 끝 해의 값과 변화량이 답에 있다는 것: '두 해 비교'를 추이로 답해도 막지 않게
+    assert (
+        "형태: 2019년 값과 2023년 값, 그 사이 변화량 · 증감률 (사이 연도의 값도 함께 보임)" in text
+    )
     assert "기간: 2019~2023년 (5개 연도)" in text
     assert "연도:" not in text
 
@@ -328,3 +331,26 @@ def test_describe_couple_count_rewrites_the_sex_formula() -> None:
     text = answer_judge.describe(res)
     assert "계산: 전체 이혼 건수 (부부 단위 표라 남자 칸이 곧 전체 건수, 성별 구분 아님)" in text
     assert "(성별 남자)" not in text and "참고: 부부" not in text
+
+
+def test_describe_change_ranking_names_its_two_years() -> None:
+    """변화량 순위: '연도: 끝 해' 대신 두 해의 차이로 매긴 순위라는 것"""
+    res = {
+        "status": "ok",
+        "indicator": "총인구 변화량",
+        "level": "시도",
+        "order": "증가 폭이 큰 순",
+        "total_regions": 17,
+        "year": 2024,
+        "change_from": 2019,
+        "unit": "명",
+        "ranking": [
+            {"region": "가", "rank": 1, "value": 5},
+            {"region": "나", "rank": 2, "value": 3},
+        ],
+    }
+    text = answer_judge.describe(res)
+    assert "기간: 2019년 → 2024년 변화량(두 해 값의 차이)으로 매긴 순위" in text
+    assert "연도: 2024년" not in text
+    plain = {k: v for k, v in res.items() if k != "change_from"}
+    assert "연도: 2024년" in answer_judge.describe(plain)

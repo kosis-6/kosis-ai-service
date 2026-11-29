@@ -71,13 +71,20 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         if len(tied) > 1:
             # 값이 같아 공동 1위인 지역들: "하나를 물었는데 둘을 답함"으로 막지 않게
             line += f" — 1위 {len(tied)}곳은 값이 같은 공동 1위"
+        if (start := p.get("change_from")) and p.get("year"):
+            # 변화량 순위 (qa._rank_by_change): '연도: 2025년'만 보이면 판정이 "최근 5년을 물었으나
+            # 한 해 기준으로 답함"으로 막는다. 두 해의 차이로 매긴 순위라는 것을 적는다 (11/30)
+            return [line, f"기간: {start}년 → {p['year']}년 변화량(두 해 값의 차이)으로 매긴 순위"]
         return [line]
     if p.get("series"):
         years = [x["year"] for x in p["series"]]
         rate = " · 증감률" if "rate" in (p.get("change") or {}) else ""
         this_year = " (올해 값은 월별 최신 달)" if years[-1] >= date.today().year else ""
+        # 처음 해와 끝 해의 값 · 그 사이 변화량이 답에 있다는 것을 적는다: '1970년이랑 1980년
+        # 비교'를 "두 시점이 아니라 전체 기간으로 읽음"으로 막지 않게 (11/30)
         return [
-            f"형태: 연도별 값과 처음 → 끝 변화량{rate}",
+            f"형태: {years[0]}년 값과 {years[-1]}년 값, 그 사이 변화량{rate} "
+            "(사이 연도의 값도 함께 보임)",
             f"기간: {years[0]}~{years[-1]}년 ({len(years)}개 연도){this_year}",
         ]
     if p.get("values") and p.get("highest"):
@@ -172,7 +179,12 @@ def _part(p: dict[str, Any], top: int | None) -> str:
     if p.get("region"):
         one.append(f"지역: {p['region']}")
     one += _shape(p, top)
-    if not p.get("series") and p.get("year") and not (p.get("parts_op") or {}).get("years"):
+    if (
+        not p.get("series")
+        and p.get("year")
+        and not (p.get("parts_op") or {}).get("years")
+        and not (p.get("ranking") and p.get("change_from"))
+    ):
         one.append(f"연도: {p['year']}년" + (f" ({p['as_of']})" if p.get("as_of") else ""))
     if p.get("sex") and p["sex"] != "계":
         one.append(f"성별: {p['sex']}")
