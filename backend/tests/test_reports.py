@@ -65,6 +65,17 @@ async def _setup():
             ),
             ("ok2", users[0], {"status": "ok", "answer": "답2", "figure": FIG, "reportable": True}),
             ("ok3", users[0], {"status": "ok", "answer": "답3", "figure": FIG, "reportable": True}),
+            # 묶음 질문 중 한쪽만 답함: 이유를 그대로 알린다
+            (
+                "half",
+                users[0],
+                {
+                    "status": "ok",
+                    "answer": "한쪽만",
+                    "reportable": False,
+                    "unreportable": "also_missing",
+                },
+            ),
             # 지표 둘을 함께 물은 답: figure 없이 figures 두 개
             (
                 "pair",
@@ -624,3 +635,11 @@ def test_answer_with_two_indicators_is_added_and_counts_two(db, monkeypatch):
     with pytest.raises(ReportError) as e:
         run(r.add_item(db.a, rep["id"], db.t["ok1"]))
     assert e.value.code == "full"
+
+
+def test_unreportable_answer_tells_why(db):
+    rep = run(r.create(db.a))
+    with pytest.raises(ReportError) as e:
+        run(r.add_item(db.a, rep["id"], db.t["half"]))
+    assert e.value.code == "not_reportable"
+    assert e.value.message.startswith("함께 물은 지표 중 답하지 못한 것이 있어")

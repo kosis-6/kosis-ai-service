@@ -19,6 +19,7 @@ REPLAY_KEYS = (
     "figure",
     "figures",
     "reportable",
+    "unreportable",
     "report_ref",
     "talk_summary",
     "sources",

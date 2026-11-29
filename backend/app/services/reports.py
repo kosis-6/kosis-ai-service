@@ -48,6 +48,14 @@ EMPTY = "empty"
 OTHER_TALK = "other_conversation"
 NOT_SHORTER = "not_shorter"
 ALREADY_SHORT = "핵심 수치를 유지하면서 더 줄이기 어려워 기존 보고서를 그대로 두었어요."
+NO_FIGURE = "검증된 수치로 답한 결과만 보고서에 담을 수 있습니다."
+# 담지 못하는 이유를 사용자에게 그대로 알린다 (figure.why_not). 에이전트도 이 문구로 안내한다
+UNREPORTABLE = {
+    figure.ALSO_MISSING: "함께 물은 지표 중 답하지 못한 것이 있어 이 답은 보고서에 담을 수"
+    " 없습니다. 답한 지표만 따로 물으면 담을 수 있습니다.",
+    figure.JOINED: "여러 지표의 조건을 함께 만족하는 지역을 찾은 답은 결론을 보고서 수치로 옮길 수"
+    " 없어 담을 수 없습니다.",
+}
 OTHER_TALK_MESSAGE = "보고서에는 한 대화의 답만 담을 수 있습니다. 이 답은 다른 대화에서 나왔습니다."
 
 
@@ -117,10 +125,7 @@ async def _turn(conn, user_id: int, turn_id: int) -> dict:
         raise ReportError(NOT_FOUND, "그 답을 찾지 못했습니다. 30일이 지났거나 지운 대화입니다.")
     response = turn["response"] or {}
     if not response.get("reportable") or not figure.figures(response):
-        raise ReportError(
-            NOT_REPORTABLE,
-            "검증된 수치로 답한 결과만 보고서에 담을 수 있습니다.",
-        )
+        raise ReportError(NOT_REPORTABLE, UNREPORTABLE.get(response.get("unreportable"), NO_FIGURE))
     return dict(turn)
 
 

@@ -260,6 +260,21 @@ def figures(res: dict | None) -> list[dict]:
     return [res["figure"]] if res.get("figure") else []
 
 
+ALSO_MISSING = "also_missing"
+JOINED = "joined"
+
+
+def why_not(res: dict) -> str | None:
+    """보고서에 담지 못하는 이유 가운데 사용자에게 따로 알릴 것 (reports._turn 이 문구로 바꾼다)"""
+    if res.get("status") != "ok":
+        return None
+    if res.get("also_missing"):
+        return ALSO_MISSING
+    if (res.get("result") or {}).get("joined"):
+        return JOINED
+    return None
+
+
 def _judge_ok(res: dict) -> bool:
     record = (res.get("trace") or {}).get("answer_judge")
     if not record:  # 판정을 끈 경우 · 판정 대상이 아닌 답

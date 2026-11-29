@@ -498,3 +498,16 @@ def test_indicator_split_that_stays_out(result):
 def test_old_snapshot_without_figures_still_reads_its_figure():
     f = figure.figure_of(ok(region="서울특별시", year=2020, value=1))
     assert figure.figures({"figure": f}) == [f] and figure.figures({}) == []
+
+
+@pytest.mark.parametrize(
+    ("res", "why"),
+    [
+        ({"status": "ok", "also_missing": "1인 가구 수"}, figure.ALSO_MISSING),
+        ({"status": "ok", "result": {"joined": "intersect"}}, figure.JOINED),
+        ({"status": "ok", "result": {}}, None),
+        ({"status": "tables", "also_missing": "x"}, None),
+    ],
+)
+def test_why_not(res, why):
+    assert figure.why_not(res) == why

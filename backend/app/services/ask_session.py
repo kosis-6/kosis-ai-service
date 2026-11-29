@@ -4595,6 +4595,7 @@ def _attach_figure(res: dict) -> None:
         res["figure"] = figs[0] if len(figs) == 1 else None
         res["figures"] = figs if len(figs) > 1 else None
         res["reportable"] = figure.reportable(res)
+        res["unreportable"] = None if res["reportable"] else figure.why_not(res)
     except Exception:
         logger.exception("대표 수치 만들기 실패")
         res["figure"], res["figures"], res["reportable"] = None, None, False
