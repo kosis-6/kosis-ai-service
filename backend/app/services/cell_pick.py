@@ -166,11 +166,14 @@ async def choose(
     return picked
 
 
+UNSURE, UNSURE_CUT = "정할 수 없음", "정할 수 없음 (응답 잘림)"
+
+
 def result_label(raw: dict | None, picked: Picked | None):
     if picked is not None:
         if picked.unsure:
             cut = raw is not None and not isinstance(raw.get("picks"), dict)
-            return "정할 수 없음 (응답 잘림)" if cut else "정할 수 없음"
+            return UNSURE_CUT if cut else UNSURE
         return {str(k): v for k, v in picked.forced.items()}
     if raw and raw.get("fits") == prompt.NO:
         return "표에 없음"

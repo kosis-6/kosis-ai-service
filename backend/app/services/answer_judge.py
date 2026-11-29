@@ -177,6 +177,13 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
             f"바꾼 조건: {cc.get('name')} {cc.get('from')} → {cc.get('to')} "
             "(물은 조건의 자료가 없어 바꾸고 답 첫 문장에 밝힘)"
         )
+    for st in result.get("settled") or []:
+        # 칸을 정하지 못해 합계 · 첫 후보로 답한 분류 (11/26 · 11/27): 판정이 어느 칸이어야
+        # 하는지 짚을 수 있게
+        names = " · ".join(name for _, name in st.get("options") or [])
+        lines.append(
+            f"정하지 못한 칸: {st.get('dim_name')} — {names} 중 하나 (합계나 첫 후보로 답함)"
+        )
     if len(parts) > 1:
         if len({p.get("sex") for p in parts}) > 1:
             how = "남 · 여 따로"

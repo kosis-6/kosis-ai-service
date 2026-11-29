@@ -152,8 +152,9 @@ class Plan:
     # 숫자 구간 축의 구간 합 (band.py): 분류 번호 → (칸 코드들, 답에 쓰는 말).
     # 건수면 합, 비율이면 합 ÷ 합계
     bands: dict[int, tuple[list[str], str]] = field(default_factory=dict)
-    # 칸을 정하지 못해 합계로 둔 분류: 분류 번호 → 질문에 걸린 칸 이름들 (묻지 않음, 11/26)
-    settled: dict[int, list[str]] = field(default_factory=dict)
+    # 칸을 정하지 못해 합계로 둔 분류: 분류 번호 → 질문에 걸린 (코드, 이름)들 (묻지 않음, 11/26)
+    # 답 판정이 거절하면 후보를 하나씩 다시 계산한다 (ask_session._repick_compute)
+    settled: dict[int, list[tuple[str, str]]] = field(default_factory=dict)
 
 
 def schema(tbl_id: str) -> tuple[list[Dim], int | None, str]:
@@ -791,6 +792,22 @@ def choose(
     return plan, None
 
 
+def settled_options(plan: Plan, dims: list[Dim]) -> list[dict]:
+    """합계로 둔 분류와 후보 칸 (결과 · 판정 · 후보 칸 다시 계산용)"""
+    by_no = {d.no: d for d in dims}
+    return [
+        {
+            "dim_no": no,
+            "col": by_no[no].col,
+            "dim_name": by_no[no].name,
+            "chosen": plan.pick.get(no),
+            "options": [[c, n] for c, n in opts],
+        }
+        for no, opts in plan.settled.items()
+        if no in by_no
+    ]
+
+
 def _unsettled(d: Dim, codes: list[str]) -> str:
     """칸을 정하지 못했을 때의 이유. 후보가 적으면 이름을 적어 답변 불가 안내에 쓴다"""
     if 1 < len(codes) <= MAX_ASK_OPTIONS:
@@ -802,11 +819,17 @@ def _settle(plan: Plan, d: Dim, codes: list[str], tbl_nm: str, household_table) 
     """질문 말에 칸 여럿이 걸렸는데 더하기 · 비교 뜻이 없을 때. 사용자에게 묻지 않는다(11/26 세진):
     합계 칸이 있으면 합계로 답하고 그렇게 했다고 안내, 없으면 고르지 못한 이유(답변 불가)"""
     total = d.total() or (_item_whole(d, tbl_nm) if household_table else None)
-    if total is None:
-        return _unsettled(d, codes)
-    plan.pick[d.no] = total
-    plan.settled[d.no] = [d.codes[c] for c in codes]
     names = " · ".join(d.codes[c] for c in codes[:MAX_ASK_OPTIONS])
+    plan.settled[d.no] = [(c, d.codes[c]) for c in codes]
+    if total is None:
+        # 합계 칸이 없어도 표를 버리지 않는다 (11/27 세진): 첫 후보로 답하고 후보를 남겨 판정이
+        # 거절하면 repick 이 나머지 후보를 하나씩 계산한다
+        plan.pick[d.no] = codes[0]
+        plan.defaults.append(
+            f"{d.name}: {d.codes[codes[0]]} (질문의 '{names}' 중 하나를 정하지 못해 첫 후보)"
+        )
+        return None
+    plan.pick[d.no] = total
     plan.defaults.append(
         f"{d.name}: {d.codes[total]} (질문의 '{names}' 중 하나를 정하지 못해 합계)"
     )
@@ -950,7 +973,7 @@ def uncovered(
             continue
         if _words_in_cells(item, labels):
             continue
-        settled = [_norm(n) for ns in plan.settled.values() for n in ns]
+        settled = [_norm(n) for ns in plan.settled.values() for _, n in ns]
         if any(_norm(item) in n or n in _norm(item) for n in settled if len(n) >= 2):
             continue  # 합계로 둔 분류의 칸 이름 (정하지 못했다고 이미 안내)
         if any(u.label and _norm(item) in _norm(u.label) for u in _band_unions(plan)):
@@ -1577,6 +1600,11 @@ def build(
     if not spec.get("formula") and (cells := _cells(plan, dims)):
         spec["formula"] = f"KOSIS 공표 값 ({cells})"
     spec["cells"] = _cells(plan, dims)
+    if plan.settled:
+        spec["settled"] = settled_options(plan, dims)
+    if preset := (slots or {}).get("preset_settled"):
+        # 칸잇기 · 칸 고르기 LLM 이 못 고른 분류를 첫 후보로 답한 것 (first_option): 후보를 남긴다
+        spec["settled"] = [*spec.get("settled", []), *preset]
     pair_unit = spec.get("unit") == "쌍" or "(쌍)" in spec["cells"]
     if PAIRS_ASKED.search(question) and not pair_unit:
         return None, "질문은 '쌍' 단위인데 표의 칸은 다른 단위"
@@ -2332,8 +2360,7 @@ async def _compute_target(
                 b.status if b.status != binding.BOUND else "연산 둘"
             )
             if (ask := binding.ask_of(b)) is not None:
-                sub["dynamic"][-1]["binding_skip"] = f"되묻기 ({ask.dim_name})"
-                return None, ask
+                return await first_option(entry, q_used, sub, slots, notice, ask, "binding+first")
             if b.status == binding.PARTIAL:
                 sub["_partial"] = (b, sub["dynamic"][-1])
             return None, None
@@ -2364,6 +2391,37 @@ async def _compute_target(
             res["parsed"] = {**(res.get("parsed") or {}), "sex": said_sex}
         return res, ask
 
+    async def first_option(entry, q_used, sub, slots, notice, ask: Ask, by: str):
+        """칸을 못 골랐을 때 되묻지 않는다 (11/27 세진 나'): 첫 후보 칸으로 답하고 후보를 settled 에
+        남긴다. 판정이 거절하면 repick(ask_session._repick_compute)이 나머지 후보를 하나씩 계산한다.
+        표를 건너뛰면 정답 표를 두고 떠나는 것이라 그렇게도 하지 않는다"""
+        code, name = ask.options[0]
+        names = " · ".join(n for _, n in ask.options[:MAX_ASK_OPTIONS])
+        preset = [
+            {
+                "dim_no": ask.dim_no,
+                "col": "item_id" if ask.dim_no == 0 else f"c{ask.dim_no}_id",
+                "dim_name": ask.dim_name,
+                "chosen": code,
+                "options": [[c, n] for c, n in ask.options],
+            }
+        ]
+        note = f"{ask.dim_name}의 '{names}' 중 {name}으로 답했습니다 (정하지 못함)"
+        res, _ask = await _try(
+            entry["tbl_id"],
+            entry.get("org_id"),
+            question,
+            q_used,
+            sub,
+            {**ask.forced, ask.dim_no: code},
+            {**slots, "preset_settled": preset},
+            ". ".join(n for n in (notice, note) if n),
+            sem,
+        )
+        sub["dynamic"][-1]["by"] = by
+        sub["dynamic"][-1]["first_option"] = f"{ask.dim_name}: {name} (후보 {len(ask.options)})"
+        return res, None  # 되묻기는 내지 않는다
+
     async def with_recell(entry: dict, q_used: dict, sub: dict, slots: dict, notice):
         from app.core.config import get_settings
         from app.services import binding, recell
@@ -2372,17 +2430,24 @@ async def _compute_target(
         if partial is None:
             return None, None
         b, step = partial
-        # recell이 뜻으로도 잇지 못하면, 남은 조건이 모두 칸 고르기일 때 되묻는다
+        # recell이 뜻으로도 잇지 못하면, 남은 조건이 모두 칸 고르기일 때 첫 후보로 답한다
+        # (되묻지 않음, 11/27 세진)
         fallback = binding.ask_of(b, unsaid=True)
+
+        async def no_recell():
+            if fallback is None:
+                return None, None
+            return await first_option(entry, q_used, sub, slots, notice, fallback, "recell+first")
+
         if not get_settings().binding_recell:
-            return None, fallback
+            return await no_recell()
         left = _recell_budget.get()
         if left is None:
             left = [MAX_RECELL]
             _recell_budget.set(left)
         if left[0] <= 0:
             step["recell_skip"] = f"질문당 recell 상한({MAX_RECELL}회)"
-            return None, fallback
+            return await no_recell()
         left[0] -= 1
         try:
             fixed = await recell.fix(question, entry.get("tbl_nm"), b, u.get("topic"), step)
@@ -2393,11 +2458,11 @@ async def _compute_target(
                 )
         except Exception:
             logger.exception("recell 실패: %s", entry["tbl_id"])
-            return None, fallback
+            return await no_recell()
         if plan is None:
             if fallback is not None:
-                step["recell_skip"] = f"뜻으로도 잇지 못함 → 되묻기 ({fallback.dim_name})"
-            return None, fallback
+                step["recell_skip"] = f"뜻으로도 잇지 못함 → 첫 후보 ({fallback.dim_name})"
+            return await no_recell()
         notice = ". ".join(n for n in (notice, fixed.notice) if n) or None
         return await run_binding(entry, plan, q_used, sub, slots, notice, "binding+recell")
 
@@ -2415,11 +2480,14 @@ async def _compute_target(
             return None, None
         if plan is None:
             ask = binding.ask_of(b)
-            if sub["dynamic"]:
-                sub["dynamic"][-1]["binding_skip"] = (
-                    f"되묻기 ({ask.dim_name})" if ask is not None else b.status
+            if ask is not None:
+                notice_llm = ". ".join(lines) or None
+                return await first_option(
+                    entry, q_used, sub, slots_llm, notice_llm, ask, "cell_llm+binding+first"
                 )
-            return None, ask
+            if sub["dynamic"]:
+                sub["dynamic"][-1]["binding_skip"] = b.status
+            return None, None
         slots_b = {
             **slots_llm,
             "cells_by_binding": True,
@@ -2466,20 +2534,42 @@ async def _compute_target(
         )
         if picked is None:
             return None, None
+        preset: list[dict] = []
+        first_notes: list[str] = []
         if picked.unsure:
-            # 칸 고르기 LLM 이 못 고른 분류: 사용자에게 묻지 않는다(11/26 세진). 합계로 채우면
-            # 비율의 분자까지 합계가 되어 100%가 나왔다(통근 중 자가용) → 이 표는 건너뛴다
-            sub["dynamic"][-1]["cell_llm_skip"] = "정하지 못한 분류: " + ", ".join(
-                g.name for g in picked.unsure
-            )
-            return None, None
+            # 칸 고르기 LLM 이 못 고른 분류: 묻지 않고(11/26) 표도 버리지 않는다(11/27 세진).
+            # 합계로 채우면 비율의 분자까지 합계가 되어 100%가 나왔으니(통근 중 자가용) 합계가
+            # 아니라 첫 후보 칸으로 답하고 후보를 settled 에 남긴다. 후보가 없는 분류면 건너뛴다
+            cut = (sub["dynamic"][-1].get("cell_llm") or {}).get("result") == cell_pick.UNSURE_CUT
+            if cut or any(not g.cells for g in picked.unsure):
+                # 응답이 잘려 아무 정보도 없거나 후보가 없는 분류: 첫 후보를 고를 근거가 없다
+                sub["dynamic"][-1]["cell_llm_skip"] = "정하지 못한 분류: " + ", ".join(
+                    g.name for g in picked.unsure
+                )
+                return None, None
+            for g in picked.unsure:
+                code, name = g.cells[0]
+                picked.forced[g.no] = code
+                names = " · ".join(n for _, n in g.cells[:MAX_ASK_OPTIONS])
+                preset.append(
+                    {
+                        "dim_no": g.no,
+                        "col": "item_id" if g.no == 0 else f"c{g.no}_id",
+                        "dim_name": g.name,
+                        "chosen": code,
+                        "options": [[c, n] for c, n in g.cells],
+                    }
+                )
+                first_notes.append(f"{g.name}의 '{names}' 중 {name}으로 답했습니다 (정하지 못함)")
+            sub["dynamic"][-1]["cell_llm_first"] = [g.name for g in picked.unsure]
         slots_llm = {
             **slots,
             "read_as": picked.read_as,
             "check_target": False,
             "cells_by_llm": True,
+            **({"preset_settled": preset} if preset else {}),
         }
-        lines = [n for n in (notice, picked.notice()) if n]
+        lines = [n for n in (notice, picked.notice(), *first_notes) if n]
         if get_settings().binding_use:
             res, ask = await llm_then_binding(entry, q_used, sub, slots_llm, lines, picked)
             if res is not None and res.get("status") == "ok":
@@ -3035,6 +3125,8 @@ async def _try_once(
     finally:
         lookup.EMPTY_FLAGS.reset(flag_scope)
     step["status"] = res["status"]
+    if spec.get("settled") and res.get("result"):
+        res["result"]["settled"] = spec["settled"]  # 판정 요약 · 후보 칸 다시 계산이 읽는다
     if res["status"] == "ok" and not has_values(res.get("result") or {}):
         step["skip"] = "값이 없음 (비공개·결측)"
         if "X" in flags:

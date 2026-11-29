@@ -196,6 +196,15 @@ def test_two_matching_cells_fall_back_to_the_total_with_a_note(fake_table: dict)
     spec, why = d.build("DT_1PL1502", "서울 1년미만과 1~5년 1인 가구", BASE)
     assert why is None and spec["sources"][0]["filters"]["c3_id"] == "0"
     assert "거주기간별: 계 (질문의 '1년미만 · 1~5년' 중 하나를 정하지 못해 합계)" in spec["note"]
+    assert spec["settled"] == [
+        {
+            "dim_no": 3,
+            "col": "c3_id",
+            "dim_name": "거주기간별",
+            "chosen": "0",
+            "options": [["1", "1년미만"], ["2", "1~5년"]],
+        }
+    ]
     spec, _ = d.build("DT_1PL1502", "서울 1년미만과 1~5년 1인 가구", BASE, {3: "2"})
     assert spec["sources"][0]["filters"]["c3_id"] == "2"
 
@@ -1359,13 +1368,19 @@ def test_cell_llm_says_the_table_does_not_fit(cell_llm) -> None:
     assert not any(s.get("by") == "cell_llm" for s in trace["dynamic"])
 
 
-def test_cell_llm_unsure_without_a_total_skips_the_table(cell_llm) -> None:
-    # 11/26 세진: 칸을 못 정해도 사용자에게 묻지 않는다. 합계 칸이 없는 분류면 이 표는 건너뛴다
+def test_cell_llm_unsure_answers_first_candidate_and_keeps_options(cell_llm) -> None:
+    """칸 고르기 LLM 이 못 정한 분류: 묻지 않고(11/26) 표도 버리지 않는다(11/27 세진). 첫 후보
+    칸으로 답하고 후보를 settled 에 남겨 판정이 거절하면 repick 이 돈다"""
     cell_llm["reply"] = {"fits": "예", "picks": {"항목": "정할 수 없음"}, "reason": "r"}
     cands = [_cand("A", 1, picked=True, checks={"year": True}, review={"match": "exact"})]
     trace: dict = {}
-    assert asyncio.run(d.compute_from_handoff(Q1, BASE, _found(cands), trace)) is None
-    assert not any(s.get("by") == "cell_llm" for s in trace["dynamic"])
+    res = asyncio.run(d.compute_from_handoff(Q1, BASE, _found(cands), trace))
+    assert res is not None and res["status"] == "ok" and not res.get("clarification")
+    st = res["result"]["settled"][-1]
+    assert st["dim_name"] == "항목" and st["chosen"] == st["options"][0][0]
+    assert len(st["options"]) >= 2
+    step = next(s for s in trace["dynamic"] if s.get("cell_llm_first"))
+    assert step["cell_llm_first"] == ["항목"]
 
 
 @pytest.mark.parametrize("read_as", [None, [{"질문": "홀로 사는 가구", "표": "1인가구"}]])
@@ -2534,8 +2549,11 @@ def test_ratio_with_same_numerator_and_denominator_is_refused() -> None:
     assert spec is None and "같은 칸" in why
 
 
-def test_binding_asks_when_question_cells_are_many(computed, fake_table, monkeypatch) -> None:
-    # 규칙이 못 고른 표에서 칸잇기가 '질문이 가리킨 칸이 여럿'만 남기면 답변 불가가 아니라 되묻기
+def test_binding_many_cells_answers_first_candidate_and_keeps_options(
+    computed, fake_table, monkeypatch
+) -> None:
+    """규칙이 못 고른 표에서 칸잇기가 '질문이 가리킨 칸이 여럿'만 남기면 되묻지 않고(11/27 세진)
+    첫 후보 칸으로 답하며 후보를 settled 에 남긴다 (판정이 거절하면 repick 이 나머지를 돈다)"""
     from app.core.config import get_settings
     from app.services import binding
 
@@ -2548,12 +2566,12 @@ def test_binding_asks_when_question_cells_are_many(computed, fake_table, monkeyp
     cands = [_cand("A", 1, picked=True, checks={"year": True}, review={"match": "partial"})]
     trace: dict = {}
     res = asyncio.run(d.compute_from_handoff(Q1, BASE, _found(cands), trace))
-    assert res["status"] == "clarify_question"
-    clar = res["clarification"]
-    assert clar["kind"] == "table_cell" and clar["options"] == ["남자", "여자"]
-    assert clar["context"]["dim_no"] == 0
-    step = next(s for s in trace["dynamic"] if s.get("tbl_id") == "A")
-    assert step["binding_skip"] == "되묻기 (항목)"
+    assert res["status"] == "ok" and not res.get("clarification")
+    settled = res["result"]["settled"]
+    assert settled[-1]["dim_no"] == 0 and settled[-1]["chosen"] == "T10"
+    assert [n for _, n in settled[-1]["options"]] == ["남자", "여자"]
+    step = next(s for s in trace["dynamic"] if s.get("tbl_id") == "A" and s.get("first_option"))
+    assert step["by"] == "binding+first" and step["first_option"].startswith("항목: 남자")
 
 
 @pytest.mark.parametrize(
@@ -2613,3 +2631,13 @@ def test_age_notice_is_removed_when_ages_were_ignored() -> None:
     line = "'미성년'은(는) 0~18세으로 계산했습니다 (민법 19세 미만)"
     assert d.AGE_NOTICE.sub("", line) == ""
     assert d.AGE_NOTICE.sub("", f"표 안내. {line}") == "표 안내"
+
+
+def test_settle_without_total_answers_first_candidate() -> None:
+    """같은 종류의 칸 여럿 + 합계 칸 없음: 표를 건너뛰지 않고 첫 후보 + settled (11/27 세진)"""
+    stay = d.Dim(1, "거주기간별", {"1": "10~15년", "2": "15~20년", "3": "20년 이상"})
+    plan = d.Plan(pick={0: "T1"})
+    why = d._settle(plan, stay, ["1", "2", "3"], "표", None)
+    assert why is None and plan.pick[1] == "1"
+    assert plan.settled[1] == [("1", "10~15년"), ("2", "15~20년"), ("3", "20년 이상")]
+    assert "첫 후보" in plan.defaults[-1] and "10~15년" in plan.defaults[-1]

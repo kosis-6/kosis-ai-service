@@ -3409,6 +3409,11 @@ async def _retable(
     return again, how
 
 
+def _settled_options(res: dict) -> list[dict]:
+    """합계 · 첫 후보로 답하고 남긴 후보 칸 (dynamic_indicator.settled_options)"""
+    return [st for st in (res.get("result") or {}).get("settled") or [] if st.get("options")]
+
+
 def repick_target(res: dict, found: dict | None) -> tuple[dict, str] | None:
     """repick 이 다시 볼 표 하나 → (후보 표, 고른 이유). 없으면 None.
     표 경로    값을 낸 표. 아래 순위 표가 값을 냈으면 1위 표 (1위가 칸에서 막혔던 것)
@@ -3598,6 +3603,11 @@ async def _repick_compute(
     다시 고르지 못하면 (None, 방법) → _retry 가 대체 행동으로 간다.
     기록: res["trace"]["answer_judge"]["repick"] (표 · 고른 이유 · 앞 칸 · 칸 잇기 · recell)
     설계: docs/agent_redesign_2026-11-26.md 2-2 · 2-7"""
+    if _settled_options(res):
+        # 합계 · 첫 후보로 답하고 후보를 남긴 답: 후보를 하나씩 넣어 판정이 고른다 (11/27 합침안)
+        again, how = await _repick_candidates(res, asked)
+        if again is not None:
+            return again, how
     how = "같은 표에서 칸 다시"
     record = res.setdefault("trace", {}).setdefault("answer_judge", {})
     found = _found_now.get()
@@ -3641,6 +3651,56 @@ async def _repick_compute(
     sid = res.get("search_session") or (found or {}).get("search_session")
     again["search_session"] = sid or table_guide.new_search_session()
     return again, how
+
+
+async def _repick_candidates(res: dict, asked: str) -> tuple[dict | None, str]:
+    """합계로 둔 분류의 후보 칸을 하나씩 강제로 넣어 다시 계산하고, 답 판정을 통과하는 첫 답을
+    돌려준다 (사용자에게 묻는 대신 판정이 고른다, 11/26). 없으면 (None, 방법).
+    repick 의 첫 단계: 후보를 남긴 답(settled)만. 없거나 모두 걸리면 _repick_compute 가 칸 잇기 →
+    recell 로 간다 (11/27 합침안, 11/29 develop #264 위로 옮김)"""
+    how = "후보 칸 다시"
+    result = res.get("result") or {}
+    settled = [st for st in result.get("settled") or [] if st.get("options")]
+    tbl_id = result.get("tbl_id") or next(
+        (s.get("tbl_id") for s in res.get("sources") or [] if s.get("tbl_id")), None
+    )
+    if not settled or not tbl_id:
+        return None, how
+    parsed = {**(res.get("parsed") or {}), "dynamic_spec": None}
+    org_id = None
+    for t in ((_found_now.get() or {}).get("handoff") or {}).get("targets") or []:
+        for c in t.get("candidates") or []:
+            if c.get("tbl_id") == tbl_id:
+                org_id = c.get("org_id")
+    st = settled[0]
+    tried: list[dict] = []
+    res.setdefault("trace", {}).setdefault("answer_judge", {})["repick_candidates"] = tried
+    for code, name in st["options"]:
+        if code == st.get("chosen"):
+            continue
+        trace: dict = {"dynamic": []}
+        try:
+            again, _ask = await dynamic_indicator._try(
+                tbl_id, org_id, asked, parsed, trace, {int(st["dim_no"]): code}
+            )
+        except Exception:
+            logger.exception("후보 칸 다시 계산 실패: %s %s", tbl_id, code)
+            again = None
+        if not again or again.get("status") != "ok" or again.get("clarification"):
+            tried.append({"cell": name, "status": (again or {}).get("status") or "못 함"})
+            continue
+        shown = ((res.get("trace") or {}).get("answer_judge") or {}).get("shown") or asked
+        verdict = await answer_judge.verdict(shown, again.get("parsed"), again.get("result"))
+        tried.append({"cell": name, "status": "ok", "verdict": (verdict or {}).get("verdict")})
+        if verdict and verdict["verdict"] == "ok":
+            again = dict(again)
+            again.setdefault("trace", trace)
+            again["_prejudged"] = verdict
+            flow.add("후보 칸", name, "판정 통과")
+            return again, f"{how} ({name})"
+    shown = " · ".join(f"{t['cell']}: {t.get('verdict') or t['status']}" for t in tried)
+    flow.add("후보 칸", "없음", shown[:160])
+    return None, how
 
 
 async def _replan_compute(
@@ -3911,6 +3971,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         # 이어 묻기: 판정이 걸어도 처음 답을 버리지 않는다 (고친 값이 판정을 통과할 때만 바꾼다).
         # 11/28: '부산은?'의 맞는 답을 판정이 걸고, 다시 계산이 엉뚱한 표의 되묻기로 끝났다
         record["keep_first"] = True
+    record["shown"] = shown  # 후보 칸 다시가 후보마다 같은 질문 글로 판정한다
     res.setdefault("trace", {})["answer_judge"] = record
     if first["verdict"] == "retry" and _disclosed_change(res, first):
         # 대안 답변: 자료가 없어 조건 하나를 바꾸고 첫 문장에 밝혔다. 판정이 그 조건을 걸면 잘못이
@@ -3945,6 +4006,9 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             evidence = await repick_cells(cur, verdict, _found_now.get(), asked)
             cells, fits = bool(evidence["cells"]), bool(evidence.get("fits", True))
             blocked = bool(evidence.get("blocked"))
+            if not blocked and _settled_options(cur):
+                # 칸을 정하지 못해 후보를 남긴 답: 고칠 칸이 있다 (후보 칸 다시, 11/27 합침안)
+                cells, fits = True, True
             record.setdefault("repick_cells", []).append(evidence)
         llm_tried = int(agent_action.REPLAN in done)  # 대체로 돈 replan 도 센다
         action = agent_action.choose(
@@ -4023,7 +4087,10 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             second = None
         else:
             progress.now(progress.CHECK)
-            second = await answer_judge.verdict(shown, again.get("parsed"), again.get("result"))
+            # 후보 칸 다시(_repick_candidates)는 후보마다 판정을 이미 받았다: 다시 부르지 않는다
+            second = again.pop("_prejudged", None) or await answer_judge.verdict(
+                shown, again.get("parsed"), again.get("result")
+            )
             attempt["second"] = second
             if len(attempts) == 1:
                 record["second"] = second

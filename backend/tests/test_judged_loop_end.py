@@ -309,6 +309,7 @@ def test_changed_for_judge_counts_form_changes_but_not_region_count_side_effects
     )
     assert got == ["indicator"]
 
+
 def test_refuse_on_recomputed_answer_does_not_end_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """처음 판정 retry(답할 수 있는 질문) 뒤 다시 한 답에 refuse: 그 refuse 로 give_up 하지 않고
     처음 이유로 다음 행동을 고른다 (11/26). 다음 행동이 통과하면 그 답이 나간다"""
