@@ -53,8 +53,10 @@ results to you; you call again until you output an ending action.
 ## Procedure (follow in order)
 1. TASK = pending.request if pending is not null, else user_message.
    If pending is not null, read user_message as an answer:
-   - affirmative ("응", "네", "넣어", "다 넣어", "그래", "만들어") or picking an option: accept waiting_for_confirm
+   - affirmative ("응", "네", "넣어", "다 넣어", "그래", "만들어"): accept waiting_for_confirm
      (all of it, unless the answer names only some).
+   - a choice that names one of the options ("서울" for "서울 1인 가구 수"): resolve that choice in turns
+     or waiting_for_confirm and continue. It is settled, so do not repeat the question.
    - a topic or condition ("서울 1인 가구로", "인구만 해줘"): use it to continue TASK.
    - an explicit change ("서울만 담아줘. 보고서는 나중에"): apply the new instruction.
      Add the selected result and stop if report_requested is false.
@@ -100,7 +102,7 @@ results to you; you call again until you output an ending action.
      If report.status is not "ready", ask_user whether to make the report first.
    - (offer reply) accept: add_item the reportable turns of the offer topic, then (writing).
      (offer reply) decline: decline_offer, then finish with message "알겠어요. 보고서는 만들지 않을게요.".
-   - (writing), after the adds of this request:
+   - (writing), after the adds of this request. Never call write_report before adding the selected results:
      a. report has no items and TASK has no topic → ask_user for a topic. Options must be population
         statistics topics only (e.g. 인구, 가구, 출생, 혼인, 고령화).
      b. item indicators differ a lot (e.g. 인구 + 혼인 + 외국인주민) and pending is null → ask_user

@@ -831,10 +831,45 @@ def test_pending_add_accepts_an_existing_turn_selection(db, monkeypatch):
     state = {"turn_no": 4, "report_agent": first["report_agent_state"]}
     assert state["report_agent"]["candidates"] == []
 
-    script(monkeypatch, [act("add_item", turn_ids=[t1]), act("finish")])
+    seen = script(monkeypatch, [act("ask_user", question="서울과 부산 중 어느 쪽인가요?")])
     result = run(ra.run("서울", sid, state, uid))
     assert [item["turn_id"] for item in result["report"]["items"]] == [t1]
     assert result["report"]["status"] == "draft"
+    assert seen == []
+
+
+def test_pending_add_uses_explicit_selection_when_write_is_deferred(db, monkeypatch):
+    sid, uid, (t1, _, _) = db
+    script(monkeypatch, [act("ask_user", question="어디로 할까요?", options=["서울", "부산"])])
+    first = run(ra.run("서울이나 부산 결과로 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    state = {"turn_no": 4, "report_agent": first["report_agent_state"]}
+    seen = script(monkeypatch, [act("remove_item", turn_ids=[t1])])
+
+    reply = "서울 통계만 담아줘. 보고서는 나중에 할게."
+    result = run(ra.run(reply, sid, state, uid))
+    assert result["report"]["status"] == "draft"
+    assert [item["turn_id"] for item in result["report"]["items"]] == [t1]
+    assert seen == []
+
+
+def test_write_called_early_resumes_after_selected_item_is_added(db, monkeypatch):
+    sid, uid, (t1, _, _) = db
+    calls = []
+    _fake_generate(monkeypatch, calls)
+    seen = script(
+        monkeypatch,
+        [
+            act("write_report", title="서울 1인 가구"),
+            act("add_item", turn_ids=[t1]),
+            act("ask_user", question="보고서를 최종 확인할까요?"),
+        ],
+    )
+    result = run(ra.run("서울 1인 가구 결과만 담아서 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    steps = result["trace"]["report_agent"]["steps"]
+    assert [step["action"] for step in steps] == ["write_report", "add_item", "write_report"]
+    assert result["report"]["status"] == "ready"
+    assert result["report"]["title"] == "서울 1인 가구"
+    assert result["clarification"] is None and len(seen) == 2 and calls == [None]
 
 
 @pytest.mark.parametrize(
@@ -861,9 +896,9 @@ def test_latest_reply_can_defer_pending_write(db, monkeypatch, reply):
     assert [s["action"] for s in result["trace"]["report_agent"]["steps"]] == ["add_item"]
     assert result["report"]["status"] == "draft" and calls == []
 
-    script(monkeypatch, [act("write_report"), act("finish")])
-    rejected = run(ra.run(reply, sid, state, uid))
-    assert rejected["trace"]["report_agent"]["steps"][0]["result"]["error"]
+    ctx = tools.Ctx(sid, uid, reply, state["report_agent"], turn_no=4)
+    rejected = run(tools.write_report(ctx))
+    assert rejected["error"]
     assert calls == []
 
 

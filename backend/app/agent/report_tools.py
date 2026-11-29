@@ -389,7 +389,7 @@ async def write_report(
         }
     report = await current_report(ctx)
     if not report or not report["items"]:
-        return {"error": "담긴 결과가 없습니다. 먼저 add_item 으로 담으세요"}
+        return {"error": "담긴 결과가 없습니다. 먼저 add_item 으로 담으세요", "needs_items": True}
     if title or purpose:
         report = await reports.update(ctx.user_id, report["id"], title=title, purpose=purpose)
     return await _generate(ctx, report["id"], style)
