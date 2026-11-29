@@ -99,6 +99,11 @@ async def judge(text: str) -> tuple[dict | None, str]:
     return raw, llm
 
 
+def _cond_of(p: Any, conds: list[Unbound]) -> str | None:
+    no = p.get("no") if isinstance(p, dict) else None
+    return conds[no - 1].cond if isinstance(no, int) and 1 <= no <= len(conds) else None
+
+
 def _names(d: di.Dim, codes: list[str]) -> str:
     return " · ".join(d.codes[c] for c in codes)
 
@@ -121,6 +126,10 @@ def apply(
     covered = False
     read_as: list[tuple[str, str]] = []
     broad: list[tuple[str, str]] = []
+    # topic(지표 이름)은 item 보다 넓은 말이다: item 을 먼저 잇고, 같은 분류에서 item 칸과
+    # 다른 topic 칸은 버린다 ("강아지나 고양이 키우는 집"에 '반려동물보유가구-계'가 끼어
+    # 다 버려지지 않게)
+    picks = sorted(picks, key=lambda p: _cond_of(p, conds) == "topic")
     for p in picks:
         if not isinstance(p, dict):
             continue
@@ -143,6 +152,12 @@ def apply(
                 if not codes or any(c not in d.codes for c in codes):
                     return None
                 same = [x for x in bound if x.dim == d.no and x.by in ("value", "forced")]
+                if (
+                    u.cond == "topic"
+                    and same
+                    and all(x.cond == "item" and x.note == NOTE for x in same)
+                ):
+                    continue  # 질문의 item 이 이미 이 분류의 칸을 정했다
                 if u.cond == JUDGE and same:
                     # repick: 판정이 틀렸다고 본 답의 칸을 판정 지적대로 바꾼다
                     for x in same:
