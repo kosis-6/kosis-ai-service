@@ -1155,6 +1155,40 @@ def test_rank_by_change(monkeypatch) -> None:
     assert "가장 많이 줄어든" in qa._rank_text(r)
 
 
+def test_rank_by_change_names_regions_left_out(monkeypatch) -> None:
+    """한 해 값이 없는 지역은 순위에서 빼되 안내한다 (생긴 해를 알면 그 까닭까지)"""
+
+    def fake(q):
+        if q.get("rank_by"):
+            return qa._rank_by_change(q, 2020)
+        base = {"서울": 100, "세종특별자치시": 30} if q["year"] == 2020 else {"서울": 90}
+        if q["year"] == 2020:
+            base["부산"] = None
+        rows = [{"region": k, "value": v, "rank": 0} for k, v in base.items()]
+        return {"status": "ok", "indicator": "총인구", "unit": "명", "ranking": rows,
+                "level": "시도", "order": "높은 순", "year": q["year"]}  # fmt: skip
+
+    monkeypatch.setattr(qa, "compute", fake)
+    q = {"type": "rank", "rank_by": "increase", "year": 2020, "change_from": 2008}
+    r = qa._rank_by_change(q, 2020)
+    assert [x["region"] for x in r["ranking"]] == ["서울"] and r["total_regions"] == 1
+    assert "세종특별자치시는 2012년에 생겨 2008년 값이 없어 순위에서 뺐습니다" in r["notes"]
+    assert "부산은 2008년이나 2020년 값이 없어 순위에서 뺐습니다" in r["notes"]
+
+
+def test_two_years_of_several_regions_is_a_trend_each() -> None:
+    """여러 지역의 두 연도 비교도 지역마다 추이로 (끝 해 하나만 견주면 시작 해가 빠진다)"""
+    q = "2009년과 2019년 대구랑 광주 인구 견줘줘"
+    p = qa.correct(
+        q,
+        parsed(
+            type="compare", regions=["대구", "광주"], year=2019, start_year=2009, end_year=2019
+        ),  # fmt: skip
+        TODAY,
+    )
+    assert p["type"] == "trend" and (p["start_year"], p["end_year"]) == (2009, 2019)
+
+
 def test_causal_reading_without_causal_words_is_undone() -> None:
     p = qa.correct("작년 혼인 중에 남녀 모두 초혼인 비율 몇 %야?", parsed(type="causal"), TODAY)
     assert p["type"] != "causal"
@@ -1975,3 +2009,21 @@ def test_rank_with_one_sido_in_regions_becomes_scope() -> None:
         TODAY,
     )
     assert not p.get("sido") or p.get("target")
+
+
+def test_region_founded_later_starts_at_its_founding(monkeypatch) -> None:
+    """지역마다 추이: 시작 해에 없던 지역은 생긴 해부터, 다른 지역의 답까지 거절하지 않는다"""
+
+    def fake(q, ind, kind, regions, year, sex, ages, hi):
+        if regions == ["세종"] and q["start_year"] < 2012:
+            return {"status": "region_not_in_year", "region": "세종특별자치시"}
+        return {"status": "ok", "region": regions[0], "series": [], "start": q["start_year"]}
+
+    monkeypatch.setattr(qa, "_compute_population", fake)
+    q = {"type": "trend", "indicator": "총인구", "regions": ["세종", "울산"], "year": 2020,
+         "start_year": 2008, "end_year": 2020}  # fmt: skip
+    r = qa.compute(q)
+    assert r["status"] == "ok" and r["split_by"] == "region"
+    sejong, ulsan = r["split"]
+    assert sejong["start"] == 2012 and ulsan["start"] == 2008
+    assert "세종특별자치시는 2012년에 생겨 2012년부터 봤습니다" in sejong["notes"]
