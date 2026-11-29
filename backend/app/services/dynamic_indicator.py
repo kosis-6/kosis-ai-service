@@ -1952,7 +1952,9 @@ def _ratio_name(name: str, part: str, whole: str = "") -> str:
     subject = re.sub(r"\s*수$", "", name)
     # 부분 칸 이름을 빼면 남는 말이 없으면('미성년자녀-없음' 칸 하나를 고름) 합계 칸 이름을 쓴다
     # ('미성년자녀-없음 중 미성년자녀-없음 비율'이 되지 않게)
-    rest = " ".join(w for w in subject.split() if _norm(w) != _norm(part))
+    # 칸 이름이 여러 낱말이면('가구원 모두 65세이상') 그 낱말들을 뺀다
+    part_words = {_norm(w) for w in part.split()} | {_norm(part)}
+    rest = " ".join(w for w in subject.split() if _norm(w) not in part_words)
     subject = rest or whole or subject
     return f"{subject} 중 {part} 비율"
 
@@ -3071,6 +3073,26 @@ def age_limit(tbl_nm: str, question: str, kind: str | None = None) -> str | None
     return None if _table_population(population, tbl_nm) else m[0]
 
 
+def counts_below_age(tbl_id: str, limit: str) -> bool:
+    """표 이름은 '고령자(65세이상) 가구'여도 칸에 '65세미만' · '65세이상 없음'이 있으면 그 나이
+    아래까지 센 표다 (일반가구_계 · 가구원 65세이상 없음): 이름만 보고 모집단이 다르다고
+    막지 않는다"""
+    if not (m := AGE_LIMIT.search(limit)):
+        return False
+    try:
+        dims, region_dim, _ = schema(tbl_id)
+    except Exception:
+        logger.exception("연령 제한 표의 칸 확인 실패: %s", tbl_id)
+        return False
+    below = (f"{m[1]}세미만", f"{m[1]}세이상없음")
+    return any(
+        any(b in _norm(name) for b in below)
+        for d in dims
+        if d.no != region_dim
+        for name in d.codes.values()
+    )
+
+
 POPULATION_GENERIC = {"인구", "사람", "사람들", "가구", "주민", "전체", "세대", "국민", "우리나라"}
 
 
@@ -3257,7 +3279,9 @@ async def _try_once(
                 tbl_nm = (await run_in_threadpool(lookup._table, tbl_id))["tbl_nm"]
             except Exception:
                 tbl_nm = ""
-        if limit := age_limit(tbl_nm, question, kind):
+        if (limit := age_limit(tbl_nm, question, kind)) and not await run_in_threadpool(
+            counts_below_age, tbl_id, limit
+        ):
             step["skip"] = f"{limit}만 집계해 질문의 모집단과 다름"
             step["skip_kind"] = SKIP_TABLE
             return population_limit_answer(parsed, tbl_id, org_id, tbl_nm, limit), None

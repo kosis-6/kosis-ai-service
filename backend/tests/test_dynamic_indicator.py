@@ -2802,3 +2802,20 @@ def test_settle_without_total_answers_first_candidate() -> None:
     assert why is None and plan.pick[1] == "1"
     assert plan.settled[1] == [("1", "10~15년"), ("2", "15~20년"), ("3", "20년 이상")]
     assert "첫 후보" in plan.defaults[-1] and "10~15년" in plan.defaults[-1]
+
+
+def test_age_limited_title_but_cells_below_the_age_are_not_limited(monkeypatch) -> None:
+    """이름은 '고령자(65세이상) 가구'여도 '65세이상 없음' 칸이 있으면 65세 미만까지 센 표"""
+    items = {"T0": "일반가구_계", "T1": "가구원 모두 65세이상", "T3": "가구원 65세이상 없음"}
+    dims = [d.Dim(0, "항목", items), d.Dim(1, "행정구역별", {"00": "전국"})]
+    monkeypatch.setattr(d, "schema", lambda tbl_id: (dims, 1, "시군구"))
+    assert d.counts_below_age("DT_X", "65세이상")
+    only = [d.Dim(0, "항목", {"T1": "가구원 모두 65세이상"}), dims[1]]
+    monkeypatch.setattr(d, "schema", lambda tbl_id: (only, 1, "시군구"))
+    assert not d.counts_below_age("DT_X", "65세이상")
+
+
+def test_ratio_name_drops_every_word_of_a_multiword_part() -> None:
+    name = d._ratio_name("가구원 모두 65세이상", "가구원 모두 65세이상", "일반가구")
+    assert name == "일반가구 중 가구원 모두 65세이상 비율"
+    assert d._ratio_name("서울 1인가구 수", "1인가구", "일반가구") == "서울 중 1인가구 비율"
