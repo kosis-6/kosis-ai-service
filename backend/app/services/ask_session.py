@@ -2885,7 +2885,8 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
 
 
 def _tables_first(res: dict) -> bool:
-    """사전의 연도 대안(수록 기간 전 → 첫해)인데 통계표에서 물은 해를 먼저 찾아볼 답"""
+    """사전의 연도 대안(수록 기간 전 → 첫해) · 연령 구간 대안인데 통계표에서 물은 조건을 먼저
+    찾아볼 답"""
     cc = (res.get("result") or {}).get("changed_condition") or {}
     return bool(cc.get("tables_first")) and res.get("request_type") in (NEW, REPLY)
 
@@ -2893,12 +2894,13 @@ def _tables_first(res: dict) -> bool:
 async def _table_for_asked_year(
     res: dict, state: dict | None, asked: str, user_id: int | None, searched: str | None = None
 ) -> bool:
-    """물은 해의 값을 통계표에서 계산하면 그 답으로 바꾼다. 못 하면 사전 대안을 그대로 둔다
-    (통계표 목록 안내로 바꾸지 않는다: 값으로 답할 수 있으면 값이 낫다, 11/28 세진)"""
+    """물은 해 · 연령 구간의 값을 통계표에서 계산하면 그 답으로 바꾼다. 못 하면 사전 대안을 그대로
+    둔다 (통계표 목록 안내로 바꾸지 않는다: 값으로 답할 수 있으면 값이 낫다, 11/28 세진)"""
     sid = (state or {}).get("search_session") or table_guide.new_search_session()
     trace = res.setdefault("trace", {})
-    parsed = res.get("parsed") or {}
     cc = (res.get("result") or {}).get("changed_condition") or {}
+    # 응답의 parsed 에는 대안이 바꾼 조건이 덮여 있다: 물은 조건으로 되돌려 찾는다
+    parsed = {**(res.get("parsed") or {}), **(cc.get("asked") or {})}
     try:
         found = _keep(await table_guide.find_tables(searched or asked, sid, None, user_id))
         computed = await dynamic_indicator.compute_from_handoff(

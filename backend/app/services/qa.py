@@ -2978,12 +2978,14 @@ def _substituted(q, result):
         return result
     flow.add("대안 답변", "ok", f"{swap.name} {swap.before} → {swap.after}")
     marked = substitute.mark(again, swap)
-    if swap.name == "연도" and result.get("status") == "out_of_range":
-        # 사전 표가 물은 해보다 늦게 시작할 뿐, 다른 통계표에는 그해가 있을 수 있다.
+    if (swap.name == "연도" and result.get("status") == "out_of_range") or swap.name == "연령":
+        # 사전 표에 물은 해 · 연령 구간이 없을 뿐, 다른 통계표에는 있을 수 있다.
         # 대안을 내기 전에 통계표를 먼저 찾는다 (ask_session._table_for_asked_year).
         # 11/28 PR 검토: 2020년 미혼 인구를 사전 표의 첫해 2022년으로 답해, 2020년이 있는
-        # 인구총조사 표로 가던 길을 막았다 (#268)
+        # 인구총조사 표로 가던 길을 막았다 (#268). 11/29: 연령 구간 대안도 같다
         marked["changed_condition"]["tables_first"] = True
+        # 통계표에서는 물은 조건 그대로 찾는다 (응답의 parsed 에는 바꾼 조건이 덮인다)
+        marked["changed_condition"]["asked"] = {k: q.get(k) for k in swap.change}
     return marked
 
 

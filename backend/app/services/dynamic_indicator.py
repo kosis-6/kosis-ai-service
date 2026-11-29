@@ -2694,7 +2694,8 @@ async def _compute_target(
         merge(sub)
         return res
 
-    if (swapped := await _substituted(entries, q, run, trace)) is not None:
+    computed = {e["tbl_id"]: res for e, (res, _, _) in zip(entries, outcomes, strict=True)}
+    if (swapped := await _substituted(entries, q, run, trace, computed)) is not None:
         return swapped
 
     attempts = [
@@ -2720,6 +2721,17 @@ async def _compute_target(
 MAX_SUBSTITUTE = 3  # 대안 답변을 찾아볼 후보 표 수 (순위 순)
 
 
+def _band_mismatch_swap(q: dict, res: dict | None):
+    """물은 조건 그대로 계산한 답이 연령 구간 불일치면 가장 가까운 구간 (사전 경로와 같은 규칙)"""
+    result = (res or {}).get("result") or {}
+    if (res or {}).get("status") != "band_mismatch" or not result.get("available_band_ranges"):
+        return None
+    swap = substitute.band_swap(q, result)
+    if swap is None or swap.before == swap.after:
+        return None
+    return swap
+
+
 def _age_bands(tbl_id: str) -> list[tuple[int, int | None]]:
     dims, region_dim, _ = schema(tbl_id)
     for d in dims:
@@ -2730,9 +2742,12 @@ def _age_bands(tbl_id: str) -> list[tuple[int, int | None]]:
     return []
 
 
-async def _substituted(entries: list[dict], q: dict, run, trace: dict) -> dict | None:
+async def _substituted(
+    entries: list[dict], q: dict, run, trace: dict, computed: dict | None = None
+) -> dict | None:
     """후보 표가 조건 하나(연령 구간 · 지역 단위)만 못 맞추면 그 조건을 가장 가까운 것으로 바꿔
-    계산한다 (대안 답변, docs/clarify_refusal_spec_2026-11-27.md)"""
+    계산한다 (대안 답변, docs/clarify_refusal_spec_2026-11-27.md). computed: 표마다 물은 조건
+    그대로 계산한 답 — 검사는 통과했는데 계산이 연령 구간 불일치(band_mismatch)로 끝난 표도 본다"""
     from app.core.config import get_settings
 
     if not get_settings().alternative_answer or q.get("substituted"):
@@ -2746,6 +2761,14 @@ async def _substituted(entries: list[dict], q: dict, run, trace: dict) -> dict |
         if swap is None and age_items:
             bands = await run_in_threadpool(_age_bands, entry["tbl_id"])
             swap = substitute.table_band_swap(q, checks, bands, name)
+        if swap is None and (swap := _band_mismatch_swap(q, (computed or {}).get(entry["tbl_id"]))):
+            # 검사는 연령 ✔였는데 계산해 보니 표 구간과 안 맞음 ('23~27세' · 5세 구간 표).
+            # 11/29 PR 검토: 사전은 대안을 내는데 표 경로는 구간 안내로 끝났다
+            age_items = [
+                k.removeprefix("item:")
+                for k in checks
+                if k.startswith("item:") and substitute.is_age_item(k.removeprefix("item:"))
+            ]
         if swap is None:
             continue
         fixed = {**entry, "checks": {**checks}}
