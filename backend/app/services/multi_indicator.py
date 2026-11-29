@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import re
 
@@ -42,7 +43,7 @@ def without_unsaid_age(parsed: dict, phrase: str) -> dict:
 def target_parsed(parsed: dict, target: dict, kind: str | None = None) -> dict:
     span = target.get("span") or target.get("question") or ""
     # 계획의 dict(사전 지표 이름)가 있으면 그것으로. "젊은 사람 대비 노인 부담"처럼 구절로는
-    # 사전에 못 잇지만 계획이 search를 '노년부양비'로 쓴 경우 (11/24 재계획 시험)
+    # 사전에 못 잇지만 계획이 search를 '노년부양비'로 쓴 경우
     name = target.get("dict") or indicators.canonical_name(span) or span
     q = {
         **parsed,
@@ -53,7 +54,7 @@ def target_parsed(parsed: dict, target: dict, kind: str | None = None) -> dict:
         "dynamic_spec": None,
         "grounded": None,
         # 질문 전체 해석이 '지원하지 않는 지표'로 끝났어도(unsupported) 이 지표는 따로 본다: 그대로
-        # 두면 qa._compute 가 사전 지표(총인구)를 무시하고 unknown_indicator 를 냈다 (11/25)
+        # 두면 qa._compute 가 사전 지표(총인구)를 무시하고 unknown_indicator 를 낸다
         "unsupported": None,
     }
     if target.get("unsaid_age"):
@@ -114,17 +115,45 @@ def _missed_note(target: dict) -> str:
 def _response(question: str, parsed: dict, result: dict, trace: dict, notes=(), names=()):
     lines = [f"{qa.summary(result)}\n\n{qa.render(result)}".strip()]
     lines += [f"※ {n}" for n in notes if n]
+    answered = {**parsed, "indicators": list(names) or parsed.get("indicators")}
+    if result.get("status") == "ok" and answered.get("type") not in KINDS:
+        # 질문 이해가 값 질문으로 읽지 못했어도(other) 지표마다 값을 답했다: 이어 묻는 말
+        # ('서울은?')이 이 조건을 바꿔 다시 계산할 수 있게 값 질문으로 남긴다
+        answered["type"] = "value"
     return {
         "status": result.get("status"),
         "answer": "\n".join(lines),
-        "parsed": {**parsed, "indicators": list(names) or parsed.get("indicators")},
+        "parsed": answered,
         "result": result,
         "sources": qa.sources(result),
         "trace": trace,
     }
 
 
+def _cell_key(result: dict) -> str | None:
+    cell = result.get("source_cell")
+    return json.dumps(cell, ensure_ascii=False, sort_keys=True, default=str) if cell else None
+
+
+def _distinct_cells(ok: list, failed: list) -> tuple[list, list]:
+    """서로 다른 지표가 같은 칸으로 계산됐으면 뒤의 것은 그 지표의 조건을 놓친 계산이다.
+    같은 값을 두 지표의 답으로 내지 않고 계산하지 못한 지표로 둔다"""
+    seen: dict[str, str] = {}
+    kept, same = [], []
+    for t, r in ok:
+        key = _cell_key(r.get("result") or {})
+        if key and key in seen:
+            message = f"'{seen[key]}' 항목과 같은 칸으로 계산돼 따로 구하지 못했습니다"
+            same.append({**t, "failure_message": message})
+            continue
+        if key:
+            seen[key] = _span(t)
+        kept.append((t, r))
+    return kept, [*failed, *same]
+
+
 def _side_by_side(question, parsed, ok, failed, trace, notes=()):
+    ok, failed = _distinct_cells(ok, failed)
     parts = [r["result"] for _, r in ok]
     first = parts[0]
     result = {
@@ -138,8 +167,14 @@ def _side_by_side(question, parsed, ok, failed, trace, notes=()):
     notes = [*notes, *(_missed_note(t) for t in failed)]
     if len(parts) > 1:
         # 비교 한 줄("A가 B보다 N명 많습니다") · 기준 차이 안내를 결과에도 남긴다: 답 판정은 결과만
-        # 보므로 답 글에만 있으면 "비교해야 함"으로 막았다 (11/24 replan 손 확인)
+        # 보므로 답 글에만 있으면 "비교해야 함"으로 막는다
         result["notes"] = [n for n in notes if n]
+        # 지표마다 계산한 조건(표 · 칸)을 남긴다: 이어 묻는 말('서울은?')이 지표마다 다시 계산한다
+        measures = {
+            _span(t): r["parsed"] for t, r in ok if (r.get("parsed") or {}).get("dynamic_spec")
+        }
+        if len(measures) == len(ok):
+            parsed = {**parsed, "measure_conditions": measures}
     return _response(question, parsed, result, trace, notes, [_span(t) for t, _ in ok])
 
 
@@ -512,9 +547,9 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     if op == "ratio":
         targets = [{**t, "unsaid_age": not says_age(_span(t))} for t in targets]
         if joint := joint_candidates(h, targets):
-            # 분자 · 분모가 한 표에 다 있으면 그 표에서 원래 질문 그대로 분자 ÷ 분모 (11/25):
-            # 지표마다 다시 쓴 문장("시도별 1인 가구")에는 '비율'이 없어 표 안의 비율 계산이 돌지
-            # 않았고, 질문 전체 1위 표는 지표별 후보에 없었다 ("전체 가구 중 혼자 사는 집 비율")
+            # 분자 · 분모가 한 표에 다 있으면 그 표에서 원래 질문 그대로 분자 ÷ 분모:
+            # 지표마다 다시 쓴 문장("시도별 1인 가구")에는 '비율'이 없고, 질문 전체 1위 표는
+            # 지표별 후보에 없을 수 있다 ("전체 가구 중 혼자 사는 집 비율")
             if one := await _one_table_ratio(question, parsed, found, joint, trace):
                 return one
     outcomes = await _all(question, parsed, found, targets)
@@ -542,7 +577,7 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
             return None  # 분자가 조건을 잃었다: 같은 값 둘을 나란히 보여 주지 않는다
         notes.append("두 값의 단위나 기준이 달라 직접 계산하지 않고 나란히 보여 드립니다")
     if op == "sum" and not failed and not gap:
-        # 더하기 (재계획 A_10): 같은 시점 · 같은 단위의 건수만. 사전 경로의 합계와 같은 모양
+        # 더하기 (재계획): 같은 시점 · 같은 단위의 건수만. 사전 경로의 합계와 같은 모양
         # (members 가 있어 답 판정 요약에 "합계 — A, B를 더한 값"으로 보인다)
         if total := qa._sum_indicators([r["result"] for _, r in ok], parsed):
             return _response(question, parsed, total, trace, notes, [_span(t) for t, _ in ok])

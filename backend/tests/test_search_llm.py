@@ -291,9 +291,7 @@ def auto_gemma(monkeypatch):
 
 
 def test_direct_gemma_call_does_not_wait_while_gemma_is_down(auto_gemma, monkeypatch) -> None:
-    """11/29 점검: Gemma 가 꺼진 동안 답 판정처럼 GemmaClient 를 바로 부르는 곳은 ask 의 '건너뜀'
-    기록을 보지 않아 답마다 연결 시간 초과(5초)를 기다렸다. 기록이 있으면 부르지 않고 바로
-    실패한다"""
+    """Gemma 꺼짐 기록이 있으면 GemmaClient 를 바로 부르는 곳도 연결을 기다리지 않고 실패한다"""
     sent = []
 
     def handler(request: httpx.Request) -> httpx.Response:

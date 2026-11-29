@@ -36,8 +36,7 @@ def test_invented_conditions_are_dropped() -> None:
 
 
 def test_non_age_words_in_age_go_back_to_the_search() -> None:
-    """11/29 점검: 계획 LLM 이 '강아지 · 고양이'를 age 에 넣었다. 질문에 있는 말이라 근거 검사는
-    통과했고, 칸을 고를 때 연령으로 읽히지 않아 조건이 사라졌다. 나이가 아니면 search 에 남긴다"""
+    """age 칸의 말이 나이가 아니면('강아지') age 에서 빼고 search 에 남긴다"""
     p = _plan(
         [
             _ind("강아지 키우는 집", "가구별 반려동물 보유 현황", age="강아지"),

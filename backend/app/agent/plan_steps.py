@@ -1,4 +1,4 @@
-"""계산 계획의 steps (A_20 ②): JSON 스키마 · 코드 검증 · 지금 combine 과의 호환 변환.
+"""계산 계획의 steps: JSON 스키마 · 코드 검증 · 지금 combine 과의 호환 변환.
 
 계획기(LLM)가 내는 steps 는 plan_exec 의 연산 6개 순서다. 여기서는 LLM 없이
 - schema(): 계획 스키마에 steps · answer 칸을 더한 것 (복합 질문일 때만 이 스키마로 부른다)

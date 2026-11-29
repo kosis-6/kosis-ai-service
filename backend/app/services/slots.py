@@ -122,7 +122,6 @@ FEMALE = re.compile(r"여자|여성|여아")
 BOTH_SEX = re.compile(r"남녀|(?<![구특])성별")
 TOTAL_SEX = re.compile(r"남녀\s*(?:합계|전체|합산)|(?<![구특])성별\s*(?:합계|전체)")
 SEX_VALUES = {"남", "여", "남자", "여자", "남성", "여성", "계", "전체"}
-COUNT_UNIT_WORDS = {"가구", "인구", "사람", "명", "건", "건수", "세대", "가구 수", "인구 수"}
 REGION_CLASS = re.compile(
     r"(?:시도|시군구|읍면동|지역|행정구역|시·도|시·군·구|구|시군|군|읍|면|동)별?"
 )
@@ -401,18 +400,6 @@ def correct(question: str, slots: dict[str, Any]) -> dict[str, Any]:
         "classes",
         [v for v in c["classes"] if not REGION_CLASS.fullmatch(v)],
         "지역 분류는 지역 수준",
-    )
-    # 세는 단위를 분류로 적었다 ('고양이 키우는 가구 수' → classes ['가구']). '가구별'처럼 나눠
-    # 달라고 하지 않았으면 분류가 아니다. 11/29 점검: '가구별 나눠 보기는 값 하나로 답할 수
-    # 없음'으로 계산하지 못하고 통계표 안내로 끝났다
-    fix(
-        "classes",
-        [
-            v
-            for v in c["classes"]
-            if not (v in COUNT_UNIT_WORDS and not re.search(rf"{re.escape(v)}\s*별", question))
-        ],
-        "세는 단위는 분류가 아님",
     )
     fix(
         "items",

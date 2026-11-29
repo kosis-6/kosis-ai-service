@@ -179,9 +179,7 @@ def _child_count_values(t: dict[str, Any]) -> set[tuple[int, int | None]]:
     return counts
 
 
-# '입국연도가 2024년'의 항목 '2024년'. 입국연도별 표는 칸 이름이 '2024'라 글자로는 맞지 않아,
-# 항목 검사가 ✘로 보고 '2024년 조건을 충족하지 않습니다'를 붙였다 (LLM 검토가 exact 라고 할 때만
-# 가려졌다, 11/28)
+# '입국연도가 2024년'의 항목 '2024년'. 입국연도별 표는 칸 이름이 '2024'라 글자로는 맞지 않는다
 YEAR_ITEM = re.compile(r"^((?:19|20)\d{2})년?$")
 
 
@@ -1007,7 +1005,7 @@ def find(
             ]  # fmt: skip
             return {**result, "status": "ambiguous", "reason": REGION_ASK}
     if len(families) > 1 and top["score"] - families[1]["score"] < gap:
-        # 점수가 거의 같은 묶음은 사용자에게 거기서 거기로 보여 되묻지 않는다 (11/26).
+        # 점수가 거의 같은 묶음은 사용자에게 거기서 거기로 보여 되묻지 않는다.
         # 조건 ✘가 적고 ✔가 많은 묶음을 고르고, 같으면 점수 순 (= 원래 1위)
         close = [f for f in families[:TOP_FAMILIES] if top["score"] - f["score"] < gap]
         best = max(close, key=_condition_fit)

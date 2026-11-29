@@ -14,7 +14,7 @@ from app.services import report_compare
 MIN_SAME = 3
 # 주제를 볼 때 떼는 것: 괄호 안 (집계 대상), 연령 · 성별 수식어
 # "70세 이상 1인가구(20세이상 인구) 수" · "여성 1인가구" · "1인 가구 수"
-# → 모두 "1인가구" (개발셋 R01)
+# → 모두 "1인가구"
 PAREN = re.compile(r"\([^)]*\)")
 QUALIFIER = re.compile(
     r"\d+\s*(?:~\s*\d+\s*)?세\s*(?:이상|이하|미만|초과)?|\d+대|여성|남성|여자|남자"

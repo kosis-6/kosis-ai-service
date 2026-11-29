@@ -63,7 +63,7 @@ def llm_input(title: str, purpose: str | None, items: list[dict], cmp: dict) -> 
                 "of": d["of"],
                 "meaning": d["meaning"],
                 "unit": d["unit"],
-                # 추이 결과의 변화도 코드가 문장을 쓴다 (11/29: 전에는 direction_ref 만 줬다)
+                # 추이 결과의 변화도 코드가 문장을 쓴다
                 **(
                     {"statement": f"{{{d['id']}.statement}}"}
                     if d["kind"] in ("change", "series_change")
@@ -104,7 +104,7 @@ def _num(value: float, unit: str) -> str:
 
 
 def _series_statement(it: dict, d: dict) -> dict | None:
-    """추이 결과 하나: 처음 → 끝 증감과 시점별 값 (11/29 세진).
+    """추이 결과 하나: 처음 → 끝 증감과 시점별 값.
     대표 값({rN.value})은 마지막 시점 값뿐이다. LLM이 '처음~끝 구간의 값'처럼 쓰지 않게
     코드가 쓴다"""
     f = it["figure"]

@@ -65,8 +65,7 @@ _AXIS_PREFIX = re.compile(r"^[가-힣]{2,6}별\s+")
 
 def dict_name(text: str | None) -> str | None:
     """search · span → 사전 지표 이름. 글자 그대로, 지역 단위 말을 뗀 것, 괄호 밖 · 안, 분류 축 말을
-    뗀 것 순으로 맞춘다 (11/24: 재계획의 지표 구절 41개 중 글자 그대로는 21개만 닿았다 → 27개).
-    포함 매칭은 하지 않는다 ("다문화가정 출생아 수"가 출생아 수로 붙는 위험)"""
+    뗀 것 순으로 맞춘다. 포함 매칭은 하지 않는다 ("다문화가정 출생아 수"가 출생아 수로 붙는 위험)"""
     from app.services import indicators
 
     if not text:
@@ -82,8 +81,7 @@ def dict_name(text: str | None) -> str | None:
 
 def fill_dict(p: Plan) -> None:
     """지표마다 search · span이 지표 사전의 이름 · 별칭이면 dict 칸에 사전 이름을 적는다.
-    계획 LLM이 '노년부양비'처럼 공표 지표 이름을 search에 써도 dict를 비워 두는 일이 잦았다
-    (11/24 재계획 시험 32건 모두 null). 사전 목록을 프롬프트에 넣는 대신 코드가 맞춘다.
+    사전 목록을 프롬프트에 넣는 대신 코드가 맞춘다.
     받는 쪽(multi_indicator._one)은 dict가 있으면 사전으로 바로 계산한다"""
     for ind in p.get("indicators") or []:
         if ind.get("dict"):
@@ -117,8 +115,7 @@ def ground_plan(question: str, p: Plan) -> list[tuple[str, Any]]:
     for ind in p.get("indicators") or []:
         cond = ind.get("override") or {}
         if (age := cond.get("age")) and not _is_age(str(age)):
-            # 나이가 아닌 말을 age 칸에 넣었다 (11/29 점검: '강아지나 고양이 키우는 집'의 강아지 ·
-            # 고양이가 age 로 가 칸을 고를 때 조건이 사라졌다). 프롬프트 규칙대로 search 에 남긴다
+            # 나이가 아닌 말('강아지')은 age 가 아니다: 프롬프트 규칙대로 search 에 남긴다
             dropped.append(("age", age))
             cond.pop("age")
             text = str(ind.get("search") or "")

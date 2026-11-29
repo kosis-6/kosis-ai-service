@@ -623,10 +623,6 @@ def test_whole_talk_summary_request() -> None:
         "모두 정리해줘",
         "물어본 것들 정리해줘",
         "이제까지 나온 결과 요약",
-        # 이 대화의 답을 가리키면 함께 말한 지표 · 지역 · 연도는 정리할 범위다 (11/29 점검: 최신
-        # 서울 인구를 새로 답했다)
-        "지금까지 물어본 서울 사망자 수 정리해줘",
-        "앞에서 본 2024년 출생아 수 정리해줘",
     ):
         assert s.whole_talk_summary_request(said), said
     for said in (
@@ -951,8 +947,7 @@ def test_unsupported_indicator_computed_from_found_table(talk: Talk) -> None:
 
 @pytest.mark.parametrize(("said", "view"), [("표로 줘", "table"), ("차트로 내놔", "chart")])
 def test_chart_request_after_a_table_path_answer(talk: Talk, said: str, view: str) -> None:
-    """11/29 점검: 표 검색 경로 답(질문 이해 유형 other) 뒤 '차트로 내놔' · '표로 줘'를 새 질문으로
-    보내 '통계 수치를 묻는 질문이 아니라'며 거절했다. 그림만 바꾸는 말은 직전 답으로 처리한다"""
+    """표 검색 경로 답(질문 이해 유형 other) 뒤의 그림만 바꾸는 말은 직전 답으로 처리한다"""
     talk.parsed = {**BASE, "type": "value", "indicator": "반려동물 수"}
     talk.dynamic = {
         "status": "ok",
@@ -973,7 +968,7 @@ def test_chart_request_after_a_table_path_answer(talk: Talk, said: str, view: st
 
 
 def test_chart_request_after_an_indicator_split_says_why_there_is_no_chart(talk: Talk) -> None:
-    """지표별로 나눈 두 값(개 · 고양이 보유 가구) 뒤 '차트로'에 '값이 하나라'고 답했다 (11/29)"""
+    """지표별로 나눈 답 뒤 '차트로'에는 값이 여럿이라 한 그래프로 그리지 않는다고 안내한다"""
     talk.parsed = {**BASE, "type": "value", "indicator": "반려동물 수"}
     parts = [
         {"status": "ok", "indicator": "개 보유 가구", "value": 2423417, "unit": "가구"},
@@ -3134,16 +3129,19 @@ SCOPED_ASK = "지금까지 물어본 서울 사망자 수 정리해줘"
 def test_scoped_talk_summary_lists_only_the_named_answers(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """11/29 점검: '지금까지 물어본 서울 인구 정리해줘'가 앞 답 정리 대신 최신 서울 인구를 새로
-    답했다 (가짜 사전이라 지표는 사망자 수로). 로그인하지 않은 대화는 요약 줄로"""
+    """'지금까지 물어본 서울 인구 정리해줘'는 앞 답 중 서울 인구만 정리한다 (가짜 사전이라 지표는
+    사망자 수로). 로그인하지 않은 대화는 대화 상태의 요약 줄로"""
     talk.user_id = None
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.say("서울은?")
-    monkeypatch.setattr(s, "_session_turns", lambda sid, uid: _async(SCOPED_TURNS))
+    talk.store[talk.sid][0]["answered"] = ANSWERED
     asked_before = len(talk.asked)
     res = talk.say(SCOPED_ASK, request_type="new")
     assert res["request_type"] == s.SUMMARY and len(talk.asked) == asked_before
-    assert res["answer"] == "2025년 서울 사망자 수는 52,535명입니다."
+    assert res["answer"] == "2025년 서울 사망자 수"
+    # 대화에 없는 범위는 새 질문이다
+    res = talk.say("지금까지 물어본 서울 출생아 수 정리해줘", request_type="new")
+    assert res["request_type"] == s.NEW and len(talk.asked) == asked_before + 1
 
 
 def test_scoped_talk_report_holds_only_the_named_answers(
@@ -3152,6 +3150,7 @@ def test_scoped_talk_report_holds_only_the_named_answers(
     """로그인한 대화의 범위 정리는 그 범위의 답만 담은 보고서로 만든다"""
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.say("서울은?")
+    talk.store[talk.sid][0]["answered"] = ANSWERED
     monkeypatch.setattr(s, "_session_turns", lambda sid, uid: _async(SCOPED_TURNS))
     made: dict = {}
 
@@ -3440,13 +3439,29 @@ def test_asks_new_numbers() -> None:
         assert s.asks_new_numbers(said), said
     for said in ("지금까지 정리해줘", "지금까지 본 서울 자료 묶어줘", "물어본 것들 모아줘"):
         assert not s.asks_new_numbers(said), said
-    # 이 대화의 답 · 보고서를 가리키는 말이 있으면 지표 · 연도는 보고서의 범위다 (11/29 PR 검토)
-    for said in (
-        "지금까지 물어본 서울 사망자 수를 보고서로 정리해줘",
-        "앞에서 본 2024년 출생아 수 정리해줘",
-        "아까 물어본 출생아 수 묶어줘",
-    ):
-        assert not s.asks_new_numbers(said), said
+
+
+def _answered(indicator: str, region: str, period: str) -> dict:
+    figure = {"indicator": indicator, "conditions": {"region": region, "period": period}}
+    return {"line": f"{period} {region} {indicator}", "figure": figure}
+
+
+ANSWERED = [
+    _answered("사망자 수", "서울", "2025년"),
+    _answered("출생아 수", "부산", "2021~2025년"),
+]
+
+
+def test_named_scope_is_a_summary_only_when_the_talk_has_that_answer() -> None:
+    """지표 · 지역 · 연도를 말한 정리 · 보고서 요청은 그 답이 이 대화에 있으면 그 답들의 정리이고,
+    없으면 새 통계를 묻는 말이다"""
+    for said in ("지금까지 물어본 서울 사망자 수 정리해줘", "앞에서 본 2024년 출생아 수 정리해줘"):
+        assert s.whole_talk_summary_request(said, ANSWERED), said
+        assert not s.asks_new_numbers(said, ANSWERED), said
+    for said in ("지금까지 물어본 서울 출생아 수 정리해줘", "지금까지 2019년 출생아 수 정리해줘"):
+        assert not s.whole_talk_summary_request(said, ANSWERED), said
+        assert s.asks_new_numbers(said, ANSWERED), said
+    assert not s.asks_new_numbers("지금까지 물어본 서울 사망자 수를 보고서로 정리해줘", ANSWERED)
 
 
 def _report_spy(monkeypatch: pytest.MonkeyPatch) -> list:
@@ -3484,3 +3499,31 @@ def test_report_pick_without_indicator_or_year_still_makes_the_report(
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.say("지금까지 본 서울 자료 묶어줘", request_type="report")
     assert called == ["지금까지 본 서울 자료 묶어줘"]
+
+
+def test_split_table_answer_follow_up_asks_each_measure() -> None:
+    """표 경로로 지표마다 계산한 답의 이어 묻기는 지표마다 바뀐 조건으로 다시 찾는다"""
+    spec = {"name": "개 보유 가구", "dynamic": True}
+    measures = {
+        "강아지 키우는 집": {**BASE, "type": "value", "regions": ["서울"], "dynamic_spec": spec},
+        "고양이 키우는 집": {**BASE, "type": "value", "regions": ["서울"], "dynamic_spec": spec},
+    }
+    conditions = {**BASE, "indicators": list(measures), "measure_conditions": measures}
+    asks = s.measure_questions(conditions)
+    assert [name for name, _ in asks] == list(measures)
+    assert all("서울" in asked and name in asked for name, asked in asks)
+    # 사전 지표(표 계산이 아닌 것)는 qa.compute 가 지표마다 계산한다
+    plain = {
+        **conditions,
+        "measure_conditions": {k: {**v, "dynamic_spec": None} for k, v in measures.items()},
+    }
+    assert s.measure_questions(plain) == []
+
+
+def test_inherited_question_names_every_split_indicator() -> None:
+    parsed = {
+        "type": "value",
+        "regions": ["서울"],
+        "indicators": ["강아지 키우는 집", "고양이 키우는 집"],
+    }
+    assert s.inherited_question(parsed) == "서울 강아지 키우는 집과 고양이 키우는 집"

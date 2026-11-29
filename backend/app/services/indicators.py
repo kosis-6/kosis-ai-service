@@ -1308,7 +1308,7 @@ def districts(region):
 
 def rank_where(level, sido=None, within=None):
     if within:
-        # 시 안의 일반구 목록 ('수원시 구별'). PR 리뷰: 범위가 시도뿐이라 전국 시군구로 넓어졌다
+        # 시 안의 일반구 목록 ('수원시 구별'): 범위를 그 시로 좁힌다
         w = resolve_region(within)
         if w["status"] != "ok":
             return w

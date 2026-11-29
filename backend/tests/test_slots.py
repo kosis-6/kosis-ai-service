@@ -40,17 +40,6 @@ def test_year_only_from_question() -> None:
     assert (c["year"], c["year_end"]) == (2010, 2020)
 
 
-def test_counting_unit_is_not_a_class() -> None:
-    """11/29 점검: 슬롯 추출이 '고양이 키우는 가구 수'의 '가구'를 분류로 적어, 계산이 '가구별 나눠
-    보기는 값 하나로 답할 수 없음'으로 끝났다. '가구별'이라고 나눠 달라고 했을 때만 분류다"""
-    c = _slots("고양이 키우는 가구 수", items=["고양이"], classes=["가구"])["conditions"]
-    assert c["classes"] == [] and c["items"] == ["고양이"]
-    c = _slots("가구별 반려동물 보유 현황", classes=["가구"])["conditions"]
-    assert c["classes"] == ["가구"]
-    c = _slots("시도별 1인 가구 수", classes=["가구원수"])["conditions"]
-    assert c["classes"] == ["가구원수"]
-
-
 def test_cohort_year_is_not_the_observed_period() -> None:
     """'입국연도가 2024년'은 분류 값이다.
     기준 연도가 따로 있으면 조회 기간(2024~2025)으로 읽지 않는다"""

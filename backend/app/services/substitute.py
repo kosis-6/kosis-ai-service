@@ -263,7 +263,7 @@ def table_band_swap(
     q: dict, checks: dict, bands: list[tuple[int, int | None]], name: str
 ) -> Swap | None:
     """표 경로: 후보 표가 연령 칸만 ✘ (연령 분류는 있음) → 표의 가장 가까운 구간"""
-    # 안 맞은 칸이 모두 연령 칸일 때만 (11/28 PR 검토: '미혼' 칸이 ✘여도 연령 대안으로 들어갔다)
+    # 안 맞은 칸이 모두 연령 칸일 때만 ('미혼' 칸이 ✘면 연령 대안이 아니다)
     if not age_band_items(checks or {}):
         return None
     result = {"status": "band_mismatch", "available_band_ranges": bands, "indicator": name}

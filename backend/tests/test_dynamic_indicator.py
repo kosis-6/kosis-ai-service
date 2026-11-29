@@ -2637,7 +2637,7 @@ CAT_CELLS = ["T32", "T40", "T42", "T43"]
 
 @pytest.fixture
 def pet_table(monkeypatch, fake_table) -> str:
-    """실제 DT_1PH2011 「거처의종류별/반려동물보유유형별가구-시도」의 항목 칸 (11/29 확인)"""
+    """DT_1PH2011 「거처의종류별/반려동물보유유형별가구-시도」의 항목 칸"""
     table = "DT_PET"
     dims = [
         d.Dim(0, "항목", PET_ITEMS),
@@ -2657,8 +2657,7 @@ def _pet(table: str, question: str):
 
 
 def test_unit_word_does_not_pick_the_total_over_the_asked_cells(pet_table) -> None:
-    """11/29 점검: 질문에 '가구'가 있으면 '가구-계'(전체 가구 20,926,710)를 골랐다.
-    다른 말이 칸을 가리키면 합계를 물은 것이 아니다"""
+    """표가 세는 대상('가구')으로만 잡은 합계 칸은, 다른 말이 칸을 가리키면 고르지 않는다"""
     spec, _ = _pet(pet_table, "2020년 전국 가구 수")
     assert spec["sources"][0]["item_id"] == "T00"  # 단위만 말했으면 합계 그대로
     spec, _ = _pet(pet_table, "반려동물 보유 가구 수")
@@ -2680,8 +2679,7 @@ def test_unit_word_does_not_pick_the_total_over_the_asked_cells(pet_table) -> No
 )
 def test_word_in_several_leaf_cells_sums_them(pet_table, question, cells, name) -> None:
     """한 마리만 · 여러 마리를 키우는 가구를 나눈 표: 그 말을 가진 끝 칸을 모두 더해야 그 대상
-    전체다. 11/29 점검: 칸을 하나만 골라 고양이를 '단일-고양이'(571,045)로 답했다
-    (맞는 값 717,221)"""
+    전체다"""
     spec, why = _pet(pet_table, question)
     assert spec is not None, why
     assert spec["parts_op"]["op"] == "sum" and spec["parts_op"]["codes"] == cells
@@ -2691,3 +2689,37 @@ def test_word_in_several_leaf_cells_sums_them(pet_table, question, cells, name) 
 def test_counting_word_is_not_a_category(pet_table) -> None:
     spec, _ = _pet(pet_table, "가구 몇 개야")
     assert spec["sources"][0]["item_id"] == "T00" and "parts_op" not in spec
+
+
+def test_category_sum_needs_leaves_that_do_not_overlap(pet_table, fake_table) -> None:
+    """끝 칸 전부의 합이 분류 합계를 넘으면(복수응답처럼 겹치면) 더하지 않는다"""
+    fake_table["rows"]["rows"] = [(30.0, 20.0)]  # 끝 칸 합 > 합계
+    spec, why = _pet(pet_table, "고양이 키우는 가구 수")
+    assert spec is None and "겹쳐" in why
+
+
+def test_category_sum_needs_a_whole_to_check_against(monkeypatch, fake_table) -> None:
+    table = "DT_NO_WHOLE"
+    items = {k: v for k, v in PET_ITEMS.items() if k != "T00"}
+    fake_table["tables"][table] = ([d.Dim(0, "항목", items)], None, "전국")
+    fake_table["units"][table] = ("가구", True)
+    title = "반려동물보유유형별가구-시도"
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": title})
+    spec, why = _pet(table, "고양이 키우는 가구 수")
+    assert spec is None and "합계 칸이 없음" in why
+
+
+def test_unit_class_of_the_table_is_not_a_split(pet_table) -> None:
+    """조건 뽑기가 표가 세는 대상('가구')을 분류로 적어도 나눠 보기 요청이 아니다"""
+    parsed = {**BASE, "indicator": "고양이 키우는 가구 수", "regions": [], "year": None}
+    slots = {"conditions": {"items": ["고양이"], "classes": ["가구"]}}
+    spec, why = d.build(pet_table, "고양이 키우는 가구 수", parsed, None, slots)
+    assert spec is not None, why
+    assert spec["parts_op"]["codes"] == CAT_CELLS
+
+
+def test_split_target_keeps_its_own_items() -> None:
+    """질문 전체의 항목 중 이 지표의 말에 든 것은 그 지표의 조건으로 남긴다"""
+    u = {"conditions": {"items": ["강아지", "고양이"], "classes": ["가구"]}}
+    got = d._target_understanding(u, {"span": "강아지 키우는 집"})["conditions"]
+    assert got["items"] == ["강아지"] and got["classes"] == []

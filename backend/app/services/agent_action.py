@@ -46,10 +46,10 @@ NO_VALUE = (NO_VALUE_CELLS, NO_VALUE_CHECKS)
 # 이 이유일 때만 '칸 있음'을 본다 (검사를 돌린다)
 REPICK_REASONS = (MISSING, TARGET, NO_VALUE_CELLS)
 
-MAX_RETRIES = 2  # 질문당 다시 계산 상한 (B 측정: 한 번에 15 ~ 17초). 대체 행동은 같은 회에 든다
+MAX_RETRIES = 2  # 질문당 다시 계산 상한 (한 번에 15 ~ 17초). 대체 행동은 같은 회에 든다
 MAX_LLM_RETRIES = 1  # 그중 replan(Gemma 호출)은 1회
 # repick 의 recell(HCX)은 위 한도와 따로 센다: repick 은 질문당 한 번이라 recell 도 1회.
-# 표가 틀린 답에 repick 이 recell 을 써도 replan 기회가 남는다 (11/27 결정)
+# 표가 틀린 답에 repick 이 recell 을 써도 replan 기회가 남는다
 MAX_SECONDS = 60  # 판정 시작부터 (설계서 4-5). 넘으면 지금까지 얻은 것으로 끝낸다
 LLM_ACTIONS = (REPLAN,)
 

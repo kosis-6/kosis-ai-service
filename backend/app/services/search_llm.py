@@ -158,8 +158,7 @@ class GemmaClient:
 
         if falling_back():
             # 방금 다른 호출이 Gemma 에 닿지 못했다. 답 판정 · 함께 볼 표 · 다시 세우기처럼 Gemma 를
-            # 바로 부르는 곳도 연결 시간 초과(CONNECT_TIMEOUT)를 다시 기다리지 않는다. 11/29 점검:
-            # Gemma 가 꺼진 동안 답마다 답 판정이 5초를 기다렸다 실패했다 (ask 만 이 기록을 봤다)
+            # 바로 부르는 곳도 연결 시간 초과(CONNECT_TIMEOUT)를 다시 기다리지 않는다
             error = HcxError("gemma_unreachable", "최근 연결 실패 → 잠시 건너뜀")
             log(error=error)
             raise error
