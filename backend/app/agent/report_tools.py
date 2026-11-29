@@ -31,6 +31,17 @@ CANCEL_CONFIRMATION = re.compile(
     r"\s*(?:아니(?:요)?|괜찮(?:아(?:요)?|습니다)|됐(?:어(?:요)?|습니다)|그만(?:두기|둘래요?)?|취소(?:해\s*줘)?)"
     r"[\s.!?…]*"
 )
+
+
+def carried_write(saved: dict, question: str) -> bool:
+    """앞 요청의 '만들어 달라'를 되묻기 너머로 이어받았나: 되물었고(pending) 그 요청이 만들기
+    였으며(wants_write) 지금 답이 거절("괜찮아요" · "아니")이 아닐 때. 11/29 PR 검토: 거절한 답에도
+    만들기가 이어져, 담지 않은 보고서를 만들려 했다"""
+    from app.agent.report_router import NO
+
+    return bool(saved.get("pending") and saved.get("wants_write")) and not NO.search(question)
+
+
 ASKS_REVISE = re.compile(
     r"짧게|간단|간결|간략|축약|길게|자세|요약|문체|말투|어투|표현|다듬|줄여|늘려"
     r"|다시\s*(?:써|쓰|정리|작성)"
@@ -104,12 +115,17 @@ class Ctx:
         )
         cancelled = bool(CANCEL_CONFIRMATION.fullmatch(question))
         writes_now = bool(ASKS_WRITE.search(question))
-        continues_write = bool(pending and saved.get("wants_write")) or offered
+        # 보고서를 만들어 달라는 요청인가. 되물은 뒤의 답("응 넣어" · "다 넣어")에는 만들라는 말이
+        # 없으므로 되묻기 전 요청의 뜻을 이어 받는다 (개발셋 v0.3 R05 · R13 · R16 · R18).
+        # 마지막 답이 미루거나("보고서는 나중에") 담기만 하라고 하면 이어받지 않는다
+        carried = carried_write(saved, question)
         self.wants_write = (
             not cancelled
             and not DEFERS_WRITE.search(question)
-            and (writes_now or (continues_write and not ADD_ONLY.search(question)))
+            and (writes_now or ((carried or offered) and not ADD_ONLY.search(question)))
         )
+        # 코드가 마무리할 만들기 (report_agent._write_carried): 이어받았고 마지막 답이 막지 않음
+        self.carried_write = carried and self.wants_write
         self.wants_add = not cancelled and bool(
             ASKS_ADD.search(question) or ASKS_ADD.search(original) or self.confirmable or offered
         )
@@ -130,15 +146,37 @@ def _value(response: dict) -> str | None:
     return report_compare.value_text({"figure": fig})
 
 
+# 값 목록에 적을 줄 수 상한 (17개 시도 순위 · 긴 추이도 문맥을 많이 쓰지 않게)
+MAX_VALUE_ROWS = 20
+
+
+def _values(response: dict) -> str | None:
+    """여러 해 · 여러 지역 답의 값 전부를 코드가 쓴 글로 ("2023년 9,386,034명 · 2024년 …").
+    value 는 대표 값 하나(추이면 마지막 해)라, 에이전트가 2023~2025 추이를 받고도 2024 값이 없다고
+    보고 다시 조회했다 (11/29 PR 검토). 줄이 하나뿐이면 value 로 충분해 None"""
+    fig = (response or {}).get("figure") or {}
+    rows = [r for r in fig.get("rows") or [] if r.get("value") is not None]
+    if len(rows) < 2:
+        return None
+    unit = "%" if fig.get("kind") == "parts" else str(fig.get("unit") or "")
+    shown = [f"{r.get('label')} {report_compare._fmt(r['value'], unit)}" for r in rows]
+    if len(shown) > MAX_VALUE_ROWS:
+        shown = shown[:MAX_VALUE_ROWS] + [f"외 {len(shown) - MAX_VALUE_ROWS}개"]
+    return " · ".join(shown)
+
+
 def _turn_row(r: dict) -> dict:
     resp = r["response"] or {}
-    return {
+    row = {
         "turn_id": r["id"],
         "question": r["question"],
         "label": _label(resp),
         "value": _value(resp),
         "reportable": bool(resp.get("reportable")),
     }
+    if values := _values(resp):
+        row["values"] = values
+    return row
 
 
 async def session_turns(ctx: Ctx, limit: int = 20) -> list[dict]:
@@ -249,6 +287,8 @@ async def ask_stat(ctx: Ctx, question: str = "") -> dict:
         "reportable": bool(res.get("reportable")),
         "answer": (res.get("answer") or "").split("\n")[0][:200],
     }
+    if values := _values(res):
+        out["values"] = values
     if tid and out["reportable"]:
         ctx.new_candidates.append(tid)
     out["ask_stat_left"] = MAX_ASK_STAT - ctx.ask_stat_calls
@@ -321,7 +361,15 @@ async def add_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
     done = []
     for tid in valid:
         try:
-            ctx.report = await reports.add_to_draft(ctx.user_id, tid, ctx.sid)
+            # 이 대화에 보고서가 있으면 그 보고서에 담는다 (만든 보고서도). 빼기 · 순서 · 제목처럼
+            # current_report 를 쓴다. 11/28 PR 검토: 담기만 '아직 안 만든 초안'을 찾아, 만든
+            # 보고서에 이어 담으면 새 초안이 생기고 다음 '다시 만들어줘'가 그 초안(새 항목만)으로
+            # 만들었다
+            current = await current_report(ctx)
+            if current is not None:
+                ctx.report = await reports.add_item(ctx.user_id, current["id"], tid)
+            else:
+                ctx.report = await reports.add_to_draft(ctx.user_id, tid, ctx.sid)
             done.append(tid)
             ctx.added_now.append(tid)
         except ReportError as e:

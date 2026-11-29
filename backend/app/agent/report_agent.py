@@ -156,6 +156,22 @@ def _pending_add_action(ctx: tools.Ctx, context: dict) -> dict | None:
     return None
 
 
+WROTE = "보고서를 만들었어요. 내 보고서에서 확인해 주세요."
+
+
+async def _write_carried(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any] | None:
+    """이어받은 만들기 요청(carried_write)을 코드가 마무리한다: 사용자가 확인해 담은 뒤 LLM 이
+    만들지 않고 finish 를 골랐을 때 (11/29 실제 실행: '응' → add_item → finish). 담긴 것이
+    없으면 None (LLM 의 finish 그대로)"""
+    report = await tools.current_report(ctx)
+    if not report or not report.get("items"):
+        return None
+    result = await tools.write_report(ctx)
+    trace.append({"action": "write_report", "args": {}, "result": result, "by": "code"})
+    failed = isinstance(result, dict) and result.get("error")
+    return {"end": "finish", "message": ACTION_FAILED if failed else WROTE}
+
+
 async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
     context = await _context(ctx)
     messages = [
@@ -165,8 +181,9 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
     seen = json.dumps(context, ensure_ascii=False, default=str)
     invalid = 0
     failed: str | None = None  # 바로 앞에 실패한 행동
+    wrote = False  # 이번 요청에서 보고서를 만들었나
     next_action = _pending_add_action(ctx, context)
-    deferred_write: dict | None = None
+    deferred_write: dict | None = None  # 담기 전에 부른 write_report: 담은 뒤 다시 부른다
     for _ in range(MAX_STEPS):
         retrying_write = next_action is not None and next_action["action"] == "write_report"
         out = next_action or await _ask(messages)
@@ -195,6 +212,9 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             trace.append({"action": action, "args": args})
             if action == "finish" and failed:
                 return {"end": "finish", "message": ACTION_FAILED, "seen": seen}
+            if action == "finish" and not wrote and ctx.carried_write:
+                if made := await _write_carried(ctx, trace):
+                    return {**made, "seen": seen}
             return {"end": action, **args, "seen": seen}
         tool = tools.TOOLS[action]
         params = inspect.signature(tool).parameters
@@ -207,11 +227,12 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             result = {"error": f"args 가 맞지 않습니다: {e}"}
         trace.append({"action": action, "args": args, "result": result})
         error = isinstance(result, dict) and result.get("error") and not result.get("added")
+        wrote = wrote or (action == "write_report" and not error)
         if action == "write_report":
             if result.get("needs_items"):
                 deferred_write = args
             elif retrying_write and not error:
-                return {"end": "finish", "message": "보고서를 만들었어요.", "seen": seen}
+                return {"end": "finish", "message": WROTE, "seen": seen}
         if (
             action == "add_item"
             and not error
@@ -247,6 +268,19 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             {"role": "user", "content": f"도구 결과: {observation}"},
         ]
     return {"end": "finish", "message": "", "seen": seen, "limit": "steps"}
+
+
+KEEP_OPTIONS = ["담기", "괜찮아요"]
+
+
+def _ask_to_keep(ctx: tools.Ctx) -> dict | None:
+    """상한에 걸렸을 때: 이번 요청에서 조회했지만 아직 담지 않은 답을 담을지 묻는 끝 (없으면 None).
+    답 번호는 run 이 candidates 로 넘겨, 다음 '담기 · 응'에 다시 조회하지 않고 담는다"""
+    fresh = [t for t in ctx.new_candidates if t not in ctx.added_now]
+    if not fresh:
+        return None
+    question = f"시간이 오래 걸려 여기서 멈췄어요. 조회한 결과 {len(fresh)}개를 보고서에 담을까요?"
+    return {"end": "ask_user", "question": question, "options": KEEP_OPTIONS, "seen": question}
 
 
 def _reply(ctx: tools.Ctx, end: dict) -> tuple[str, dict | None]:
@@ -297,8 +331,12 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     except Exception as e:
         logger.exception("보고서 에이전트 실패")
         end = {"end": "finish", "message": "", "error": str(e)}
+    if end.get("limit") and (keep := _ask_to_keep(ctx)):
+        # 상한(시간 · 단계)에 걸렸어도 조회한 답이 있으면 담을지 묻고 끝낸다. 전에는 아무것도 담지
+        # 않고 "내 보고서에서 확인하고…"라고 해, 비어 있는 보고서를 보라고 했다 (11/29 PR 검토)
+        end = {**keep, "limit": end["limit"]}
     answer, clar = _reply(ctx, end)
-    if end.get("limit"):
+    if end.get("limit") and end.get("end") != "ask_user":
         answer = "처리할 일이 많아 여기까지 했어요. 내 보고서에서 확인하고 이어서 말씀해 주세요."
     elif end.get("error"):
         answer = "보고서를 처리하지 못했어요. 잠시 후 다시 말씀해 주세요."

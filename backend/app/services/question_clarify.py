@@ -145,3 +145,45 @@ def merge_region(question: str, region: str) -> str:
     if VAGUE_REGION.search(question):
         return VAGUE_REGION.sub(region, question)
     return EACH_SIGUNGU.sub(region, question, count=1)
+
+
+# '7개 광역시': 광역시는 6곳(부산 · 대구 · 인천 · 광주 · 대전 · 울산)이라 '7개'는 서울 + 6개 광역시
+# ('7대 도시')인지 6개 광역시 + 세종인지 둘로 읽힌다 → 되묻는다 (11/28 세진).
+# 6개는 실제 수라 묻지 않는다
+SEVEN_METROS = re.compile(r"7\s*(?:개|대)\s*광역시")
+METRO_WITH_SEOUL, METRO_WITH_SEJONG = "서울 + 6개 광역시", "6개 광역시 + 세종"
+METRO_OPTIONS = [METRO_WITH_SEOUL, METRO_WITH_SEJONG]
+
+
+def metro_count(question: str) -> dict | None:
+    if not SEVEN_METROS.search(question):
+        return None
+    return {
+        "kind": "metro_count",
+        "prompt": "광역시는 6곳입니다. '7개 광역시'는 서울과 6개 광역시인가요, "
+        "6개 광역시와 세종인가요?",
+        "options": METRO_OPTIONS,
+    }
+
+
+def metro_reply(reply: str) -> str | None:
+    """되묻기 답 → METRO_OPTIONS 중 하나 (번호 · '서울' · '세종'). 모르면 None"""
+    r = reply.strip()
+    if r in METRO_OPTIONS:
+        return r
+    if re.match(r"\s*1\s*번?", r) or ("서울" in r and "세종" not in r):
+        return METRO_WITH_SEOUL
+    if re.match(r"\s*2\s*번?", r) or ("세종" in r and "서울" not in r):
+        return METRO_WITH_SEJONG
+    return None
+
+
+def merge_metros(question: str, choice: str) -> str:
+    """'7개 광역시'를 고른 뜻으로 바꾼 질문. 세종을 따로 말했으면 세종을 두 번 넣지 않는다"""
+    if choice == METRO_WITH_SEOUL:
+        words = "서울과 6대 광역시"
+    elif "세종" in SEVEN_METROS.sub("", question):
+        words = "6대 광역시"
+    else:
+        words = "6대 광역시와 세종"
+    return SEVEN_METROS.sub(words, question, count=1)

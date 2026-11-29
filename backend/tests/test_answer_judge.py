@@ -274,3 +274,18 @@ def test_describe_explains_couple_table_totals() -> None:
     assert "참고: 부부 단위 표라 남편 쪽과 아내 쪽 총계는 같은 전체 건수" in answer_judge.describe(
         res
     )
+
+
+def test_describe_does_not_call_a_measured_value_a_projection() -> None:
+    """총인구 기준 안내('…장래추계인구(7월 1일 기준)와는 값이 다릅니다')가 붙은 실측값 (11/29)"""
+    note = (
+        "인구는 기준이 여럿입니다. 주민등록인구(내국인)로 답했습니다. 외국인을 포함하는 "
+        "인구총조사 인구(11월 1일 기준)나 장래추계인구(7월 1일 기준)와는 값이 다릅니다"
+    )
+    base = {"status": "ok", "indicator": "총인구", "region": "서울특별시", "unit": "명"}
+    measured = answer_judge.describe({**base, "year": 2023, "value": 9386034, "notes": [note]})
+    assert measured and "추계값" not in measured
+    projected = answer_judge.describe(
+        {**base, "year": 2040, "value": 8000000, "scenario": "중위", "notes": []}
+    )
+    assert projected and "장래추계 통계표의 추계값" in projected
