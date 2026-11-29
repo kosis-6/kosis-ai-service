@@ -394,3 +394,15 @@ def test_ranking_keeps_the_asked_region_below_the_cut() -> None:
     ranking[3]["value"] = None
     labels = [r["label"] for r in charts.build(result)["rows"]]
     assert len(labels) == charts.MAX_BARS == len(set(labels)) and labels[-1] == "지역15"
+
+
+def test_region_year_pairs_draw_one_bar_each() -> None:
+    parts = [
+        {"status": "ok", "indicator": "총인구", "region": "서울특별시", "year": 2020,
+         "value": 9668465, "unit": "명", "sex": "계"},
+        {"status": "ok", "indicator": "총인구", "region": "부산광역시", "year": 2025,
+         "value": 3241600, "unit": "명", "sex": "계"},
+    ]  # fmt: skip
+    chart = charts.build({"status": "ok", "split": parts, "split_by": "pair"})
+    assert chart["type"] == "bar" and chart["unit"] == "명"
+    assert [r["label"] for r in chart["rows"]] == ["2020년 서울특별시", "2025년 부산광역시"]

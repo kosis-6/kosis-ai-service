@@ -218,10 +218,32 @@ def _parts(result: dict) -> dict | None:
     }
 
 
+def _pairs(result: dict) -> dict | None:
+    """묶음마다 지역 · 연도가 다른 값 ('2020년 서울' · '2025년 부산')을 막대로"""
+    parts = result["split"]
+    rows = [
+        {"label": f"{p.get('year')}년 {p.get('region')}", "value": p["value"]}
+        for p in parts
+        if _number(p.get("value"))
+    ]
+    if len(rows) < 2:
+        return None
+    return {
+        "type": "bar",
+        "title": _title(parts[0].get("indicator"), _sex(parts[0])),
+        "category": "지역 · 연도",
+        "rows": rows,
+        "note": None,
+        "unit": parts[0].get("unit") or "",
+    }
+
+
 def build(result: dict | None) -> dict | None:
     if not result or result.get("status") != "ok":
         return None
-    if result.get("split"):
+    if result.get("split") and result.get("split_by") == "pair":
+        chart = _pairs(result)
+    elif result.get("split"):
         chart = _lines(result) if result.get("split_by") == "region" else None
     elif result.get("series"):
         chart = _line(result)

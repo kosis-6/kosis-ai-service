@@ -1489,6 +1489,7 @@ def correct(question, parsed, today=None):
     if housing := housing_population_condition(question):
         parsed["housing_condition"] = housing
     _one_region_years(parsed, fix)
+    _scope_pairs(question, parsed, fix)
     if (
         (route := _movement_route(question))
         and not parsed.get("indicators")
@@ -1755,7 +1756,11 @@ def population_modifier(question):
                 if word := _modifier_word(before[-1]):
                     return word
             continue
-        if word := _modifier_word(m[1]):
+        start = m.start(1)
+        while start and question[start - 1].isdigit():
+            start -= 1
+        # '2025년 인구'의 '년'은 숫자에 붙은 단위다: 숫자까지 한 낱말로 본다 (꾸미는 말이 아님)
+        if word := _modifier_word(question[start : m.end(1)]):
             return word
         # '가구의 85세 이상 인구' · '외국인 30대 인구': 숫자 연령은 이름 연령(노인 · 청년)과 달리
         # 위에서 지우지 않아 '인구' 바로 앞이 '이상' · '세'가 된다. 그 숫자 연령을 건너뛰고 앞의
@@ -1901,6 +1906,45 @@ def separate_measures(question):
     first, second = map(_measure_text, parts)
     questions = (_share_measure_scope(first, second), _share_measure_scope(second, first))
     return list(zip(names, questions, strict=True))
+
+
+def scope_pairs(question):
+    """묶음마다 연도와 지역이 함께 다른 질문 → [[지역, 연도], ...] ('2020년 서울 인구와 2025년 부산
+    인구'). 지역 목록 하나와 기간 하나로는 담을 수 없어 묶음마다 계산한다. 같은 해 두 지역 · 같은
+    지역 두 해는 조건 하나로 담고, 묶음마다 다른 지표를 말하면 지표 나누기가 맡는다 (None)"""
+    parts = [p.strip() for p in MEASURE_JOIN.split(question.strip()) if p.strip()]
+    if len(parts) < 2:
+        return None
+    pairs = []
+    for part in parts:
+        years = set(YEAR.findall(part))
+        places = [r for r in indicators.find_regions(part) if r != "전국"]
+        if len(years) != 1 or len(places) != 1:
+            return None
+        pairs.append([places[0], int(next(iter(years)))])
+    if len({y for _, y in pairs}) < 2 or len({r for r, _ in pairs}) < 2:
+        return None
+    relation = re.compile(rf"(?:{MEASURE_RELATION.pattern})\S*")  # '비교해줘' · '차이는?'
+    measures = {m for p in parts if (m := _measure_phrase(relation.sub(" ", p)))}
+    return pairs if len(measures) <= 1 else None
+
+
+def _scope_pairs(question, parsed, fix):
+    if (
+        parsed.get("type") not in ("value", "compare", "trend")
+        or len(parsed.get("indicators") or []) > 1
+        or parsed.get("cross")
+        or parsed.get("group")
+        or not (pairs := scope_pairs(question))
+    ):
+        return
+    parsed["pairs"] = pairs
+    fix("regions", [r for r, _ in pairs], "묶음마다 지역")
+    fix("year", max(y for _, y in pairs), "묶음마다 연도")
+    parsed["start_year"] = parsed["end_year"] = None
+    if parsed.get("type") != "value":
+        fix("type", "value", "묶음마다 값")
+    parsed.setdefault("asked", {})["latest"] = False
 
 
 def unlisted_measure(question):
@@ -2897,6 +2941,14 @@ def _with_months(q):
 
 
 def compute(q):
+    if len(pairs := q.get("pairs") or []) > 1:
+        # 묶음마다 지역과 연도가 함께 다르다: 묶음 하나씩 값으로 계산해 나란히
+        asked = {k: v for k, v in (q.get("asked") or {}).items() if k != "latest"}
+        base = {**q, "pairs": None, "type": "value", "start_year": None, "end_year": None}
+        return _combine(
+            [compute({**base, "regions": [r], "year": y, "asked": asked}) for r, y in pairs],
+            "pair",
+        )
     if q.get("months_each"):
         return _with_months(q)
     if (
@@ -4516,6 +4568,8 @@ def _split_tail(r, parts):
             gap = round(abs(vals[0] - vals[1]), 3)
             unit = lookup.diff_unit({"unit": hi["unit"], "kind": hi.get("kind")})
             who = hi.get("month_label") if r.get("split_by") == "month" else hi["indicator"]
+            if r.get("split_by") == "pair":
+                who = f"{hi.get('year')}년 {hi.get('region')}"
             word = "많습니다" if hi.get("kind", "count") == "count" else "높습니다"
             same = a.get("indicator") == b.get("indicator")
             if same and {a.get("sex"), b.get("sex")} == {"남", "여"}:

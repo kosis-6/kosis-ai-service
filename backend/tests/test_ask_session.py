@@ -3643,3 +3643,25 @@ def test_month_reply_changes_the_month_like_a_year_reply() -> None:
     )
     assert c["months_each"] == [[12, 12]] and c["year"] == 2026 and "period" in changed
     assert s.period_text(c) == "2026년 12월"
+
+
+def test_pairs_keep_through_follow_ups_that_do_not_change_region_or_period() -> None:
+    """묶음(2020년 서울 · 2025년 부산)은 성별 · 지표를 바꾸면 그대로, 지역 · 기간을 바꾸면 풀린다"""
+    pairs = {
+        **BASE,
+        "type": "value",
+        "start_year": None,
+        "end_year": None,
+        "year": 2025,
+        "regions": ["서울", "부산"],
+        "pairs": [["서울", 2020], ["부산", 2025]],
+    }
+    assert s.period_text(pairs) == "2020년(서울) · 2025년(부산)"
+    assert s.apply_changes(pairs, {"sex": "남"})[0]["pairs"] == pairs["pairs"]
+    assert "pairs" not in s.apply_changes(pairs, {"year": 2023})[0]
+    assert "pairs" not in s.apply_changes(pairs, {"regions": {"op": "set", "value": ["대구"]}})[0]
+    new = {**pairs, "indicator": "사망자 수", "regions": [], "year": None, "pairs": None}
+    plain = {"indicator": "user", "regions": "default", "period": "default", "sex": "default"}
+    p, src = s.inherit(new, plain, pairs, USER)
+    assert p["pairs"] == pairs["pairs"] and p["type"] == "value"
+    assert src["regions"] == src["period"] == "inherited"

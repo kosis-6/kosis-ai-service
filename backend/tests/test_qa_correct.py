@@ -672,7 +672,7 @@ def test_region_word_before_population_is_not_a_modifier(question: str, modifier
 @pytest.mark.parametrize(
     ("question", "modifier"),
     [
-        # 11/29 점검: '성별'은 남녀로 나눈 인구라 인구를 좁히지 않는다 ('연령대별'과 같다)
+        # '성별'은 남녀로 나눈 인구라 인구를 좁히지 않는다 ('연령대별'과 같다)
         ("2023년 부산 성별 인구 구성비", None),
         ("서울 성별 인구 몇 명", None),
         ("2020년 서울 연령대별 인구 구성비", None),
@@ -1974,3 +1974,51 @@ def test_rank_with_one_sido_in_regions_becomes_scope() -> None:
         TODAY,
     )
     assert not p.get("sido") or p.get("target")
+
+
+@pytest.mark.parametrize(
+    ("question", "modifier"),
+    [
+        # '2025년 인구'의 '년'은 숫자에 붙은 단위다
+        ("서울 2025년 인구", None),
+        ("2025년 인구는?", None),
+        ("서울 2025년 10월 인구", None),
+        ("2025년 외국인 인구", "외국인"),
+    ],
+)
+def test_year_right_before_population_is_not_a_modifier(question: str, modifier) -> None:
+    assert qa.population_modifier(question) == modifier
+
+
+@pytest.mark.needs_data  # 지역 이름을 resolve_region 으로 찾는다
+@pytest.mark.parametrize(
+    ("question", "pairs"),
+    [
+        ("2020년 서울 인구와 2025년 부산 인구", [["서울", 2020], ["부산", 2025]]),
+        ("2020년 서울과 2025년 부산 출생아 수 차이는?", [["서울", 2020], ["부산", 2025]]),
+        ("서울은 2020년, 부산은 2025년 인구", [["서울", 2020], ["부산", 2025]]),
+        ("2025년 서울과 부산 인구", None),  # 같은 해 두 지역은 지역 비교
+        ("2020년과 2025년 서울 인구", None),  # 같은 지역 두 해는 기간
+        ("2020년 서울 출생아 수와 2025년 부산 사망자 수", None),  # 묶음마다 다른 지표
+    ],
+)
+def test_scope_pairs_read_groups_with_their_own_region_and_year(question: str, pairs) -> None:
+    assert qa.scope_pairs(question) == pairs
+
+
+@pytest.mark.needs_data
+def test_pairs_are_computed_one_by_one_side_by_side() -> None:
+    """'2020년 서울 인구와 2025년 부산 인구': 지역 목록 하나와 기간 하나로는 담을 수 없다"""
+    q = qa.correct(
+        "2020년 서울 인구와 2025년 부산 인구",
+        parsed(indicator="총인구", regions=["서울"], year=2020),
+        TODAY,
+    )
+    assert q["pairs"] == [["서울", 2020], ["부산", 2025]] and q["regions"] == ["서울", "부산"]
+    r = qa.compute(q)
+    assert r["split_by"] == "pair"
+    assert [(p["region"], p["year"]) for p in r["split"]] == [
+        ("서울특별시", 2020),
+        ("부산광역시", 2025),
+    ]
+    assert "2020년 서울특별시가" in qa.summary(r)

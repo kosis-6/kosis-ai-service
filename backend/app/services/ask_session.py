@@ -183,6 +183,8 @@ def period_text(c: dict) -> str | None:
         return f"{start}~{end}년" if start != end else f"{start}년"
     if c.get("type") == "rank" and c.get("change_from") and c.get("year"):
         return f"{c['change_from']}년 → {c['year']}년"
+    if len(pairs := c.get("pairs") or []) > 1:
+        return " · ".join(f"{y}년({r})" for r, y in pairs)
     if c.get("year") and len(months := c.get("months_each") or []) == 1:
         m0, m1 = months[0]
         return f"{c['year']}년 {m0}월" if m0 == m1 else f"{c['year']}년 {m0}~{m1}월"
@@ -335,7 +337,7 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         else:
             current = names
         c["regions"] = current
-        for key in ("group", "aggregate", "sub_area", "ungrounded_region"):
+        for key in ("group", "aggregate", "sub_area", "ungrounded_region", "pairs"):
             c.pop(key, None)
         changed.add("regions")
 
@@ -359,6 +361,7 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         _clear_period_questions(c)
         _clear_dated_months(c)
         c.pop("time_refs", None)
+        c.pop("pairs", None)  # 묶음마다 연도가 달랐다: 기간을 바꾸면 한 기간으로
     if "indicator" in changed or "regions" in changed:
         for key in ("movement_route", "movement_reason", "movement_ratio"):
             c.pop(key, None)
@@ -699,6 +702,14 @@ def inherit(
         kind = p.get("type")
         if prev_sources.get("period") in ("user", "inherited"):
             s["period"] = "inherited"
+    if prev.get("pairs") and s.get("regions") == "default" and s.get("period") == "default":
+        # 묶음마다 지역과 연도가 달랐다 (2020년 서울 · 2025년 부산): 지역 · 기간을 따로 이어받으면
+        # 한 기간의 지역 비교가 된다. 지역도 기간도 말하지 않았으면 묶음째 이어받는다
+        p["pairs"] = copy.deepcopy(prev["pairs"])
+        p["regions"] = [r for r, _ in prev["pairs"]]
+        p["year"], p["start_year"], p["end_year"] = prev.get("year"), None, None
+        p["type"] = kind = "value"
+        s["regions"] = s["period"] = "inherited"
     if s.get("regions") == "default" and kind != "rank" and prev.get("regions"):
         p["regions"] = list(prev["regions"])
         s["regions"] = "inherited"
@@ -707,7 +718,7 @@ def inherit(
         if p["sido"]:
             s["regions"] = "inherited"
     if p.get("type") == "value" and s.get("regions") == "inherited" and len(p["regions"]) > 1:
-        if p.get("aggregate") != "sum":
+        if p.get("aggregate") != "sum" and not p.get("pairs"):
             p["type"] = kind = "compare"
     if (
         s.get("period") == "default"
