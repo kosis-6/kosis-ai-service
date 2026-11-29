@@ -176,7 +176,9 @@ def period(ref: dict, today: date, end: int | None = None) -> dict:
         last = end if end is not None else data_end(today)
         return {"start": last - n + (kind != "compare_ago"), "end": None}
     if kind == "span_from":
-        return {"start": ref["anchor"], "end": ref["anchor"] + n}
+        # 'Y년부터 N년 동안' = Y ~ Y+N-1 (N개 해). 다른 기간 말(최근 N년 · Y년까지 N년간)과 같게
+        # 센다 (11/29 세진: '2008년부터 10년동안'이 2008~2018 11개 해였다)
+        return {"start": ref["anchor"], "end": ref["anchor"] + n - 1}
     if kind == "span_until":
         anchor = ref["anchor"]
         last = anchor if isinstance(anchor, int) else resolve(anchor, today).year

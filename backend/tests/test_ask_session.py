@@ -3579,3 +3579,11 @@ def test_report_answer_keeps_the_last_statistics_answer() -> None:
     after = s.next_state(prev, "지금까지 정리해줘", report, {})
     assert after["last"] == last and after["history"] == ["추이"]
     assert after["conditions"] == {"type": "trend"} and after["turn_no"] == 2
+
+
+def test_age_change_drops_the_birth_year() -> None:
+    """'1990년생 서울 인구' → '20대는?': 출생 연도가 남아 33세로 다시 계산했다 (11/29 #250)"""
+    born = {"expr": "1990년생", "spans": [[1990, 1990]]}
+    base = {"type": "value", "indicator": "총인구", "ages": [[33, 33]], "born": born}
+    out, changed = s.apply_changes(base, {"ages": [[20, 29]]})
+    assert out["ages"] == [[20, 29]] and "born" not in out and "ages" in changed
