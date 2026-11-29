@@ -143,6 +143,73 @@ def _split_conds(raw: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[
     return out, shift
 
 
+STATED_HOW = {
+    "ratio": re.compile(r"비율|비중|대비|나눈|나누|÷|몇\s*배|퍼센트|%"),
+    "sum": re.compile(r"합계|합친|합치|더한|더하|총합"),
+    "diff": re.compile(r"차이|뺀|빼면|빼서|차감|격차"),
+}
+
+
+def stated_how(question: str) -> str | None:
+    """질문이 직접 말한 두 값의 연산 (차이 · 비율 · 합). 말하지 않았거나 둘 이상이면 None.
+    지표 이름 속의 말('합계출산율'의 합계, '고령인구 비율'의 비율)은 연산이 아니라 뺀다"""
+    from app.services import indicators
+
+    text = re.sub(r"\s+", "", question)  # find_in_text 의 위치는 공백을 뺀 문장 기준
+    for start, end, _ in sorted(indicators.find_in_text(question) or [], reverse=True):
+        text = text[:start] + " " + text[end:]
+    said = [how for how, pat in STATED_HOW.items() if pat.search(text)]
+    return said[0] if len(said) == 1 else None
+
+
+def ground_combine(question: str, steps: list[dict[str, Any]]) -> list[str]:
+    """combine 이 하나이고 질문이 연산을 직접 말했으면 그 연산으로 맞춘다 → 고친 내용.
+    계획기가 how 를 비우면 계획기가 쓴 이유 글로 연산을 추정하는데, 그 글이 질문과 다를 수
+    있다 ('출생아 수와 사망자 수 차이 순위'에 '…대비 사망자 수 비율')"""
+    combines = [s for s in steps if s.get("op") == "combine"]
+    if len(combines) != 1 or not (how := stated_how(question)):
+        return []
+    step = combines[0]
+    if step.get("how") == how:
+        return []
+    fixed = [f"combine.how {step.get('how')} → {how} (질문이 말한 연산)"]
+    step["how"] = how
+    if how != "ratio":
+        step.pop("scale", None)
+    return fixed
+
+
+MORE_THAN = re.compile(r"보다\s*(?:\S{1,8}\s+)?(?:더\s*)?(?:(많|높|크)|(적|낮|작))")
+
+
+def ground_comparison(question: str, steps: list[dict[str, Any]], spans: list[str]) -> list[str]:
+    """'A가 B보다 많은 지역'은 A − B > 0 인 지역이다. 계획이 두 값을 합쳐(combine) 거르면(filter)
+    그 계산을 이 관계로 맞춘다 → 고친 내용. 계획기는 비율(%)을 만들고 '1 초과'로 거르는 식으로
+    단위가 맞지 않는 조건을 쓰기도 한다. B 는 질문에서 '보다' 바로 앞의 지표다"""
+    m = MORE_THAN.search(question)
+    combines = [i for i, s in enumerate(steps) if s.get("op") == "combine"]
+    if not m or len(combines) != 1 or len(spans) != 2:
+        return []
+    c = combines[0]
+    filters = [s for s in steps if s.get("op") == "filter" and s.get("of") == c]
+    cond = (filters[0].get("cond") or {}) if len(filters) == 1 else {}
+    if not set(cond) <= {"gt", "ge", "lt", "le"} or not cond:
+        return []
+    before = re.sub(r"\s+", "", question[: m.start()])
+    ends = {i: before.rfind(re.sub(r"\s+", "", s)) for i, s in enumerate(spans)}
+    if min(ends.values()) < 0:
+        return []
+    b = max(ends, key=lambda i: ends[i])  # '보다' 에 가장 가까운 지표
+    gets = {s.get("indicator"): i for i, s in enumerate(steps) if s.get("op") == "get"}
+    if set(gets) != {0, 1}:
+        return []
+    step = steps[c]
+    step.update(a=gets[1 - b], b=gets[b], how="diff")
+    step.pop("scale", None)
+    filters[0]["cond"] = {"gt": 0} if m[1] else {"lt": 0}
+    return [f"'{spans[1 - b]}'이 '{spans[b]}'보다 {'많음' if m[1] else '적음'} → 차이로 거름"]
+
+
 def _combine_how(why: str) -> str:
     """계획기가 combine.how 를 비웠을 때 이유 글로 추정 (비율 · 합 · 큰 쪽 · 차이)"""
     if re.search(r"비율|비중|상쇄율|÷|나누|대비|배", why):

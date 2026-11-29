@@ -1279,9 +1279,17 @@ def correct(question, parsed, today=None):
     sp = indicators.spec(parsed.get("indicator"))
     is_comp = sp is not None and lookup.kind_of(sp) == "composition"
     group_compare = False
+    not_composition = False
     if is_comp and kind not in ("composition", "causal"):
         fix("type", "composition", "구성비 지표")
-    elif kind in ("value", "rank", "compare") and not is_comp and _by_group_members(question):
+    elif kind == "composition" and not is_comp:
+        population = sp is None or sp["name"] == "총인구"
+        if not (population and COMPOSITION_WORDS.search(question) and not ages):
+            kind = "rank" if BY_REGION.search(question) else "value"
+            fix("type", kind, "구성·비중을 묻지 않음")
+            not_composition = True
+    # 묶음 규칙은 유형을 고친 뒤에 본다: 질문 이해가 구성비로 읽은 '영남권 시도별 인구'도 묶음이다
+    if kind in ("value", "rank", "compare") and not is_comp and _by_group_members(question):
         # '영남권 시도별 … 비교' · '수도권 지역별' · '광역시별': 묶음 지역끼리 비교.
         # 지역별 목록(_read_region_list)으로 가면 전국 순위가 되거나('시별' → 첫 시도의 구 순위)
         # 묶음이 사라진다
@@ -1289,13 +1297,8 @@ def correct(question, parsed, today=None):
         if kind != "compare":
             fix("type", "compare", "묶음 안 지역별 비교")
             kind = "compare"
-    elif kind == "composition" and not is_comp:
-        population = sp is None or sp["name"] == "총인구"
-        if not (population and COMPOSITION_WORDS.search(question) and not ages):
-            new = "rank" if BY_REGION.search(question) else "value"
-            fix("type", new, "구성·비중을 묻지 않음")
-            if new == "rank":
-                _region_list(question, parsed, fix)
+    elif not_composition and kind == "rank":
+        _region_list(question, parsed, fix)
     _apply_time(question, parsed, fix, today)
     by_region_change = (
         not is_comp and not group_compare and _read_region_list(question, parsed, fix)
@@ -4337,10 +4340,15 @@ def _compare_text(r):
     )
 
 
+def cond_before(cond: str) -> str:
+    """조건 글을 지역 앞에 붙는 꼴로 ('30% 이상' → '30% 이상인', '전국보다 높은'은 그대로)"""
+    return cond if cond.endswith(("은", "는")) else f"{cond}인"
+
+
 def _filtered_text(r):
     """복합 질문의 조건 걸러내기 결과: 순위가 아니라 조건을 만족하는 지역 목록"""
     f, unit = r["filtered"], r.get("unit", "")
-    head = f"{_when(r)} {_subject(r)}이(가) {f['cond']}인 {r['level']}"
+    head = f"{_when(r)} {_josa(_subject(r), '이가')} {cond_before(f['cond'])} {r['level']}"
     if not r["ranking"]:
         return f"{head}는 없습니다 (전체 {f['total']}곳 중)."
     listed = ", ".join(f"{x['region']}({_val(x['value'], unit)})" for x in r["ranking"][:25])
@@ -4442,7 +4450,10 @@ def _refusal_text(r):
         guide = f"속한 시군구({r['alternative']})로 다시 질문해 주세요."
         if r.get("also"):
             guide += " " + r["also"]
-    if status == "out_of_range" and r.get("available_years"):
+    if status == "out_of_range" and (latest := r.get("latest_month")):
+        y, m = latest
+        guide = f"가장 최근 자료인 {y}년 {m}월로 다시 질문해 주세요."
+    elif status == "out_of_range" and r.get("available_years"):
         lo, hi = r["available_years"]
         asked = r.get("asked_year")
         near = lo if isinstance(asked, int) and asked < lo else hi
@@ -4611,7 +4622,7 @@ def _body(r):
         return lines
     if r.get("filtered"):
         f = r["filtered"]
-        head = f"{_when(r)} {name} {f['cond']}인 {r['level']}"
+        head = f"{_when(r)} {name} {cond_before(f['cond'])} {r['level']}"
         lines = [f"{head} ({f['count']}곳, 전체 {f['total']}곳 중)"]
         lines += [f"- {x['region']}: {_num(x['value'], unit)}" for x in r["ranking"]]
         return lines
@@ -4873,7 +4884,10 @@ async def answer(parsed, trace=None, question=""):
         from app.services.dynamic_indicator import has_values
 
         months = parsed.get("months") or parsed.get("months_each")
-        if months and not has_values(result):
+        unpublished = result.get("status") == "out_of_range" and result.get("latest_month")
+        if months and not has_values(result) and not unpublished:
+            # 사전 표에 월별 값이 없을 때만 넘긴다. 월별 값은 있는데 그달이 아직 없으면(공표 전)
+            # 다른 표에도 없다: 마지막 달을 알리는 사전 답을 둔다
             _hard_ungrounded(parsed, "월별 값 없음")
             parsed["gate_reasons"] = ["월을 물었는데 사전 표에 월별 값이 없음"]
             flow.add("사전 게이트", "넘김", parsed["gate_reasons"][0])

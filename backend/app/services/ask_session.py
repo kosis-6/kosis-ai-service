@@ -48,7 +48,7 @@ from app.services import (
     timeref,
     understand_merged,
 )
-from app.services.hcx_client import HcxClient, HcxError
+from app.services.hcx_client import RATE_LIMIT_CODE, HcxClient, HcxError
 from app.services.josa import josa
 from app.services.log_redaction import mask, redact
 from app.services.memory_cache import MISSING, MemoryCache
@@ -236,6 +236,10 @@ def effective(parsed: dict, result: dict) -> dict:
         c["year"] = result["year"]
         if "ranking" in result:
             c["change_from"] = result.get("change_from")
+        if (c.get("asked") or {}).get("latest") and not result.get("as_of"):
+            # '최신'을 그해 연간 값으로 답했다: 이어 묻는 말도 그해로 ('시도별 인구 순위' 뒤의
+            # '부산은?'이 최신 달 값으로 바뀌지 않게). 월 값으로 답했으면 최신 그대로
+            c["asked"] = {**c["asked"], "latest": False}
     if sex_not_split(parsed, result):
         c["sex"] = "계"
     return c
@@ -2079,9 +2083,15 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
         return None
     trace = res.get("trace") or {}
     ranked_scope = composite.RANKED_SCOPE.search(question)
-    if not ranked_scope and not await composite.is_composite(question, trace):
+    # 값의 조건을 만족하는 지역을 묻는 말('…보다 많은 시도는')은 판별 LLM 없이 복합으로 본다:
+    # 사전 경로는 지역 하나(전국)의 값이나 전체 순위로 답해 조건을 거르지 않는다
+    filter_scope = composite.FILTER_SCOPE.search(question)
+    gated = ranked_scope or filter_scope
+    if not gated and not await composite.is_composite(question, trace):
         return None
-    flow.add("복합 판별", "복합", str((trace.get("composite_gate") or {}).get("why") or "")[:120])
+    why = "값의 조건을 만족하는 지역을 물음" if filter_scope and not ranked_scope else ""
+    why = why or str((trace.get("composite_gate") or {}).get("why") or "")
+    flow.add("복합 판별", "복합", why[:120])
     sid = (state or {}).get("search_session") or table_guide.new_search_session()
     try:
         found = _keep(await table_guide.find_tables(question, sid, None, None))
@@ -2089,6 +2099,16 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     except Exception:
         logger.exception("복합 질문 계산 실패")
         alt = None
+    if alt is None and filter_scope and not ranked_scope:
+        flow.add("복합 계산", "답변 불가", "조건을 만족하는 지역을 고르지 못함")
+        return {
+            "status": "partial_match",
+            "answer": "질문의 조건을 만족하는 지역을 골라 계산하지 못했습니다.",
+            "parsed": parsed,
+            "result": {"status": "partial_match", "final": True},
+            "sources": [],
+            "trace": trace,
+        }
     if alt is None:
         if not ranked_scope or not _ranked_by_other(question, ranked_scope, parsed, trace):
             return None
@@ -4601,6 +4621,10 @@ def _summary(result: dict | None) -> dict | None:
         return None
 
 
+# 계산하지 못한 답: 호출 제한에 걸린 단계가 있었다면 그 때문일 수 있다
+UNCOMPUTED = ("tables", "partial_match", "no_joint_table")
+
+
 async def handle(
     session_id: str | None,
     question: str,
@@ -4644,6 +4668,15 @@ async def handle(
         _found_now.set(None)
         _session_now.set(sid)
         res, sources, notice = await _turn(state, question, selections, user_id)
+        if res.get("status") in UNCOMPUTED and (limited := llm_calls.last_rate_limit(calls)):
+            # 답을 내지 못했는데 그사이 호출 제한에 걸린 단계가 있다: 그 단계가 실패해 못 낸
+            # 답일 수 있으니 '계산하지 못했습니다'로 남기지 않고 잠시 뒤 다시 묻게 한다
+            raise HcxError(
+                RATE_LIMIT_CODE,
+                "호출 제한으로 답을 내지 못함",
+                429,
+                retry_after=limited.get("retry_after"),
+            )
         talk = res.get("talk_summary")
         report_ref = res.get("report_ref")
         asked = talk["asked"] if talk else question

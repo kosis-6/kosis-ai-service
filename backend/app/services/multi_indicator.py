@@ -44,7 +44,12 @@ def target_parsed(parsed: dict, target: dict, kind: str | None = None) -> dict:
     span = target.get("span") or target.get("question") or ""
     # 계획의 dict(사전 지표 이름)가 있으면 그것으로. "젊은 사람 대비 노인 부담"처럼 구절로는
     # 사전에 못 잇지만 계획이 search를 '노년부양비'로 쓴 경우
-    name = target.get("dict") or indicators.canonical_name(span) or span
+    name = target.get("dict") or indicators.canonical_name(span)
+    if not name and not target.get("span") and indicators.spec(parsed.get("indicator") or ""):
+        # 지표가 하나인 질문은 지표 구절(span)이 없어 질문 전체가 이름이 된다. 그 지표는 질문
+        # 이해가 읽은 사전 지표다 ('고령인구 비율이 전국보다 높은 시도는?' → 고령인구 비율)
+        name = parsed["indicator"]
+    name = name or span
     q = {
         **parsed,
         "indicator": name,

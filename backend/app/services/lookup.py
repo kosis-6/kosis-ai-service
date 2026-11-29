@@ -420,12 +420,28 @@ def _pick(spec, level, y0, y1, sex):
         if lo <= y0 and y1 <= hi:
             return s, None
     lo, hi = min(a for _, (a, _) in spans), max(b for _, (_, b) in spans)
+    if MONTHS.get() is not None and (latest := _latest_month(s for s, _ in spans)):
+        # 월을 물었다: 그달이 아직 공표되지 않았으면 연간 범위가 아니라 마지막 달을 알린다
+        y, m = divmod(latest, 100)
+        return None, {
+            "status": "out_of_range",
+            "indicator": spec["name"],
+            "reason": f"{spec['name']} 월별 자료는 {y}년 {m}월까지 있습니다.",
+            "available_years": [lo, hi],
+            "latest_month": [y, m],
+        }
     return None, {
         "status": "out_of_range",
         "indicator": spec["name"],
         "reason": f"{spec['name']} 자료는 {lo}~{hi}년만 있습니다.",
         "available_years": [lo, hi],
     }
+
+
+def _latest_month(sources) -> int | None:
+    """월별 출처들의 마지막 시점 (202609꼴). 월별 행이 없으면 None"""
+    found = [_month_range(s["table"], _items(s))[1] for s in sources]
+    return max((v for v in found if v), default=None)
 
 
 def _level(regs):

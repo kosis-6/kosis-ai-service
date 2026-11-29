@@ -3579,3 +3579,36 @@ def test_report_answer_keeps_the_last_statistics_answer() -> None:
     after = s.next_state(prev, "지금까지 정리해줘", report, {})
     assert after["last"] == last and after["history"] == ["추이"]
     assert after["conditions"] == {"type": "trend"} and after["turn_no"] == 2
+
+
+def test_follow_up_keeps_the_year_a_latest_annual_answer_used() -> None:
+    """'최신'을 그해 연간 값으로 답했으면 이어 묻는 말도 그해로 (월 값으로 답했으면 최신 그대로)"""
+    latest = {**BASE, "type": "rank", "year": None, "asked": {"latest": True}}
+    annual = s.effective(latest, {"status": "ok", "year": 2025, "ranking": []})
+    assert annual["year"] == 2025 and annual["asked"]["latest"] is False
+    monthly = s.effective(latest, {"status": "ok", "year": 2026, "as_of": "2026년 10월 말"})
+    assert monthly["asked"]["latest"] is True
+
+
+def test_unanswered_turn_after_a_rate_limit_asks_to_retry(talk: Talk, monkeypatch) -> None:
+    """답을 내지 못했는데 그사이 호출 제한에 걸린 단계가 있으면 '계산하지 못했습니다' 대신
+    호출 제한(잠시 뒤 다시)으로 알린다. 답을 냈으면 그 답을 둔다"""
+    from app.services import llm_calls
+    from app.services.hcx_client import HcxError
+
+    status = {"now": "partial_match"}
+
+    async def turn(state, question, selections=None, user_id=None):
+        limited = HcxError("42901", "Too many requests", 429, retry_after=38.0)
+        llm_calls.record(
+            llm="hcx", model="m", ms=1, options={}, attempts=1, waited_ms=0, error=limited
+        )
+        res = {"status": status["now"], "answer": "계산하지 못했습니다.", "request_type": s.NEW}
+        return {**res, "parsed": {}, "result": {"status": status["now"]}, "trace": {}}, {}, None
+
+    monkeypatch.setattr(s, "_turn", turn)
+    with pytest.raises(HcxError) as raised:
+        asyncio.run(s.handle(None, "2024년 출생아 수가 사망자 수보다 많은 시도는?"))
+    assert raised.value.is_rate_limit and raised.value.retry_after == 38.0
+    status["now"] = "ok"
+    assert asyncio.run(s.handle(None, "서울 출생아 수"))["status"] == "ok"

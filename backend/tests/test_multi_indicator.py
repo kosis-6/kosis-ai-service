@@ -614,3 +614,17 @@ def test_split_table_answer_keeps_each_measure_for_follow_ups() -> None:
     res = multi_indicator._side_by_side("q", parsed, ok, [], {})
     assert res["parsed"]["type"] == "value"
     assert list(res["parsed"]["measure_conditions"]) == ["강아지 키우는 집", "고양이 키우는 집"]
+
+
+def test_single_indicator_target_uses_the_understood_dictionary_indicator(monkeypatch) -> None:
+    """지표가 하나인 질문의 꾸러미에는 지표 구절이 없어 질문 전체가 이름이 된다. 그 지표는 질문
+    이해가 읽은 사전 지표다"""
+    monkeypatch.setattr(
+        multi_indicator.indicators, "spec", lambda n: {"name": n} if n == "고령인구 비율" else None
+    )
+    monkeypatch.setattr(multi_indicator.indicators, "canonical_name", lambda n: None)
+    target = {"question": "고령인구 비율이 전국보다 높은 시도는?"}
+    p = multi_indicator.target_parsed({**BASE, "indicator": "고령인구 비율"}, target, "rank")
+    assert p["indicator"] == "고령인구 비율"
+    named = {**target, "span": "강아지 키우는 집"}
+    assert multi_indicator.target_parsed(BASE, named, "rank")["indicator"] == "강아지 키우는 집"

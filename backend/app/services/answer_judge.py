@@ -56,8 +56,11 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     if f := p.get("filtered"):
         # 복합 질문의 조건 걸러내기 결과: 순위로 읽혀 "하나를 물었는데 N곳" · "걸러야 하는데 순위"로
         # 막히지 않게
+        from app.services.qa import cond_before
+
+        cond = cond_before(str(f.get("cond")))
         return [
-            f"형태: 조건 걸러내기 — {f.get('cond')}인 {p.get('level') or ''} 전부 "
+            f"형태: 조건 걸러내기 — {cond} {p.get('level') or ''} 전부 "
             f"({f.get('count')}곳, 전체 {f.get('total')}곳 중). 순위가 아님"
         ]
     if p.get("ranking"):

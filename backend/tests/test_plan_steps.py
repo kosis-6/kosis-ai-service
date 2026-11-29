@@ -132,3 +132,49 @@ def test_normalize_moves_a_cond_on_combine_into_a_filter_step() -> None:
 def test_combine_how_reads_a_plus_formula_as_sum() -> None:
     assert ps._combine_how("고령 사망자 증가 + 출생아 수 변화 = 사망 증가 − 출생 감소") == "sum"
     assert ps._combine_how("두 값의 차이") == "diff"
+
+
+def test_combine_follows_the_operation_the_question_states(monkeypatch) -> None:
+    """계획기가 how 를 비워 이유 글('…대비 사망자 수 비율')로 비율이 됐어도, 질문이 '차이'라고
+    했으면 차이로 계산한다. 지표 이름 속의 말('합계출산율'의 합계)은 연산이 아니다"""
+    names = {"출생아 수", "사망자 수", "합계출산율", "조출생률"}
+
+    def find_in_text(text):
+        t = text.replace(" ", "")
+        found = []
+        for name in names:
+            key = name.replace(" ", "")
+            if key in t:
+                found.append((t.find(key), t.find(key) + len(key), name))
+        return found
+
+    monkeypatch.setattr("app.services.indicators.find_in_text", find_in_text)
+    steps = [
+        {"op": "get", "indicator": 0},
+        {"op": "get", "indicator": 1},
+        {"op": "combine", "a": 0, "b": 1, "how": "ratio", "scale": 100},
+        {"op": "rank", "of": 2, "top": 3},
+    ]
+    fixed = ps.ground_combine("2024년 시도별 출생아 수와 사망자 수 차이 순위", steps)
+    assert fixed and steps[2]["how"] == "diff" and "scale" not in steps[2]
+    assert ps.stated_how("합계출산율과 조출생률 차이") == "diff"
+    assert ps.stated_how("출생아 수와 사망자 수") is None  # 연산을 말하지 않음 → 계획 그대로
+    assert ps.stated_how("출생아 수 차이 비율") is None  # 둘 다 말함 → 계획 그대로
+
+
+def test_more_than_becomes_a_positive_difference() -> None:
+    """'A가 B보다 많은 지역'은 A − B > 0. 계획기가 비율(%)을 만들고 '1 초과'로 걸렀어도 맞춘다.
+    B 는 '보다' 바로 앞의 지표다"""
+    steps = [
+        {"op": "get", "indicator": 0},
+        {"op": "get", "indicator": 1},
+        {"op": "combine", "a": 0, "b": 1, "how": "ratio", "scale": 100},
+        {"op": "filter", "of": 2, "cond": {"gt": 1}},
+    ]
+    spans = ["출생아 수", "사망자 수"]
+    assert ps.ground_comparison("출생아 수가 사망자 수보다 많은 시도는?", steps, spans)
+    assert steps[2] == {"op": "combine", "a": 0, "b": 1, "how": "diff"}
+    assert steps[3]["cond"] == {"gt": 0}
+    steps[2].update(a=1, b=0)
+    ps.ground_comparison("사망자 수가 출생아 수보다 적은 시도", steps, ["사망자 수", "출생아 수"])
+    assert (steps[2]["a"], steps[2]["b"], steps[3]["cond"]) == (0, 1, {"lt": 0})

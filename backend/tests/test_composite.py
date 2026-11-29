@@ -236,3 +236,38 @@ def test_filter_result_is_a_condition_list_not_a_ranking() -> None:
     assert r0["as_of"] == "2021년→2025년" and r0["ranking"] == []
     assert "0건 초과인 시도는 없습니다 (전체 16곳 중)" in qa.summary(r0)
     assert "latest" not in qa.summary(r0)
+
+
+def test_filter_question_is_recognized_without_the_gate() -> None:
+    """값의 조건을 만족하는 지역을 묻는 말은 판별 LLM 없이 복합으로 본다"""
+    for q in (
+        "2024년 출생아 수가 사망자 수보다 많은 시도는?",
+        "고령인구 비율이 전국보다 높은 시도는?",
+        "2024년 합계출산율이 0.8 이상인 시도",
+        "인구가 100만 명 넘는 시군구",
+        "서울보다 인구가 많은 시도",
+    ):
+        assert composite.FILTER_SCOPE.search(q), q
+    for q in (
+        "20세 이상 인구가 가장 많은 시도",  # 연령 조건 · 순위
+        "2명 이상 자녀를 둔 가구가 많은 시도",
+        "출생아 수가 많은 시도 3곳",
+        "서울 인구는 부산보다 많아?",  # 두 지역 비교
+    ):
+        assert not composite.FILTER_SCOPE.search(q), q
+
+
+def test_a_filter_step_is_never_a_simple_plan() -> None:
+    """지금 경로에는 조건 거르기가 없어 get → filter 도 복합으로 계산한다"""
+    steps = [
+        {"op": "get", "indicator": 0, "regions": "all"},
+        {"op": "filter", "of": 0, "cond": {"above": "전국"}},
+    ]
+    assert not composite.simple_plan(steps)
+    assert composite.simple_plan([steps[0], {"op": "rank", "of": 0, "top": 3}])
+
+
+def test_filter_condition_reads_like_the_answer_values() -> None:
+    assert composite._cond_text({"ge": 0.8}, "가임여성 1명당 명") == "0.8 이상"
+    assert qa.cond_before("0.8 이상") == "0.8 이상인"
+    assert qa.cond_before(composite._cond_text({"above": "전국"}, "%")) == "전국보다 높은"
