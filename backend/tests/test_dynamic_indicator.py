@@ -252,6 +252,16 @@ def test_name_ignores_terms_with_years_or_regions(monkeypatch, term: str) -> Non
     assert spec["name"] == "1인가구 수"
 
 
+def test_ratio_dictionary_name_is_not_given_to_a_count_cell(monkeypatch) -> None:
+    """사전의 비율 지표 이름이 칸 이름을 품어도 고른 칸이 사람 수면 그 이름을 안 쓴다"""
+    real = indicators.spec
+    monkeypatch.setattr(
+        indicators, "spec", lambda n: {"unit": "%"} if "비율" in str(n) else real(n)
+    )
+    spec = build("2020년 서울 1인 가구 어느 정도야", indicator="1인 가구 비율")
+    assert spec["kind"] == "count" and spec["name"] == "1인가구 수"
+
+
 def test_dynamic_spec_is_reused_only_when_fixed_conditions_match() -> None:
     spec = build("서울 1인 가구 중 여성 비율", indicator="1인 가구 중 여성 비율", sex="여")
     q = {"indicator": spec["name"], "sex": "여", "dynamic_spec": spec}

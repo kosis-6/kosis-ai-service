@@ -1401,6 +1401,10 @@ def _plain_name(
             continue
         if indicators.find_regions(str(term)):
             continue
+        if (sp := indicators.spec(str(term))) and (sp.get("unit") == "%") != (unit == "%"):
+            # 사전 지표와 고른 칸의 값 종류가 다르면(비율 지표인데 사람 수 칸) 사전 이름을 쓰지
+            # 않는다: 다른 표에서 외국인 수를 꺼내고 '등록외국인 비율'로 답하던 것 (11/30)
+            continue
         named = _term_name(str(term))
         about = _norm(_label_name(target)) if target else ""
         needed = informative if source == "term" else words
