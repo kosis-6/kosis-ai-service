@@ -4,6 +4,7 @@ from typing import Any
 MAX_BARS = 15
 MAX_PARTS = 6
 MAX_LINES = 6  # 겹쳐 그리는 꺾은선 수 (화면의 선 색 수와 같다)
+PARTS_SUM_TOLERANCE = 0.5  # 구성비 합이 100%에서 이만큼(%p)까지 벗어나도 반올림으로 본다
 
 
 def crowded(chart: dict) -> bool:
@@ -131,6 +132,25 @@ def _keep_ends(rows: list[dict]) -> list[dict]:
     return [rows[i] for i in sorted(ends | set(rest))]
 
 
+def _named_below(result: dict, items: list[dict]) -> tuple[int, str] | None:
+    """순위 답 문장이 말하는 지역 가운데 위에서 MAX_BARS개 밖에 있는 것 → (막대 위치, 안내 말).
+    qa 순위 요약과 같은 조건: 특정 지역의 순위를 물었으면 그 지역('세종은 17위'),
+    전체 지역의 순위면 마지막 지역('가장 낮은 곳은 세종'). 값이 있어야 막대로 남길 수 있다"""
+    drawn = [x for x in items if _number(x.get("value"))]  # 막대로 그리는 순서 그대로
+    if target := result.get("target"):
+        name = target.get("region")
+    elif len(items) == result.get("total_regions") and _number(items[-1].get("value")):
+        name = items[-1].get("region")
+    else:
+        return None
+    at = next((i for i, x in enumerate(drawn) if x.get("region") == name), None)
+    if at is None or at < MAX_BARS:
+        return None
+    rank = drawn[at].get("rank") or items.index(drawn[at]) + 1
+    said = f"{name}({rank}위)" if target else f"마지막 {rank}위"
+    return at, said
+
+
 def _bar(
     result: dict, items: list[dict], order: str | None = None, ranked: bool = False
 ) -> dict | None:
@@ -144,18 +164,13 @@ def _bar(
             " (가장 높은 곳과 가장 낮은 곳은 포함)."
         )
         rows = _keep_ends(rows)
-    elif len(rows) > MAX_BARS and len(items) == result.get("total_regions"):
-        # 지역 전체 순위: 답 문장이 마지막 곳('가장 적은 곳은 세종')을 말하므로 위에서
-        # MAX_BARS-1개 + 마지막 순위. 순서가 끊기는 것은 이름에 순위를 붙여 보인다
-        # (11/29 PR 검토 #259 · #261, 세진 결정)
-        last = rows[-1]
-        valued = [i for i in items if _number(i.get("value"))]
-        rank = valued[-1].get("rank") or len(rows)
-        note = (
-            f"전체 {len(rows)}개 지역 중 위에서 {MAX_BARS - 1}개와 "
-            f"마지막 순위({rank}위)를 그렸습니다."
-        )
-        rows = [*rows[: MAX_BARS - 1], {**last, "label": f"{last['label']} ({rank}위)"}]
+    elif len(rows) > MAX_BARS and (named := _named_below(result, items)):
+        # 답 문장이 말한 지역이 위에서 자른 막대에 없었다 (11/29 차트 점검: 시도별 고령인구
+        # 비율 비교 → '가장 낮은 곳은 세종', '세종은 몇 위?' → '17위').
+        # 위에서 하나 덜 그리고 그 지역을 붙인다
+        at, said = named
+        note = f"전체 {len(rows)}개 지역 중 위에서 {MAX_BARS - 1}개와 {said}만 그렸습니다."
+        rows = rows[: MAX_BARS - 1] + [rows[at]]
     elif len(rows) > MAX_BARS:
         note = f"전체 {len(rows)}개 지역 중 위에서 {MAX_BARS}개만 그렸습니다."
         rows = rows[:MAX_BARS]
@@ -178,22 +193,31 @@ def _parts(result: dict) -> dict | None:
     if len(rows) < 2:
         return None
     year = _when(result)
-    note = None
-    if len(rows) > MAX_PARTS:
+    notes = []
+    # 화면의 나뉜 막대는 항목 합을 막대 전체로 놓고 나눈다. 합이 100%가 아니면 (일부 항목만 ·
+    # 겹치는 항목 · 빠진 항목) 비율이 실제와 다르게 보이므로 비율 길이 그대로인 막대로 그린다
+    total = sum(r["value"] for r in rows)
+    whole = abs(total - 100) <= PARTS_SUM_TOLERANCE
+    if not whole:
+        notes.append(
+            f"항목 비율의 합이 {round(total, 1):g}%로 100%가 아니어서"
+            " 나뉜 막대 대신 막대로 그렸습니다."
+        )
+    if len(rows) > MAX_PARTS or not whole:
         # 항목이 많으면 비율이 큰 순서의 막대. 지역 막대처럼 MAX_BARS개까지만 그린다
         # (11/27 차트 점검: 이 경로만 자르지 않아 항목 수만큼 막대가 나갔다)
         rows = sorted(rows, key=lambda r: -r["value"])
         if len(rows) > MAX_BARS:
-            note = f"전체 {len(rows)}개 항목 중 비율이 큰 {MAX_BARS}개만 그렸습니다."
+            notes.append(f"전체 {len(rows)}개 항목 중 비율이 큰 {MAX_BARS}개만 그렸습니다.")
             rows = rows[:MAX_BARS]
     return {
-        "type": "parts" if len(rows) <= MAX_PARTS else "bar",
+        "type": "parts" if whole and len(rows) <= MAX_PARTS else "bar",
         "title": _title(year, result.get("region"), result.get("indicator"), _sex(result)),
         "category": "항목",
         "rows": rows,
         "unit": "%",
         "count_unit": result.get("count_unit") or "명",
-        "note": note,
+        "note": " ".join(notes) or None,
     }
 
 

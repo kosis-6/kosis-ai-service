@@ -55,7 +55,7 @@ def _source(
     src = qa.sources(result)
     tbl_id = src[0]["tbl_id"] if src else None
     if not tbl_id:
-        return None, {}, {}, {}
+        return None, {}, {}, {}, set()
     sp = _spec_for(parsed, tbl_id, result)
     source = next((s for s in sp.get("sources") or [] if s.get("table") == tbl_id), {})
     sex = result.get("sex") or parsed.get("sex") or "계"
@@ -76,7 +76,31 @@ def _source(
             decided[int(m[1])] = set(codes)
             if len(codes) == 1:
                 forced[int(m[1])] = codes[0]
-    return tbl_id, forced, decided, sp
+    return tbl_id, forced, decided, sp, _split_dims(tbl_id, result, source)
+
+
+def _split_dims(tbl_id: str, result: dict, source: dict) -> set[int]:
+    """구성 답이 항목으로 나눠 보인 표의 분류 번호. 그 분류 전체를 가리키는 조건('연령대별')은
+    사전 답이 담은 것이다 (11/29 점검: '2020년 서울 연령대별 인구 구성비'가 사전으로 유소년 ·
+    생산연령 · 고령 구성을 내고도 '연령대'를 쓰지 않은 칸으로 보고 넘겨 15세이상 표로 답을 못 함)"""
+    if not result.get("parts"):
+        return set()
+    from app.services import dynamic_indicator as di
+    from app.services import lookup
+
+    if col := source.get("parts_dim"):
+        return {lookup._dim_no(col)}
+
+    dims, region_dim, _ = di.schema(tbl_id)
+    # 인구 구성(indicators.composition)은 by로 성별 또는 연령대를 나눈다. 표에서 그 분류를 찾는
+    # 기준은 binding.bind와 같다
+    if result.get("by") == "sex":
+        found = (d for d in dims if d.no != region_dim and d.sex_codes())
+    elif result.get("by") == "age":
+        found = (d for d in dims if d.no not in (0, region_dim) and d.is_age() and d.total())
+    else:
+        return set()
+    return {d.no for d in [next(found, None)] if d is not None}
 
 
 def _indicator_words(sp: dict, parsed: dict) -> list[str]:
@@ -95,7 +119,11 @@ def _in_indicator(value: str, words: list[str]) -> bool:
 
 
 def _ignored(
-    b: "binding.Binding", tbl_id: str, decided: dict[int, set[str]], words: list[str]
+    b: "binding.Binding",
+    tbl_id: str,
+    decided: dict[int, set[str]],
+    words: list[str],
+    split: set[int] = frozenset(),
 ) -> list[str]:
     from app.services import dynamic_indicator as di
 
@@ -105,6 +133,8 @@ def _ignored(
         if x.dim is None or x.dim == 0:
             continue
         if x.by in ("forced", "total", "default", "region", "period"):
+            continue
+        if x.by == "dim" and x.dim in split:
             continue
         if x.dim in decided:
             if x.by != "dim" and set(x.codes or []) <= decided[x.dim]:
@@ -145,7 +175,7 @@ async def _conditions(question: str) -> dict[str, Any]:
 def judge(question: str, parsed: dict, result: dict, u: dict) -> dict[str, Any] | None:
     from app.services import qa
 
-    tbl_id, forced, decided, sp = _source(result, parsed)
+    tbl_id, forced, decided, sp, split = _source(result, parsed)
     if not tbl_id:
         return None
     cond = dict(u.get("conditions") or {})
@@ -170,7 +200,7 @@ def judge(question: str, parsed: dict, result: dict, u: dict) -> dict[str, Any] 
     }
     b = binding.bind(tbl_id, question, {**parsed, "sex": None}, slots, forced)
     words = _indicator_words(sp, parsed)
-    reasons = _unbound_reasons(b, parsed, words) + _ignored(b, tbl_id, decided, words)
+    reasons = _unbound_reasons(b, parsed, words) + _ignored(b, tbl_id, decided, words, split)
     requested = None
     if age_changed:
         topic = indicators.canonical_name(u.get("topic") or "")

@@ -1751,6 +1751,16 @@ def population_modifier(question):
     for m in POPULATION_NOUN.finditer(question):
         if BY_REGION.fullmatch(m[1]):
             continue
+        if any(SEX_SPLIT.fullmatch(w) for w in (m[1], POPULATION_PARTICLE.sub("", m[1]))):
+            # '성별 · 남녀 인구'는 남녀로 나눈 인구 (_both_sexes와 같은 기준)이지 인구를 좁히는
+            # 말이 아니다. 그 앞의 말은 같은 기준으로 본다 ('외국인 성별 인구'의 '외국인').
+            # 11/29 점검: '2023년 부산 성별 인구 구성비'가 사전 답을 내고도 '인구에 수식어'로
+            # 넘겨 표 안내로 끝났다
+            before = question[: m.start(1)].split()
+            if before and not re.search(r"(와|과|하고|랑|및|,)$", before[-1]):
+                if word := _modifier_word(before[-1]):
+                    return word
+            continue
         if word := _modifier_word(m[1]):
             return word
         # '가구의 85세 이상 인구' · '외국인 30대 인구': 숫자 연령은 이름 연령(노인 · 청년)과 달리
