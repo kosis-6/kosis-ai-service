@@ -82,6 +82,13 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
             # 묶음 합계 vs 지역 (qa._group_vs): 묶음을 더해 한 값으로 견줬다는 것을 적는다 (11/28)
             line += f" — {summed}"
         return [line]
+    if parts := p.get("parts"):
+        # 구성비 (indicators.composition · lookup.composition): 항목마다 비중을 냈다. 이 칸이 없어
+        # '형태: 값 하나'로 보여 판정이 "구성비를 물었으나 값 하나로 답함"으로 막았다 (11/29 점검:
+        # '2020년 서울 연령대별 인구 구성비' → 다시 계산 2회 · 30초 뒤 처음 답 + 주의)
+        shown = ", ".join(f"{x.get('label')} {x.get('share')}%" for x in parts[:8])
+        more = f" 외 {len(parts) - 8}개" if len(parts) > 8 else ""
+        return [f"형태: 구성비 — 전체를 {len(parts)}개 항목으로 나눈 비중 ({shown}{more})"]
     if cats := p.get("categories"):
         # 값이 큰 순으로 보여 준다: 분류 순위("어느 나라 사람이 제일 많아")의 답은 categories 에
         # 모든 구분이 표 순서대로 들어 있어, 앞 다섯 개만 보이면 판정이 순위를 못 뽑았다고 봤다

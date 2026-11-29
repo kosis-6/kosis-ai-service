@@ -669,6 +669,23 @@ def test_region_word_before_population_is_not_a_modifier(question: str, modifier
     assert qa.population_modifier(question) == modifier
 
 
+@pytest.mark.parametrize(
+    ("question", "modifier"),
+    [
+        # 11/29 점검: '성별'은 남녀로 나눈 인구라 인구를 좁히지 않는다 ('연령대별'과 같다)
+        ("2023년 부산 성별 인구 구성비", None),
+        ("서울 성별 인구 몇 명", None),
+        ("2020년 서울 연령대별 인구 구성비", None),
+        # 성별 앞의 수식어는 그대로 본다. 성별이 아닌 '…성별'(특성별)도 그대로 수식어다
+        ("외국인 성별 인구", "외국인"),
+        ("외국인 남녀 인구", "외국인"),
+        ("가구 특성별 인구", "특성"),
+    ],
+)
+def test_sex_breakdown_word_is_not_a_population_modifier(question: str, modifier) -> None:
+    assert qa.population_modifier(question) == modifier
+
+
 def test_population_word_still_replaces_unsaid_indicator() -> None:
     p = qa.correct("서울 인구 몇 명이야?", parsed(indicator="주민 수", regions=["서울"]), TODAY)
     assert p["indicator"] == "총인구"
