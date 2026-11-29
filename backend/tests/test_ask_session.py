@@ -3380,3 +3380,14 @@ def test_level_change_clears_the_old_scope(before, changes, within, sido) -> Non
     base = {"type": "rank", "indicator": "총인구", "regions": [], "within": None, "sido": None}
     out, _ = s.apply_changes({**base, **before}, changes)
     assert (out["level"], out["within"], out["sido"]) == (changes["level"], within, sido)
+
+
+def test_report_agent_state_survives_a_refusal_turn() -> None:
+    """거절한 보고서 제안 · 보고서 번호가 답변 불가 · 표 안내 답 뒤에도 남는다 (11/29 #256)"""
+    prev = {"turn_no": 3, "report_agent": {"declined": True, "offered": True, "report_id": 7}}
+    refused = {"status": "out_of_scope", "result": {"status": "out_of_scope"}, "question": "q"}
+    valued = {"status": "ok", "result": {"status": "ok", "value": 1}, "parsed": {}, "question": "q"}
+    for res in (refused, valued):
+        after = s.next_state(prev, "q", res, {})
+        assert after["report_agent"]["declined"] is True and after["report_agent"]["report_id"] == 7
+    assert "report_agent" not in s.next_state({"turn_no": 1}, "q", valued, {})

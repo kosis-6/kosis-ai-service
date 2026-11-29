@@ -2782,6 +2782,7 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
             or prev.get("search_session"),
             "recent": recent,
             "turn_no": turn_no,
+            **_kept_report_agent(prev),
         }
     asked = res.get("question") or question
     conditions = effective(res.get("parsed") or {}, res.get("result") or {})
@@ -2805,7 +2806,15 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
         "search_session": prev.get("search_session"),
         "recent": recent,
         "turn_no": turn_no,
+        **_kept_report_agent(prev),
     }
+
+
+def _kept_report_agent(prev: dict) -> dict:
+    """보고서 에이전트 · 제안 상태(제안했음 · 거절함 · 본 지표 · 보고서 번호)는 다음 답에도 옮긴다.
+    11/29 PR 검토 #256: 답변 불가 · 표 안내처럼 보고서에 못 담는 답 뒤에 이 상태가 사라져 거절한
+    제안이 다시 떴다 (담을 수 있는 답은 report_offer.update 가 다시 합쳐 넣어 드러나지 않았다)"""
+    return {"report_agent": prev["report_agent"]} if prev.get("report_agent") else {}
 
 
 async def _attach_tables(res: dict, state: dict | None, question: str, user_id: int | None) -> None:
