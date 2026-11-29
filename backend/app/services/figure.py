@@ -90,6 +90,10 @@ def _shape(r: dict) -> tuple[str, Any, list[dict], dict | None] | None:
     if r.get("values"):
         rows = [{"label": v["region"], "value": v.get("value")} for v in r["values"]]
         return "compare", None, rows, None
+    if r.get("ranking") and r.get("filtered"):
+        # 조건 거르기 결과: 조건을 만족한 지역 목록이지 순위가 아니다
+        rows = [{"label": v["region"], "value": v.get("value")} for v in r["ranking"]]
+        return "compare", None, rows, None
     if r.get("ranking"):
         rows = [
             {"label": v["region"], "value": v.get("value"), "rank": v.get("rank")}

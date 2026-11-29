@@ -362,14 +362,21 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
     if table.order is None:
         # 순위 step 이 아닌 결과(여러 지역의 변화 · 비율)는 값이 큰 순으로 보여 준다
         regions = sorted(regions, key=lambda r: (table.single(r) is None, -(table.single(r) or 0)))
-    items = _ranked(regions, table, bool(table.meta.get("ascending")))
-    return {
+    # 값이 없는 지역(두 지표의 차이에서 한쪽이 없음)은 순위를 매길 수 없다: 순위에 넣지 않고 따로
+    unranked = [r for r in regions if table.single(r) is None]
+    items = _ranked(
+        [r for r in regions if r not in unranked], table, bool(table.meta.get("ascending"))
+    )
+    out = {
         **base,
         "ranking": items,
         "order": "낮은 순" if table.meta.get("ascending") else "높은 순",
         "level": level,
         "total_regions": table.meta.get("total_regions") or len(items),
     }
+    if unranked:
+        out["unranked"] = unranked
+    return out
 
 
 def _ranked(regions: list[str], table: Table, ascending: bool) -> list[dict]:
@@ -480,6 +487,8 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         leads.append(
             "지역별 전 → 후: " + ", ".join(f"{r} {_cell(out, r)}" for r in out.regions()[:10])
         )
+    if unranked := result.get("unranked"):
+        leads.append(f"값이 없어 순위에서 뺀 곳: {', '.join(unranked)}")
     result["notes"] = [*leads, "질문을 계산 순서로 나눠 차례로 계산했습니다"]
     # 답 판정이 "걸러내기 · 변화량이 빠졌다"고 틀리게 걸지 않도록 계산 순서를 결과에 남긴다
     result["steps_text"] = " → ".join(

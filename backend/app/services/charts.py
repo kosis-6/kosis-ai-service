@@ -227,6 +227,9 @@ def build(result: dict | None) -> dict | None:
         chart = _line(result)
     elif result.get("values"):
         chart = _bar(result, result["values"])
+    elif result.get("ranking") and result.get("filtered"):
+        # 조건 거르기 결과도 지역 목록을 ranking 에 싣지만 순위가 아니다 ('N위' 안내 없이)
+        chart = _bar(result, result["ranking"], result.get("order"))
     elif result.get("ranking"):
         chart = _bar(result, result["ranking"], result.get("order"), ranked=True)
     elif result.get("parts"):

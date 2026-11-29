@@ -4233,6 +4233,14 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
     # 이 답을 본다 (verdict 가 이 답의 판정이다). 고리가 실패로 끝나면 내는 것은 처음 답(res)이다
     cur = res
     started = time.monotonic()
+
+    def left() -> float:
+        return agent_action.MAX_SECONDS - (time.monotonic() - started)
+
+    def timed_out():
+        flow.add("다시 계산", "중단", f"{agent_action.MAX_SECONDS}초 넘음")
+        return _loop_end(res, record, "timeout", asked_back, original)
+
     while True:
         cells, fits, blocked = False, True, False
         if verdict.get("reason") in agent_action.REPICK_REASONS and agent_action.REPICK not in done:
@@ -4262,16 +4270,20 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             attempt["how"], attempt["computed"] = "give_up", False
             record.setdefault("retry", {"how": "give_up", "computed": False})
             return _loop_end(res, record, "give_up", asked_back, original)
-        if time.monotonic() - started > agent_action.MAX_SECONDS:
-            flow.add("다시 계산", "중단", f"{agent_action.MAX_SECONDS}초 넘음")
+        if left() <= 0:
             attempt["how"], attempt["computed"] = "timeout", False
-            return _loop_end(res, record, "timeout", asked_back, original)
+            return timed_out()
         done.add(action.name)
         tried += 1
         _retry_outcome.set(None)
         _retry_found.set(None)
         try:
-            again, how = await _retry(action, cur, verdict, state, asked, user_id, done)
+            # 상한은 시작 전에만 보면 그 안의 일(후보 칸마다 계산 · 판정)이 상한을 넘긴다
+            async with asyncio.timeout(left()):
+                again, how = await _retry(action, cur, verdict, state, asked, user_id, done)
+        except TimeoutError:
+            attempt["how"], attempt["computed"] = "timeout", False
+            return timed_out()
         except Exception:
             logger.exception("답 판정 뒤 다시 계산 실패")
             attempt["error"] = True
@@ -4321,9 +4333,15 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         else:
             progress.now(progress.CHECK)
             # 후보 칸 다시(_repick_candidates)는 후보마다 판정을 이미 받았다: 다시 부르지 않는다
-            second = again.pop("_prejudged", None) or await answer_judge.verdict(
-                shown, again.get("parsed"), again.get("result")
-            )
+            second = again.pop("_prejudged", None)
+            try:
+                async with asyncio.timeout(left()):
+                    second = second or await answer_judge.verdict(
+                        shown, again.get("parsed"), again.get("result")
+                    )
+            except TimeoutError:
+                attempt["timed_out"] = True
+                return timed_out()
             attempt["second"] = second
             if len(attempts) == 1:
                 record["second"] = second

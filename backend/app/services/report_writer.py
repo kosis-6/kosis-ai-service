@@ -318,6 +318,45 @@ def _other_result(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | No
     }
     if wrong := sorted(s for s in others - own if len(s) >= 2 and s in text):
         return f"근거 결과가 아닌 다른 결과의 지역({', '.join(wrong)})을 썼습니다"
+    return _misbound(text, by_id)
+
+
+def _figure_years(figure: dict) -> set[str]:
+    words = [figure.get("label") or "", str((figure.get("conditions") or {}).get("period") or "")]
+    words += [r.get("label") or "" for r in figure.get("rows") or []]
+    return set(YEAR_ONLY.findall(" ".join(words)))
+
+
+def _last_region(segment: str, stems: set[str]) -> str | None:
+    """구간에서 마지막에 쓴 결과 지역. 'A보다'의 A는 견주는 기준이라 그 값의 지역이 아니다"""
+    found = [
+        (m.start(), len(stem), stem)
+        for stem in stems
+        for m in re.finditer(re.escape(stem), segment)
+        if not re.match(r"\S*?보다", segment[m.end() :])
+    ]
+    return max(found)[2] if found else None
+
+
+def _misbound(text: str, by_id: dict) -> str | None:
+    """값마다 바로 앞(앞 자리표시자 뒤부터)에 쓴 지역 · 연도가 그 결과의 것인가. 문장 전체의
+    지역 · 연도가 근거 안에 있어도 두 결과의 값을 바꿔 붙이면('서울 {r2.value}, 부산 {r1.value}')
+    틀린 문장"""
+    stems = {
+        i: _region_stem((it["figure"].get("conditions") or {}).get("region"))
+        for i, it in by_id.items()
+    }
+    known = {s for s in stems.values() if len(s) >= 2}
+    start = 0
+    for m in PLACEHOLDER.finditer(text):
+        segment, start, rid = text[start : m.start()], m.end(), m.group(1)
+        if rid not in by_id:  # 비교 값(cN)은 두 결과에 걸친다
+            continue
+        if (said := _last_region(segment, known)) and said != stems[rid]:
+            return f"{{{rid}.value}} 앞에 그 결과가 아닌 지역({said})을 썼습니다"
+        years = YEAR_WORD.findall(segment)
+        if years and years[-1] not in _figure_years(by_id[rid]["figure"]):
+            return f"{{{rid}.value}} 앞에 그 결과가 아닌 연도({years[-1]}년)를 썼습니다"
     return None
 
 

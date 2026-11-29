@@ -672,3 +672,51 @@ def test_placeholder_sentence_must_match_its_result(text, ok) -> None:
     assert bool(kept["summary"]) is ok
     if not ok:
         assert any("근거 결과" in p for p in problems)
+
+
+@pytest.mark.parametrize(
+    ("text", "refs", "ok"),
+    [
+        (
+            "2020년 서울특별시 1인가구는 {r1.value}, 부산광역시는 {r2.value}였습니다.",
+            ["r1", "r2"],
+            True,
+        ),
+        (
+            "2020년 서울특별시 1인가구는 {r2.value}, 부산광역시는 {r1.value}였습니다.",
+            ["r1", "r2"],
+            False,
+        ),
+        # '부산광역시보다'는 견주는 기준이라 뒤 값의 지역이 아니다
+        (
+            "부산광역시보다 서울특별시가 {r1.value}로 {c1.value} 많았습니다.",
+            ["r1", "r2", "c1"],
+            True,
+        ),
+        (
+            "부산광역시보다 서울특별시가 {r2.value}로 {c1.value} 많았습니다.",
+            ["r1", "r2", "c1"],
+            False,
+        ),
+    ],
+)
+def test_each_value_sits_next_to_its_own_region(text, refs, ok) -> None:
+    """문장의 지역이 모두 근거 안에 있어도 값마다 앞에 쓴 지역이 그 결과의 것이어야 한다"""
+    its, cmp = two_regions()
+    allowed = w._allowed_numbers("t", None, its, cmp)
+    kept, problems, _ = w.check({"summary": [s(text, refs)]}, its, cmp, allowed)
+    assert bool(kept["summary"]) is ok, problems
+    if not ok:
+        assert any("그 결과가 아닌 지역" in p for p in problems)
+
+
+def test_each_value_sits_next_to_its_own_year() -> None:
+    its = items(
+        fig("2020년 서울특별시 1인가구", 100, period="2020년"),
+        fig("2025년 부산광역시 1인가구", 80, region="부산광역시", period="2025년"),
+    )
+    cmp = rc.compare(its)
+    allowed = w._allowed_numbers("t", None, its, cmp)
+    text = "1인가구는 2025년 {r1.value}, 2020년 {r2.value}였습니다."
+    _, problems, _ = w.check({"summary": [s(text, ["r1", "r2"])]}, its, cmp, allowed)
+    assert any("그 결과가 아닌 연도" in p for p in problems), problems

@@ -271,3 +271,36 @@ def test_filter_condition_reads_like_the_answer_values() -> None:
     assert composite._cond_text({"ge": 0.8}, "가임여성 1명당 명") == "0.8 이상"
     assert qa.cond_before("0.8 이상") == "0.8 이상인"
     assert qa.cond_before(composite._cond_text({"above": "전국"}, "%")) == "전국보다 높은"
+
+
+def test_region_without_a_value_is_left_out_of_the_ranking() -> None:
+    """두 지표의 차이에서 한쪽 값이 없는 지역은 순위를 매길 수 없다: 1위로 세지 않고 따로 둔다"""
+
+    class G:
+        sources = []
+
+    rows = {"대구": {"2024": None}, "세종": {"2024": 1249.0}, "울산": {"2024": -1061.0}}
+    r = composite._result(Table(rows, unit="명", label="출생아 수 − 사망자 수"), G(), "시도")
+    assert [(x["rank"], x["region"]) for x in r["ranking"]] == [(1, "세종"), (2, "울산")]
+    assert r["unranked"] == ["대구"] and r["total_regions"] == 2
+    assert "대구" not in qa.render(r) and "자료 없음" not in qa.render(r)
+
+
+def test_filter_result_is_not_drawn_or_summarized_as_a_ranking() -> None:
+    """17곳 모두 조건을 만족해도 차트 · 요약 카드 · 보고서 그림이 순위('마지막 17위', '2~3위')로
+    읽지 않는다"""
+    from app.services import answer_summary, charts, figure
+
+    class G:
+        sources = []
+
+    rows = {f"지역{i:02d}": {"2025": float(100 - i)} for i in range(17)}
+    t = Table(rows, unit="%", label="고령인구 비율")
+    t.meta.update(cond={"gt": 0}, total_regions=17, period="2025")
+    r = composite._result(t, G(), "시도")
+    r["status"] = "ok"
+    chart = charts.build(r)
+    assert chart and "위" not in (chart.get("note") or "")
+    _, points = answer_summary._leaf(r)
+    assert not any("위는" in p for p in points)
+    assert figure._shape(r)[0] == "compare"

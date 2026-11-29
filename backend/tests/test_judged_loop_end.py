@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import time
 
 import pytest
 
@@ -331,3 +332,44 @@ def test_refuse_on_recomputed_answer_does_not_end_the_loop(monkeypatch: pytest.M
     # refuse 가 아니라 처음 이유로 두 번째 행동을 골랐다
     assert seen == ["대상이 다름", "대상이 다름"]
     assert res["answer"].startswith("2020~2024년 추이")
+
+
+def test_time_limit_also_stops_work_already_started(monkeypatch) -> None:
+    """상한은 다시 계산을 시작하기 전만이 아니라 그 안의 일(후보 칸마다 계산 · 판정)에도 걸린다:
+    오래 걸리는 다시 계산을 상한에서 끊고 처음 답을 낸다"""
+    _actions(monkeypatch, agent_action.REPICK)
+    _judge(monkeypatch, RETRY)
+    monkeypatch.setattr(agent_action, "MAX_SECONDS", 0.2)
+
+    async def slow(action, res, verdict, state, asked, user_id, done=None):
+        await asyncio.sleep(5)
+        return None, "후보 칸 다시"
+
+    monkeypatch.setattr(ask_session, "_retry", slow)
+    started = time.monotonic()
+    res = _run(_first_answer())
+    assert res["answer"].startswith("2025년 서울 인구는 933만 명입니다.")
+    record = res["trace"]["answer_judge"]
+    assert record["end"]["how"] == "timeout" and record["attempts"][0]["how"] == "timeout"
+    assert time.monotonic() - started < 2
+
+
+def test_time_limit_covers_judging_the_new_answer(monkeypatch) -> None:
+    _actions(monkeypatch, agent_action.REPICK)
+    monkeypatch.setattr(agent_action, "MAX_SECONDS", 0.2)
+    calls = iter([RETRY])
+
+    async def verdict(question, parsed, result):
+        if (v := next(calls, None)) is not None:
+            return v
+        await asyncio.sleep(5)
+        return OK
+
+    monkeypatch.setattr(answer_judge, "enabled", lambda: True)
+    monkeypatch.setattr(answer_judge, "verdict", verdict)
+    again = {**_first_answer(), "answer": "다시 한 답", "result": {"status": "ok", "value": 1}}
+    _retry(monkeypatch, (again, "후보 칸 다시", None))
+    res = _run(_first_answer())
+    record = res["trace"]["answer_judge"]
+    assert record["end"]["how"] == "timeout" and record["attempts"][0].get("timed_out")
+    assert res["answer"].startswith("2025년 서울 인구는 933만 명입니다.")
