@@ -350,6 +350,35 @@ async def add_to_draft(user_id: int, turn_id: int, session_id: str | None = None
         return await _full(conn, user_id, report_id)
 
 
+async def replace_items(
+    user_id: int, report_id: int, previous: list[int], replacements: list[int]
+) -> tuple[dict, list[int]]:
+    """새 항목을 담을 수 있을 때만 기존 항목과 보고서 내용을 갱신한다."""
+    from app.core.db import engine
+
+    if not replacements:
+        raise ReportError(EMPTY, "바꿔 담을 결과를 먼저 골라 주세요.")
+    async with engine.begin() as conn:
+        if await _report(conn, user_id, report_id, lock=True) is None:
+            raise ReportError(NOT_FOUND, "보고서가 없습니다.")
+        removed = (
+            await conn.scalars(
+                text(
+                    "delete from app.report_items where report_id = :rid"
+                    " and turn_id = any(:ids) returning turn_id"
+                ),
+                {"rid": report_id, "ids": previous},
+            )
+        ).all()
+        changed = bool(removed)
+        for tid in dict.fromkeys(replacements):
+            if await _add(conn, user_id, report_id, tid):
+                changed = True
+        if changed:
+            await _touch(conn, report_id)
+        return await _full(conn, user_id, report_id), [tid for tid in previous if tid in removed]
+
+
 async def remove_item(user_id: int, report_id: int, turn_id: int) -> dict:
     from app.core.db import engine
 

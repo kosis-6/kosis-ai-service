@@ -236,8 +236,7 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
             "trace": {"report_agent": {"steps": [], "end": "login"}},
             "report_agent_state": {},
         }
-    ctx = tools.Ctx(sid, user_id, question, saved)
-    ctx.turn_no = (state or {}).get("turn_no")
+    ctx = tools.Ctx(sid, user_id, question, saved, (state or {}).get("turn_no"))
     trace: list[dict] = []
     started = time.monotonic()
     try:
@@ -265,6 +264,8 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
         }
         candidates = sorted(set(ctx.new_candidates) | ctx.confirmable)
     report = ctx.report
+    remaining = {item["turn_id"] for item in (report or {}).get("items") or []}
+    last_added = ctx.added_now or [tid for tid in ctx.previous_items if tid in remaining]
     res = {
         **base,
         "answer": answer,
@@ -284,7 +285,7 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
         "candidates": candidates,
         "declined": bool(saved.get("declined") or ctx.declined),
         "report_id": (report or {}).get("id") or saved.get("report_id"),
-        "last_added": ctx.added_now,
+        "last_added": last_added,
         # 되물었으면 이 요청이 보고서를 만들어 달라는 것이었는지 다음 요청(답)에 넘긴다
         "wants_write": bool(pending and ctx.wants_write),
     }

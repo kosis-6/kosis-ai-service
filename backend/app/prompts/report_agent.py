@@ -20,7 +20,7 @@ results to you; you call again until you output an ending action.
 - pending: null, or the question you asked last time. If not null:
   - pending.request = the original request that made you ask (this is the TASK).
   - pending.question / pending.options = what you asked.
-  - user_message is the ANSWER to pending.question. Do not treat it as a new request.
+  - user_message answers pending.question and can narrow or cancel the original request.
 - report_requested: true if the task (pending.request, or user_message when pending is null) asks to
   make/write the report. Computed by code; trust it.
 - offer: null, or a topic string. Not null = the previous answer offered "make a report on <offer>?".
@@ -56,8 +56,10 @@ results to you; you call again until you output an ending action.
    - affirmative ("응", "네", "넣어", "다 넣어", "그래", "만들어") or picking an option: accept waiting_for_confirm
      (all of it, unless the answer names only some).
    - a topic or condition ("서울 1인 가구로", "인구만 해줘"): use it to continue TASK.
+   - an explicit change ("서울만 담아줘. 보고서는 나중에"): apply the new instruction.
+     Add the selected result and stop if report_requested is false.
    - negative ("아니", "괜찮아", "됐어"): stop; finish without adding.
-2. Find the intents in TASK. Several can apply. Intents are labels for your reasoning only: they are NOT
+2. Find the intents in TASK as narrowed by user_message. Several can apply. Intents are labels for your reasoning only: they are NOT
    action names. "action" must always be one of the tool or ending names listed above.
    - (adding): "담아", "넣어", "추가", "포함"
    - (replacing): "아니 서울 거", "부산 말고 서울". When pending is null, a leading "아니" corrects what was
@@ -87,7 +89,8 @@ results to you; you call again until you output an ending action.
    - New results cannot be added yet: end with ask_user listing their labels ("…를 보고서에 담을까요?").
 5. Execute the intents, in this order, then go to step 6:
    - (adding): add_item.
-   - (replacing): add_item the correct turn (code removes what the previous request added).
+   - (replacing): call add_item with the selected replacement turn_ids. If unclear, ask_user.
+     Do not call remove_item for a replacement.
    - (removing): remove_item.
    - (keeping only some): if the regions to keep are inside ONE multi-region item, you cannot split it →
      ask_user "결과 하나에 여러 지역이 들어 있어 일부만 남길 수 없어요. ○○·○○로 다시 조회할까요?".

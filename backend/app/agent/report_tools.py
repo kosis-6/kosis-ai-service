@@ -12,6 +12,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.agent import report_router
 from app.services import report_compare, reports
 from app.services.reports import ReportError
 
@@ -19,6 +20,17 @@ MAX_ASK_STAT = 3
 # 사용자 말에 이런 요청이 있어야 그 도구가 움직인다
 # (LLM이 시키지 않은 일을 하지 않게, 개발셋 R03 · R04)
 ASKS_WRITE = re.compile(r"만들|써|쓰|작성|정리|생성|보고서로")
+DEFERS_WRITE = re.compile(
+    r"(?:보고서|리포트)\s*(?:(?:작성|생성|만들기)\s*)?(?:는|은|를|을)?\s*"
+    r"(?:나중(?:에)?|다음에|됐|필요\s*없|잠깐\s*보류|보류)"
+    r"|(?:만들|쓰|작성하?|정리하?|생성하?)\s*지\s*(?:마|말|않)"
+    r"|(?<![가-힣])안\s*(?:만들|쓰|작성|생성)"
+)
+ADD_ONLY = re.compile(r"(?:담|넣)(?:기\s*(?:까지)?|아|어)\s*만|(?:추가|포함)만")
+CANCEL_CONFIRMATION = re.compile(
+    r"\s*(?:아니(?:요)?|괜찮(?:아(?:요)?|습니다)|됐(?:어(?:요)?|습니다)|그만(?:두기|둘래요?)?|취소(?:해\s*줘)?)"
+    r"[\s.!?…]*"
+)
 ASKS_REVISE = re.compile(
     r"짧게|간단|간결|간략|축약|길게|자세|요약|문체|말투|어투|표현|다듬|줄여|늘려"
     r"|다시\s*(?:써|쓰|정리|작성)"
@@ -34,6 +46,7 @@ ASKS_ADD = re.compile(r"담|넣|추가|포함|만들|써|작성|정리|보고서
 ONE_POINTED = re.compile(r"(그거|이거|그것|이것|저거)(?!들)")
 # 바로 앞에 담은 것을 고치는 말: 새로 담으면 앞에서 담은 것은 뺀다 (바꿔 담기, 개발셋 R15-T4)
 CORRECTION = re.compile(r"^\s*아니|말고")
+ASKS_REMOVE = re.compile(r"빼(?!고)|지워|삭제|제거")
 MANY = re.compile(r"다\s|다$|모두|전부|둘|두\s*개|세\s*개")
 STOP = {
     "보고서",
@@ -65,7 +78,9 @@ REFUSE_WHY = {
 class Ctx:
     """한 요청 동안 도구들이 함께 쓰는 상태"""
 
-    def __init__(self, sid: str, user_id: int, question: str, saved: dict):
+    def __init__(
+        self, sid: str, user_id: int, question: str, saved: dict, turn_no: int | None = None
+    ):
         self.sid = sid
         self.user_id = user_id
         self.question = question
@@ -76,13 +91,32 @@ class Ctx:
         self.ask_stat_calls = 0
         self.report: dict | None = None
         self.declined = False
-        self.turn_no: int | None = None
+        self.turn_no = turn_no
         self.added_now: list[int] = []
-        # 보고서를 만들어 달라는 요청인가. 되물은 뒤의 답("응 넣어" · "다 넣어")에는 만들라는 말이
-        # 없으므로 되묻기 전 요청의 뜻을 이어 받는다 (개발셋 v0.3 R05 · R13 · R16 · R18)
-        self.wants_write = bool(ASKS_WRITE.search(question)) or bool(
-            saved.get("pending") and saved.get("wants_write")
+        pending = saved.get("pending") or {}
+        original = pending.get("request") or ""
+        offered = bool(
+            saved.get("offer_topic")
+            and turn_no is not None
+            and saved.get("offer_turn") == turn_no
+            and report_router.YES.search(question)
+            and not report_router.NO.search(question)
         )
+        cancelled = bool(CANCEL_CONFIRMATION.fullmatch(question))
+        writes_now = bool(ASKS_WRITE.search(question))
+        continues_write = bool(pending and saved.get("wants_write")) or offered
+        self.wants_write = (
+            not cancelled
+            and not DEFERS_WRITE.search(question)
+            and (writes_now or (continues_write and not ADD_ONLY.search(question)))
+        )
+        self.wants_add = not cancelled and bool(
+            ASKS_ADD.search(question) or ASKS_ADD.search(original) or self.confirmable or offered
+        )
+        self.corrects_add = not cancelled and bool(
+            CORRECTION.search(question) or CORRECTION.search(original)
+        )
+        self.previous_items = list(saved.get("last_added") or []) if self.corrects_add else []
 
 
 def _label(response: dict) -> str | None:
@@ -237,42 +271,55 @@ async def _join_talk(ctx: Ctx, turn_id: int) -> None:
 
 
 async def add_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
-    if not ASKS_ADD.search(ctx.question) and not ctx.confirmable:
+    if not ctx.wants_add or ctx.declined:
         return {"error": "사용자가 담아 달라고 하지 않았습니다. 요청한 일만 하고 finish 하세요"}
     turns = await session_turns(ctx)
-    done, problems = [], []
-    turn_ids = list(turn_ids or [])
+    problems = []
+    turn_ids = list(dict.fromkeys(turn_ids or []))
+    pointed = (
+        not ctx.corrects_add and ONE_POINTED.search(ctx.question) and not MANY.search(ctx.question)
+    )
     if not turn_ids:
         # 빈 add_item 이 {"added": []}로 끝나면 LLM 은 담을 답이 없다고 읽고 새로 조회한다
         # (개발셋 v0.3 R08-T2). "그거 · 이거"면 바로 앞 답이고, 아니면 고르라고 알린다
-        if ONE_POINTED.search(ctx.question) and not MANY.search(ctx.question) and turns:
+        if pointed and turns:
             turn_ids = [turns[-1]["turn_id"]]
         else:
             return {"error": "turn_ids 가 비었습니다. turns 에서 담을 turn_id 를 골라 넣으세요"}
-    if ONE_POINTED.search(ctx.question) and not MANY.search(ctx.question) and turns:
+    if pointed and turns:
         last = turns[-1]["turn_id"]
         if len(turn_ids) > 1 or (turn_ids and turn_ids[0] != last and not ctx.confirmable):
             problems.append(f"'그거 · 이거'는 바로 앞 답({last}) 하나입니다")
             turn_ids = [last] if last in turn_ids else []
-    replaced = []
-    last_added = ctx.saved.get("last_added") or []
-    if CORRECTION.search(ctx.question) and turn_ids and last_added:
-        # "아니 ~"는 앞에서 담은 것이 틀렸다는 말: LLM 이 다시 골라도
-        # 앞에서 담은 것은 빼고 바꿔 담는다
-        # (HCX 가 "아니 서울 거"를 "서울도"로 읽어 둘 다 담았다, 개발셋 R15-T4)
-        turn_ids = [t for t in turn_ids if t not in last_added]
-        report = await current_report(ctx)
-        for old in last_added:
-            if report and old in [i["turn_id"] for i in report["items"]]:
-                report = await reports.remove_item(ctx.user_id, report["id"], old)
-                replaced.append(old)
-        ctx.report = report
+    valid = []
     for tid in turn_ids:
+        if tid in ctx.previous_items:
+            continue
         if tid in ctx.new_candidates or (tid not in ctx.session_ids and tid not in ctx.confirmable):
             problems.append(
                 f"{tid}: 사용자 확인 전에는 담을 수 없습니다 (ask_user 로 먼저 물으세요)"
             )
             continue
+        valid.append(tid)
+    if ctx.previous_items:
+        if problems or not valid:
+            return {"error": problems or "바꿔 담을 새 결과를 먼저 골라 주세요"}
+        report = await current_report(ctx)
+        if report and any(item["turn_id"] in ctx.previous_items for item in report["items"]):
+            try:
+                ctx.report, replaced = await reports.replace_items(
+                    ctx.user_id, report["id"], ctx.previous_items, valid
+                )
+            except ReportError as e:
+                return {"error": e.message}
+            ctx.added_now.extend(valid)
+            return {
+                "added": valid,
+                "report": report_view(ctx.report),
+                "removed_as_correction": replaced,
+            }
+    done = []
+    for tid in valid:
         try:
             ctx.report = await reports.add_to_draft(ctx.user_id, tid, ctx.sid)
             done.append(tid)
@@ -280,14 +327,14 @@ async def add_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
         except ReportError as e:
             problems.append(f"{tid}: {e.message}")
     out: dict[str, Any] = {"added": done, "report": report_view(ctx.report)}
-    if replaced:
-        out["removed_as_correction"] = replaced
     if problems:
         out["error"] = problems
     return out
 
 
 async def remove_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
+    if ctx.previous_items and not ASKS_REMOVE.search(ctx.question):
+        return {"error": "바꿔 담을 새 결과를 add_item으로 먼저 골라 주세요"}
     report = await current_report(ctx)
     if not report:
         return {"error": "보고서가 없습니다"}
@@ -335,7 +382,7 @@ async def check_compare(ctx: Ctx) -> dict:
 async def write_report(
     ctx: Ctx, title: str | None = None, purpose: str | None = None, style: str | None = None
 ) -> dict:
-    if not ctx.wants_write and not ctx.saved.get("offer_topic"):
+    if not ctx.wants_write or ctx.declined:
         return {
             "error": "사용자가 보고서를 만들어 달라고 하지 않았습니다."
             " 요청한 일만 하고 finish 하세요"
