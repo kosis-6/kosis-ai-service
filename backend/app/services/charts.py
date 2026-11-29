@@ -120,8 +120,7 @@ def _lines(result: dict) -> dict | None:
 
 
 def _keep_ends(rows: list[dict]) -> list[dict]:
-    """MAX_BARS개로 줄이되 가장 높은 곳 · 가장 낮은 곳은 남긴다 (답 문장이 둘을 말한다).
-    11/27 차트 점검: 17개 시도 비교에서 '가장 낮은 지역은 세종'이라 하고 막대에는 세종이 없었다"""
+    """MAX_BARS개로 줄이되 가장 높은 곳 · 가장 낮은 곳은 남긴다 (답 문장이 둘을 말한다)"""
     # 비교 본문과 같은 순서로 동률을 처리한다. 최댓값은 앞, 최솟값은 뒤의 지역을 보존한다.
     ordered = range(len(rows))
     ends = {
@@ -165,8 +164,7 @@ def _bar(
         )
         rows = _keep_ends(rows)
     elif len(rows) > MAX_BARS and (named := _named_below(result, items)):
-        # 답 문장이 말한 지역이 위에서 자른 막대에 없었다 (11/29 차트 점검: 시도별 고령인구
-        # 비율 비교 → '가장 낮은 곳은 세종', '세종은 몇 위?' → '17위').
+        # 답 문장이 말한 지역이 위에서 자른 막대에 없으면 ('가장 낮은 곳은 세종', '17위')
         # 위에서 하나 덜 그리고 그 지역을 붙인다
         at, said = named
         note = f"전체 {len(rows)}개 지역 중 위에서 {MAX_BARS - 1}개와 {said}만 그렸습니다."
@@ -205,7 +203,6 @@ def _parts(result: dict) -> dict | None:
         )
     if len(rows) > MAX_PARTS or not whole:
         # 항목이 많으면 비율이 큰 순서의 막대. 지역 막대처럼 MAX_BARS개까지만 그린다
-        # (11/27 차트 점검: 이 경로만 자르지 않아 항목 수만큼 막대가 나갔다)
         rows = sorted(rows, key=lambda r: -r["value"])
         if len(rows) > MAX_BARS:
             notes.append(f"전체 {len(rows)}개 항목 중 비율이 큰 {MAX_BARS}개만 그렸습니다.")

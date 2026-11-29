@@ -35,7 +35,7 @@ STEADY = ("꾸준히", "계속", "지속", "줄곧", "매년")
 PROJECTION = ("예상", "전망", "추계")
 GUESS = ("예상", "전망", "추계", "것으로 보", "것으로 예측", "될 것")
 SECTIONS = ("summary", "analysis")
-# 말로 쓴 배수 · 절반: 숫자 검사를 비껴간다. 계산된 비교(c*)에도 배수는 없다 (11/29 PR 검토 #256)
+# 말로 쓴 배수 · 절반: 숫자 검사를 비껴간다. 계산된 비교(c*)에도 배수는 없다
 MULTIPLE = re.compile(
     r"(?:두|세|네|다섯|여섯|일곱|여덟|아홉|열|몇|\d+(?:\.\d+)?)\s*배(?!경|치|우|달|구|추)|절반|곱절|갑절"
 )
@@ -70,7 +70,7 @@ def llm_input(title: str, purpose: str | None, items: list[dict], cmp: dict) -> 
                 "of": d["of"],
                 "meaning": d["meaning"],
                 "unit": d["unit"],
-                # 추이 결과의 변화도 코드가 문장을 쓴다 (11/29: 전에는 direction_ref 만 줬다)
+                # 추이 결과의 변화도 코드가 문장을 쓴다
                 **(
                     {"statement": f"{{{d['id']}.statement}}"}
                     if d["kind"] in ("change", "series_change")
@@ -87,7 +87,7 @@ def llm_input(title: str, purpose: str | None, items: list[dict], cmp: dict) -> 
 
 def _allowed_numbers(title: str, purpose: str | None, items: list[dict], cmp: dict) -> set[str]:
     """문장에 직접 써도 되는 숫자: 결과의 이름 · 조건 · 비교 뜻에 있는 숫자. 제목 · 목적은 연도만
-    (11/29 PR 검토 #256: 제목에 '1,000만'을 쓰면 LLM 문장의 '1,000만'도 통과했다)"""
+    (제목의 숫자로 LLM 문장의 같은 숫자가 통과하지 않게)"""
     words = [" ".join(YEAR_ONLY.findall(f"{title} {purpose or ''}"))]
     for it in items:
         f = it["figure"]
@@ -113,7 +113,7 @@ def _num(value: float, unit: str) -> str:
 
 
 def _series_statement(it: dict, d: dict) -> dict | None:
-    """추이 결과 하나: 처음 → 끝 증감과 시점별 값 (11/29 세진).
+    """추이 결과 하나: 처음 → 끝 증감과 시점별 값.
     대표 값({rN.value})은 마지막 시점 값뿐이다. LLM이 '처음~끝 구간의 값'처럼 쓰지 않게
     코드가 쓴다"""
     f = it["figure"]
@@ -295,8 +295,8 @@ def _region_stem(name: str | None) -> str:
 
 
 def _other_result(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | None:
-    """{rN.value}를 쓴 문장이 그 결과가 아닌 다른 결과의 연도 · 지역을 말하는가 (11/29 PR 검토 #256:
-    r1이 '2025년 서울'인데 '2020년 부산 인구는 {r1.value}'가 통과했다)"""
+    """{rN.value}를 쓴 문장이 그 결과가 아닌 다른 결과의 연도 · 지역을 말하는가
+    (r1이 '2025년 서울'인데 '2020년 부산 인구는 {r1.value}')"""
     used = {u for u in PLACEHOLDER.findall(text) if u in by_id}
     if not used:
         return None

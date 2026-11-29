@@ -41,14 +41,14 @@ DONE_FALLBACK = "요청한 내용을 처리했어요. 내 보고서에서 확인
 ACTION_FAILED = "요청한 보고서 작업을 완료하지 못했어요."
 DECLINED = "알겠어요. 보고서는 만들지 않을게요."
 REFUSE_FALLBACK = "그 요청은 보고서에서 할 수 없어요."
-# HCX 가 refuse 를 why 없이 보낼 때 사용자 말로 이유를 고른다 (개발셋 v0.3 R07-T6 · R18-T1)
+# HCX 가 refuse 를 why 없이 보낼 때 사용자 말로 이유를 고른다
 REFUSE_HINTS = (
     ("other_talk", re.compile(r"어제|그저께|지난\s*(번|주|대화)|전에\s*본|다른\s*대화")),
     ("numbers", re.compile(r"대충|어림|반올림|처럼\s*(써|적)|숫자를?\s*(바꿔|고쳐|줄여)")),
     ("causal", re.compile(r"왜|원인|이유")),
 )
-# 이 행동이 성공하면 그 요청은 끝낸다 (HCX 가 맞게 담은 뒤에도 다른 행동을 이어 가며 결과를 망쳤다,
-# 개발셋 R15). 보고서를 만들어 달라고 했거나 정정의 빼기 뒤에는 이어 간다
+# 이 행동이 성공하면 그 요청은 끝낸다 (맞게 담은 뒤 다른 행동을 이어 가지 않게).
+# 보고서를 만들어 달라고 했거나 정정의 빼기 뒤에는 이어 간다
 SMALL_EDITS = {"add_item", "remove_item", "reorder", "set_title"}
 
 
@@ -71,7 +71,7 @@ async def _ask(messages: list[dict]) -> dict | None:
 
 def read_action(content: str | None) -> dict | None:
     """행동 JSON 읽기. HCX 가 행동 둘을 한 번에 쓰며 args 를 도구 이름별로 넣고 괄호를 더 닫아
-    action 앞에서 JSON 이 끝나는 일이 있었다 (개발셋 R15): 원문에서 action 을 찾고, args 안에
+    action 앞에서 JSON 이 끝날 수 있다: 원문에서 action 을 찾고, args 안에
     그 행동 이름의 인자가 있으면 그것을 쓴다"""
     out = llm_json.loads(content)[0]
     if out is None:
@@ -164,7 +164,7 @@ CODE_LEADS = (WROTE, SHORTENED, REVISED)
 
 async def _write_carried(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any] | None:
     """이어받은 만들기 요청(carried_write)을 코드가 마무리한다: 사용자가 확인해 담은 뒤 LLM 이
-    만들지 않고 finish 를 골랐을 때 (11/29 실제 실행: '응' → add_item → finish). 담긴 것이
+    만들지 않고 finish 를 골랐을 때 ('응' → add_item → finish). 담긴 것이
     없으면 None (LLM 의 finish 그대로)"""
     report = await tools.current_report(ctx)
     if not report or not report.get("items"):
@@ -330,7 +330,7 @@ def _reply(ctx: tools.Ctx, end: dict) -> tuple[str, dict | None]:
         question = _safe_message(end.get("question"), seen, "어떻게 할까요?")
         clar = {"kind": "report_choice", "prompt": question, "options": options}
         return question, clar
-    # 제안을 거절한 요청에 "내 보고서에서 확인해 주세요"라고 답하지 않게 (개발셋 v0.3 R14-T4)
+    # 제안을 거절한 요청에 "내 보고서에서 확인해 주세요"라고 답하지 않게
     fallback = DECLINED if ctx.declined and not ctx.added_now else DONE_FALLBACK
     return _safe_message(end.get("message"), seen, fallback), None
 
@@ -370,8 +370,8 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
         logger.exception("보고서 에이전트 실패")
         end = {"end": "finish", "message": "", "error": str(e)}
     if end.get("limit") and (keep := _ask_to_keep(ctx)):
-        # 상한(시간 · 단계)에 걸렸어도 조회한 답이 있으면 담을지 묻고 끝낸다. 전에는 아무것도 담지
-        # 않고 "내 보고서에서 확인하고…"라고 해, 비어 있는 보고서를 보라고 했다 (11/29 PR 검토)
+        # 상한(시간 · 단계)에 걸렸어도 조회한 답이 있으면 담을지 묻고 끝낸다
+        # (빈 보고서를 보라고 하지 않게)
         end = {**keep, "limit": end["limit"]}
     answer, clar = _reply(ctx, end)
     if end.get("limit") and end.get("end") != "ask_user":
@@ -389,7 +389,7 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     candidates: list[int] = []
     if end.get("end") == "ask_user":
         # request: 되묻게 만든 처음 요청. 다음 요청의 말("응" · "서울 1인 가구로")은 이 요청에 대한
-        # 답이라, 이것이 없으면 에이전트가 할 일을 모른 채 다시 묻는다 (개발셋 v0.3 R13 · R17 · R18)
+        # 답이라, 이것이 없으면 에이전트가 할 일을 모른 채 다시 묻는다
         first = (saved.get("pending") or {}).get("request") or question
         pending = {
             "request": first,

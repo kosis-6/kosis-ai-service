@@ -39,6 +39,13 @@ def falling_back() -> bool:
     return get_settings().search_llm == "auto" and is_gemma() and time.monotonic() < _down_until
 
 
+def _mark_down() -> None:
+    """Gemma 에 닿지 않았다: GEMMA_DOWN_SECONDS 동안 어느 호출도 Gemma 를 기다리지 않는다"""
+    global _down_until
+    if get_settings().search_llm == "auto":
+        _down_until = time.monotonic() + GEMMA_DOWN_SECONDS
+
+
 async def connection() -> str:
     if not is_gemma():
         return "not_used"
@@ -149,6 +156,12 @@ class GemmaClient:
                 error=error,
             )
 
+        if falling_back():
+            # 방금 다른 호출이 Gemma 에 닿지 못했다. 답 판정 · 함께 볼 표 · 다시 세우기처럼 Gemma 를
+            # 바로 부르는 곳도 연결 시간 초과(CONNECT_TIMEOUT)를 다시 기다리지 않는다
+            error = HcxError("gemma_unreachable", "최근 연결 실패 → 잠시 건너뜀")
+            log(error=error)
+            raise error
         for wait in (*self.retry_waits, None):
             attempts += 1
             try:
@@ -159,6 +172,7 @@ class GemmaClient:
                     raise
             except httpx.TransportError as e:
                 if wait is None:
+                    _mark_down()  # 부른 곳이 ask 든 아니든 다음 호출이 기다리지 않게
                     error = HcxError("gemma_unreachable", f"{type(e).__name__}: {e}")
                     log(error=error)
                     raise error from e

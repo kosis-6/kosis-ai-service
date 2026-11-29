@@ -68,7 +68,7 @@ def _unit_kind(unit: str | None) -> str | None:
 
 
 def kind_ok(question: str, unit: str | None) -> bool:
-    """비율을 물었는데 건수 단위로, 수를 물었는데 비율 단위로 답했으면 False (2-10 P-103)"""
+    """비율을 물었는데 건수 단위로, 수를 물었는데 비율 단위로 답했으면 False"""
     kind = _unit_kind(unit)
     if kind is None:
         return True

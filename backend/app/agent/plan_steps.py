@@ -1,4 +1,4 @@
-"""계산 계획의 steps (A_20 ②): JSON 스키마 · 코드 검증 · 지금 combine 과의 호환 변환.
+"""계산 계획의 steps: JSON 스키마 · 코드 검증 · 지금 combine 과의 호환 변환.
 
 계획기(LLM)가 내는 steps 는 plan_exec 의 연산 6개 순서다. 여기서는 LLM 없이
 - schema(): 계획 스키마에 steps · answer 칸을 더한 것 (복합 질문일 때만 이 스키마로 부른다)
@@ -36,6 +36,8 @@ STEP_SCHEMA: dict[str, Any] = {
             }
         ),
         "years": NULL_OR({"type": "array", "items": {"type": "string"}, "maxItems": 2}),
+        # 같은 지표를 남 · 여로 따로 가져올 때만 (남녀 격차). 없으면 지표의 성별 그대로
+        "sex": NULL_OR({"type": "string", "enum": ["남", "여", "계"]}),
         # change · rank · filter · pick
         "of": NULL_OR({"type": "integer"}),
         "from": NULL_OR({"type": "string"}),
@@ -85,7 +87,7 @@ def schema(base: dict[str, Any]) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- 정리 · 검증
 _KEYS = {
-    "get": ("indicator", "regions", "years"),
+    "get": ("indicator", "regions", "years", "sex"),
     "change": ("of", "from", "to", "how"),
     "combine": ("a", "b", "how", "scale"),
     "rank": ("of", "top", "top_pct", "ascending"),
@@ -116,12 +118,37 @@ def _clean(step: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _split_conds(raw: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[int]]:
+    """combine · rank 안에 끼워 넣은 cond 를 뒤따르는 filter 단계로 뺀다 (combine.cond 로 적으면
+    조건이 버려진다). 뒤 단계의 번호(of · a · b · from_step · answer 는 호출부)는 끼운 만큼 민다.
+    참조는 앞 단계만 가리키므로 끼운 자리 뒤의 참조만 바뀐다"""
+    out: list[dict[str, Any]] = []
+    shift: list[int] = []  # 원래 i 번 → 새 번호
+    for s in raw:
+        s = dict(s)
+        cond = s.pop("cond", None) if s.get("op") in ("combine", "rank") else None
+        for k in ("of", "a", "b"):
+            if isinstance(s.get(k), int) and 0 <= s[k] < len(shift):
+                s[k] = shift[s[k]]
+        regs = s.get("regions")
+        if isinstance(regs, dict) and isinstance(regs.get("from_step"), int):
+            if 0 <= regs["from_step"] < len(shift):
+                s["regions"] = {"from_step": shift[regs["from_step"]]}
+        shift.append(len(out))
+        out.append(s)
+        if isinstance(cond, dict) and (cond := {k: v for k, v in cond.items() if v is not None}):
+            flt = {"op": "filter", "of": len(out) - 1, "cond": cond, "why": "조건 (계획의 cond)"}
+            out.append(flt)
+            shift[-1] = len(out) - 1  # 뒤 단계가 이 결과를 가리키면 걸러낸 쪽을 받는다
+    return out, shift
+
+
 def _combine_how(why: str) -> str:
     """계획기가 combine.how 를 비웠을 때 이유 글로 추정 (비율 · 합 · 큰 쪽 · 차이)"""
     if re.search(r"비율|비중|상쇄율|÷|나누|대비|배", why):
         return "ratio"
-    if re.search(r"합계|합치|더하|합$|합\s", why):
-        return "sum"
+    if re.search(r"합계|합치|더하|합$|합\s|\+", why):
+        return "sum"  # "A 증가 + B 변화 = …"처럼 식으로 적은 것도 합
     if re.search(r"큰\s*쪽|많은\s*쪽|어느\s*쪽|비교", why):
         return "which_larger"
     return "diff"
@@ -133,7 +160,14 @@ def normalize(
     """LLM 출력의 steps → (정리한 steps, 틀린 점). 틀린 점이 있으면 steps 는 None"""
     if not isinstance(raw, list):
         return None, ["steps 가 목록이 아님"]
-    steps = [_clean(s) for s in raw if isinstance(s, dict)]
+    steps, shift = _split_conds([s for s in raw if isinstance(s, dict)])
+    if isinstance(answer, dict) and len(shift) < len(steps):
+        # 끼운 filter 만큼 answer 의 번호도 민다 (호출부가 같은 dict 를 쓴다)
+        if isinstance(answer.get("step"), int) and 0 <= answer["step"] < len(shift):
+            answer["step"] = shift[answer["step"]]
+        answer["with"] = [shift[w] if isinstance(w, int) and 0 <= w < len(shift) else w
+                          for w in answer.get("with") or []]  # fmt: skip
+    steps = [_clean(s) for s in steps]
     problems = pe.validate(steps, n_indicators)
     for i, s in enumerate(steps):
         if s["op"] == "get":

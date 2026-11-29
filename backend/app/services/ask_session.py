@@ -91,14 +91,14 @@ CHART_WORDS = {
     "chart": re.compile(r"그래프|차트|시각화|그림\s*으로|그려"),
 }
 CHART_REQUEST = re.compile(
-    r"보여|바꿔|바꾸|그려|볼래|볼\s*수|보고|줘|주세요|시각화"
+    r"보여|바꿔|바꾸|그려|볼래|볼\s*수|보고|줘|주세요|내놔|시각화"
     r"|(?:로|으로|그래프|차트|표|막대)\s*(?:는|은|도|요|가능)?\s*[?.!~]*$"
 )
 CHART_INSTEAD = re.compile(r"말고|대신|아니고|아니라")
 CHART_MAX_CHARS = 40
 # 차트 말을 지운 나머지가 이런 말뿐이어야 그림만 바꾸는 요청이다. 무엇이든 조건이 남으면
-# ('남자만' · '상위 5개만' · '비율로' …) 변경 추출에 맡긴다 (11/26 리뷰: 빼는 말 목록 방식은
-# 목록에 없는 조건을 버리고 그림만 바꿨다)
+# ('남자만' · '상위 5개만' · '비율로' …) 변경 추출에 맡긴다 (빼는 말 목록 방식은 목록에 없는
+# 조건을 버린다)
 _CHART_FILLER = (
     r"그럼|그러면|그렇다면|혹시|이거|그거|이걸|그걸|이것|그것|이건|그건|지금|이번엔|이번에는"
     r"|(?:이|그|위|앞선|직전)?\s*결과|다시|한\s*번|좀|형태|모양|말고|대신|아니고|아니라"
@@ -107,6 +107,7 @@ _CHART_VERB = (
     r"보여(?:줘요?|주세요|줄래요?|줄|주라|봐)?|바꿔(?:서|줘요?|주세요|줄래요?|줄|봐)?|바꿀|바꾸어"
     r"|그려(?:서|줘요?|주세요|줄래요?|줄)?|볼래요?|볼|보고|싶어요?|싶은데|봐요?"
     r"|해(?:서|줘요?|주세요|줄래요?|줄|봐)?|줘요?|주세요|줄래요?|주라"
+    r"|내놔(?:요|봐)?|내\s*줘요?|내\s*주세요"
     r"|가능(?:해요?|할까요?|한가요?)?|수|있어요?|있나요|있을까요?|돼요?|되나요|될까요?|변경|전환"
 )
 _CHART_PARTICLE = r"으로|로|는|은|도|요|가|을|를|에|서|이"
@@ -382,8 +383,8 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
     if changes.get("level") in ("시도", "시군구"):
         if changes["level"] != c.get("level"):
             # 단위만 바꾼 말('시도별로는?'): 앞 질문의 범위를 지운다. 범위 계산은 within(시 안의
-            # 구)을 단위보다 먼저 봐 수원시 구 순위가 다시 나왔고, sido 가 남으면 시도 순위가
-            # 그 시도 한 곳이 됐다 (11/29 PR 검토 #261). 범위를 함께 말하면 아래에서 그 말대로
+            # 구)을 단위보다 먼저 보고, sido 가 남으면 시도 순위가 그 시도 한 곳이 된다.
+            # 범위를 함께 말하면 아래에서 그 말대로
             if "within" not in changes:
                 c["within"] = None
             if changes["level"] == "시도" and "sido" not in changes:
@@ -575,8 +576,7 @@ ASKING_WORD = re.compile(r"^(?:몇|얼마|어때|어떻|어떤|어느|어디|언
 
 def said_other_subject(question: str, regions: list[str] | None = None) -> str | None:
     """사전이 모르는 낱말 하나만 말한 후속 질문이면 그 낱말 ('혼인도 알려줘' → '혼인').
-    그 낱말이 볼 통계라 앞 지표를 몰래 이어받지 않는다: HCX가 지표를 비웠을 때
-    출생아 수 뒤 '사망자도 알려줘'를 출생아 수로 답했다 (11/26).
+    그 낱말이 볼 통계라 앞 지표를 몰래 이어받지 않는다 (출생아 수 뒤 '사망자도 알려줘').
     regions: HCX가 지역으로 읽은 이름 ('서울은?'의 '서울'은 지역)"""
     if not (said := SUBJECT_ONLY.fullmatch(question.strip())):
         return None
@@ -984,8 +984,8 @@ def region_only_changes(question: str, conditions: dict) -> dict | None:
 
 def rank_scope_changes(question: str, conditions: dict) -> dict | None:
     """순위 뒤 '경기도 안에서는?': 그 시도 안의 시군구 순위로. 범위가 있는 목록 뒤에 지역만
-    말하면('경기도 시군별 …' → '부산은?', '수원시 구별 …' → '성남시는?') 목록의 범위를 그 지역으로.
-    11/27 PR #261 점검: 목록 뒤에는 지역만 바꾸는 규칙이 꺼져 있어 새 질문으로 읽고 답하지 못했다"""
+    말하면('경기도 시군별 …' → '부산은?', '수원시 구별 …' → '성남시는?') 목록의 범위를
+    그 지역으로"""
     if conditions.get("type") != "rank":
         return None
     if said := IN_SIDO_REPLY.fullmatch(question):
@@ -1028,7 +1028,7 @@ def _without_ages(text: str) -> str:
 def age_only_changes(question: str, conditions: dict) -> dict | None:
     """'65세 이상만' · '노인은?' · '20대 여자만'처럼 연령(과 성별)만 바꾸는 후속 질문 → 바꿀 조건.
     변경 추출 형식에는 연령이 없어 HCX가 지표('고령인구')로 바꾸거나 새 질문으로 읽어 앞 조건을
-    잃었다 (11/26 점검)"""
+    잃는다"""
     if not (conditions.get("indicator") or conditions.get("term")):
         return None
     q = condition_part(question) if chart_shape(question) else question.strip()
@@ -1063,8 +1063,8 @@ RECENT_TREND_REPLY = re.compile(
 
 
 def recent_trend_reply(question: str, conditions: dict) -> bool:
-    """같은 조건의 최근 N년 추이만 물은 후속 질문. 변경 추출(HCX) 분류에 맡기면 실행마다 달랐다
-    (11/26 리뷰). 순위 · 구성비 뒤에는 무엇의 추이인지 정해야 해 변경 추출에 맡긴다"""
+    """같은 조건의 최근 N년 추이만 물은 후속 질문. 변경 추출(HCX) 분류에 맡기면 실행마다 다르다.
+    순위 · 구성비 뒤에는 무엇의 추이인지 정해야 해 변경 추출에 맡긴다"""
     return (
         conditions.get("type") in ("value", "trend", "compare")
         and bool(RECENT_TREND_REPLY.fullmatch(question))
@@ -1135,7 +1135,7 @@ def ratio_followup(question: str, state: dict) -> str | None:
     rest = AMONG.sub("", q).strip()
     if OWN_BASE.search(rest):
         # "전체 가구 중 혼자 사는 집 비율은?": 분모를 질문이 말하므로 직전 대상(인구)을 붙이면
-        # "총인구 중 전체 가구 중 … 비율"이 되어 분모를 잘못 읽었다 (11/25). 변경 추출(HCX)에 맡긴다
+        # "총인구 중 전체 가구 중 … 비율"이 되어 분모를 잘못 읽는다. 변경 추출(HCX)에 맡긴다
         return None
     # "그중 65세 이상 비율"의 연령은 직전 집단을 나누는 조건이다.
     # 연령을 빼고도 지표 이름이 남으면 새 지표로 처리한다.
@@ -1178,12 +1178,28 @@ def asks_other_people(question: str, conditions: dict) -> bool:
 def inherited_question(parsed: dict) -> str:
     where = ", ".join(parsed.get("regions") or [])
     what = parsed.get("term") or parsed.get("indicator") or ""
+    for name in parsed.get("indicators") or [] if not what else []:
+        # 지표마다 나눠 답한 질문: '강아지 키우는 집과 고양이 키우는 집'
+        what = f"{qa._josa(what, '과와')} {name}" if what else name
     if (
         parsed.get("indicator") in qa.BIRTH_RATIO_OPPOSITE
         and (base := parsed.get("birth_ratio_base")) is not None
     ):
         what = qa.birth_ratio_label(parsed["indicator"], base)
     return " ".join(p for p in (period_text(parsed), where, _with_demographics(what, parsed)) if p)
+
+
+def measure_questions(conditions: dict) -> list[tuple[str, str]]:
+    """지표마다 표에서 계산한 조건(measure_conditions) → [(지표, 그 지표만 묻는 문장)].
+    표 경로로 계산한 지표가 둘 이상일 때만 (사전 지표는 qa.compute 가 지표마다 계산한다)"""
+    measures = conditions.get("measure_conditions") or {}
+    if len(measures) < 2 or not all(m.get("dynamic_spec") for m in measures.values()):
+        return []
+    clean = {"term": None, "indicators": None, "measure_conditions": None, "dynamic_spec": None}
+    return [
+        (name, inherited_question({**m, **clean, "indicator": name}))
+        for name, m in measures.items()
+    ]
 
 
 def summary_request(question: str) -> bool:
@@ -1199,25 +1215,106 @@ WHOLE_TALK = re.compile(
     r".{0,15}?(?:요약|정리)"
 )
 HISTORY = 10
+YEAR_IN_TEXT = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 
 
-def whole_talk_summary_request(question: str) -> bool:
+def whole_talk_summary_request(question: str, answered: list[dict] | None = None) -> bool:
+    """대화 전체를 정리해 달라는 말. 지표 · 지역 · 연도를 말했으면 그 답이 이 대화에 있을 때만
+    정리다 ('지금까지 물어본 서울 인구 정리해줘'). 없으면 새 통계를 묻는 말이다
+    ('서울 전체 인구 정리해줘'). answered: 이 대화의 답 (next_state 의 answered)"""
     q = question.strip()
-    return (
-        len(q) <= CHART_MAX_CHARS
-        and bool(WHOLE_TALK.search(q))
-        and not indicators.find_in_text(q)
-        and not indicators.find_regions(q)
-        and not ask_followup.has_explicit_year(q)
-    )
+    if len(q) > CHART_MAX_CHARS or not WHOLE_TALK.search(q):
+        return False
+    scope = talk_scope(q)
+    if not any(scope.values()) and not ask_followup.has_explicit_year(q):
+        return True
+    return talked_about(answered, scope)
 
 
-def asks_new_numbers(question: str) -> bool:
-    """지표 이름이나 연도를 말한 문장: 새 통계를 묻는 말이라 대화 보고서(report)가 아니다.
-    11/29 PR 검토: 변경 추출(HCX)이 '서울 전체 인구 정리해줘'를 report 로 골라, 서울 인구 대신
-    앞 답들을 모은 보고서를 만들었다. 대화 정리 판단(whole_talk_summary_request)과 같은 원칙.
-    지역만 말한 것은 막지 않는다 ('지금까지 본 서울 자료 보고서로': 지역은 보고서 범위로도 쓴다)"""
-    return bool(indicators.find_in_text(question) or ask_followup.has_explicit_year(question))
+def asks_new_numbers(question: str, answered: list[dict] | None = None) -> bool:
+    """대화 보고서(report)로 고른 말이 새 통계를 묻는가: 지표 이름이나 연도를 말했는데 그 답이 이
+    대화에 없다 ('서울 전체 인구 정리해줘'). 말한 범위의 답이 있으면 그 답들의 보고서다
+    ('지금까지 물어본 서울 인구를 보고서로 정리해줘'). 지역만 말한 것은 보고서 범위다"""
+    if not (indicators.find_in_text(question) or ask_followup.has_explicit_year(question)):
+        return False
+    return not talked_about(answered, talk_scope(question))
+
+
+def talked_about(answered: list[dict] | None, scope: dict[str, set]) -> bool:
+    """말한 범위의 답이 이 대화에 있나"""
+    return any(in_scope(a.get("figure") or {}, scope) for a in answered or [])
+
+
+def answered_entry(res: dict, line: str) -> dict | None:
+    """대화 상태에 남길 답 하나: 정리 범위를 견줄 조건(지표 · 지역 · 기간)과 요약 줄"""
+    fig = res.get("figure") or {}
+    if not fig:
+        return None
+    cond = fig.get("conditions") or {}
+    kept = {
+        "indicator": fig.get("indicator"),
+        "conditions": {"region": cond.get("region"), "period": cond.get("period")},
+        "rows": [{"label": r.get("label")} for r in fig.get("rows") or []],
+    }
+    return {"line": line, "figure": kept}
+
+
+def talk_scope(question: str) -> dict[str, set]:
+    """정리 요청이 말한 범위 ('지금까지 물어본 서울 인구' → 지표 {총인구}, 지역 {서울특별시}).
+    말하지 않은 것은 빈 집합 (그 조건으로는 거르지 않는다)"""
+    regions = set()
+    for name in indicators.find_regions(question):
+        reg = indicators.resolve_region(name)
+        if reg.get("status") != "ok":
+            continue
+        if reg.get("kind") == "전국":
+            # '전체 내용 요약해줘'의 '전체'는 전국의 별칭으로 잡히지만 범위를 든 말이 아니다
+            continue
+        regions.add(reg.get("display") or name)
+    if indicators.NATIONAL_WORDS.search(question):
+        regions.add("전국")  # '전국 · 우리나라'는 지역 찾기에 잡히지 않는다
+    return {
+        "indicators": {name for *_, name in indicators.find_in_text(question) or []},
+        "regions": regions,
+        "years": {int(y) for y in YEAR_IN_TEXT.findall(question)},
+    }
+
+
+def scope_text(scope: dict[str, set]) -> str:
+    years = [f"{y}년" for y in sorted(scope["years"])]
+    return " ".join([*sorted(scope["regions"]), *years, *sorted(scope["indicators"])])
+
+
+def in_scope(fig: dict, scope: dict[str, set]) -> bool:
+    """답의 figure 가 정리 범위 안에 드는가. 말한 조건마다 모두 맞아야 한다"""
+    cond = fig.get("conditions") or {}
+    if scope["indicators"]:
+        shown = str(fig.get("indicator") or "")
+        name = indicators.canonical_name(shown) or shown
+        if not any(n == name or n in shown for n in scope["indicators"]):
+            return False
+    if scope["regions"]:
+        labels = " ".join(
+            str(x)
+            for x in [cond.get("region"), *(r.get("label") for r in fig.get("rows") or [])]
+            if x
+        )
+        if not any(region in labels for region in scope["regions"]):
+            return False
+    if scope["years"]:
+        said = [int(y) for y in YEAR_IN_TEXT.findall(str(cond.get("period") or ""))]
+        if not said or not any(min(said) <= y <= max(said) for y in scope["years"]):
+            return False
+    return True
+
+
+def scoped_turns(turns: list[dict], question: str) -> tuple[list[dict], dict[str, set]]:
+    """정리할 답을 질문이 말한 범위로 거른다. 범위를 말하지 않았으면 그대로"""
+    scope = talk_scope(question)
+    if not any(scope.values()):
+        return turns, scope
+    kept = [t for t in turns if in_scope((t.get("response") or {}).get("figure") or {}, scope)]
+    return kept, scope
 
 
 TALK_MAX_CHARS = 100
@@ -1227,7 +1324,7 @@ TALK_KINDS = ("summary", "question")
 def talk_summary_words(question: str) -> bool:
     """요약 · 정리 말(대화 전체를 가리키는)이 문장 어디에든 있나. 문장을 자르지 않고 LLM 에 맡길지만
     정한다 (split_talk). 지표 · 지역 · 연도가 함께 있어도 막지 않는다 ('지금까지 요약해주고 서울
-    출생아 수도 구해줘', 11/27)"""
+    출생아 수도 구해줘')"""
     q = question.strip()
     return len(q) <= TALK_MAX_CHARS and bool(WHOLE_TALK.search(q))
 
@@ -1253,7 +1350,7 @@ def parse_requests(raw: str) -> list[dict] | None:
 
 async def split_talk(question: str, trace: dict) -> list[dict] | None:
     """'앞에서 본 거 정리해주고 혼인도 구해줘'처럼 대화 정리와 새 질문이 섞인 말 → 요청 목록
-    (LLM 1회). 정규식으로 자르면 어순이 섞인 말을 놓쳐 LLM 에 맡긴다 (11/27 세진). 실패하면 None"""
+    (LLM 1회). 정규식으로 자르면 어순이 섞인 말을 놓쳐 LLM 에 맡긴다. 실패하면 None"""
     try:
         raw = await _chat(question, TALK_SPLIT_SYSTEM)
     except Exception as e:
@@ -1271,8 +1368,22 @@ async def _talk_summary(state: dict, question: str, user_id: int | None):
         res, sources, notice = await _report_turn(state, question, user_id)
         if res.get("answer") != REPORT_NO_TURNS:
             return res, sources, notice
-    flow.add("후속 질문", "대화 전체 요약", f"답 {len(state.get('history') or [1])}개")
-    return _reuse(state, whole_talk_text(state), None, SUMMARY), state["sources"], None
+    said = state.get("history") or [answer_line(state["last"])]
+    if any((scope := talk_scope(question)).values()):
+        # 범위를 말한 정리 ('지금까지 물어본 서울 인구'): 그 범위의 답만
+        said = [
+            a["line"] for a in state.get("answered") or [] if in_scope(a.get("figure") or {}, scope)
+        ]
+        flow.add("후속 질문", "대화 정리 범위", f"{scope_text(scope)}: 답 {len(said)}개")
+        if not said:
+            text = talk_scope_missing(scope)
+            return _reuse(state, text, None, SUMMARY), state["sources"], None
+    flow.add("후속 질문", "대화 전체 요약", f"답 {len(said)}개")
+    return _reuse(state, talk_lines(said), None, SUMMARY), state["sources"], None
+
+
+def talk_scope_missing(scope: dict[str, set]) -> str:
+    return f"지금까지의 답 중 '{scope_text(scope)}'에 해당하는 답이 없습니다."
 
 
 # 정리 + 질문으로 나눈 뒤 질문 부분을 다시 _turn 에 넣을 때 또 나누지 않게
@@ -1280,7 +1391,10 @@ _talk_split_inner: ContextVar[bool] = ContextVar("ask_talk_split_inner", default
 
 
 def whole_talk_text(state: dict) -> str:
-    said = state.get("history") or [answer_line(state["last"])]
+    return talk_lines(state.get("history") or [answer_line(state["last"])])
+
+
+def talk_lines(said: list[str]) -> str:
     if len(said) == 1:
         return said[0]
     return "\n".join([f"지금까지 본 내용 {len(said)}가지입니다.", *(f"- {s}" for s in said)])
@@ -1291,11 +1405,21 @@ def answer_line(last: dict) -> str:
     return (last.get("summary") or {}).get("headline") or lead(last.get("answer") or "")
 
 
-def redraw(chart: dict | None, view: str, status: str | None) -> tuple[dict | None, str]:
+def redraw(
+    chart: dict | None, view: str, status: str | None, split_by: str | None = None
+) -> tuple[dict | None, str]:
     """직전 차트를 view 모양으로. 그 모양으로 못 그리면 그릴 수 있는 기본 모양과 이유를 준다.
-    되묻지 않는다: 무엇을 원하는지(그림 바꾸기)는 분명하다"""
+    되묻지 않는다: 무엇을 원하는지(그림 바꾸기)는 분명하다.
+    split_by: 직전 답이 지표별로 나눈 답이면 "indicator" (값이 여럿이라 '값이 하나라'가 아니다)"""
     if not chart:
         prefix = f"{CHART_CANNOT[view]}. " if view in ("scatter", "pie") else ""
+        if status == "ok" and split_by == "indicator":
+            # 지표마다 나눠 답한 값은 여럿이다 ('값이 하나라'가 아니다)
+            return None, (
+                f"{prefix}직전 답은 지표마다 따로 계산한 값이라 한 그래프로 그리지 않습니다. "
+                "지표 하나를 '최근 5년 추이로'처럼 기간을 넓히거나 '서울도 같이'처럼 지역을 더하면 "
+                "그래프로 보여 드립니다."
+            )
         if status == "ok":
             return None, (
                 f"{prefix}직전 답은 값이 하나라 그래프로 그릴 수 없습니다. "
@@ -1496,7 +1620,7 @@ RELATIVE_WORD = re.compile(r"(?:작년|지난해|재작년|올해|금년)(?:에|
 
 
 async def restate(state: dict, question: str, trace: dict) -> dict:
-    """이어 묻기 LLM 복원 (FOLLOW_RESTATE, A_16): 직전 질문 · 조건 · 답을 주고 relation 과
+    """이어 묻기 LLM 복원 (FOLLOW_RESTATE): 직전 질문 · 조건 · 답을 주고 relation 과
     혼자 서는 완전한 질문을 받는다 → {"relation", "question", "why"}. 못 읽으면 relation 은 빈 글"""
     recent = state.get("recent") or []
     system = (
@@ -1531,7 +1655,7 @@ def verify_restate(r: dict, conditions: dict, question: str) -> tuple[str, str, 
     if not relation or not restored:
         return "new", question, "복원 못 읽음 → 새 말 그대로"
     if (n := recent_years(question)) and not names_indicator(question, {}):
-        # "최근 5년은?"의 기간도 코드가 센다: HCX가 "2023년부터 2020년까지"처럼 거꾸로 적었다 (C08).
+        # "최근 5년은?"의 기간도 코드가 센다: HCX가 "2023년부터 2020년까지"처럼 거꾸로 적기도 한다.
         # 숫자 연도를 지우고 '최근 N년'을 앞에 두면 새 질문 경로가 자료 마지막 해까지 N개 해로 푼다
         bare = re.sub(r"\d{4}\s*년\s*(?:부터|에서|~|까지|과|와|이랑|에)?\s*", "", restored)
         # LLM이 이미 쓴 '최근 N년(간)'도 지운다: 앞에 다시 붙이면 '최근 10년 최근 10년간'이 된다
@@ -1540,7 +1664,7 @@ def verify_restate(r: dict, conditions: dict, question: str) -> tuple[str, str, 
         return relation, f"최근 {n}년 {bare}", f"상대 기간은 코드로 최근 {n}년"
     if year := follow_year(question, conditions):
         # 새 말의 상대 시점("작년은?")은 코드가 오늘 기준으로 센다 (상대 연도 원칙). HCX는 직전
-        # 연도에서 1을 빼 2023년의 작년을 2022년으로 썼다 (11/25 대화 셋 C06 · C25)
+        # 연도에서 1을 빼 쓰기도 한다
         if re.search(r"\d{4}\s*년", restored):
             restored = re.sub(r"\d{4}(\s*년)", lambda m: f"{year}{m[1]}", restored, count=1)
         else:
@@ -1562,7 +1686,6 @@ def verify_restate(r: dict, conditions: dict, question: str) -> tuple[str, str, 
 
 
 # unclear 일 때 사용자에게 보이는 문장. LLM 의 why 는 판단 메모라 화면에 내지 않고 기록에만 둔다
-# (11/25 경계 시험: "더" → "새 말이 불완전함 바꿀 조건을…"이 그대로 나왔다)
 RESTATE_UNCLEAR = "앞 대화에서 무엇을 가리키는지 알 수 없습니다."
 
 
@@ -1570,7 +1693,7 @@ def restate_outcome(r: dict, raw: str | None) -> str:
     """복원 결과를 어떻게 쓸까 → "ok" · "unclear" · "failed".
     · failed: 호출 실패 · JSON 이 없음 · 문장은 있는데 relation 이 셋 중 하나가 아님 → 기존 경로로
     · unclear: JSON 은 읽혔는데 문장을 채우지 못함 → 되묻기. LLM 이 무엇을 가리키는지 못 찾은 것이다
-      (11/25 대화 셋 C25 "거기는 작년에?": why "새로 언급한 대상이 없음", 문장 비움)"""
+      ("거기는 작년에?")"""
     if not qa._json_objects(raw or ""):
         return "failed"
     if r.get("relation") == REPORT:  # 지금까지의 답을 묶어 달라는 말: 문장이 없는 게 정상
@@ -1581,11 +1704,10 @@ def restate_outcome(r: dict, raw: str | None) -> str:
 
 
 async def _sure_rule(state: dict, question: str) -> str | None:
-    """3-a: LLM 복원보다 먼저 쓸 '확실한' 코드 규칙이 이 말을 잡는가 → 규칙 이름 (아니면 None).
-    11/25 대화 셋(끔)에서 오판이 없던 셋만: 비율 후속(C10 · C12 · C13) · 지역만(C01~C05) ·
-    구별로(C19). 구성비로는 규칙도 틀려(C20) 넣지 않는다. 기존 경로가 구성비로를 먼저 보므로
-    그 말이면 규칙으로 보내지 않는다. 직전 답이 정상(ok)이 아니면(거절 · 표 안내 뒤) 쓰지 않는다:
-    거절 뒤 "부산은?"이 거절된 조건(총인구)을 이어받았다 (C27).
+    """LLM 복원보다 먼저 쓸 '확실한' 코드 규칙이 이 말을 잡는가 → 규칙 이름 (아니면 None).
+    확실한 규칙: 비율 후속 · 지역만 · 구별로. 구성비로는 규칙이 틀릴 수 있어 넣지 않는다.
+    기존 경로가 구성비로를 먼저 보므로 그 말이면 규칙으로 보내지 않는다. 직전 답이 정상(ok)이
+    아니면(거절 · 표 안내 뒤) 쓰지 않는다: 거절된 조건을 이어받지 않게.
     develop 의 후속 질문 규칙(출생성비 반대로 · N명 기준 · 연도만 · 끝 연도를 정한 기간)도
     기존 경로가 코드로 처리하므로 같은 조건에서 복원보다 먼저 본다. 판정은 기존 경로와 같은 식"""
     if (state.get("last") or {}).get("status") != "ok" or composition_request(question):
@@ -1615,8 +1737,7 @@ async def _restated(
 ) -> tuple[dict, dict, str | None] | None:
     """FOLLOW_RESTATE: LLM 복원 → 코드 확인 → 복원 문장을 새 질문 경로로.
     복원을 쓸 수 없으면 None: 호출한 _turn 이 기존 경로(코드 규칙 + 변경 추출)로 이어 간다.
-    새 말만 새 질문으로 보내면 직전 대화를 잃는다
-    (11/25 HCX 42901에서 "2020년은?"이 맥락 없이 감)"""
+    새 말만 새 질문으로 보내면 직전 대화를 잃는다 ("2020년은?")"""
     trace: dict = {}
     try:
         r = await restate(state, question, trace)
@@ -1630,7 +1751,9 @@ async def _restated(
         said = f"원문: {raw}" if raw else r.get("why") or "응답 없음"
         flow.add("이어 묻기 판단", "실패", f"{said} → 기존 경로")
         return None
-    if outcome == REPORT and await asyncio.to_thread(asks_new_numbers, question):
+    if outcome == REPORT and await asyncio.to_thread(
+        asks_new_numbers, question, state.get("answered")
+    ):
         flow.add("이어 묻기 판단", "report 아님", "지표 · 연도를 말함 → 기존 경로")
         return None
     if outcome == REPORT:
@@ -1933,7 +2056,7 @@ def _ranked_by_other(question: str, scope, parsed: dict, trace: dict) -> bool:
     """'상위 N개 시도의 …'인데 복합 계산이 답을 못 냈을 때 사전 답을 버리고 답변 불가로 할지.
     순위 기준과 물은 지표가 다를 때만('인구 상위 3개 시도의 고령인구 비율': 사전은 고령인구 비율
     상위 3곳이라 다른 시도를 답한다). 같으면('상위 5개 시도의 출생아 수') 사전의 순위 답이 맞다.
-    11/28 PR 검토: 질문 글자만 보고 단순 순위 질문까지 답변 불가로 바꿨다 (#251)
+    질문 글자만 보고 단순 순위 질문까지 답변 불가로 바꾸지 않는다
       계획기가 여러 단계 계획을 세웠다가 실패 → 답변 불가
       계획기가 '단순'이라 함 → 사전 답
       계획을 못 세움 → '상위' 앞에서 지표 사전으로 찾은 지표가 물은 지표와 다르면 답변 불가"""
@@ -1949,7 +2072,7 @@ def _ranked_by_other(question: str, scope, parsed: dict, trace: dict) -> bool:
 
 
 async def _composite(question: str, res: dict, state: dict | None) -> dict | None:
-    """복합 질문(A_20): Gemma 판별이 복합이라 하면 통계표를 찾아 계산 계획(steps)으로 답한다.
+    """복합 질문: Gemma 판별이 복합이라 하면 통계표를 찾아 계산 계획(steps)으로 답한다.
     계획이 단순하거나(연산 하나) 못 세우거나 값을 못 내면 None (사전 답이 그대로)"""
     from app.services import composite
 
@@ -1981,9 +2104,8 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
             "trace": trace,
         }
     if dropped := _indicators_dropped_by(res, alt):
-        # 사전이 물은 지표를 모두 답했는데 복합 계획의 답이 그 일부만 담으면 사전 답을 둔다.
-        # 11/27 PR 2: '출생아 수와 사망자 수 상위 5개 시도'를 사전이 지표마다 목록으로 냈는데
-        # 복합 계획(get → rank → get → rank)이 마지막 단계(사망자 수)만 남겼다
+        # 사전이 물은 지표를 모두 답했는데 복합 계획의 답이 그 일부만 담으면 사전 답을 둔다
+        # ('출생아 수와 사망자 수 상위 5개 시도'의 계획이 마지막 단계만 남기는 경우)
         trace["composite_kept_dictionary"] = {"dropped": sorted(dropped)}
         return None
     alt["search_session"] = sid
@@ -2319,6 +2441,16 @@ async def _turn(
         return _nothing_to_summarize(), {}, None
     if (
         not usable
+        and ((state or {}).get("last") or {}).get("answer")
+        and (shape := chart_request(question))
+    ):
+        # 그림만 바꾸는 말은 직전 답만 있으면 된다 (바꿀 조건이 필요 없다). 이어 갈 조건이 없는
+        # 답(조건 유형 other) 뒤의 '표로 줘'도 새 질문이 아니다
+        last = state["last"]
+        chart, text = redraw(last.get("chart"), shape, last.get("status"), last.get("split_by"))
+        return _reuse(state, text, chart, CHART), state.get("sources") or {}, None
+    if (
+        not usable
         and (pending or {}).get("missing") == "indicator"
         and (merged := await asyncio.to_thread(with_asked_place, question, pending["place"]))
     ):
@@ -2358,9 +2490,8 @@ async def _turn(
     view = chart_request(question) if has_last else None
     delta = None
     if has_last and view is None and has_talk_request:
-        # 대화 정리 말이 있으면 LLM 이 요청 목록으로 나눈다 (11/27): 정리만이면 정리, 정리 + 새
-        # 질문이면 둘 다. 예전에는 정규식이 문장 전체를 요약으로 보거나(뒤의 '혼인도 구해줘'를 버림)
-        # 지표 · 지역이 있으면 요약이 아니라고 봐 요약을 버렸다. LLM 이 실패하면 예전 규칙대로
+        # 대화 정리 말이 있으면 LLM 이 요청 목록으로 나눈다: 정리만이면 정리, 정리 + 새
+        # 질문이면 둘 다 (정규식은 어순이 섞인 말을 놓친다). LLM 이 실패하면 규칙대로
         split_trace: dict = {}
         reqs = await split_talk(question, split_trace)
         flow.add(
@@ -2370,10 +2501,10 @@ async def _turn(
         )
         asks = [r["text"] for r in reqs or [] if r["kind"] == "question"]
         wants = reqs is not None and any(r["kind"] == "summary" for r in reqs)
-        whole = await asyncio.to_thread(whole_talk_summary_request, question)
+        whole = await asyncio.to_thread(whole_talk_summary_request, question, state.get("answered"))
         if reqs is None or not asks:
-            # 정리만인지는 예전 규칙을 따른다: LLM 이 '서울 인구 전체 정리해줘'(지표 · 지역이 있는
-            # 말)도 대화 정리로 읽었다 (11/27 확인). LLM 은 정리 + 질문을 나누는 데만 쓴다
+            # 정리만인지는 규칙을 따른다: LLM 은 '서울 인구 전체 정리해줘'(지표 · 지역이 있는
+            # 말)도 대화 정리로 읽는다. LLM 은 정리 + 질문을 나누는 데만 쓴다
             wants, asks = whole, []
         if wants and not asks:
             res, sources, notice = await _talk_summary(state, question, user_id)
@@ -2398,7 +2529,7 @@ async def _turn(
         and get_settings().follow_restate
         and not (has_last and summary_request(question))
     ):
-        # 이어 묻기 LLM 복원 (A_16): 아래 코드 규칙(비율 후속 · 구별로 · 지역만 · 구성비 · 사람 수)
+        # 이어 묻기 LLM 복원: 아래 코드 규칙(비율 후속 · 구별로 · 지역만 · 구성비 · 사람 수)
         # 과 변경 추출(FOLLOW_SYSTEM) 대신 LLM이 완전한 질문으로 복원하고 새 질문 경로로 간다.
         # 복원을 쓸 수 없으면(None) 아래 기존 경로로 이어 간다.
         # 3-a(FOLLOW_SURE_RULES): 오판이 없던 규칙이 잡는 말은 복원 없이 아래 규칙으로 간다
@@ -2463,12 +2594,12 @@ async def _turn(
             delta = {"request_type": CHANGE, "changes": region_only, "chart": None, "unclear": None}
         else:
             # 차트 말과 조건이 섞인 말은 조건 부분만 변경 추출에 준다. 섞인 채로 주면 HCX가
-            # '그림 바꾸기'로 읽어 조건을 버리거나('남성만 막대로') 새 질문으로 읽었다 (11/26 점검).
+            # '그림 바꾸기'로 읽어 조건을 버리거나('남성만 막대로') 새 질문으로 읽는다.
             # 그림 모양은 아래에서 다시 계산한 답에 코드가 붙인다
             asked = condition_part(question) if chart_shape(question) else question
             delta = await extract(state, asked, trace)
             if delta["request_type"] == REPORT and await asyncio.to_thread(
-                asks_new_numbers, question
+                asks_new_numbers, question, state.get("answered")
             ):
                 flow.add("후속 질문", "report 아님", "지표 · 연도를 말함 → 새 통계를 묻는 말")
                 delta["request_type"] = NEW
@@ -2516,7 +2647,7 @@ async def _turn(
                     res = await _answer(conditions, trace)
                 res["request_type"] = CHANGE
                 # 판정 대상 고르기(judgeable)에 쓴다. apply_changes 가 따라 바꾼 것
-                # (지역이 늘어 값 → 비교)은 changed 에 안 남아 앞 · 뒤 조건을 견준다 (11/28)
+                # (지역이 늘어 값 → 비교)은 changed 에 안 남아 앞 · 뒤 조건을 견준다
                 res["changed"] = changed_for_judge(
                     state["conditions"], conditions, changed, delta.get("changes") or {}
                 )
@@ -2527,9 +2658,19 @@ async def _turn(
                     and conditions.get("dynamic_spec")
                 )
                 retry_period = "period" in changed and status == "out_of_range"
+                sources = {**state["sources"], **{k: "user" for k in changed if k in LABELS}}
+                if (status in table_guide.SEARCH_INSTEAD or retry_period) and (
+                    asks := measure_questions(conditions)
+                ):
+                    # 지표마다 표에서 계산한 답: 지표마다 바뀐 조건으로 다시 찾아 계산한다.
+                    # 한 문장으로 다시 찾으면 지표를 다시 나눠야 하는데 그 나눔이 늘 같지 않다
+                    res, _, _ = await _separate_measures(
+                        inherited_question(conditions), asks, state, user_id
+                    )
+                    res["request_type"] = CHANGE
+                    return res, sources, with_asked_shape(res, question, delta.get("chart"))
                 if status in table_guide.SEARCH_INSTEAD or retry_region or retry_period:
                     res["search_question"] = inherited_question(conditions)
-                sources = {**state["sources"], **{k: "user" for k in changed if k in LABELS}}
                 return res, sources, with_asked_shape(res, question, delta.get("chart"))
             delta["request_type"] = NEW
         if delta["request_type"] == CHART:
@@ -2538,7 +2679,9 @@ async def _turn(
     if has_last and (view or (delta and delta["request_type"] == CHART)):
         last = state["last"]
         # 변경 추출이 모양을 비워 두면('그림 바꿔줘') 직전 차트의 기본 모양
-        chart, text = redraw(last.get("chart"), view or "chart", last.get("status"))
+        chart, text = redraw(
+            last.get("chart"), view or "chart", last.get("status"), last.get("split_by")
+        )
         return _reuse(state, text, chart, CHART), state["sources"], None
     if has_last and (delta is None or delta["request_type"] == SUMMARY):
         last = state["last"]
@@ -2568,7 +2711,7 @@ def with_asked_shape(res: dict, question: str, read: str | None) -> str | None:
 def other_subject_question(question: str, conditions: dict) -> str | None:
     """'혼인도 알려줘'처럼 사전이 모르는 낱말 하나만 말한 후속 질문이면 직전 지역 · 기간을 앞에 붙인
     질문 ('2025년 서울 혼인도 알려줘'). 무엇을 물었는지(혼인 → 혼인 건수)는 질문 이해가 읽는다.
-    낱말만 표 검색어로 넣으면 사전 지표('혼인 건수')를 두고 표 안내 · 칸 되묻기로 끝났다 (11/26).
+    낱말만 표 검색어로 넣으면 사전 지표('혼인 건수')를 두고 표 안내 · 칸 되묻기로 끝난다.
     낱말이 지역 이름이면('강남은?') 지역을 바꾼 말이라 붙이지 않는다"""
     if not (word := said_other_subject(question)) or names_indicator(question, {}):
         return None
@@ -2644,8 +2787,14 @@ async def _talk_and_ask(
 ) -> tuple[dict, dict, str | None]:
     """정리 + 새 질문: 정리는 지금까지의 답으로, 질문은 그 말만 원래 후속 질문 흐름으로 계산하고
     말한 순서대로 답을 잇는다. 직전 답(state.last)은 질문의 답이 된다 (handle 의 next_state)"""
-    summary_res, _, _ = await _talk_summary(state, question, user_id)
-    asked = " ".join(r["text"] for r in reqs if r["kind"] == "question")
+    asks = [r["text"] for r in reqs if r["kind"] == "question"]
+    # 정리의 범위는 정리 말에서만 읽는다: '서울 출생아 수 구하고 지금까지 본 거 요약해줘'의
+    # '서울 출생아 수'는 새 질문이지 정리할 범위가 아니다
+    said = question
+    for part in asks:
+        said = said.replace(part, " ")
+    summary_res, _, _ = await _talk_summary(state, " ".join(said.split()), user_id)
+    asked = " ".join(asks)
     flow.add("후속 질문", "정리 + 질문", asked)
     token = _talk_split_inner.set(True)
     try:
@@ -2687,6 +2836,14 @@ async def _report_turn(
     if not turns:
         flow.add("대화 보고서", "담을 답 없음", "")
         return res, state["sources"], None
+    kept, scope = scoped_turns(turns, question)
+    if any(scope.values()):
+        # '지금까지 물어본 서울 인구를 보고서로': 말한 범위의 답만 담는다
+        flow.add("대화 보고서", "범위", f"{scope_text(scope)}: 답 {len(kept)}/{len(turns)}개")
+        if not kept:
+            res["answer"] = talk_scope_missing(scope)
+            return res, state["sources"], None
+        turns = kept
     if user_id is None:
         res["answer"] = headlines_text(turns)
         flow.add("대화 보고서", "요약 모음", f"답 {len(turns)}개 (로그인 안 함)")
@@ -2748,8 +2905,7 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
         return {**prev, "last": last, "recent": recent, "turn_no": turn_no}
     if res.get("request_type") == REPORT:
         # 대화 보고서('지금까지 정리해줘', 로그인)는 앞 답들을 묶은 글이다: 직전 통계 답 · 답 기록 ·
-        # 조건을 그대로 둬 다음 '막대로' · '자세히'가 그 통계 답을 가리킨다. 11/29 PR 검토
-        # #249/#250: 보고서 글이 직전 답이 되어 '값이 하나라 그래프로 그릴 수 없습니다'가 나왔다
+        # 조건을 그대로 둬 다음 '막대로' · '자세히'가 그 통계 답을 가리킨다
         # (보고서 에이전트 길 _agent_turn 과 같다)
         return {**prev, "recent": recent, "turn_no": turn_no}
     if res.get(ASK_INDICATOR):
@@ -2777,6 +2933,7 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
             "sources": sources if numeric else {},
             "last": last,
             "history": [*(prev.get("history") or []), answer_line(last)][-HISTORY:],
+            "answered": prev.get("answered") or [],
             "pending": {
                 "missing": "table",
                 "options": table_choice_options(found),
@@ -2805,11 +2962,17 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
         "chart": res.get("chart"),
         "summary": res.get("summary"),
     }
+    if split_by := (res.get("result") or {}).get("split_by"):
+        last["split_by"] = split_by  # 그림 바꾸기 안내가 값이 여럿인 답을 알게 (redraw)
+    answered = [*(prev.get("answered") or [])]
+    if entry := answered_entry(res, answer_line(last)):
+        answered.append(entry)
     return {
         "conditions": conditions,
         "sources": sources,
         "last": last,
         "history": [*(prev.get("history") or []), answer_line(last)][-HISTORY:],
+        "answered": answered[-HISTORY:],
         "pending": pending_of(res.get("result") or {}, asked),
         "search_session": prev.get("search_session"),
         "recent": recent,
@@ -2820,8 +2983,8 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
 
 def _kept_report_agent(prev: dict) -> dict:
     """보고서 에이전트 · 제안 상태(제안했음 · 거절함 · 본 지표 · 보고서 번호)는 다음 답에도 옮긴다.
-    11/29 PR 검토 #256: 답변 불가 · 표 안내처럼 보고서에 못 담는 답 뒤에 이 상태가 사라져 거절한
-    제안이 다시 떴다 (담을 수 있는 답은 report_offer.update 가 다시 합쳐 넣어 드러나지 않았다)"""
+    답변 불가 · 표 안내처럼 보고서에 못 담는 답 뒤에도 남아야 거절한 제안이 다시 뜨지 않는다
+    (담을 수 있는 답은 report_offer.update 가 다시 합쳐 넣는다)"""
     return {"report_agent": prev["report_agent"]} if prev.get("report_agent") else {}
 
 
@@ -2913,7 +3076,7 @@ async def _table_for_asked_year(
     res: dict, state: dict | None, asked: str, user_id: int | None, searched: str | None = None
 ) -> bool:
     """물은 해 · 연령 구간의 값을 통계표에서 계산하면 그 답으로 바꾼다. 못 하면 사전 대안을 그대로
-    둔다 (통계표 목록 안내로 바꾸지 않는다: 값으로 답할 수 있으면 값이 낫다, 11/28 세진)"""
+    둔다 (통계표 목록 안내로 바꾸지 않는다: 값으로 답할 수 있으면 값이 낫다)"""
     sid = (state or {}).get("search_session") or table_guide.new_search_session()
     trace = res.setdefault("trace", {})
     cc = substitute.common_change(res.get("result")) or {}
@@ -3283,7 +3446,7 @@ _retry_outcome: ContextVar[dict | None] = ContextVar("ask_retry_outcome", defaul
 # 다시 계산이 새로 찾은 꾸러미 (replan 의 새 계획으로 찾은 것). 그 답을 다음 회차에 고칠 때
 # _now_fixing 이 이 턴의 꾸러미로 삼는다 (repick 이 옛 꾸러미의 1위 표로 가지 않게)
 _retry_found: ContextVar[dict | None] = ContextVar("ask_retry_found", default=None)
-# 고리 끝 경우 1 (값은 냈는데 판정이 거절, 처음 답 유지)에 붙이는 한 줄 — 11/25 세진 확정 문구
+# 고리 끝 경우 1 (값은 냈는데 판정이 거절, 처음 답 유지)에 붙이는 한 줄
 CAUTION = "※ 이 답은 질문의 조건과 다를 수 있습니다."
 NO_VALUE_ENTRY = "값 없음"  # 판정 고리에 값 없는 실패로 들어온 답 (record["entry"])
 
@@ -3310,8 +3473,7 @@ def _disclosed_change(res: dict, verdict: dict) -> bool:
 
 def judgeable(res: dict) -> bool:
     """판정할 답: 새 질문 · 되묻기에 답해 완성된 질문 · 조건을 바꾼 이어 묻기에 값으로 답한 것.
-    이어 묻기는 그 말만으로는 질문 전체를 알 수 없어 앞 질문과 함께 판정한다(judge_question).
-    11/28: 이어 묻기를 판정하지 않아 앞 조건을 잘못 이어받은 답이 점검 없이 나갔다"""
+    이어 묻기는 그 말만으로는 질문 전체를 알 수 없어 앞 질문과 함께 판정한다(judge_question)"""
     if not (
         res.get("status") == "ok"
         and res.get("request_type") in (NEW, REPLY, CHANGE)
@@ -3410,9 +3572,8 @@ async def _retable(
     res: dict, state: dict | None, asked: str, user_id: int | None
 ) -> tuple[dict | None, str]:
     """retable: 쓴 표를 빼고 다른 표로 한 번 다시 계산한 답 → (답, 방법). 못 하면 (None, 방법).
-    꾸러미가 있으면 남은 후보로, 없으면 원래 질문 그대로 통계표 찾기 (검색어를 새로 쓰지 않는다:
-    11/22 Gemma 가 새로 쓴 검색어는 정답 표 1위를 42 → 29로 줄였다). 옛 retable(다음 후보) ·
-    reroute(사전 답 → 통계표 찾기로)를 합쳤다 (설계 2-2 · 2-3)"""
+    꾸러미가 있으면 남은 후보로, 없으면 원래 질문 그대로 통계표 찾기 (검색어를 새로 쓰면 정답 표를
+    덜 찾는다). retable(다음 후보) · reroute(사전 답 → 통계표 찾기로)를 합친 것 (설계 2-2 · 2-3)"""
     parsed = res.get("parsed") or {}
     via_search = bool(parsed.get("dynamic_spec"))
     if _valued(res) and not via_search and not indicators.spec(parsed.get("indicator") or ""):
@@ -3436,6 +3597,11 @@ async def _retable(
     again.setdefault("trace", trace)
     again["search_session"] = sid
     return again, how
+
+
+def _settled_options(res: dict) -> list[dict]:
+    """합계 · 첫 후보로 답하고 남긴 후보 칸 (dynamic_indicator.settled_options)"""
+    return [st for st in (res.get("result") or {}).get("settled") or [] if st.get("options")]
 
 
 def repick_target(res: dict, found: dict | None) -> tuple[dict, str] | None:
@@ -3516,8 +3682,7 @@ def _fix_cells(res: dict, tbl_id: str, missing: str) -> list[str]:
       앞 답이 쓴 칸     지적이 틀린 칸을 말한 것 ('남자 조건만 반영됨', '무국적자 수로 답함')
       지표 이름 같은 칸  주제어에 닿은 것 ('조사망률을 사용함')
       칸이 하나뿐인 분류 다시 고를 칸이 없다 ('혼인' 항목 하나짜리 표)
-    표 이름은 보지 않는다: 여러 항목을 나열한 표 이름(출생아수 · 출생성비 …)이 맞는 칸까지 가린다.
-    A1 판정 '다시' 71건에서 닿은 14건 중 맞는 칸은 1건뿐이었다 (나머지가 위 두 경우 · 계산)"""
+    표 이름은 보지 않는다: 여러 항목을 나열한 표 이름(출생아수 · 출생성비 …)이 맞는 칸까지 가린다"""
     dims, region_dim, _ = dynamic_indicator.schema(tbl_id)
     used = _used_codes(res, tbl_id, dims)
     topic = search_norm((res.get("parsed") or {}).get("indicator") or "")
@@ -3606,7 +3771,7 @@ async def repick_cells(
     if calc and not any(word in search_norm(h) for word in calc for h in hits):
         return {**out, "cells": False, "fits": True, "blocked": f"계산이 필요한 지적 ({calc[0]})"}
     # 주제: 질문의 일상어('애 많이 낳는')가 칸에 글자로 안 닿아도, 판정 지적이 그 표의 칸을
-    # 가리키면(합계출산율) 표는 맞다고 본다 (11/27 측정 D-071: 이렇게 repick 이 고쳤다)
+    # 가리키면(합계출산율) 표는 맞다고 본다
     fits = checked is None or (checked.kind_ok and (checked.topic_ok or bool(hits)))
     if checked is not None and checked.cells:
         by = "검사: 앞 답과 다른 칸으로 이어짐" if checked.differs else "검사: 고를 칸이 있음"
@@ -3627,6 +3792,11 @@ async def _repick_compute(
     다시 고르지 못하면 (None, 방법) → _retry 가 대체 행동으로 간다.
     기록: res["trace"]["answer_judge"]["repick"] (표 · 고른 이유 · 앞 칸 · 칸 잇기 · recell)
     설계: docs/agent_redesign_2026-11-26.md 2-2 · 2-7"""
+    if _settled_options(res):
+        # 합계 · 첫 후보로 답하고 후보를 남긴 답: 후보를 하나씩 넣어 판정이 고른다
+        again, how = await _repick_candidates(res, asked)
+        if again is not None:
+            return again, how
     how = "같은 표에서 칸 다시"
     record = res.setdefault("trace", {}).setdefault("answer_judge", {})
     found = _found_now.get()
@@ -3672,6 +3842,56 @@ async def _repick_compute(
     return again, how
 
 
+async def _repick_candidates(res: dict, asked: str) -> tuple[dict | None, str]:
+    """합계로 둔 분류의 후보 칸을 하나씩 강제로 넣어 다시 계산하고, 답 판정을 통과하는 첫 답을
+    돌려준다 (사용자에게 묻는 대신 판정이 고른다). 없으면 (None, 방법).
+    repick 의 첫 단계: 후보를 남긴 답(settled)만. 없거나 모두 걸리면 _repick_compute 가 칸 잇기 →
+    recell 로 간다"""
+    how = "후보 칸 다시"
+    result = res.get("result") or {}
+    settled = [st for st in result.get("settled") or [] if st.get("options")]
+    tbl_id = result.get("tbl_id") or next(
+        (s.get("tbl_id") for s in res.get("sources") or [] if s.get("tbl_id")), None
+    )
+    if not settled or not tbl_id:
+        return None, how
+    parsed = {**(res.get("parsed") or {}), "dynamic_spec": None}
+    org_id = None
+    for t in ((_found_now.get() or {}).get("handoff") or {}).get("targets") or []:
+        for c in t.get("candidates") or []:
+            if c.get("tbl_id") == tbl_id:
+                org_id = c.get("org_id")
+    st = settled[0]
+    tried: list[dict] = []
+    res.setdefault("trace", {}).setdefault("answer_judge", {})["repick_candidates"] = tried
+    for code, name in st["options"]:
+        if code == st.get("chosen"):
+            continue
+        trace: dict = {"dynamic": []}
+        try:
+            again, _ask = await dynamic_indicator._try(
+                tbl_id, org_id, asked, parsed, trace, {int(st["dim_no"]): code}
+            )
+        except Exception:
+            logger.exception("후보 칸 다시 계산 실패: %s %s", tbl_id, code)
+            again = None
+        if not again or again.get("status") != "ok" or again.get("clarification"):
+            tried.append({"cell": name, "status": (again or {}).get("status") or "못 함"})
+            continue
+        shown = ((res.get("trace") or {}).get("answer_judge") or {}).get("shown") or asked
+        verdict = await answer_judge.verdict(shown, again.get("parsed"), again.get("result"))
+        tried.append({"cell": name, "status": "ok", "verdict": (verdict or {}).get("verdict")})
+        if verdict and verdict["verdict"] == "ok":
+            again = dict(again)
+            again.setdefault("trace", trace)
+            again["_prejudged"] = verdict
+            flow.add("후보 칸", name, "판정 통과")
+            return again, f"{how} ({name})"
+    shown = " · ".join(f"{t['cell']}: {t.get('verdict') or t['status']}" for t in tried)
+    flow.add("후보 칸", "없음", shown[:160])
+    return None, how
+
+
 async def _replan_compute(
     res: dict, verdict: dict, asked: str, user_id: int | None
 ) -> tuple[dict | None, str]:
@@ -3696,8 +3916,7 @@ async def _replan_compute(
         # 공표되지 않고 만들 수도 없는 값: 숫자를 만들지 않고 답변 불가 사유로 (설계서 B-1 예외)
         if (found or {}).get("status") == "out_of_scope" and found.get("answer"):
             # 이 질문의 통계표 찾기가 이미 '제공 범위 밖'으로 판정했다: 그 사유가 맞는 사유다.
-            # 11/29 점검: '외국인 근로자 임금 통계 어디서 봐?' → 표 찾기 범위 밖 → 계획 다시가
-            # '공표되지 않는 값'으로 덮어 평균연령 · 중위연령을 권했다
+            # 계획 다시의 '공표되지 않는 값'으로 덮지 않는다
             return _out_of_scope_answer(res, found, new_plan.get("changed") or ""), how
         return _refusal_answer(res, replan.REFUSAL_CODE, new_plan.get("changed") or ""), how
     sid = table_guide.new_search_session()  # 새 계획은 새 질문처럼 찾는다 (되묻기 상태를 잇지 않음)
@@ -3707,7 +3926,7 @@ async def _replan_compute(
     computed = None
     if base.get("rank_axis") and base["rank_axis"] != parsed.get("rank_axis"):
         # 지역이 아닌 분류의 순위(rank axis): 사전 지표의 표에서 (_dynamic_instead와 같은 길).
-        # 원래 해석에 축('나라')이 있었어도 재계획이 다른 축('국적')을 적었으면 그 축으로 (11/24)
+        # 원래 해석에 축('나라')이 있었어도 재계획이 다른 축('국적')을 적었으면 그 축으로
         computed = await _axis_rank(asked, base, trace)
     targets = (found2.get("handoff") or {}).get("targets") or []
     live = [i for i in new_plan.get("indicators") or [] if i.get("scope") != "out"]
@@ -3756,13 +3975,12 @@ def _outcome_of(computed: dict | None) -> dict:
 
 
 def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked: str) -> None:
-    """고리가 답을 바꾸지 못하고 끝났을 때(give_up · timeout) 처음 답을 어떻게 낼지 (11/25 확정).
-    A1 판정 '다시' 71건에서 고리가 못 고친 60건을 셋으로 갈랐다:
-      경우 3  다시 계산이 되묻기를 냈다           → 그 되묻기를 전달 (5건, 첫 답 정답 0)
+    """고리가 답을 바꾸지 못하고 끝났을 때(give_up · timeout) 처음 답을 어떻게 낼지:
+      경우 3  다시 계산이 되묻기를 냈다           → 그 되묻기를 전달
       경우 2  어느 시도도 대신 낼 값을 못 냈다    → 답변 불가 (마지막 실패 사유, 없으면
-                                                 partial_match) (20건, 첫 답 정답 0 → 잃는 것 없다)
-      경우 1  값은 냈는데 그 값도 판정에 걸렸다   → 처음 답 그대로 + 주의 한 줄 (35건, 첫 답 정답
-                                                 11이라 지우면 잃는다. 11/22에 맞는 답 12를 막았음)
+                                                 partial_match)
+      경우 1  값은 냈는데 그 값도 판정에 걸렸다   → 처음 답 그대로 + 주의 한 줄 (판정이 맞는
+                                                 답을 걸 수도 있어 지우지 않는다)
     시도가 하나도 없었으면(첫 행동이 give_up) 경우 1처럼 둔다. 예외로 끝난 고리는 부르지 않는다."""
     attempts = record.get("attempts") or []
     real = [a for a in attempts if a.get("how") not in (None, "give_up", "timeout")]
@@ -3922,8 +4140,8 @@ def failed_retryable(res: dict) -> str | None:
         tried and all(str(st.get("skip") or "").startswith("통계표 찾기 조건") for st in tried)
     ):
         return agent_action.NO_VALUE_CHECKS
-    # 실패 종류로 행동을 나눈다 (11/29 PR 검토 #265: 칸과 무관한 실패도 '칸 다시'로 가, 값이
-    # 비공개 · 결측인 질문에 다른 칸 값을 답으로 낼 수 있었다). 종류가 없으면 전처럼 칸 실패
+    # 실패 종류로 행동을 나눈다: 칸과 무관한 실패까지 '칸 다시'로 보내면 값이 비공개 · 결측인
+    # 질문에 다른 칸 값을 답으로 낼 수 있다. 종류가 없으면 칸 실패로 본다
     d = dynamic_indicator
     kinds = {st.get("skip_kind") or d.SKIP_CELLS for st in tried if st.get("skip")}
     kinds.discard(d.SKIP_CHECKS)  # 조건 ✘ 후보는 다시 볼 거리가 아니다 (다른 실패가 정한다)
@@ -3945,8 +4163,8 @@ def _failure_missing(res: dict) -> str:
 
 async def _judged(res: dict, state: dict | None, question: str, user_id: int | None) -> None:
     """답 판정 (ANSWER_JUDGE=true): 이 답이 질문에 맞는지 Gemma 가 보고, 틀렸다고 보면 한 번 다시
-    계산한다. 다시 한 답이 판정을 통과할 때만 바꾸고, 아니면 처음 답을 그대로 낸다 (11/22 판정은
-    맞는 답 107 중 12를 잘못 막았다. 그때 잃는 것을 줄인다). '답할 수 없는 질문' 판정은 기록만
+    계산한다. 다시 한 답이 판정을 통과할 때만 바꾸고, 아니면 처음 답을 그대로 낸다 (판정이 맞는
+    답을 잘못 막을 수 있어 잃는 것을 줄인다). '답할 수 없는 질문' 판정은 기록만
     한다 (답변 불가는 따로 구현한다). 판정 내용은 trace["answer_judge"]"""
     judging = answer_judge.enabled()
     failure = None
@@ -3969,14 +4187,13 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         record = {"first": first, "entry": NO_VALUE_ENTRY}
         flow.add("값 없는 실패", failure, first["missing"] or "-")
     if res.get("request_type") == CHANGE:
-        # 이어 묻기: 판정이 걸어도 처음 답을 버리지 않는다 (고친 값이 판정을 통과할 때만 바꾼다).
-        # 11/28: '부산은?'의 맞는 답을 판정이 걸고, 다시 계산이 엉뚱한 표의 되묻기로 끝났다
+        # 이어 묻기: 판정이 걸어도 처음 답을 버리지 않는다 (고친 값이 판정을 통과할 때만 바꾼다)
         record["keep_first"] = True
+    record["shown"] = shown  # 후보 칸 다시가 후보마다 같은 질문 글로 판정한다
     res.setdefault("trace", {})["answer_judge"] = record
     if first["verdict"] == "retry" and _disclosed_change(res, first):
         # 대안 답변: 자료가 없어 조건 하나를 바꾸고 첫 문장에 밝혔다. 판정이 그 조건을 걸면 잘못이
-        # 아니라 밝힌 대안이다 (11/28 PR 검토: '1980년 세종'의 2012년 대안을 '기간이 다름'으로
-        # 걸어 엉뚱한 답변 불가로 끝났다)
+        # 아니라 밝힌 대안이다
         flow.add("답 판정", "대안 답변", f"판정 이유 '{first['reason']}'는 밝히고 바꾼 조건")
         record["disclosed_change"] = True
         return
@@ -3995,9 +4212,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
     record["attempts"] = attempts
     asked_back: dict | None = None  # 다시 계산이 낸 되묻기 (고리 끝 경우 3)
     # 지금 고치는 답: 처음엔 처음 답, 다시 한 답이 판정에 걸리면 그 답. 다음 행동의 검사 · 실행은
-    # 이 답을 본다 (verdict 가 이 답의 판정이다). 고리가 실패로 끝나면 내는 것은 처음 답(res)이다.
-    # 11/29 PR 검토: 2회차도 처음 답을 고쳐, 'retable 로 간 T2 답에 조건이 빠짐'을 기간 때문에
-    # 버린 T1 의 칸으로 고쳤다
+    # 이 답을 본다 (verdict 가 이 답의 판정이다). 고리가 실패로 끝나면 내는 것은 처음 답(res)이다
     cur = res
     started = time.monotonic()
     while True:
@@ -4006,6 +4221,9 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             evidence = await repick_cells(cur, verdict, _found_now.get(), asked)
             cells, fits = bool(evidence["cells"]), bool(evidence.get("fits", True))
             blocked = bool(evidence.get("blocked"))
+            if not blocked and _settled_options(cur):
+                # 칸을 정하지 못해 후보를 남긴 답: 고칠 칸이 있다 (후보 칸 다시)
+                cells, fits = True, True
             record.setdefault("repick_cells", []).append(evidence)
         llm_tried = int(agent_action.REPLAN in done)  # 대체로 돈 replan 도 센다
         action = agent_action.choose(
@@ -4084,7 +4302,10 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             second = None
         else:
             progress.now(progress.CHECK)
-            second = await answer_judge.verdict(shown, again.get("parsed"), again.get("result"))
+            # 후보 칸 다시(_repick_candidates)는 후보마다 판정을 이미 받았다: 다시 부르지 않는다
+            second = again.pop("_prejudged", None) or await answer_judge.verdict(
+                shown, again.get("parsed"), again.get("result")
+            )
             attempt["second"] = second
             if len(attempts) == 1:
                 record["second"] = second
@@ -4093,7 +4314,12 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
                 flow.add(
                     "다시 계산", "버림", f"{how}: 다시 한 답도 판정에 걸림 ({why}) → 다음 행동"
                 )
-                if second:
+                if second and second["verdict"] == "refuse" and verdict["verdict"] != "refuse":
+                    # 처음 판정은 '틀린 답'(답할 수 있는 질문)이었는데 다시 한 답을 '답할 수
+                    # 없는 질문'이라 함: 질문은 그대로이니 둘 중 하나는 틀렸다. refuse 를 믿고 바로
+                    # 끝내면 처음 답이 나가므로 처음 이유로 다음 행동을 고른다
+                    flow.add("다시 계산", "refuse 무시", "처음 판정은 답할 수 있는 질문")
+                elif second:
                     verdict = second  # 새 판정 이유로 다음 행동을 고른다
                     cur = _now_fixing(cur, again, record)  # 그 판정을 받은 답을 고친다
                 continue
@@ -4166,8 +4392,7 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
         return False
     if res.get("status") == "ok" and same_number(res.get("result"), (computed or {}).get("result")):
         # 바로 계산이 다른 표에서 같은 값 · 단위 · 연도를 다시 냈다: 사전 답을 둔다 (이름이 깔끔하고
-        # 부부 단위 같은 안내가 붙는다). 11/24 평가: 혼인 건수를 부부 혼인종류 표의 남편 · 아내
-        # 총계로 다시 내고, 판정이 그 요약을 막아 51초를 썼다. 값이 다르면 전처럼 바꾼다
+        # 부부 단위 같은 안내가 붙는다). 값이 다르면 바꾼다
         trace["dynamic_kept"] = {
             "indicator": parsed.get("indicator"),
             "same_value": (res.get("result") or {}).get("value"),
@@ -4184,9 +4409,7 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
     if computed is None and (reason := _dictionary_kept_without_value(res, found)):
         # 다른 표가 값을 내지 못했으면 사전의 대안 답변 · 장래추계 대체 · 지표와 상관없는 거절을
         # 둔다. 근거 있는 질문에서는 그대로 나가는 답이다 (대안 답변은 사전 게이트를 건너뛰고,
-        # 장래추계 대체는 searchable_after 가 표 찾기로 보내지 않는다). 11/28 확인: '80년에
-        # 세종시엔 몇 명 살았어?'(P-128)의 2012년 값 대안 답변이 표 안내로, '2030년에 강남구
-        # 사람 몇 명이야?'의 서울 장래추계 대체가 no_region_level 로 바뀌었다
+        # 장래추계 대체는 searchable_after 가 표 찾기로 보내지 않는다)
         kept = {"indicator": parsed.get("indicator"), "kept": reason}
         res.setdefault("trace", trace)["dynamic_kept"] = kept
         return False
@@ -4219,8 +4442,7 @@ def _dictionary_kept_without_value(res: dict, found: dict | None) -> str | None:
       올해보다 뒤의 해)
 
     지표마다 다른 까닭(사전 자료가 그해부터 · 표의 연령 구간 · 읍면동 단위)으로 바꾼 대안
-    답변과 거절은 지표가 틀렸을 수 있어 전처럼 바꾼다. 11/28 비교: '1970년에 경기도에 사는
-    사람 몇 명이었어?'의 표 값(1970년)이 사전의 2008년 대안 답변으로 바뀌었다
+    답변과 거절은 지표가 틀렸을 수 있어 바꾼다
     """
     status = res.get("status")
     result = res.get("result") or {}
@@ -4409,7 +4631,7 @@ async def handle(
             # 로그인하지 않은 대화는 보기를 저장할 곳이 없어 화면이 질문과 함께 보낸다.
             # 없으면 막대로 바꾼 뒤 '자세히 말해줘'가 처음 모양(꺾은선)으로 돌아갔다
             _show_chart_as(state, chart_view)
-        # 보고서 말은 에이전트로 (#249 의 '정리해줘' 보고서는 _turn 안에서 따로 간다)
+        # 보고서 말은 에이전트로 ('정리해줘' 보고서는 _turn 안에서 따로 간다)
         if listed and report_router.wants(question, state):
             standalone_stat = bool(
                 report_router.STAT_REQUEST.search(question)
@@ -4579,7 +4801,7 @@ async def _save(
         async with turn_writer(sid, user_id, continuing) as conn:
             if conn is None:
                 # 이어 가는 대화를 답을 만드는 사이 사용자가 지웠다. 그대로 저장하면 같은 ID로
-                # 다시 생겨 지운 대화가 목록에 되살아났다 (11/26 리뷰)
+                # 다시 생겨 지운 대화가 목록에 되살아난다
                 logger.info("답을 만드는 사이 지운 대화라 저장하지 않음")
                 return
             turn_no = after.get("turn_no") or 1

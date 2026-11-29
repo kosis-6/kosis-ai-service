@@ -570,3 +570,47 @@ def test_age_note_only_applies_to_the_age_filtered_measure() -> None:
     assert multi_indicator.target_parsed(parsed, whole)["age_note"] is None
     assert multi_indicator.target_parsed(parsed, part)["age_note"] == note
     assert multi_indicator.without_unsaid_age(parsed, whole["span"])["age_note"] is None
+
+
+def test_two_indicators_on_the_same_cell_are_not_both_answers() -> None:
+    """서로 다른 지표가 같은 칸으로 계산되면 뒤의 것은 조건을 놓친 계산이라 답으로 내지 않는다"""
+    cell = {"table": "DT_1PH2011", "region_code": "00", "filters": {"item_key": ["T00"]}}
+    same = {"status": "ok", "result": {"status": "ok", "value": 1, "source_cell": cell}}
+    other = {
+        "status": "ok",
+        "result": {"status": "ok", "value": 2, "source_cell": {**cell, "x": 1}},
+    }
+    ok = [({"span": "강아지 키우는 집"}, same), ({"span": "고양이 키우는 집"}, same)]
+    kept, failed = multi_indicator._distinct_cells(ok, [])
+    assert [t["span"] for t, _ in kept] == ["강아지 키우는 집"]
+    assert failed[0]["span"] == "고양이 키우는 집" and "같은 칸" in failed[0]["failure_message"]
+    kept, failed = multi_indicator._distinct_cells([ok[0], ({"span": "b"}, other)], [])
+    assert len(kept) == 2 and failed == []
+
+
+def test_split_table_answer_keeps_each_measure_for_follow_ups() -> None:
+    """질문 이해가 값 질문으로 읽지 못했어도(other) 지표마다 값을 답했으면 이어 묻기가 다시
+    계산할 수 있게 값 질문과 지표마다의 조건을 남긴다"""
+    parsed = {"type": "other", "indicator": ""}
+    spec = {"name": "개 보유 가구"}
+    ok = [
+        (
+            {"span": span},
+            {
+                "status": "ok",
+                "parsed": {"type": "value", "dynamic_spec": spec, "indicator": span},
+                "result": {
+                    "status": "ok",
+                    "value": v,
+                    "indicator": span,
+                    "unit": "가구",
+                    "year": 2020,
+                    "region": "전국",
+                },
+            },
+        )
+        for span, v in (("강아지 키우는 집", 1), ("고양이 키우는 집", 2))
+    ]
+    res = multi_indicator._side_by_side("q", parsed, ok, [], {})
+    assert res["parsed"]["type"] == "value"
+    assert list(res["parsed"]["measure_conditions"]) == ["강아지 키우는 집", "고양이 키우는 집"]

@@ -1,15 +1,14 @@
 """답 판정: 답이 나간 뒤 Gemma 1회가 그 답이 질문에 맞는지 본다 (ANSWER_JUDGE=true, 기본 끔)
 
-/ask 는 답을 계산한 뒤에는 그 답이 질문과 어긋나는지 다시 보지 않았다. 11/22 채점에서 답해야 하는
-문항의 오답 104 중 69가 '답했지만 틀린' 것이었다 (실패로 끝난 것은 약 30). 그래서 성공한 답도
-판정한다. 사전 지표로 답한 것과 통계표에서 바로 계산한 것 모두.
+틀린 답의 대부분은 '답했지만 틀린' 것이라 성공한 답도 판정한다.
+사전 지표로 답한 것과 통계표에서 바로 계산한 것 모두.
 
 이 모듈은 판정만 한다 (다시 시도는 ask_session._judged):
   describe   판정에 보여 줄 답 요약 (지표 · 통계표 · 계산 · 지역 · 형태 · 기간). 숫자는 넣지 않는다
   time_read  코드가 질문의 시점 표현을 어떻게 읽었는지 (qa 의 time_refs)
   verdict    Gemma 에 물어 {"reason", "missing", "verdict": ok / retry / refuse}. 실패하면 None
 
-Gemma 주소(GEMMA_BASE_URL)가 없으면 판정하지 않는다: HCX-007 은 틀린 답을 거의 다 통과시켰다
+Gemma 주소(GEMMA_BASE_URL)가 없으면 판정하지 않는다: HCX-007 은 틀린 답을 거의 다 통과시킨다
 (app/prompts/answer_judge.py). 판정이 실패해도 답은 그대로 나간다.
 """
 
@@ -54,13 +53,25 @@ def leaves(result: dict[str, Any]) -> list[dict[str, Any]]:
 def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     """답의 형태(와 기간). 무엇을 주는지 적어야 판정이 '변화를 물었는데 값만 줬다'고 보지 않는다"""
     notes = [str(n) for n in p.get("notes") or []]
+    if f := p.get("filtered"):
+        # 복합 질문의 조건 걸러내기 결과: 순위로 읽혀 "하나를 물었는데 N곳" · "걸러야 하는데 순위"로
+        # 막히지 않게
+        return [
+            f"형태: 조건 걸러내기 — {f.get('cond')}인 {p.get('level') or ''} 전부 "
+            f"({f.get('count')}곳, 전체 {f.get('total')}곳 중). 순위가 아님"
+        ]
     if p.get("ranking"):
         shown = top or len(p["ranking"])
         names = ", ".join(str(x.get("region")) for x in p["ranking"][:3])
-        return [
+        tied = [x for x in p["ranking"] if x.get("rank") == 1]
+        line = (
             f"형태: {p.get('level') or ''} 순위 ({p.get('order') or '높은 순'}), "
             f"전체 {p.get('total_regions')}곳 중 상위 {shown}곳을 답함 (위에서부터 {names})"
-        ]
+        )
+        if len(tied) > 1:
+            # 값이 같아 공동 1위인 지역들: "하나를 물었는데 둘을 답함"으로 막지 않게
+            line += f" — 1위 {len(tied)}곳은 값이 같은 공동 1위"
+        return [line]
     if p.get("series"):
         years = [x["year"] for x in p["series"]]
         rate = " · 증감률" if "rate" in (p.get("change") or {}) else ""
@@ -71,7 +82,7 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         ]
     if p.get("values") and p.get("highest"):
         values = p["values"] if isinstance(p["values"], list) else []
-        # 지역을 다 적는다: 앞 네 곳만 보여 '5대 광역시와 세종'에서 세종이 빠졌다고 막았다 (11/28)
+        # 지역을 다 적는다: 일부만 보이면 판정이 빠진 지역이 있다고 막는다
         names = [str(v.get("region")) for v in values]
         if len(names) > 12:
             names = [*names[:8], f"외 {len(names) - 8}곳 (전체 {len(names)}곳)"]
@@ -79,13 +90,12 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         ratio = " + 몇 배" if p.get("ratio") else ""
         line = f"형태: 지역 비교 ({regions}): 값마다 + 차이{ratio}"
         if summed := next((n for n in notes if n.endswith("의 합계")), None):
-            # 묶음 합계 vs 지역 (qa._group_vs): 묶음을 더해 한 값으로 견줬다는 것을 적는다 (11/28)
+            # 묶음 합계 vs 지역 (qa._group_vs): 묶음을 더해 한 값으로 견줬다는 것을 적는다
             line += f" — {summed}"
         return [line]
     if parts := p.get("parts"):
-        # 구성비 (indicators.composition · lookup.composition): 항목마다 비중을 냈다. 이 칸이 없어
-        # '형태: 값 하나'로 보여 판정이 "구성비를 물었으나 값 하나로 답함"으로 막았다 (11/29 점검:
-        # '2020년 서울 연령대별 인구 구성비' → 다시 계산 2회 · 30초 뒤 처음 답 + 주의)
+        # 구성비 (indicators.composition · lookup.composition): 항목마다 비중을 냈다. 이 칸이 없으면
+        # '형태: 값 하나'로 보여 판정이 "구성비를 물었으나 값 하나로 답함"으로 막는다
         shown = ", ".join(f"{x.get('label')} {x.get('share')}%" for x in parts[:8])
         more = f" 외 {len(parts) - 8}개" if len(parts) > 8 else ""
         return [f"형태: 구성비 — 전체를 {len(parts)}개 항목으로 나눈 비중 ({shown}{more})"]
@@ -95,7 +105,7 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         with_value = [c for c in cats if isinstance(c.get("value"), (int, float))]
         ordered = sorted(with_value, key=lambda c: c["value"], reverse=True) or list(cats)
         if top:
-            # 답한 만큼만 적는다 (판정이 수를 센다: 다섯 개를 적으면 "3위까지인데 5개"로 막았다)
+            # 답한 만큼만 적는다 (판정이 수를 센다: 다섯 개를 적으면 "3위까지인데 5개"로 막는다)
             shown = ", ".join(str(c.get("label")) for c in ordered[:top])
             return [
                 f"형태: 구분별 순위 (값이 큰 순), {len(cats)}개 중 상위 {top}개를 답함 ({shown})"
@@ -104,7 +114,7 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         return [f"형태: 구분별 값, 값이 큰 순으로 ({labels})"]
     if members := p.get("members"):
         # 여러 지역 · 여러 지표를 더한 값 (qa._sum_regions · _sum_indicators). "지역: A + B"만
-        # 보이면 판정이 "더해야 함"이라고 막았다 (11/24): 더했다는 것을 말로 적는다
+        # 보이면 판정이 "더해야 함"이라고 막는다: 더했다는 것을 말로 적는다
         if p.get("months"):
             # 달 묶음 합 (lookup.month_sum): 달 이름을 넷만 적으면 판정이 "1~4월만 더함"으로 봤다
             m0, m1 = p["months"][:2]
@@ -144,11 +154,11 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         one.append("참고: 부부 단위 건수라 남자 칸 값이 전체 건수와 같음")
     elif "남편" in formula and "아내" in formula:
         # 표 경로가 부부 혼인 · 이혼 표에서 남편 쪽 · 아내 쪽 총계 칸을 함께 고른 답: 판정이
-        # "둘 중 하나를 고르거나 합쳐야 함"으로 막았다 (11/24 평가, 51초). 둘은 같은 전체 건수다
+        # "둘 중 하나를 고르거나 합쳐야 함"으로 막지 않게. 둘은 같은 전체 건수다
         one.append("참고: 부부 단위 표라 남편 쪽과 아내 쪽 총계는 같은 전체 건수 (더하지 않음)")
     if figure.is_projection(p):
-        # 대표 수치 · 보고서와 같은 규칙 (안내문의 '장래추계' 낱말로 보면 총인구 기준 안내가 붙은
-        # 실측값을 추계라고 알렸다, 11/29)
+        # 대표 수치 · 보고서와 같은 규칙 (안내문의 '장래추계' 낱말로 보지 않는다: 총인구 기준
+        # 안내가 붙은 실측값이 추계가 된다)
         one.append("참고: 장래추계 통계표의 추계값")
     return " / ".join(one)
 
@@ -167,10 +177,16 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         for n in [str(x) for x in result.get("notes") or []][:3]:
             lines.insert(1, f"앞 단계 결과: {n}")
     if cc := substitute.common_change(result):
-        # 대안 답변 (substitute): 판정이 바꾼 조건을 틀린 것으로 보지 않게 (11/28)
+        # 대안 답변 (substitute): 판정이 바꾼 조건을 틀린 것으로 보지 않게
         lines.append(
             f"바꾼 조건: {cc.get('name')} {cc.get('from')} → {cc.get('to')} "
             "(물은 조건의 자료가 없어 바꾸고 답 첫 문장에 밝힘)"
+        )
+    for st in result.get("settled") or []:
+        # 칸을 정하지 못해 합계 · 첫 후보로 답한 분류: 판정이 어느 칸이어야 하는지 짚을 수 있게
+        names = " · ".join(name for _, name in st.get("options") or [])
+        lines.append(
+            f"정하지 못한 칸: {st.get('dim_name')} — {names} 중 하나 (합계나 첫 후보로 답함)"
         )
     if len(parts) > 1:
         if len({p.get("sex") for p in parts}) > 1:
@@ -187,7 +203,7 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
             lines.append(f"형태: 두 값 비교 — 큰 쪽 판정 ({v.get('line')})")
         elif (pair := _two_values(parts)) is not None:
             # 남 · 여 · 지역 둘을 따로 계산한 답: 답 문장은 "여성이 N명 더 많습니다"를 붙이지만
-            # 결과에는 없어 판정이 "비교해야 함"으로 막았다. 큰 쪽은 코드가 세어 요약에만 적는다
+            # 결과에는 없어 판정이 "비교해야 함"으로 막는다. 큰 쪽은 코드가 세어 요약에만 적는다
             lines.append(pair)
         if notes := [str(n) for n in result.get("notes") or []]:
             # 지표끼리 비교한 답의 "A가 B보다 N명 많습니다" 같은 줄 (multi_indicator._side_by_side)
@@ -219,7 +235,7 @@ def _two_values(parts: list[dict[str, Any]]) -> str | None:
 def time_read(parsed: dict[str, Any] | None, result: dict[str, Any] | None) -> str:
     """코드가 질문의 시점 표현을 읽은 결과 한 줄 ("'작년' → 2025년"). 읽은 것이 없으면 빈 문자열.
     끝을 말하지 않은 기간은 실제로 쓴 마지막 해를 적는다: 올해 월별 값이 있는 통계는 올해까지 세므로
-    '2021년부터'라고만 적으면 실제 기간(2022~2026)과 어긋나 보였다 (11/22)"""
+    '2021년부터'라고만 적으면 실제 기간(2022~2026)과 어긋나 보인다"""
     ends = [p["series"][-1]["year"] for p in leaves(result or {}) if p.get("series")]
     last = max(ends) if ends else None
     said = []
@@ -250,8 +266,8 @@ def user_text(
         return None
     today = today or date.today()
     # '오늘' 줄에 자료가 어디까지 있는지를 고정 문구로 적지 않는다. 연도를 말하지 않은 질문은
-    # 가장 최근 자료(주민등록인구는 올해 월별 값)로 답하므로(11/23 최신 자료 규칙), "연간 통계는
-    # 2025년까지"라고 적으면 올해 월별 값으로 맞게 답한 것을 "기간이 다름"으로 막았다. 대신 답이
+    # 가장 최근 자료(주민등록인구는 올해 월별 값)로 답하므로, "연간 통계는
+    # 2025년까지"라고 적으면 올해 월별 값으로 맞게 답한 것을 "기간이 다름"으로 막는다. 대신 답이
     # 실제로 쓴 자료 시점을 답의 안내 문장(notes)에서 그대로 옮긴다
     lines = [
         f"오늘: {today.isoformat()} (올해 {today.year}년)",

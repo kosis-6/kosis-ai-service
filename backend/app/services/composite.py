@@ -1,4 +1,4 @@
-"""복합 질문 (A_20 ③): 복합 판별 → 계산 계획(steps, LLM) → plan_exec 실행 → 답.
+"""복합 질문: 복합 판별 → 계산 계획(steps, LLM) → plan_exec 실행 → 답.
 
 복합 = 지표 둘 · 시점 둘(상승폭 · 변화폭) · 걸러내기(이상인 지역 · 이면서) · 되가리킴(그 지역의) ·
 상위 N% 중 둘 이상. 단순 질문은 지금 경로 그대로다.
@@ -61,7 +61,7 @@ async def _gate(question: str) -> dict | None:
 
 
 async def is_composite(question: str, trace: dict | None = None) -> bool:
-    """복합 질문인가 (Gemma 판별, 11/26 비교: 복합 13/13 · 단순 40 중 2 잘못). 판별이 실패하면 아님.
+    """복합 질문인가 (Gemma 판별). 판별이 실패하면 아님.
     잘못 잡은 것은 계획 뒤 simple_plan 이 지금 경로로 돌려보낸다"""
     try:
         out = await prefetch.take(prefetch.COMPOSITE_GATE, question)
@@ -153,6 +153,16 @@ class Getter:
         self.sources: list[dict] = []
         self.calls = 0
 
+    def _name(self, ind: int) -> str:
+        """표 · 답에 쓰는 지표 이름. 꾸러미에 지표 이름(span)이 없으면 질문 전체가 이름이 되므로
+        (지표 하나짜리 꾸러미) 질문 이해의 지표 이름을 쓴다"""
+        t = self.targets[ind]
+        if t.get("span"):
+            return str(t["span"])
+        if len(self.targets) == 1 and self.parsed.get("indicator"):
+            return str(self.parsed["indicator"])
+        return _span(t)
+
     def _level(self) -> str:
         if self.parsed.get("level"):
             return self.parsed["level"]
@@ -160,7 +170,7 @@ class Getter:
             return "시군구"
         return "시도"
 
-    async def _rank(self, ind: int, year: int | None) -> dict:
+    async def _rank(self, ind: int, year: int | None, sex: str | None = None) -> dict:
         from app.services import multi_indicator
 
         target = self.targets[ind]
@@ -176,8 +186,12 @@ class Getter:
             "ascending": False,
             "asked": {**(self.parsed.get("asked") or {}), "latest": year is None},
         }
+        if sex:
+            # get step 이 남 · 여를 따로 가져온다 (남녀 격차): 질문 전체의 '남녀'로 켜진 남녀 나눠
+            # 보이기(split_sex)는 끄고 한 성별 값만 받는다
+            p["sex"], p["split_sex"] = sex, False
         # 지표마다 통계표 찾기가 만든 그 지표만의 질문 글(target.question)을 쓴다. 질문 전체를 주면
-        # 다른 지표의 조건(저체중아 …)까지 칸에 잇어 비율의 분자 · 분모가 둘이 된다 (11/26 손 확인)
+        # 다른 지표의 조건(저체중아 …)까지 칸에 잇어 비율의 분자 · 분모가 둘이 된다
         base = YEARS_IN_TEXT.sub("", target.get("question") or self.question).strip()
         span = _span(target)
         if RATIO_WORD.search(span) and not RATIO_WORD.search(base):
@@ -193,6 +207,7 @@ class Getter:
             "conditions": {
                 **{k: v for k, v in (target.get("conditions") or {}).items() if k != "year_end"},
                 "year": year,
+                **({"sex": sex} if sex else {}),
             },
             # 질문 전체의 연령("80세 이상 사망자")이 다른 지표("출생아 수")에 붙지 않게
             "unsaid_age": not multi_indicator.says_age(span),
@@ -219,12 +234,16 @@ class Getter:
             return self.latest[ind] - int(expr.split("-", 1)[1])
         return int(expr)
 
-    async def __call__(self, ind: int, regions: Any, years: list[str]) -> Table:
+    async def __call__(
+        self, ind: int, regions: Any, years: list[str], sex: str | None = None
+    ) -> Table:
         rows: dict[str, dict[str, float | None]] = {}
-        unit, name = None, _span(self.targets[ind])
+        unit, name = None, self._name(ind)
+        if sex in ("남", "여"):
+            name = f"{name} ({sex})"
         for expr in years:
             year = await self._year(ind, expr)
-            r = await self._rank(ind, year)
+            r = await self._rank(ind, year, sex)
             period = str(r.get("year") or expr)
             if year is None and str(r.get("year", "")).isdigit():
                 self.latest[ind] = int(r["year"])
@@ -243,8 +262,22 @@ def _span(target: dict) -> str:
 
 
 # ---------------------------------------------------------------- 답 모양
+COND_WORDS = {
+    "ge": "{v} 이상", "gt": "{v} 초과", "le": "{v} 이하", "lt": "{v} 미만",
+    "above": "{v}보다 높은", "below": "{v}보다 낮은",
+    "top_pct": "상위 {v}%", "bottom_pct": "하위 {v}%",
+}  # fmt: skip
+
+
+def _cond_text(cond: dict, unit: str | None) -> str:
+    key, val = next(iter(cond.items()))
+    if key in ("ge", "gt", "le", "lt"):
+        val = f"{_num(float(val), unit)}"
+    return COND_WORDS.get(key, "{v}").format(v=val)
+
+
 def _result(table: Table, getter: Getter, level: str) -> dict:
-    period = table.periods()[-1] if table.periods() else "latest"
+    period = table.periods()[-1] if table.periods() else (table.meta.get("period") or "latest")
     src = getter.sources[0] if getter.sources else {}
     extra = [s for s in getter.sources[1:] if s.get("tbl_id") != src.get("tbl_id")]
     base: dict[str, Any] = {
@@ -263,13 +296,30 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
         s for s in extra if s.get("tbl_id") not in seen and not seen.add(s.get("tbl_id"))
     ]
     regions = table.regions()
+    if (cond := table.meta.get("cond")) is not None:
+        # 조건 걸러내기 결과 (filter): 순위가 아니다 (순위로 실으면 판정이 "걸러야 하는데 상위
+        # N곳 순위로 답함"으로 거절하고, 0곳이면 "순위를 매길 자료가 없습니다"가 된다).
+        # 문장은 뒤에 LLM 이 맡을 것이라 표시(filtered)와 조건 · 개수만 싣는다
+        regions = sorted(regions, key=lambda r: (table.single(r) is None, -(table.single(r) or 0)))
+        return {
+            **base,
+            "filtered": {
+                "cond": _cond_text(cond, table.unit),
+                "count": len(regions),
+                "total": table.meta.get("total_regions") or len(regions),
+            },
+            "ranking": [{"rank": None, "region": r, "value": table.single(r)} for r in regions],
+            "order": "높은 순",
+            "level": level,
+            "total_regions": table.meta.get("total_regions") or len(regions),
+        }
     if len(regions) == 1 and table.order is None:
         r = regions[0]
         return {**base, "region": r, "value": table.single(r)}
     if table.order is None:
         # 순위 step 이 아닌 결과(여러 지역의 변화 · 비율)는 값이 큰 순으로 보여 준다
         regions = sorted(regions, key=lambda r: (table.single(r) is None, -(table.single(r) or 0)))
-    items = [{"rank": i + 1, "region": r, "value": table.single(r)} for i, r in enumerate(regions)]
+    items = _ranked(regions, table, bool(table.meta.get("ascending")))
     return {
         **base,
         "ranking": items,
@@ -277,6 +327,19 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
         "level": level,
         "total_regions": table.meta.get("total_regions") or len(items),
     }
+
+
+def _ranked(regions: list[str], table: Table, ascending: bool) -> list[dict]:
+    """순위 목록. 값이 같은 지역은 같은 순위(공동)로: 격차 2.71세 두 곳이 1 · 2위로 갈리지 않게"""
+    items = []
+    for r in regions:
+        v = table.single(r)
+        better = [
+            x for x in regions if (w := table.single(x)) is not None and v is not None
+            and ((w < v) if ascending else (w > v))
+        ]  # fmt: skip
+        items.append({"rank": len(better) + 1, "region": r, "value": v})
+    return items
 
 
 def _lead(all_tables: list[Table], steps: list[dict], with_: list[int]) -> list[str]:
