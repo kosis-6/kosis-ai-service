@@ -450,3 +450,51 @@ def test_one_indicator_split_by_month():
 )
 def test_split_that_stays_out_of_reports(result):
     assert figure.figure_of(result) is None
+
+
+def test_two_indicators_are_one_figure_each():
+    """'2020년 서울 출생아 수랑 1인 가구 수': 두 지표를 다 답하면 지표마다 figure (11/29 R11)"""
+    births = ok(indicator="출생아 수", unit="명", region="서울특별시", year=2020, value=47445)
+    homes = ok(region="서울특별시", year=2020, value=1390701, tbl_id="DT_HOME")
+    figs = figure.figures_of(_split(births, homes, by="indicator"))
+    assert [f["label"] for f in figs] == [
+        "2020년 서울특별시 출생아 수",
+        "2020년 서울특별시 1인가구",
+    ]
+    assert [f["tbl_ids"] for f in figs] == [["DT_TEST"], ["DT_HOME"]]
+    res = {"status": "ok", "result": {}, "figure": None, "figures": figs}
+    assert figure.reportable(res) and figure.figures(res) == figs
+
+
+def test_indicator_split_by_sex_inside_is_merged_per_indicator():
+    base = {"region": "전국", "year": 2025}
+    births = _split(
+        ok(indicator="출생아 수", unit="명", sex="남", value=1, **base),
+        ok(indicator="출생아 수", unit="명", sex="여", value=2, **base),
+    )
+    deaths = ok(indicator="사망자 수", unit="명", value=3, **base)
+    figs = figure.figures_of(_split(births, deaths, by="indicator"))
+    assert [f["kind"] for f in figs] == ["compare", "value"]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        # 한 지표라도 figure 를 못 만들면 담지 않는다
+        _split(ok(indicator="출생아 수", value=1, year=2025), {"status": "ok"}, by="indicator"),
+        # 교집합: 결론이 값 목록에 없다
+        _split(
+            ok(indicator="고령인구 비율", ranking=[{"region": "전남", "value": 1, "rank": 1}]),
+            ok(indicator="1인가구 비율", ranking=[{"region": "전남", "value": 2, "rank": 1}]),
+            by="indicator",
+        )
+        | {"joined": "intersect"},
+    ],
+)
+def test_indicator_split_that_stays_out(result):
+    assert figure.figures_of(result) is None
+
+
+def test_old_snapshot_without_figures_still_reads_its_figure():
+    f = figure.figure_of(ok(region="서울특별시", year=2020, value=1))
+    assert figure.figures({"figure": f}) == [f] and figure.figures({}) == []

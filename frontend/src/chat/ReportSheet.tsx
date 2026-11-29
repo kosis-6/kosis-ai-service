@@ -59,7 +59,8 @@ export function ReportSheet({ sessionId, answers, onClose }: Props) {
   const [making, setMaking] = useState(false);
   const [made, setMade] = useState<Report | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const full = chosen.length >= MAX_ITEMS;
+  // 한도는 수치 수로 센다: 지표 여럿을 함께 물은 답은 지표마다 하나 (서버 reports._add와 같다)
+  const used = picks.filter((p) => chosen.includes(p.turnId)).reduce((n, p) => n + p.size, 0);
 
   function toggle(turnId: number) {
     setMessage(null);
@@ -111,7 +112,7 @@ export function ReportSheet({ sessionId, answers, onClose }: Props) {
   return (
     <Sheet title="보고서 만들기" onClose={onClose}>
       <p className="sheet-text">
-        이 대화에서 수치로 답한 결과 중 보고서에 담을 것을 고르세요. 1개부터 {MAX_ITEMS}개까지 고를 수 있어요.
+        이 대화에서 수치로 답한 결과 중 보고서에 담을 것을 고르세요. 수치 {MAX_ITEMS}개까지 담을 수 있어요.
         요약은 보고서가 고른 답으로 직접 만들어요.
       </p>
       <ul className="report-picks">
@@ -123,7 +124,7 @@ export function ReportSheet({ sessionId, answers, onClose }: Props) {
                 <input
                   type="checkbox"
                   checked={picked}
-                  disabled={making || (full && !picked)}
+                  disabled={making || (!picked && used + p.size > MAX_ITEMS)}
                   onChange={() => toggle(p.turnId)}
                 />
                 <span className="report-pick-text">

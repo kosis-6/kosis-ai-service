@@ -232,6 +232,34 @@ def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
     }
 
 
+def figures_of(result: dict | None, parsed: dict | None = None) -> list[dict] | None:
+    """답의 대표 수치 목록. 지표 하나면 [figure], 지표 여럿을 함께 물은 묶음이면 지표마다 하나.
+    한 지표라도 figure 를 만들지 못하면 None (일부만 담지 않는다). 교집합 답은 결론('둘 다 상위
+    3곳인 곳')이 figure 에 없어 담지 않는다"""
+    r = result or {}
+    if (single := figure_of(r, parsed)) is not None:
+        return [single]
+    if r.get("status") != "ok" or not r.get("split") or r.get("joined"):
+        return None
+    if r.get("split_by") not in (None, "indicator"):
+        return None
+    figs = [figure_of(p, parsed) for p in r["split"]]
+    if len(figs) < 2 or any(f is None for f in figs):
+        return None
+    names = [f.get("indicator") for f in figs if f]
+    if len(set(names)) < len(names):  # 같은 지표를 가를 수 없는 묶음 (연령 구간 등)
+        return None
+    return [f for f in figs if f]
+
+
+def figures(res: dict | None) -> list[dict]:
+    """응답 · 담은 snapshot 의 대표 수치들. figures 가 없던 기록은 figure 하나"""
+    res = res or {}
+    if res.get("figures"):
+        return list(res["figures"])
+    return [res["figure"]] if res.get("figure") else []
+
+
 def _judge_ok(res: dict) -> bool:
     record = (res.get("trace") or {}).get("answer_judge")
     if not record:  # 판정을 끈 경우 · 판정 대상이 아닌 답
@@ -244,18 +272,19 @@ def _judge_ok(res: dict) -> bool:
 
 def reportable(res: dict) -> bool:
     """보고서에 담을 수 있는 답인가 (명세서 2.4). figure 가 붙은 뒤에 부른다"""
-    fig = res.get("figure")
-    if not fig or res.get("status") != "ok":
+    figs = figures(res)
+    if not figs or res.get("status") != "ok":
         return False
     if (res.get("result") or {}).get("reused"):
         return False
     if res.get("also_missing"):  # 묶음 질문 중 함께 물은 지표를 답하지 못함
         return False
-    if not fig["tbl_ids"]:
-        return False
-    if fig["value"] is None:
-        if not fig["rows"] or any(x.get("value") is None for x in fig["rows"]):
+    for fig in figs:
+        if not fig["tbl_ids"]:
             return False
-    if any(o["value"] is None for o in fig["operands"]):
-        return False
+        if fig["value"] is None:
+            if not fig["rows"] or any(x.get("value") is None for x in fig["rows"]):
+                return False
+        if any(o["value"] is None for o in fig["operands"]):
+            return False
     return _judge_ok(res)

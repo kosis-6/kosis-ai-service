@@ -17,6 +17,7 @@ REPLAY_KEYS = (
     "clarification",
     "summary",
     "figure",
+    "figures",
     "reportable",
     "report_ref",
     "talk_summary",

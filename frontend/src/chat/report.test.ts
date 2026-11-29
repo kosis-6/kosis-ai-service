@@ -80,3 +80,22 @@ describe("보고서 차트", () => {
     expect(new Set(parts.match(/<rect [^>]*fill="([^"]+)"/g)?.map((m) => m.match(/fill="([^"]+)"/)![1])).size).toBe(2);
   });
 });
+
+describe("지표 여럿을 함께 물은 답", () => {
+  it("결과 두 개를 답 하나의 칸에 표 두 개로 그리고 질문 · 출처는 한 번만 쓴다", () => {
+    const html = bundleBody(report({
+      items: [
+        { id: "r1", turn_id: 7, question: "서울 출생아 수랑 1인 가구 수", value_text: "47,445명",
+          figure: { kind: "value", label: "2020년 서울특별시 출생아 수", value: 47445, unit: "명" },
+          sources: [{ name: "출처", basis: "2020년" }] },
+        { id: "r2", turn_id: 7, question: "서울 출생아 수랑 1인 가구 수", value_text: "1,390,701가구",
+          figure: { kind: "value", label: "2020년 서울특별시 1인가구", value: 1390701, unit: "가구" },
+          sources: [{ name: "출처", basis: "2020년" }] },
+      ],
+    }), new Date());
+    expect(html.match(/<section class="result">/g)).toHaveLength(1);
+    expect(html.match(/<table>/g)).toHaveLength(2);
+    expect(html).toContain("<h4>2020년 서울특별시 출생아 수</h4>");
+    expect(html.match(/서울 출생아 수랑 1인 가구 수/g)).toHaveLength(1);
+  });
+});

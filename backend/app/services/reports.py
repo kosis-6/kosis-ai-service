@@ -10,14 +10,24 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services import charts
+from app.services import charts, figure
 from app.services.log_redaction import mask
 
 TITLE_MAX = 80
 PURPOSE_MAX = 300
 MAX_ITEMS = 8
 DEFAULT_TITLE = "통계 분석 보고서"
-SNAPSHOT_KEYS = ("status", "answer", "figure", "sources", "chart", "summary", "notice", "applied")
+SNAPSHOT_KEYS = (
+    "status",
+    "answer",
+    "figure",
+    "figures",
+    "sources",
+    "chart",
+    "summary",
+    "notice",
+    "applied",
+)
 
 
 class ReportError(Exception):
@@ -106,7 +116,7 @@ async def _turn(conn, user_id: int, turn_id: int) -> dict:
     if turn is None:
         raise ReportError(NOT_FOUND, "그 답을 찾지 못했습니다. 30일이 지났거나 지운 대화입니다.")
     response = turn["response"] or {}
-    if not response.get("reportable") or not response.get("figure"):
+    if not response.get("reportable") or not figure.figures(response):
         raise ReportError(
             NOT_REPORTABLE,
             "검증된 수치로 답한 결과만 보고서에 담을 수 있습니다.",
@@ -131,6 +141,13 @@ async def _add(
     if n >= MAX_ITEMS:
         raise ReportError(FULL, f"보고서에는 결과를 {MAX_ITEMS}개까지 담을 수 있습니다.")
     turn = await _turn(conn, user_id, turn_id)
+    # 한도는 담긴 수치 수로 센다: 지표 여럿을 함께 물은 답은 지표마다 하나 (11/29)
+    held = await conn.execute(
+        text("select snapshot from app.report_items where report_id = :rid"), {"rid": report_id}
+    )
+    counted = sum(max(1, len(figure.figures(s))) for (s,) in held.all())
+    if counted + len(figure.figures(turn["response"])) > MAX_ITEMS:
+        raise ReportError(FULL, f"보고서에는 수치를 {MAX_ITEMS}개까지 담을 수 있습니다.")
     await _same_talk(conn, report_id, turn["session_id"])
     snapshot = snapshot_of(turn)
     if chart_view and (chart := snapshot.get("chart")) and charts.view_fits(chart, chart_view):
