@@ -1,9 +1,14 @@
-# 골든셋 평가 2026-11-28 20:56
+# 변형셋 v1 평가 (3차, 2026-11-29 KST)
 
-- 회차: p1_repick
-- 골든셋 버전: p1_1129
-- 주요 변경 사항: recell · 대안 답변 · repick 적용 (ANSWER_JUDGE·AGENT_ON_FAILURE 켬), 커밋 cbea9e7
-- 문항: 150개
+## 평가 대상
+
+- 골든셋: **변형셋 v1 (개발셋 V1 문항을 바꿔 쓴 세트)**
+- 파일: 드라이브 변형셋 v1 11/29본 (로컬 사본 `backend/eval/variantset_v1_1129.csv`, 저장소에는 안 올림)
+- 문항: 150문항 (P-001~P-150): 채점 133 + 답변 불가 17
+- 코드: `cbea9e7` (fix/report-agent-devset-v0.3)
+- 설정: `BINDING_RECELL` · `ALTERNATIVE_ANSWER` 켬(기본), `ANSWER_JUDGE=true` · `AGENT_ON_FAILURE=true`
+- LLM: 질문 이해 HCX-007, 표 찾기 · 칸 고르기 · recell · 답 판정 Gemma 4 31B
+- 적용한 변경: recell · 대안 답변 · repick 적용 (ANSWER_JUDGE·AGENT_ON_FAILURE 켬), 커밋 cbea9e7
 
 ## 정답률
 

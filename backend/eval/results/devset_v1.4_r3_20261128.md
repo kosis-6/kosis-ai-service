@@ -1,9 +1,14 @@
-# 개발셋 평가 2026-11-28 18:56
+# 개발셋 V1.4 평가 (3차, 2026-11-29 KST)
 
-- 회차: v1_repick
-- 골든셋 버전: v1.4
-- 주요 변경 사항: recell · 대안 답변 · repick 적용 (ANSWER_JUDGE·AGENT_ON_FAILURE 켬), 커밋 cbea9e7
-- 문항: 150개
+## 평가 대상
+
+- 골든셋: **개발셋 V1 v1.4**
+- 파일: 드라이브 `골든셋_개발셋_v1.4` (로컬 사본 `backend/eval/devset_v1.4.csv`, 저장소에는 안 올림)
+- 문항: 150문항 (D-001~D-150): 채점 133 (답변·되묻기·대안 답변) + 답변 불가 17
+- 코드: `cbea9e7` (fix/report-agent-devset-v0.3)
+- 설정: `BINDING_RECELL` · `ALTERNATIVE_ANSWER` 켬(기본), `ANSWER_JUDGE=true` · `AGENT_ON_FAILURE=true`
+- LLM: 질문 이해 HCX-007, 표 찾기 · 칸 고르기 · recell · 답 판정 Gemma 4 31B
+- 적용한 변경: recell · 대안 답변 · repick 적용 (ANSWER_JUDGE·AGENT_ON_FAILURE 켬), 커밋 cbea9e7
 
 ## 정답률
 
