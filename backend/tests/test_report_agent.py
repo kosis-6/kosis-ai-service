@@ -594,6 +594,59 @@ def test_correction_replaces_last_added(db, monkeypatch):
     assert [i["turn_id"] for i in fourth["report"]["items"]] == [t1]
 
 
+@pytest.mark.parametrize("replacement", ["empty", "same", "unreportable", "partial"])
+def test_failed_correction_preserves_the_report(db, monkeypatch, replacement):
+    sid, uid, (t1, t2, bad) = db
+
+    async def arrange():
+        from app.core.db import engine
+
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("update app.chat_turns set turn_no = 4 where id = :t"), {"t": t2}
+            )
+        draft = await reports.add_to_draft(uid, t2, sid)
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("update app.reports set status = 'ready', content = '{}' where id = :r"),
+                {"r": draft["id"]},
+            )
+        return draft["id"]
+
+    report_id = run(arrange())
+    turn_ids = {"empty": [], "same": [t2], "unreportable": [bad], "partial": [t1, bad]}
+    script(monkeypatch, [act("add_item", turn_ids=turn_ids[replacement]), act("finish")])
+    state = {"turn_no": 4, "report_agent": {"last_added": [t2]}}
+    res = run(ra.run("그거 말고 서울 거 보고서에 넣어줘", sid, state, uid))
+    assert res["trace"]["report_agent"]["steps"][0]["result"]["error"]
+    assert res["report_agent_state"]["last_added"] == [t2]
+    report = run(reports.detail(uid, report_id))
+    assert [item["turn_id"] for item in report["items"]] == [t2]
+    assert report["status"] == "ready" and report["content"] == {}
+
+
+def test_correction_waits_for_selection_then_replaces(db, monkeypatch):
+    sid, uid, (t1, t2, _) = db
+    run(reports.add_to_draft(uid, t2, sid))
+    state = {"turn_no": 3, "report_agent": {"last_added": [t2]}}
+    script(
+        monkeypatch,
+        [
+            act("remove_item", turn_ids=[t2]),
+            act("add_item"),
+            act("ask_user", question="무엇을 담을까요?", options=["서울"]),
+        ],
+    )
+    first = run(ra.run("그거 말고 서울 거 보고서에 넣어줘", sid, state, uid))
+    assert [item["turn_id"] for item in first["report"]["items"]] == [t2]
+    assert first["report_agent_state"]["last_added"] == [t2]
+
+    script(monkeypatch, [act("add_item", turn_ids=[t1])])
+    state = {"turn_no": 4, "report_agent": first["report_agent_state"]}
+    result = run(ra.run("서울", sid, state, uid))
+    assert [item["turn_id"] for item in result["report"]["items"]] == [t1]
+
+
 def test_read_action_tolerates_two_actions_in_args():
     raw = (
         '{"reason": "r", "args": {"remove_item": {"turn_ids": [5]}, '
@@ -999,6 +1052,86 @@ def test_confirm_after_add_request_does_not_write(db, monkeypatch):
         ra.run("응 넣어", sid, {"turn_no": 4, "report_agent": first["report_agent_state"]}, uid)
     )
     assert [s["action"] for s in second["trace"]["report_agent"]["steps"]] == ["add_item"]
+
+
+def test_pending_add_accepts_an_existing_turn_selection(db, monkeypatch):
+    sid, uid, (t1, _, _) = db
+    script(
+        monkeypatch, [act("ask_user", question="어느 지역을 담을까요?", options=["서울", "부산"])]
+    )
+    first = run(ra.run("서울과 부산 중 하나만 보고서에 담아줘", sid, {"turn_no": 3}, uid))
+    state = {"turn_no": 4, "report_agent": first["report_agent_state"]}
+    assert state["report_agent"]["candidates"] == []
+
+    seen = script(monkeypatch, [act("ask_user", question="서울과 부산 중 어느 쪽인가요?")])
+    result = run(ra.run("서울", sid, state, uid))
+    assert [item["turn_id"] for item in result["report"]["items"]] == [t1]
+    assert result["report"]["status"] == "draft"
+    assert seen == []
+
+
+def test_pending_add_uses_explicit_selection_when_write_is_deferred(db, monkeypatch):
+    sid, uid, (t1, _, _) = db
+    script(monkeypatch, [act("ask_user", question="어디로 할까요?", options=["서울", "부산"])])
+    first = run(ra.run("서울이나 부산 결과로 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    state = {"turn_no": 4, "report_agent": first["report_agent_state"]}
+    seen = script(monkeypatch, [act("remove_item", turn_ids=[t1])])
+
+    reply = "서울 통계만 담아줘. 보고서는 나중에 할게."
+    result = run(ra.run(reply, sid, state, uid))
+    assert result["report"]["status"] == "draft"
+    assert [item["turn_id"] for item in result["report"]["items"]] == [t1]
+    assert seen == []
+
+
+def test_write_called_early_resumes_after_selected_item_is_added(db, monkeypatch):
+    sid, uid, (t1, _, _) = db
+    calls = []
+    _fake_generate(monkeypatch, calls)
+    seen = script(
+        monkeypatch,
+        [
+            act("write_report", title="서울 1인 가구"),
+            act("add_item", turn_ids=[t1]),
+            act("ask_user", question="보고서를 최종 확인할까요?"),
+        ],
+    )
+    result = run(ra.run("서울 1인 가구 결과만 담아서 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    steps = result["trace"]["report_agent"]["steps"]
+    assert [step["action"] for step in steps] == ["write_report", "add_item", "write_report"]
+    assert result["report"]["status"] == "ready"
+    assert result["report"]["title"] == "서울 1인 가구"
+    assert result["clarification"] is None and len(seen) == 2 and calls == [None]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "서울 통계만 담아줘. 보고서는 나중에 할게.",
+        "서울 통계는 담고 보고서는 만들지 마.",
+        "담기만 해줘",
+    ],
+)
+def test_latest_reply_can_defer_pending_write(db, monkeypatch, reply):
+    sid, uid, (t1, _, _) = db
+    calls = []
+    _fake_generate(monkeypatch, calls)
+    script(
+        monkeypatch, [act("ask_user", question="어느 지역을 담을까요?", options=["서울", "부산"])]
+    )
+    first = run(ra.run("서울이나 부산 결과로 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    state = {"turn_no": 4, "report_agent": first["report_agent_state"]}
+    assert state["report_agent"]["wants_write"]
+
+    script(monkeypatch, [act("add_item", turn_ids=[t1]), act("write_report"), act("finish")])
+    result = run(ra.run(reply, sid, state, uid))
+    assert [s["action"] for s in result["trace"]["report_agent"]["steps"]] == ["add_item"]
+    assert result["report"]["status"] == "draft" and calls == []
+
+    ctx = tools.Ctx(sid, uid, reply, state["report_agent"], turn_no=4)
+    rejected = run(tools.write_report(ctx))
+    assert rejected["error"]
+    assert calls == []
 
 
 def test_revise_without_write_words_and_ends(db, monkeypatch):
