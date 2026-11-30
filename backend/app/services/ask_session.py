@@ -2855,7 +2855,8 @@ async def _turn(
                 res["changed"] = changed_for_judge(
                     state["conditions"], conditions, changed, delta.get("changes") or {}
                 )
-                return res, sources, with_asked_shape(res, question, delta.get("chart"))
+                res[CHART_READ] = delta.get("chart")  # 말한 모양은 handle 이 마지막에 붙인다
+                return res, sources, None
             delta["request_type"] = NEW
         if delta["request_type"] == CHART:
             view = delta["chart"]
@@ -2888,6 +2889,11 @@ def _dict_swap(changes: dict, conditions: dict) -> bool:
     """변경 추출이 지표를 사전 지표로 바꿨나: 사전 게이트로 사용자의 말을 다시 볼 대상"""
     name = str(changes.get("indicator") or "").strip()
     return bool(name) and indicators.spec(conditions.get("indicator") or "") is not None
+
+
+# 변경 추출이 읽은 차트 모양: _turn 이 답에 남기고 handle 이 꺼내 마지막에 붙인다
+CHART_READ = "_chart_read"
+SHAPED_KINDS = (NEW, CHANGE)
 
 
 def with_asked_shape(res: dict, question: str, read: str | None) -> str | None:
@@ -4141,7 +4147,7 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
         res.clear()
         res.update(again)
         res["request_type"], res["question"] = kind, asked
-        res["trace"]["answer_judge"] = record
+        res.setdefault("trace", {})["answer_judge"] = record
         return
     record["end"] = {"how": how, "case": "처음 답 + 주의"}
     flow.add("고리 끝", "처음 답 + 주의", f"{how}: 다시 한 답이 판정을 통과하지 못함")
@@ -4299,9 +4305,14 @@ def _failure_missing(res: dict) -> str:
 
 
 async def _judged(res: dict, state: dict | None, question: str, user_id: int | None) -> None:
-    """답 판정 (ANSWER_JUDGE=true): 맞지 않는 답은 다시 계산하고, 대체 답이 검증되지 않으면
-    내지 않는다. 답할 수 없다는 판정은 숫자 답변을 제거하고 답변 불가 안내로 바꾼다.
-    판정 내용은 trace에 기록한다."""
+    """답 판정 (ANSWER_JUDGE=true): 이 답이 질문에 맞는지 Gemma 가 보고, 틀렸다고 보면 행동을 골라
+    다시 계산한다 (값 없는 실패는 판정 없이 실패 이유로 행동을 고른다, AGENT_ON_FAILURE).
+    다시 한 답이 판정을 통과하면 그 답으로 바꾼다. 통과하지 못하고 끝나면 _loop_end 가 정한다:
+    다시 계산이 되묻기를 냈으면 되묻기, 어느 시도도 값을 못 냈으면 답변 불가, 값은 냈지만 판정에
+    걸렸으면 처음 답 + 주의 한 줄. 이어 묻기(CHANGE)는 되묻기 · 답변 불가로 바꾸지 않고 처음 답
+    + 주의 (keep_first). 값 있는 처음 답을 판정이 '기간이 다름'으로 걸었으면(안전장치 B,
+    PARTIAL_REASONS) 다시 계산이 답변 불가로 끝나도 처음 답 + 빠진 부분 주의 (keep_partial).
+    판정 내용은 trace["answer_judge"]"""
     judging = answer_judge.enabled()
     failure = None
     if not (judging and judgeable(res)):
@@ -4534,7 +4545,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         kind = res.get("request_type")
         res.clear()
         res.update(again)
-        res["trace"]["answer_judge"] = record
+        res.setdefault("trace", {})["answer_judge"] = record
         res["chart"] = charts.build(res.get("result"))
         await _attach_cards(res, asked)
         res["request_type"], res["question"] = kind, original
@@ -4741,10 +4752,15 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
     # 질문 이해가 '함께 물은 지표'로 읽은 낱말이 범위 밖 대상이면 표를 찾지 않는다
     if also and asked_mod.said(also, need["out"]):
         parsed["also_asked"] = None
-    if need["missing"] or need.get("extra"):
-        await _fill_missing(
-            res, parsed, asked, sid, user_id, trace, need["missing"][:2], need.get("extra") or []
-        )
+    limit = max(0, get_settings().asked_fill_max)
+    spans, over = need["missing"][:limit], need["missing"][limit:]
+    if spans or need.get("extra"):
+        await _fill_missing(res, parsed, asked, sid, user_id, trace, spans, need.get("extra") or [])
+    if over:
+        # 한도를 넘은 대상은 계산하지 않는다. 말없이 빠지지 않게 알린다
+        trace["asked_over"] = over
+        res["answer"] = f"{res.get('answer') or ''}\n※ {_over_limit_note(over, limit)}"
+        res["also_missing"] = res.get("also_missing") or over[0]
     if need["out"]:
         res["answer"] = f"{res.get('answer') or ''}\n※ {asked_mod.out_note(need['out'])}"
         if isinstance(res.get("result"), dict):
@@ -4822,6 +4838,14 @@ async def _fill_missing(
     for span, found in missed:
         res["answer"] = f"{res.get('answer') or ''}\n※ {_also_asked_note(span, found)}"
         res["also_missing"] = res.get("also_missing") or span
+
+
+def _over_limit_note(spans: list[str], limit: int) -> str:
+    said = josa(", ".join(f"'{s}'" for s in spans), "은는")
+    return (
+        f"함께 물은 {said} 이번 답에 넣지 못했습니다 "
+        f"(빠진 지표는 한 번에 {limit}개까지 계산합니다). 따로 물어봐 주세요."
+    )
 
 
 def _also_asked_note(also: str, found: dict | None) -> str:
@@ -5002,11 +5026,7 @@ async def handle(
         res, sources, notice = await _turn(state, question, selections, user_id)
         talk = res.get("talk_summary")
         asked = talk["asked"] if talk else question
-        if res.get("request_type") == NEW:
-            # 새 질문도 함께 말한 차트 모양으로 ('부산 출생아 수 최근 5년 막대그래프로').
-            # 새 질문 경로는 여러 곳에서 나가 여기서 한 번 붙인다 (조건 변경은 _turn이 붙인다)
-            told = with_asked_shape(res, asked, None)
-            notice = " ".join(filter(None, [notice, told])) or None
+        read = res.pop(CHART_READ, None)
         await _attach_tables(res, state, asked, user_id)
         await refusal.finalize(res, asked)
         await _judged(res, state, asked, user_id)
@@ -5019,6 +5039,11 @@ async def handle(
                     429,
                     retry_after=limited.get("retry_after"),
                 )
+        if res.get("request_type") in SHAPED_KINDS:
+            # 함께 말한 차트 모양 ('부산 출생아 수 최근 5년 막대그래프로', '남자만 막대로').
+            # 답이 _attach_tables · _judged 에서 바뀔 수 있어 마지막 답에 한 번 붙인다
+            told = with_asked_shape(res, asked, read)
+            notice = " ".join(filter(None, [notice, told])) or None
         progress.now(progress.WRAP_UP)
         if "summary" not in res:  # 직전 답을 다시 쓴 응답(_reuse)은 그 요약을 이미 들고 있다
             res["summary"] = _summary(res.get("result"))
