@@ -885,11 +885,13 @@ def _not_yet(name, ind, reg, y1):
     )
 
 
-def _check(name, ind, reg, y0, y1):
+def _check(name, ind, reg, y0, y1, *, monthly_available=None):
     if (out := _not_yet(name, ind, reg, y1)) is not None:
         return out
     lo, hi, month_ok = _years_of(ind)
-    monthly = month_ok and y1 > hi and y0 >= lo and _monthly(reg["region_code"], "계", y1, ind)
+    if monthly_available is None and month_ok and y1 > hi and y0 >= lo:
+        monthly_available = _monthly(reg["region_code"], "계", y1, ind)
+    monthly = month_ok and y1 > hi and y0 >= lo and monthly_available
     if not monthly and (y0 < lo or y1 > hi):
         out = _base(
             name,
@@ -1277,12 +1279,16 @@ def compare(indicator, regions, year, sex="계", ages=None):
     name, ind, regs, err = _prepare(indicator, regions, year, ages)
     if err:
         return err
+    _, hi, month_ok = _years_of(ind)
+    monthly = month_ok and year > hi
     for reg in regs:
-        if bad := _check(name, ind, reg, year, year):
+        if bad := _check(name, ind, reg, year, year, monthly_available=monthly):
             return bad
     comps = _components(
         [r["region_code"] for r in regs], year, year, sex, ind.get("band"), ind.get("area"), ind
     )
+    if monthly and not any(c.get("as_of") for c in comps.values()):
+        return _check(name, ind, regs[0], year, year, monthly_available=False)
     values, raw = [], {}
     for reg in regs:
         comp = comps.get((year, reg["region_code"]))
@@ -1434,7 +1440,7 @@ def rank(
     if missing := _area_missing(name, ind):
         return missing
     lo, hi, month_ok = _years_of(ind)
-    monthly = month_ok and year > hi and _monthly("00", "계", year, ind)
+    monthly = month_ok and year > hi
     if not lo <= year <= hi and not monthly:
         return _base(
             name,
@@ -1450,7 +1456,7 @@ def rank(
     if isinstance(cond, dict):
         return {**cond, "indicator": name}
     where, params, _ = cond
-    if monthly:
+    if monthly or _asked_month(ind):
         regs = _rows(
             f"""
             select r.region_code, r.region_name, r.kind, r.sido_name
@@ -1482,6 +1488,14 @@ def rank(
     comps = _components(
         [r["region_code"] for r in regs], year, year, sex, ind.get("band"), ind.get("area"), ind
     )
+    if monthly and not any(c.get("as_of") for c in comps.values()):
+        return _base(
+            name,
+            ind,
+            "out_of_range",
+            reason=_out_of_range_reason(lo, hi, ind),
+            available_years=[lo, hi],
+        )
     items, missing = [], []
     for reg in regs:
         comp = comps.get((year, reg["region_code"]))

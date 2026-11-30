@@ -687,7 +687,7 @@ def test_population_comparison_and_ranking_use_one_time_basis(monkeypatch, month
             None,
         ),
     )
-    monkeypatch.setattr(indicators, "_check", lambda *a: None)
+    monkeypatch.setattr(indicators, "_check", lambda *a, **kw: None)
     monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(indicators, "kosis_url", lambda *a: None)
     monkeypatch.setattr(
@@ -795,6 +795,27 @@ def test_latest_population_comparison_fetches_one_month(
         "부산": {7: 15, 8: 12}.get(matched_month),
     }
     assert out["gap"] == {7: 5, 8: 2}.get(matched_month)
+
+
+def test_month_after_annual_coverage_uses_regions_with_values(monkeypatch, population_regions):
+    indicators = population_regions
+    batch = {"11": month_population(2026, 3, 10), "26": month_population(2026, 3, 15)}
+
+    def data(codes, sex, period=None):
+        return {c: batch[c] for c in codes if c in batch} if period == "202603" else {}
+
+    monkeypatch.setattr(indicators.population_latest, "components_many", data)
+    token = qa.lookup.MONTHS.set((3, 3))
+    try:
+        result = indicators.compare("총인구", ["서울", "부산", "대구"], 2026)
+        ranking = indicators.rank("총인구", 2026)
+    finally:
+        qa.lookup.MONTHS.reset(token)
+    assert result["gap"] == 5
+    assert result["values"][-1] == {"region": "대구", "value": None}
+    assert any("대구" in note for note in result["notes"])
+    assert [r["region"] for r in ranking["ranking"]] == ["부산", "서울"]
+    assert ranking["as_of"] == result["as_of"] == "2026년 3월 말"
 
 
 def test_scope_pairs_keeps_different_months_of_the_same_year(monkeypatch) -> None:
