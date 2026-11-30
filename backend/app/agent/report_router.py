@@ -34,7 +34,8 @@ STAT_REQUEST = re.compile(r"알려|구해|조회|계산|보여|몇|얼마|[?？]
 
 
 def says_report(question: str) -> bool:
-    """'보고서'를 달라는 말인가: 보고서라는 말이 있고, 그 말을 '말고 · 대신 · 없이'로 물리지 않았다"""
+    """'보고서'를 달라는 말인가: 보고서라는 말이 있고, 그 말을 '말고 · 대신 · 없이'로
+    물리지 않았다"""
     return bool(REPORT_WORD.search(NOT_REPORT.sub(" ", question)))
 
 
