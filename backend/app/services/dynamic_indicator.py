@@ -3957,16 +3957,8 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     when = f"{years[0]}~{years[-1]}년" if len(years) > 1 else f"{year}년"
     where = f"{when} {first.get('region') or region}"
     valid = [x for x in rows if x["value"] is not None]
-    if op["op"] == "sum" and len(valid) != len(rows):
-        missing = ", ".join(x["label"] for x in rows if x["value"] is None)
-        reason = f"{where}의 {missing} 자료가 없어 요청한 합계를 계산할 수 없습니다."
-        result = {
-            **{k: first[k] for k in ("source", "basis", "tbl_id", "url") if k in first},
-            "status": "missing_data",
-            "indicator": name,
-            "reason": reason,
-        }
-        return {"status": result["status"], "answer": reason, "result": result}
+    # 더할 칸 중 값이 없는 칸이 있어도 있는 칸만 더하고 빠진 칸을 밝힌다 (#291, 12/01 세진: #292 의
+    # '합계를 계산할 수 없습니다'는 받지 않음)
     if not valid:
         return {"status": "missing_data", "answer": "", "result": {"status": "missing_data"}}
 
