@@ -684,6 +684,7 @@ def test_sum_of_two_cells_and_all_leaves_means_total() -> None:
         "2010년 전국의 걸어서·자전거 통근 통학 인구는 합해서 8명입니다."
     )
     assert res["parsed"]["dynamic_spec"]["sources"][0]["filters"]["c2_id"] == "0"
+    assert res["result"]["parts_op"] == "sum"
 
 
 @pytest.mark.usefixtures("commute")

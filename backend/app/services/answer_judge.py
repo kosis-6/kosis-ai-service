@@ -99,6 +99,12 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         shown = ", ".join(f"{x.get('label')} {x.get('share')}%" for x in parts[:8])
         more = f" 외 {len(parts) - 8}개" if len(parts) > 8 else ""
         return [f"형태: 구성비 — 전체를 {len(parts)}개 항목으로 나눈 비중 ({shown}{more})"]
+    if (cats := p.get("categories")) and p.get("parts_op") == "sum":
+        # 표의 칸 여럿을 더한 답 (dynamic_indicator.parts_answer): '구분별 값'으로만 적으면
+        # 판정이 "합산해야 함"으로 막는다 (11/30 S-16 걸어서 · 자전거)
+        names = ", ".join(str(c.get("label")) for c in cats[:6])
+        more = f" 외 {len(cats) - 6}개" if len(cats) > 6 else ""
+        return [f"형태: 합계 — {names}{more}를 더한 값 ({len(cats)}개)"]
     if cats := p.get("categories"):
         # 값이 큰 순으로 보여 준다: 분류 순위("어느 나라 사람이 제일 많아")의 답은 categories 에
         # 모든 구분이 표 순서대로 들어 있어, 앞 다섯 개만 보이면 판정이 순위를 못 뽑았다고 봤다

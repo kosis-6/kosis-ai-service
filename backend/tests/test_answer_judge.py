@@ -238,6 +238,23 @@ def test_describe_orders_categories_by_value_and_says_top_n() -> None:
     assert "값이 큰 순으로 (나, 다, 가)" in answer_judge.describe(res)
 
 
+def test_describe_says_cells_were_summed() -> None:
+    # 11/30 S-16: 걸어서 + 자전거를 더한 답이 '구분별 값'으로 보여 판정이 "합산해야 함"으로 막았다
+    res = {
+        "status": "ok",
+        "indicator": "통근 통학 인구",
+        "value": 7525077,
+        "parts_op": "sum",
+        "categories": [
+            {"label": "걸어서", "value": 7083654},
+            {"label": "자전거", "value": 441423},
+        ],
+    }
+    text = answer_judge.describe(res)
+    assert "형태: 합계 — 걸어서, 자전거를 더한 값 (2개)" in text
+    assert "구분별 값" not in text
+
+
 def test_describe_composition_lists_its_parts_not_one_value() -> None:
     # 11/29 점검: 구성비 답이 '형태: 값 하나'로 보여 판정이 "값 하나로 답함"으로 막았다
     res = {

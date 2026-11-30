@@ -3407,6 +3407,9 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         "region": first.get("region"),
         "value": value,
         "categories": rows,
+        # 칸들을 어떻게 계산했는지 (sum · compare · rank): 판정 요약(answer_judge._shape)이
+        # 이것 없이 '구분별 값'으로만 적어, 이미 더한 답을 "합산해야 함"으로 막았다 (11/30 S-16)
+        "parts_op": op["op"],
         **{k: first.get(k) for k in ("source", "basis", "tbl_id", "url", "is_projection")},
     }
     notes = [spec.get("note")] if spec.get("note") else []
