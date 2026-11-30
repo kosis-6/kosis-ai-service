@@ -175,9 +175,7 @@ def test_comparison_preserves_calculated_operands_and_prefers_the_full_measure_n
         ("출생아 수가 사망자 수의 열 배보다 많은 시도는?", {"gt": 10.0}),
     ],
 )
-def test_a_multiple_before_more_than_is_a_ratio_against_that_multiple(question, cond) -> None:
-    """'A가 B의 2배보다 많은'은 A ÷ B > 2: 차이 > 0 으로 바꾸지 않고, 계획기가 기준값을 0이나 1로
-    두었어도 질문이 말한 배수로 거른다"""
+def test_a_multiple_before_more_than_is_applied_to_the_baseline(question, cond) -> None:
     steps = [
         {"op": "get", "indicator": 0},
         {"op": "get", "indicator": 1},
@@ -186,8 +184,9 @@ def test_a_multiple_before_more_than_is_a_ratio_against_that_multiple(question, 
     ]
     spans = ["출생아 수", "사망자 수"]
     assert ps.ground_comparison(question, steps, spans)
-    assert steps[2] == {"op": "combine", "a": 0, "b": 1, "how": "ratio"}
-    assert steps[3]["cond"] == cond
+    ((key, factor),) = cond.items()
+    assert steps[2] == {"op": "combine", "a": 0, "b": 1, "how": "diff", "rhs_factor": factor}
+    assert steps[3]["cond"] == {key: 0}
 
 
 def test_an_unread_multiple_keeps_the_planner_condition() -> None:

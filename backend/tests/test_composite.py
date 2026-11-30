@@ -155,6 +155,40 @@ def test_filter_uses_percentage_points_for_a_difference_between_rates() -> None:
     assert composite._cond_text(filtered.meta["cond"], filtered.unit) == "10%p 이상"
 
 
+def test_a_zero_baseline_is_valid_in_a_multiple_condition() -> None:
+    from app.agent import plan_steps
+    from app.services import plan_exec
+
+    data = [
+        Table({"가시": {"2025": 4}, "나시": {"2025": 0}, "다시": {"2025": 5}}, unit="명"),
+        Table({"가시": {"2025": 0}, "나시": {"2025": 0}, "다시": {"2025": None}}, unit="명"),
+    ]
+    steps = [
+        {"op": "get", "indicator": 0, "years": ["2025"]},
+        {"op": "get", "indicator": 1, "years": ["2025"]},
+        {"op": "combine", "a": 0, "b": 1, "how": "ratio"},
+        {"op": "filter", "of": 2, "cond": {"gt": 2}},
+    ]
+    spans = ["출생아 수", "사망자 수"]
+    plan_steps.ground_comparison("출생아 수가 사망자 수의 2배보다 많은 시군구", steps, spans)
+
+    async def get(indicator, *args):
+        return data[indicator]
+
+    filtered, _ = asyncio.run(plan_exec.run({"indicators": spans, "steps": steps}, get))
+    assert filtered.regions() == ["가시"]
+
+
+def test_a_decimal_multiplier_preserves_the_exact_boundary() -> None:
+    from app.services import plan_exec
+
+    data = Table({"서울": {"2025": 110}}, unit="명")
+    baseline = Table({"서울": {"2025": 100}}, unit="명")
+    comparison = plan_exec.combine(data, baseline, "diff", rhs_factor=1.1)
+    assert comparison.single("서울") == 0
+    assert not plan_exec.filter_(comparison, {"lt": 0}).regions()
+
+
 def test_result_shapes_render_with_the_existing_summary() -> None:
     class G:
         sources = [{"source": "A", "basis": "B", "tbl_id": "DT_1", "url": "u"}]

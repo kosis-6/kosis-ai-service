@@ -282,11 +282,12 @@ def ground_comparison(question: str, steps: list[dict[str, Any]], spans: list[st
     step.update(a=operands[1 - b], b=operands[b])
     step.pop("scale", None)
     if times:
-        # 'A가 B의 2배보다 많은'은 A ÷ B > 2 인 비율 비교다 (배수는 질문의 말)
-        step["how"] = "ratio"
-        filters[0]["cond"] = {"gt": multiple} if m[1] else {"lt": multiple}
+        # A > 배수 × B 는 B가 0이어도 판정할 수 있다.
+        step.update(how="diff", rhs_factor=multiple)
+        filters[0]["cond"] = {"gt": 0} if m[1] else {"lt": 0}
         more = "많음" if m[1] else "적음"
-        return [f"'{spans[1 - b]}'이 '{spans[b]}'의 {times[0].strip()}보다 {more} → 비율로 거름"]
+        said_ratio = f"'{spans[b]}'의 {times[0].strip()}"
+        return [f"'{spans[1 - b]}'이 {said_ratio}보다 {more} → 배수를 곱해 견줌"]
     step["how"] = "diff"
     filters[0]["cond"] = {"gt": 0} if m[1] else {"lt": 0}
     return [f"'{spans[1 - b]}'이 '{spans[b]}'보다 {'많음' if m[1] else '적음'} → 차이로 거름"]
