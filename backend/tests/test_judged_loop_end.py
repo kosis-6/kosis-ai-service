@@ -403,3 +403,23 @@ def test_same_numbers_again_is_not_judged_again(monkeypatch: pytest.MonkeyPatch)
     assert ask_session.same_numbers(first["result"], again["result"])
     other = {**first["result"], "series": [{"year": 2020, "value": 5}, {"year": 2021, "value": 8}]}
     assert not ask_session.same_numbers(first["result"], other)
+
+
+def test_judge_asking_for_the_absent_region_is_a_disclosed_change() -> None:
+    """그 해에 없던 지역을 빼고 밝힌 답에 판정이 그 지역 · 비교를 걸면 밝힌 대안으로 본다"""
+    from app.services import ask_session
+
+    res = {"result": {"status": "ok", "absent_regions": [{"region": "세종특별자치시"}]}}
+    asked = {
+        "verdict": "retry",
+        "reason": "계산이 빠짐",
+        "missing": "세종과 대전의 인구를 비교해야 함",
+    }
+    assert ask_session._disclosed_change(res, asked) is True
+    other = {
+        "verdict": "retry",
+        "reason": "대상이 다름",
+        "missing": "주민등록 아닌 추계 인구를 물음",
+    }
+    assert ask_session._disclosed_change(res, other) is False
+    assert ask_session._disclosed_change({"result": {"status": "ok"}}, asked) is False

@@ -3468,7 +3468,16 @@ def _disclosed_change(res: dict, verdict: dict) -> bool:
     """판정 '다시'의 이유가 대안 답변에서 밝히고 바꾼 조건에 관한 것인가. 지표 여럿 · 남녀 따로로
     나눈 답은 값마다 같은 조건을 바꿨을 때 (substitute.common_change)"""
     cc = substitute.common_change(res.get("result")) or {}
-    return verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set())
+    if verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set()):
+        return True
+    # 그 해에 아직 없던 지역(2010년 세종)을 빼고 있는 지역만 답하고 밝혔다: 판정이 그 지역이
+    # 빠졌다 · 비교가 빠졌다고 거는 것은 밝힌 대안이다 (판정 이유에 그 지역이 나올 때만)
+    said = f"{verdict.get('missing') or ''} {verdict.get('reason') or ''}"
+    return any(
+        str(gone.get("region") or "")[:2] in said
+        for gone in (res.get("result") or {}).get("absent_regions") or []
+        if gone.get("region")
+    )
 
 
 def judgeable(res: dict) -> bool:

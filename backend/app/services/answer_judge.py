@@ -225,6 +225,14 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
             f"바꾼 조건: {cc.get('name')} {cc.get('from')} → {cc.get('to')} "
             "(물은 조건의 자료가 없어 바꾸고 답 첫 문장에 밝힘)"
         )
+    for gone in result.get("absent_regions") or []:
+        # 그 해에 아직 없던 지역(1990년 세종)은 빼고 답하고 답에 밝혔다: 조건 누락으로 보지 않게
+        born = f"{gone['born']}년에 생겨 " if gone.get("born") else ""
+        lines.append(
+            f"자료 없는 지역: {gone.get('region')} — {born}{result.get('year')}년 값이 없어 "
+            "그 해에는 비교할 수 없음. 있는 지역 값만 답하고 그 사실과 비교 가능한 해를 답에 밝힘 "
+            "(조건 누락 · 형태 오류 아님)"
+        )
     for st in result.get("settled") or []:
         # 칸을 정하지 못해 합계 · 첫 후보로 답한 분류: 판정이 어느 칸이어야 하는지 짚을 수 있게
         names = " · ".join(name for _, name in st.get("options") or [])

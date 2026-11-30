@@ -354,3 +354,13 @@ def test_describe_change_ranking_names_its_two_years() -> None:
     assert "연도: 2024년" not in text
     plain = {k: v for k, v in res.items() if k != "change_from"}
     assert "연도: 2024년" in answer_judge.describe(plain)
+
+
+def test_describe_says_the_region_that_did_not_exist_that_year() -> None:
+    """그 해에 없던 지역을 빼고 답한 것: 판정이 조건 누락으로 보지 않게 요약에 밝힌다"""
+    result = {
+        "status": "ok", "indicator": "총인구", "region": "대전광역시", "value": 1503664,
+        "year": 2010, "unit": "명", "absent_regions": [{"region": "세종특별자치시", "born": 2012}],
+    }  # fmt: skip
+    text = answer_judge.describe(result, {"type": "compare"})
+    assert "자료 없는 지역: 세종특별자치시 — 2012년에 생겨 2010년 값이 없어" in text
