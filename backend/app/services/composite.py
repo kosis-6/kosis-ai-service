@@ -290,9 +290,10 @@ class Getter:
             unit = unit or r.get("unit")
             for x in r.get("ranking") or []:
                 rows.setdefault(x["region"], {})[period] = x.get("value")
-            if r.get("national") is not None:
-                rows.setdefault(NATION, {})[period] = r["national"]
-            elif self.with_nation and (nation := await self._nation(ind, r.get("year"), sex)):
+            nation = r.get("national")
+            if nation is None and self.with_nation:
+                nation = await self._nation(ind, r.get("year"), sex)
+            if nation is not None:
                 rows.setdefault(NATION, {})[period] = nation
         if isinstance(regions, list):
             rows = {k: v for k, v in rows.items() if k in regions}
