@@ -614,3 +614,36 @@ def test_split_table_answer_keeps_each_measure_for_follow_ups() -> None:
     res = multi_indicator._side_by_side("q", parsed, ok, [], {})
     assert res["parsed"]["type"] == "value"
     assert list(res["parsed"]["measure_conditions"]) == ["강아지 키우는 집", "고양이 키우는 집"]
+
+
+def test_ratio_of_two_yearly_counts_says_it_is_not_a_cohort_ratio() -> None:
+    def res(value, tbl):
+        return {
+            "status": "ok",
+            "result": {
+                "status": "ok",
+                "value": value,
+                "unit": "건",
+                "year": 2025,
+                "region": "전국",
+                "source": "국가데이터처",
+                "basis": "KOSIS 공표 값",
+                "tbl_id": tbl,
+                "url": "u",
+            },
+        }
+
+    q = "외국인 아내와 결혼한 사람 중 이혼한 사람의 비율"
+    ok = [({"span": "결혼한 사람"}, res(15610, "M")), ({"span": "이혼한 사람"}, res(4461, "D"))]
+    combine = {"op": "ratio", "num": "이혼한 사람", "den": "결혼한 사람"}
+    out = multi_indicator._two("ratio", q, {}, ok, {}, combine)
+    assert out and "28.58%" in out["answer"]
+    assert multi_indicator.EVENT_RATIO_NOTE in out["answer"]
+
+
+def test_within_name_does_not_repeat_the_denominator() -> None:
+    from app.services import cross_indicator as x
+
+    c = x.Cross("결혼한 사람 중 이혼한 사람", "결혼한 사람", 100, "within")
+    assert c.name == "결혼한 사람 중 이혼한 사람 비율"
+    assert x.Cross("1인 가구", "일반가구", 100, "within").name == "일반가구 중 1인 가구 비율"

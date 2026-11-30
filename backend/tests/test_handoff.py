@@ -165,3 +165,21 @@ def test_plan_outside_is_kept_without_a_confirming_review() -> None:
     # 표 찾기가 계산할 수 없는 상태면 계획대로
     plan, result = _outside_case(["out"], "exact")
     assert table_guide.plan_outside(plan, result, "clarify") == keep
+
+
+def test_review_none_still_splits_a_planned_ratio() -> None:
+    # 검토가 '비율을 바로 주는 표 없음'(match none)이어도
+    # 계획이 지표를 나눠 계산하면 지표별로 넘긴다
+    multi_result = {"mode": "multi"}
+    none = {"llm_pick": {"raw": {"match": "none", "reason": "비율을 직접 주는 표 없음"}}}
+    ratio = {"combine": {"op": "ratio"}}
+    assert table_guide.review_split(none, "out_of_scope", multi_result, ratio)
+    # 두 조건을 함께 센 대상 · 지표 하나 · 범위 밖 낱말 · 검토 실패 · 다른 상태는 그대로
+    assert not table_guide.review_split(
+        none, "out_of_scope", multi_result, {"combine": {"op": "intersect"}}
+    )
+    assert not table_guide.review_split(none, "out_of_scope", {"mode": "single"}, ratio)
+    off = {"llm_pick": {"off_domain": "집값"}}
+    assert not table_guide.review_split(off, "out_of_scope", multi_result, ratio)
+    assert not table_guide.review_split({}, "out_of_scope", multi_result, ratio)
+    assert not table_guide.review_split(none, "clarify", multi_result, ratio)

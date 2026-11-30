@@ -75,6 +75,10 @@ class Cross:
         if self.form == "sum":
             return f"{josa(num, '과와')} {self.den}의 합"
         if self.form == "within":
+            if num.startswith(f"{self.den} 중 "):
+                # 분자 이름이 이미 '분모 중 …'이면 다시 붙이지 않는다
+                # ('외국인 아내와 결혼한 사람 중 이혼한 사람' → 그대로 + 비율)
+                return f"{num} 비율"
             return f"{self.den} 중 {num} 비율"
         if self.form == "versus":
             return f"{self.den} 대비 {num}" + (" 비율" if self.scale == 100 else "")

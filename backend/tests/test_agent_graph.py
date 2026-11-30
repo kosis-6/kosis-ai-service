@@ -296,3 +296,16 @@ def test_response_gets_cards_per_indicator_only_for_several_indicators(world) ->
 
     assert table_guide.indicator_tables({"mode": "single"}, world.tables) is None
     assert table_guide.indicator_tables(None, world.tables) is None
+
+
+def test_merge_same_keeps_both_sides_of_a_ratio() -> None:
+    # 분자 검색어가 '…와 결혼한 사람 중 이혼한 사람'이라 1위 표 묶음이 분모와 같아도 합치지 않는다
+    inds = [
+        {"span": "결혼한 사람", "candidates": [{"family_id": "F1"}]},
+        {"span": "이혼한 사람", "candidates": [{"family_id": "F1"}]},
+    ]
+    combine = {"op": "ratio", "num": "이혼한 사람", "den": "결혼한 사람"}
+    kept, merged = multi.merge_same(inds, combine)
+    assert [i["span"] for i in kept] == ["결혼한 사람", "이혼한 사람"] and merged == []
+    kept, merged = multi.merge_same(inds)
+    assert merged == [["결혼한 사람", "이혼한 사람"]]

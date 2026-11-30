@@ -671,7 +671,10 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
     if slots.get("projection"):
         out["projection"] = bool(PROJECTION_TABLE.search(t["survey_name"] + t["name_n"]))
     if slots.get("spouse"):
-        out["spouse"] = norm(slots["spouse"]) in t["name_n"]
+        # 표 이름에 없어도 칸에 있으면 그 칸으로 셀 수 있다
+        # ('외국인과의 이혼' 표의 '외국인 아내의 이혼' 칸)
+        key = norm(slots["spouse"])
+        out["spouse"] = key in t["name_n"] or has_value(t, key)
     if slots.get("exclude"):
         out["exclude"] = not any(
             _found(variants(w), t["name_n"]) for w in slots["exclude"]

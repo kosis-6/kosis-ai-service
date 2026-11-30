@@ -360,7 +360,18 @@ def _two(op: str, question: str, parsed: dict, ok, trace: dict, combine=None) ->
     if result.get("status") != "ok":
         return None
     result["method"] = "multi"
-    return _response(question, parsed, result, trace, (), [c.num, c.den])
+    notes = ()
+    if op == "ratio" and c.units.get(c.num) == "건" and c.units.get(c.den) == "건":
+        # '건'은 한 해 동안 생긴 일(혼인 · 이혼 신고)의 수: 같은 해 건수끼리 나눈 값이지 같은 대상을
+        # 따라가 센 비율('결혼한 사람 중 나중에 이혼한 사람')이 아니다 (11/30 세진)
+        notes = (EVENT_RATIO_NOTE,)
+    return _response(question, parsed, result, trace, notes, [c.num, c.den])
+
+
+EVENT_RATIO_NOTE = (
+    "두 값 모두 한 해 동안 신고된 건수라, 같은 해 건수끼리 나눈 값입니다. "
+    "같은 대상을 따라가 센 비율(예: 결혼한 사람 중 나중에 이혼한 사람의 비율)과는 다릅니다"
+)
 
 
 async def _filter_then_lookup(question, parsed, found, targets, trace) -> dict | None:

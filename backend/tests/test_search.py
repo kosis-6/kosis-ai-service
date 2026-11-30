@@ -1527,3 +1527,21 @@ def test_with_together_failure_keeps_the_answer(monkeypatch) -> None:
     out = asyncio.run(lp.with_together("q", _picked("W"), _divorce_tables()))
     assert "together" not in out and out["table"]["tbl_id"] == "W"
     assert "error" in out["llm_pick"]["together"]
+
+
+def test_spouse_condition_is_found_in_cells() -> None:
+    # 표 이름은 '외국인과의 이혼'이지만 항목에 '외국인 아내의 이혼'이 있다
+    (t,) = se.prepare(
+        [
+            _t(
+                "D",
+                "이혼종류별 외국인과의 이혼",
+                1995,
+                2025,
+                "FD",
+                items=[{"name": "외국인 아내의 이혼"}, {"name": "외국인 남편의 이혼"}],
+            )
+        ]
+    )
+    s = sl.correct("외국인 아내와의 이혼 건수", sl.empty_slots("외국인 아내와의 이혼 건수"))
+    assert s["spouse"] == "외국인 아내" and se.check(t, s)["spouse"]
