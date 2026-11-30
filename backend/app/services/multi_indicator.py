@@ -174,11 +174,12 @@ def _side_by_side(question, parsed, ok, failed, trace, notes=()):
         # 비교 한 줄("A가 B보다 N명 많습니다") · 기준 차이 안내를 결과에도 남긴다: 답 판정은 결과만
         # 보므로 답 글에만 있으면 "비교해야 함"으로 막는다
         result["notes"] = [n for n in notes if n]
-        # 지표마다 계산한 조건(표 · 칸)을 남긴다: 이어 묻는 말('서울은?')이 지표마다 다시 계산한다
-        measures = {
-            _span(t): r["parsed"] for t, r in ok if (r.get("parsed") or {}).get("dynamic_spec")
-        }
-        if len(measures) == len(ok):
+        # 지표마다 계산한 조건(표 · 칸)을 남긴다: 이어 묻는 말('서울은?')이 지표마다 다시 계산한다.
+        # 표에서 계산한 지표가 하나라도 섞이면 남긴다 (표 지표는 이름만으로 다시 찾지 못한다).
+        # 부른 쪽이 남긴 지표 조건(답한 시점으로 맞춘 것)이 있으면 그것을 쓴다
+        given = parsed.get("measure_conditions") or {}
+        measures = {_span(t): m for t, r in ok if (m := given.get(_span(t)) or r.get("parsed"))}
+        if any(m.get("dynamic_spec") for m in measures.values()):
             parsed = {**parsed, "measure_conditions": measures}
     return _response(question, parsed, result, trace, notes, [_span(t) for t, _ in ok])
 

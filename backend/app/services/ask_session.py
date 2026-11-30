@@ -652,9 +652,12 @@ def inherit(
     prev_sources: dict,
     question: str = "",
     said_alone: str = "",
+    subject: str = "",
 ) -> tuple[dict, dict]:
     """said_alone: 직전 지역 · 기간을 붙이기 전 사용자가 한 말 ('혼인도 알려줘').
-    붙인 질문('2025년 서울 혼인도 알려줘')에서는 낱말 하나만 말했는지 알 수 없어 이 말로 본다"""
+    붙인 질문('2025년 서울 혼인도 알려줘')에서는 낱말 하나만 말했는지 알 수 없어 이 말로 본다.
+    subject: 지표마다 나눠 묻는 말의 지표. 사전에 없는 이름이어도 그 지표를 물은 말이라 앞 지표를
+    이어받지 않는다"""
     p, s = copy.deepcopy(parsed), dict(sources)
     kind = p.get("type")
     if kind in NO_CONDITIONS or prev.get("type") in NO_CONDITIONS:
@@ -666,7 +669,7 @@ def inherit(
         if not p.get("indicator") and not p.get("term"):
             p["term"] = word
         flow.add("지표 이어받기", "안 함", "질문이 " + josa(f"'{word}'", "을를") + " 물음")
-    elif question and prev.get("indicator") and not names_indicator(question, p):
+    elif question and prev.get("indicator") and not subject and not names_indicator(question, p):
         keys = [
             "indicator",
             "term",
@@ -1224,16 +1227,38 @@ def inherited_question(parsed: dict) -> str:
 
 
 def measure_questions(conditions: dict) -> list[tuple[str, str]]:
-    """지표마다 표에서 계산한 조건(measure_conditions) → [(지표, 그 지표만 묻는 문장)].
-    표 경로로 계산한 지표가 둘 이상일 때만 (사전 지표는 qa.compute 가 지표마다 계산한다)"""
+    """여러 지표의 답 → [(지표, 그 지표만 묻는 문장)]. 표에서 계산한 지표가 하나라도 있을 때만
+    (사전 지표만이면 qa.compute 가 지표마다 계산한다).
+    조건을 남기지 않은 지표는 답 전체의 조건으로 묻는다"""
     measures = conditions.get("measure_conditions") or {}
-    if len(measures) < 2 or not all(m.get("dynamic_spec") for m in measures.values()):
+    names = conditions.get("indicators") or list(measures)
+    if len(names) < 2 or not any(m.get("dynamic_spec") for m in measures.values()):
         return []
     clean = {"term": None, "indicators": None, "measure_conditions": None, "dynamic_spec": None}
     return [
-        (name, inherited_question({**m, **clean, "indicator": name}))
-        for name, m in measures.items()
+        (name, inherited_question({**measures.get(name, conditions), **clean, "indicator": name}))
+        for name in names
     ]
+
+
+def lost_measures(conditions: dict) -> list[str]:
+    """지표마다 남긴 표 계산 중 qa.compute 가 함께 다시 하지 못하는 지표. 칸 여러 개를 더한 계산
+    (parts_op)이나 바뀐 조건에 맞지 않는 계산은 사전 지표도 아니면 그 지표만 빠진 답이 된다"""
+    return [
+        name
+        for name, m in (conditions.get("measure_conditions") or {}).items()
+        if m.get("dynamic_spec")
+        and not qa._dynamic_fits(m)
+        and not indicators.spec(m.get("indicator") or "")
+    ]
+
+
+async def _measures_apart(conditions: dict, asks: list, state: dict, user_id: int | None) -> dict:
+    """지표마다 바뀐 조건으로 다시 찾아 계산한다. 한 문장으로 다시 찾으면 지표를 다시 나눠야
+    하는데 그 나눔이 늘 같지 않다"""
+    res, _, _ = await _separate_measures(inherited_question(conditions), asks, state, user_id)
+    res["request_type"] = CHANGE
+    return res
 
 
 def summary_request(question: str) -> bool:
@@ -2017,6 +2042,7 @@ async def _new(
     *,
     scoped_age_ratio: bool = False,
     said_alone: str = "",
+    subject: str = "",
 ) -> tuple[dict, dict, str | None]:
     kept: dict[str, Any] = {}
     prev = state["conditions"] if state and state.get("conditions") else None
@@ -2030,7 +2056,7 @@ async def _new(
         kept["sources"] = sources_of(question, parsed)
         if prev:
             parsed, kept["sources"] = inherit(
-                parsed, kept["sources"], prev, state["sources"], question, said_alone
+                parsed, kept["sources"], prev, state["sources"], question, said_alone, subject
             )
         if scoped_age_ratio:
             parsed.update(unsupported=True, cross=None, indicators=None, dynamic_spec=None)
@@ -2191,13 +2217,13 @@ async def _separate_measures(question, measures, state, user_id):
         refused.update(request_type=NEW, question=question)
         return refused, {}, None
 
-    async def answer_measure(asked):
-        res, sources, _ = await _new(asked, state)
+    async def answer_measure(name, asked):
+        res, sources, _ = await _new(asked, state, subject=name)
         await _attach_tables(res, None, asked, user_id)
         return res, sources
 
     outcomes = await asyncio.gather(
-        *(answer_measure(asked) for _, asked in measures), return_exceptions=True
+        *(answer_measure(name, asked) for name, asked in measures), return_exceptions=True
     )
     answers = []
     primary = None
@@ -2699,8 +2725,14 @@ async def _turn(
                 conditions, changed = with_recent(conditions, changed, recent)
             if changed:
                 res = None
+                sources = {**state["sources"], **{k: "user" for k in changed if k in LABELS}}
+                asks = measure_questions(conditions)
                 if "regions" in changed and (state.get("last") or {}).get("status") == TABLES:
                     res = await _household_age_ratio(inherited_question(conditions))
+                if res is None and asks and lost_measures(conditions):
+                    # 함께 다시 계산하면 그 표 지표만 빠진 답이 된다: 처음부터 지표마다 나눠 묻는다
+                    res = await _measures_apart(conditions, asks, state, user_id)
+                    return res, sources, with_asked_shape(res, question, delta.get("chart"))
                 if res is None:
                     res = await _answer(conditions, trace)
                 res["request_type"] = CHANGE
@@ -2716,16 +2748,8 @@ async def _turn(
                     and conditions.get("dynamic_spec")
                 )
                 retry_period = "period" in changed and status == "out_of_range"
-                sources = {**state["sources"], **{k: "user" for k in changed if k in LABELS}}
-                if (status in table_guide.SEARCH_INSTEAD or retry_period) and (
-                    asks := measure_questions(conditions)
-                ):
-                    # 지표마다 표에서 계산한 답: 지표마다 바뀐 조건으로 다시 찾아 계산한다.
-                    # 한 문장으로 다시 찾으면 지표를 다시 나눠야 하는데 그 나눔이 늘 같지 않다
-                    res, _, _ = await _separate_measures(
-                        inherited_question(conditions), asks, state, user_id
-                    )
-                    res["request_type"] = CHANGE
+                if (status in table_guide.SEARCH_INSTEAD or retry_period) and asks:
+                    res = await _measures_apart(conditions, asks, state, user_id)
                     return res, sources, with_asked_shape(res, question, delta.get("chart"))
                 if status in table_guide.SEARCH_INSTEAD or retry_region or retry_period:
                     res["search_question"] = inherited_question(conditions)

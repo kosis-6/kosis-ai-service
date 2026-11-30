@@ -3544,6 +3544,107 @@ def test_split_table_answer_follow_up_asks_each_measure() -> None:
     assert s.measure_questions(plain) == []
 
 
+def test_follow_up_asks_dictionary_and_table_measures_apart() -> None:
+    """사전 지표에 표에서 계산한 지표를 붙인 답도 지표마다 나눠 다시 묻는다. 조건을 남기지 않은
+    지표는 답 전체의 조건으로 묻는다"""
+    spec = {"name": "1인 가구 수", "dynamic": True}
+    table = {**BASE, "type": "value", "regions": ["서울"], "dynamic_spec": spec}
+    conditions = {
+        **BASE,
+        "type": "value",
+        "regions": ["서울"],
+        "indicators": ["출생아 수", "1인 가구 수"],
+        "measure_conditions": {"1인 가구 수": table},
+    }
+    asks = s.measure_questions(conditions)
+    assert [name for name, _ in asks] == ["출생아 수", "1인 가구 수"]
+    assert all("서울" in asked and name in asked for name, asked in asks)
+
+
+def test_also_asked_table_measure_is_asked_again_on_follow_up(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """사전 답에 표에서 계산한 지표를 붙이면 그 지표의 표 조건을 대화에 남긴다. 칸 여러 개를 더한
+    표 계산은 함께 다시 계산하지 못해 이어 묻는 말('부산은?')이 지표마다 나눠 다시 묻는다.
+    붙인 지표의 말은 사전에 없는 이름이어도 앞 지표(출생아 수)를 이어받지 않는다"""
+    value = {**BASE, "type": "value", "year": 2020, "start_year": None, "end_year": None}
+    talk.parsed = {
+        **value,
+        "indicator": "출생아 수",
+        "grounded": False,
+        "also_asked": "개 키우는 가구 수",
+    }
+    plain = talk._result
+
+    def named(parsed, question=""):
+        res = plain(parsed, question)
+        if not parsed.get("indicator"):
+            res["status"] = "unknown_indicator"
+            res["result"] = {"status": "unknown_indicator"}
+            return res
+        region = (parsed.get("regions") or ["전국"])[0]
+        res["result"].update(indicator=parsed["indicator"], region=region, year=2020)
+        return res
+
+    talk._result = named
+    spec = {"name": "개 보유 가구", "fixed": {"type": "parts"}, "parts_op": {"op": "sum"}}
+    one = {"indicator": "개 보유 가구", "region": "서울특별시", "year": 2020, "unit": "가구"}
+    talk.cached = {
+        "status": "ok",
+        "answer": "개 보유 가구",
+        "parsed": {**value, "indicator": "개 보유 가구", "dynamic_spec": spec},
+        "result": {"status": "ok", "value": 7, **one, "method": "dynamic"},
+        "sources": [],
+        "trace": {},
+    }
+    res = talk.say("2020년 서울 출생아 수랑 개 키우는 가구 수 알려줘")
+    assert res["result"]["split_by"] == "indicator"
+    measures = talk.store[talk.sid][0]["conditions"]["measure_conditions"]
+    assert list(measures) == ["출생아 수", "개 키우는 가구 수"]
+    assert measures["개 키우는 가구 수"]["dynamic_spec"] == spec
+    assert not measures["출생아 수"].get("dynamic_spec")
+
+    async def ask(question, adjust=None):
+        talk.asked.append(question)
+        said = "출생아 수" if "출생아" in question else None
+        parsed = {**value, "indicator": said, "regions": ["부산"]}
+        return named(adjust(parsed) if adjust else parsed, question)
+
+    monkeypatch.setattr(qa, "ask", ask)
+    asked = len(talk.asked)
+    res = talk.say("부산은?", request_type="change", changes={"regions": {"value": ["부산"]}})
+    assert sorted(talk.asked[asked:]) == ["2020년 부산 개 키우는 가구 수", "2020년 부산 출생아 수"]
+    names = [p.get("indicator") for p in res["result"]["split"]]
+    assert names == ["출생아 수", "개 보유 가구"]
+
+
+def test_lost_measures_are_table_measures_compute_cannot_redo() -> None:
+    fits = {"name": "1인 가구 수", "fixed": {"sex": "계"}}
+    parts = {"name": "개 보유 가구", "fixed": {"type": "parts"}}
+    conditions = {
+        "measure_conditions": {
+            "출생아 수": {**BASE, "dynamic_spec": None},
+            "1인 가구 수": {**BASE, "indicator": "1인 가구 수", "dynamic_spec": fits},
+            "개 키우는 가구 수": {**BASE, "indicator": "개 보유 가구", "dynamic_spec": parts},
+        }
+    }
+    assert s.lost_measures(conditions) == ["개 키우는 가구 수"]
+
+
+def test_measure_question_does_not_inherit_the_previous_indicator() -> None:
+    """지표마다 나눠 묻는 말은 그 지표를 물은 말이다: 사전에 없는 이름이어도 앞 지표를 이어받지
+    않는다. 지역 · 기간은 전처럼 이어받는다"""
+    prev = {**BASE, "type": "value", "indicator": "출생아 수"}
+    parsed = {"type": "value", "indicator": None, "term": None, "regions": [], "year": None}
+    question = "개 키우는 가구 수"
+    sources = s.sources_of(question, parsed)
+    p, _ = s.inherit(parsed, sources, prev, USER, question)
+    assert p["indicator"] == "출생아 수"
+    p, src = s.inherit(parsed, sources, prev, USER, question, subject="개 키우는 가구 수")
+    assert p["indicator"] is None and src.get("indicator") != "inherited"
+    assert p["regions"] == ["부산"]
+
+
 def test_inherited_question_names_every_split_indicator() -> None:
     parsed = {
         "type": "value",

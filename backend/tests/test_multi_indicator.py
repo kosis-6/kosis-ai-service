@@ -616,6 +616,38 @@ def test_split_table_answer_keeps_each_measure_for_follow_ups() -> None:
     assert list(res["parsed"]["measure_conditions"]) == ["강아지 키우는 집", "고양이 키우는 집"]
 
 
+def _measure(span: str, value: int, spec: dict | None) -> tuple[dict, dict]:
+    result = {"status": "ok", "value": value, "indicator": span, "unit": "명", "year": 2020}
+    result["region"] = "서울특별시"
+    parsed = {**BASE, "indicator": span, "dynamic_spec": spec}
+    return {"span": span}, {"status": "ok", "parsed": parsed, "result": result}
+
+
+def test_dictionary_and_table_measures_keep_each_condition() -> None:
+    """사전 지표와 표에서 계산한 지표를 나란히 놓으면 둘 다 지표마다의 조건을 남긴다: 표 지표는
+    이름만으로 다시 찾지 못한다. 사전 지표만이면 남기지 않는다 (qa.compute 가 이름으로 계산)"""
+    spec = {"name": "1인 가구 수"}
+    ok = [_measure("출생아 수", 1, None), _measure("1인 가구 수", 2, spec)]
+    res = multi_indicator._side_by_side("q", dict(BASE), ok, [], {})
+    measures = res["parsed"]["measure_conditions"]
+    assert list(measures) == ["출생아 수", "1인 가구 수"]
+    assert measures["1인 가구 수"]["dynamic_spec"] == spec
+    assert measures["출생아 수"]["indicator"] == "출생아 수"
+    plain = [_measure("출생아 수", 1, None), _measure("사망자 수", 2, None)]
+    res = multi_indicator._side_by_side("q", dict(BASE), plain, [], {})
+    assert "measure_conditions" not in res["parsed"]
+
+
+def test_measure_conditions_given_by_the_caller_are_kept() -> None:
+    """부른 쪽이 답한 시점으로 맞춰 남긴 지표 조건이 있으면 그것을 쓴다"""
+    spec = {"name": "1인 가구 수"}
+    ok = [_measure("출생아 수", 1, None), _measure("1인 가구 수", 2, spec)]
+    given = {"1인 가구 수": {**ok[1][1]["parsed"], "year": 2021}}
+    res = multi_indicator._side_by_side("q", {**BASE, "measure_conditions": given}, ok, [], {})
+    measures = res["parsed"]["measure_conditions"]
+    assert measures["1인 가구 수"]["year"] == 2021 and measures["출생아 수"]["year"] == 2020
+
+
 def test_single_indicator_target_uses_the_understood_dictionary_indicator(monkeypatch) -> None:
     """지표가 하나인 질문의 꾸러미에는 지표 구절이 없어 질문 전체가 이름이 된다. 그 지표는 질문
     이해가 읽은 사전 지표다"""
