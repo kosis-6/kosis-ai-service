@@ -816,15 +816,24 @@ def _monthly(code, sex, year, ind=None):
 
 
 def latest_year(region_names, sex="계"):
+    """연도를 말하지 않은 질문의 '가장 최근 해'. 지역이 여럿이면 모든 지역이 함께 있는 가장 최근
+    해다: 첫 지역만 보면 서울(올해 월별 값 있음)과 전라남도(2025년까지 있는 지역)를 견줄 때 올해가
+    되어 '전라남도는 2025년까지 있는 지역입니다'로 거절됐다 (12/01 변형셋 P-056)"""
     hi = _data_years()[1]
-    code = "00"
-    if region_names:
-        reg = resolve_region(region_names[0], None, sigungu=True)
+    if not region_names:
+        m = population_latest.components("00", sex)
+        return m["year"] if m and m["year"] > hi else hi
+    years = []
+    for name in region_names:
+        reg = resolve_region(name, None, sigungu=True)
         if reg.get("status") != "ok":
             return hi
-        code = reg["region_code"]
-    m = population_latest.components(code, sex)
-    return m["year"] if m and m["year"] > hi else hi
+        m = population_latest.components(reg["region_code"], sex)
+        year = m["year"] if m and m["year"] > hi else hi
+        if (until := reg.get("valid_to")) and until < year:
+            year = until  # 통합 · 폐지된 지역: 있던 마지막 해까지
+        years.append(year)
+    return min(years)
 
 
 def _mark_monthly(out, as_of, year, ind=None):
