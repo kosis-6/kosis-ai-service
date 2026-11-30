@@ -735,3 +735,14 @@ def test_a_series_and_a_single_year_are_not_a_change_between_two_points() -> Non
     )  # fmt: skip
     cmp = rc.compare(its)
     assert not [d for d in cmp["derived"] if d["kind"] == "change" and set(d["of"]) == {"r1", "r2"}]
+
+
+def test_answer_with_two_indicators_is_two_results_without_repeating_its_headline():
+    """지표 여럿을 함께 물은 답 하나 → 결과 r1 · r2. LLM 없이 쓸 때 답의 요약 첫 문장(두 지표를
+    다 말함)을 결과마다 되풀이하지 않는다"""
+    a, b = fig("2020년 서울 출생아 수", 47445, "명"), fig("2020년 서울 1인가구", 1390701)
+    body = {"figures": [a, b], "summary": {"headline": "출생아 수는 47,445명, 1인 가구는 …"}}
+    its = rc.items_of([{"turn_id": 7, "snapshot": body}])
+    assert [(i["id"], i["turn_id"], i["shared"]) for i in its] == [("r1", 7, True), ("r2", 7, True)]
+    lines = [x["text"] for x in w._fallback(its)["summary"]]
+    assert lines == ["2020년 서울 출생아 수: 47,445명", "2020년 서울 1인가구: 1,390,701가구"]

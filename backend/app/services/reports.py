@@ -10,14 +10,24 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services import charts
+from app.services import charts, figure
 from app.services.log_redaction import mask
 
 TITLE_MAX = 80
 PURPOSE_MAX = 300
 MAX_ITEMS = 8
 DEFAULT_TITLE = "통계 분석 보고서"
-SNAPSHOT_KEYS = ("status", "answer", "figure", "sources", "chart", "summary", "notice", "applied")
+SNAPSHOT_KEYS = (
+    "status",
+    "answer",
+    "figure",
+    "figures",
+    "sources",
+    "chart",
+    "summary",
+    "notice",
+    "applied",
+)
 
 
 class ReportError(Exception):
@@ -38,6 +48,14 @@ EMPTY = "empty"
 OTHER_TALK = "other_conversation"
 NOT_SHORTER = "not_shorter"
 ALREADY_SHORT = "핵심 수치를 유지하면서 더 줄이기 어려워 기존 보고서를 그대로 두었어요."
+NO_FIGURE = "검증된 수치로 답한 결과만 보고서에 담을 수 있습니다."
+# 담지 못하는 이유를 사용자에게 그대로 알린다 (figure.why_not). 에이전트도 이 문구로 안내한다
+UNREPORTABLE = {
+    figure.ALSO_MISSING: "함께 물은 지표 중 답하지 못한 것이 있어 이 답은 보고서에 담을 수"
+    " 없습니다. 답한 지표만 따로 물으면 담을 수 있습니다.",
+    figure.JOINED: "여러 지표의 조건을 함께 만족하는 지역을 찾은 답은 결론을 보고서 수치로 옮길 수"
+    " 없어 담을 수 없습니다.",
+}
 OTHER_TALK_MESSAGE = "보고서에는 한 대화의 답만 담을 수 있습니다. 이 답은 다른 대화에서 나왔습니다."
 
 
@@ -106,11 +124,8 @@ async def _turn(conn, user_id: int, turn_id: int) -> dict:
     if turn is None:
         raise ReportError(NOT_FOUND, "그 답을 찾지 못했습니다. 30일이 지났거나 지운 대화입니다.")
     response = turn["response"] or {}
-    if not response.get("reportable") or not response.get("figure"):
-        raise ReportError(
-            NOT_REPORTABLE,
-            "검증된 수치로 답한 결과만 보고서에 담을 수 있습니다.",
-        )
+    if not response.get("reportable") or not figure.figures(response):
+        raise ReportError(NOT_REPORTABLE, UNREPORTABLE.get(response.get("unreportable"), NO_FIGURE))
     return dict(turn)
 
 
@@ -131,6 +146,13 @@ async def _add(
     if n >= MAX_ITEMS:
         raise ReportError(FULL, f"보고서에는 결과를 {MAX_ITEMS}개까지 담을 수 있습니다.")
     turn = await _turn(conn, user_id, turn_id)
+    # 한도는 담긴 수치 수로 센다: 지표 여럿을 함께 물은 답은 지표마다 하나 (11/29)
+    held = await conn.execute(
+        text("select snapshot from app.report_items where report_id = :rid"), {"rid": report_id}
+    )
+    counted = sum(max(1, len(figure.figures(s))) for (s,) in held.all())
+    if counted + len(figure.figures(turn["response"])) > MAX_ITEMS:
+        raise ReportError(FULL, f"보고서에는 수치를 {MAX_ITEMS}개까지 담을 수 있습니다.")
     await _same_talk(conn, report_id, turn["session_id"])
     snapshot = snapshot_of(turn)
     if chart_view and (chart := snapshot.get("chart")) and charts.view_fits(chart, chart_view):

@@ -48,6 +48,7 @@ from app.services import (
     timeref,
     understand_merged,
 )
+from app.services import asked as asked_mod
 from app.services.hcx_client import RATE_LIMIT_CODE, HcxClient, HcxError
 from app.services.josa import josa
 from app.services.log_redaction import mask, redact
@@ -2034,6 +2035,7 @@ def _prefetch(question: str) -> None:
     if get_settings().understand_merged != "gemma":
         slot_parser.begin(question)
     composite.begin(question)
+    asked_mod.begin(question)
 
 
 async def _new(
@@ -2832,7 +2834,9 @@ async def _session_turns(session_id: str, user_id: int | None) -> list[dict]:
         )
         turns = [dict(r) for r in rows.mappings()]
     kept = [
-        t for t in turns if (t["response"] or {}).get("reportable") and t["response"].get("figure")
+        t
+        for t in turns
+        if (t["response"] or {}).get("reportable") and figure.figures(t["response"])
     ]
     return kept[-reports.MAX_ITEMS :]
 
@@ -3137,6 +3141,8 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
         res.update(table_guide.tables_answer(found, {"parsed": parsed or {}}))
         res["request_type"], res["question"], res["trace"] = kind, asked, trace or {}
         res["search_session"] = sid
+        return
+    if await _fill_asked(res, state, asked, user_id):
         return
     if ungrounded(res) and await _dynamic_instead(res, state, asked, user_id):
         return
@@ -3552,6 +3558,13 @@ def _disclosed_change(res: dict, verdict: dict) -> bool:
     나눈 답은 값마다 같은 조건을 바꿨을 때 (substitute.common_change)"""
     cc = substitute.common_change(res.get("result")) or {}
     return verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set())
+
+
+def _disclosed_left_out(res: dict, verdict: dict) -> bool:
+    """판정 '다시'가 짚은 빠진 것이 범위 밖이라 밝히고 뺀 지표인가 (질문 분해 2단계)"""
+    spans = (res.get("result") or {}).get("left_out") or []
+    said = indicators._norm(f"{verdict.get('missing') or ''} {verdict.get('reason') or ''}")
+    return any(indicators._norm(s) and indicators._norm(s) in said for s in spans)
 
 
 def judgeable(res: dict) -> bool:
@@ -4293,6 +4306,11 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         flow.add("답 판정", "대안 답변", f"판정 이유 '{first['reason']}'는 밝히고 바꾼 조건")
         record["disclosed_change"] = True
         return
+    if first["verdict"] == "retry" and _disclosed_left_out(res, first):
+        # 범위 밖 지표: 표를 찾지 않고 빼고 답 끝에 밝혔다. 다시 찾아도 범위 밖이다
+        flow.add("답 판정", "밝히고 뺀 지표", f"판정이 짚은 '{first['missing']}'는 범위 밖")
+        record["disclosed_left_out"] = True
+        return
     if first["verdict"] == "refuse":
         code = "out_of_scope"
         why = f"답 판정: {first.get('reason')} · {first.get('missing') or '-'}"
@@ -4592,9 +4610,10 @@ def _dictionary_kept_without_value(res: dict, found: dict | None) -> str | None:
     return None
 
 
-async def _with_also_asked(
-    res: dict, parsed: dict, asked: str, sid: str, user_id: int | None, trace: dict
-) -> bool:
+async def _also_answer(
+    parsed: dict, asked: str, sid: str, user_id: int | None, trace: dict
+) -> tuple[dict | None, dict | None]:
+    """함께 물은 지표(parsed['also_asked']) 하나만 계산한다. (계산한 답, 통계표 찾기 결과)"""
     also = parsed["also_asked"]
     question = qa.measure_question(asked, also)
     target = {"span": also, "unsaid_age": not multi_indicator.says_age(question)}
@@ -4614,6 +4633,14 @@ async def _with_also_asked(
         "question": question,
         "by": (computed or {}).get("status") or (found or {}).get("status"),
     }
+    return computed, found
+
+
+async def _with_also_asked(
+    res: dict, parsed: dict, asked: str, sid: str, user_id: int | None, trace: dict
+) -> bool:
+    also = parsed["also_asked"]
+    computed, found = await _also_answer(parsed, asked, sid, user_id, trace)
     pair = [(parsed.get("indicator") or "", dict(res)), (also, computed)]
     both = (
         multi_indicator.side_by_side(asked, parsed, pair, trace)
@@ -4631,6 +4658,117 @@ async def _with_also_asked(
     await _attach_cards(res, asked)
     res["request_type"], res["question"], res["search_session"] = kind, asked, sid
     return True
+
+
+async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | None) -> bool:
+    """질문 분해(services/asked.py)가 센 대상 가운데 사전 답에 없는 것을 채운다 (2단계).
+    범위 안인데 빠진 대상은 그 대상만 통계표로 계산해 나란히 놓고(함께 물은 지표와 같은 길),
+    범위 밖 대상은 표를 찾지 않고 '제공 범위 밖'이라고 알린다 (보고서에는 담지 않는다).
+    계획이 없거나 나란히 놓는 결합이 아니거나 복합 질문의 답이면 False (지금 경로).
+    사전 답의 지표를 확인하지 못했으면(ungrounded) 채우지 않고 False: 통계표로 질문 전체를 다시
+    계산하는 길(_dynamic_instead)이 먼저다. 미덥지 않은 답에 지표를 붙이거나 빼서 내보내지 않게.
+    11/29: '1인 가구 수랑 월평균 가구 소득'이 소득을 말없이 빼고 담을 수 있는 답이 됐고,
+    '출생아 수랑 난임 시술 건수'는 범위 밖 지표를 찾느라 LLM 을 13번 불렀다"""
+    parsed = res.get("parsed") or {}
+    if res.get("status") != "ok" or res.get("request_type") != NEW or parsed.get("composite"):
+        return False
+    if ungrounded(res):
+        return False
+    try:
+        need = await asked_mod.gap(asked, parsed, res.get("result"))
+    except Exception:
+        logger.exception("질문 분해로 빠진 대상 찾기 실패")
+        return False
+    if not need or not (need["missing"] or need["out"] or need.get("extra")):
+        return False
+    trace = res.setdefault("trace", {})
+    trace["asked_gap"] = need
+    sid = (state or {}).get("search_session") or table_guide.new_search_session()
+    also = parsed.get("also_asked")
+    # 질문 이해가 '함께 물은 지표'로 읽은 낱말이 범위 밖 대상이면 표를 찾지 않는다
+    if also and asked_mod.said(also, need["out"]):
+        parsed["also_asked"] = None
+    if need["missing"] or need.get("extra"):
+        await _fill_missing(
+            res, parsed, asked, sid, user_id, trace, need["missing"][:2], need.get("extra") or []
+        )
+    if need["out"]:
+        res["answer"] = f"{res.get('answer') or ''}\n※ {asked_mod.out_note(need['out'])}"
+        if isinstance(res.get("result"), dict):
+            res["result"]["left_out"] = need["out"]  # 판정이 밝히고 뺀 지표로 본다
+        res["also_missing"] = res.get("also_missing") or need["out"][0]
+        res["reportable"] = False
+        res["unreportable"] = figure.ALSO_MISSING
+    said = f"빠진 대상 {need['missing']} · 범위 밖 {need['out']}"
+    if need.get("extra"):
+        said += f" · 묻지 않아 뺀 지표 {need['extra']}"
+    flow.add("질문 분해", "채움", said[:200])
+    await _attach_cards(res, asked)
+    return True
+
+
+async def _fill_missing(
+    res: dict,
+    parsed: dict,
+    asked: str,
+    sid: str,
+    user_id: int | None,
+    trace: dict,
+    spans: list[str],
+    drop: list[str] | None = None,
+) -> None:
+    """빠진 대상을 하나씩 계산해, 지금 답의 지표별 값과 함께 한 번에 나란히 놓는다.
+    - 지금 답이 이미 지표마다 나눈 답이면 그 값들을 펼쳐 놓는다 (합친 답을 다시 합쳐 답 안에
+      답이 들어가지 않게)
+    - 묻지 않은 것이 확실한 지표(drop, asked.gap 의 extra)는 펼친 값에서 뺀다. 다 빠지면 빼지 않는다
+    - 계산한 칸이 지금 답의 칸과 같으면 이름만 달랐던 같은 지표다: 다시 놓지 않는다
+    - 계산하지 못한 대상은 답 끝에 알리고 보고서에 담지 않는다"""
+    base = res.get("result") or {}
+    if base.get("split_by") == "indicator":
+        have = [
+            (str(p.get("indicator") or p.get("subject") or ""), {"status": "ok", "result": p})
+            for p in base.get("split") or []
+            if p.get("status") == "ok"
+        ]
+    else:
+        have = [(parsed.get("indicator") or "", dict(res))]
+    drop = drop or []
+    kept = [h for h in have if h[0] not in drop] if base.get("split_by") == "indicator" else have
+    dropped = bool(kept) and len(kept) < len(have)
+    if dropped:
+        trace["asked_dropped"] = [name for name, _ in have if name in drop]
+        have = kept
+    cells = {multi_indicator._cell_key(r["result"]) for _, r in have}
+    added: list[tuple[str, dict]] = []
+    missed: list[tuple[str, dict | None]] = []
+    for span in spans:
+        computed, found = await _also_answer(
+            {**parsed, "also_asked": span}, asked, sid, user_id, trace
+        )
+        if not _one_indicator(computed):
+            missed.append((span, found))
+            continue
+        cell = multi_indicator._cell_key((computed or {}).get("result") or {})
+        if cell and cell in cells:
+            trace.setdefault("asked_same_cell", []).append(span)
+            continue
+        cells.add(cell)
+        added.append((span, computed))
+    both = (
+        multi_indicator.side_by_side(asked, parsed, [*have, *added], trace, allow_partial=True)
+        if added or dropped
+        else None
+    )
+    if both is not None:
+        kind = res.get("request_type")
+        res.clear()
+        res.update(both)
+        res["chart"] = charts.build(res.get("result"))
+        await _attach_cards(res, asked)
+        res["request_type"], res["question"], res["search_session"] = kind, asked, sid
+    for span, found in missed:
+        res["answer"] = f"{res.get('answer') or ''}\n※ {_also_asked_note(span, found)}"
+        res["also_missing"] = res.get("also_missing") or span
 
 
 def _also_asked_note(also: str, found: dict | None) -> str:
@@ -4719,11 +4857,15 @@ def _same_dictionary_table(parsed: dict, computed: dict | None, found: dict | No
 def _attach_figure(res: dict) -> None:
     """대표 수치(figure)와 보고서에 담을 수 있는지(reportable)를 붙인다. 답은 바꾸지 않는다"""
     try:
-        res["figure"] = figure.figure_of(res.get("result"), res.get("parsed"))
+        figs = figure.figures_of(res.get("result"), res.get("parsed")) or []
+        # 지표 하나면 figure, 지표 여럿을 함께 물은 묶음이면 figures (지표마다 하나)
+        res["figure"] = figs[0] if len(figs) == 1 else None
+        res["figures"] = figs if len(figs) > 1 else None
         res["reportable"] = figure.reportable(res)
+        res["unreportable"] = None if res["reportable"] else figure.why_not(res)
     except Exception:
         logger.exception("대표 수치 만들기 실패")
-        res["figure"], res["reportable"] = None, False
+        res["figure"], res["figures"], res["reportable"] = None, None, False
 
 
 def _summary(result: dict | None) -> dict | None:

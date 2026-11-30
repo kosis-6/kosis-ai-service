@@ -8,6 +8,7 @@ result는 질문 유형마다 모양이 다르다 (value / series / values / ran
   reportable(res)             보고서에 담을 수 있는 답인가 (명세서 2.4)
 """
 
+import re
 from typing import Any
 
 
@@ -113,9 +114,89 @@ def _shape(r: dict) -> tuple[str, Any, list[dict], dict | None] | None:
     return None
 
 
+SEX_WORD = {"남": "남성", "여": "여성"}
+SEX_SAID = re.compile(r"남자|여자|남성|여성|남녀|남아|여아")
+AGE_SAID = re.compile(r"\d+\s*세|세\s*이상|세\s*미만|고령|노인|청년|유소년|아동|청소년")
+
+
+def _label(
+    period: str | None, region: str | None, sex: str | None, ages: str | None, indicator: str
+) -> str:
+    """'2020년 서울특별시 여성 1인 가구 수': 성별 · 연령도 이름에 넣는다. 이름이 같으면 보고서
+    비교 검사가 같은 지표로 보고 한계 문구를 '같은 이름 · 같은 이름'으로 적었다 (11/29 R01-T4).
+    지표 이름에 이미 있으면('1인 가구 중 여자 비율', '65세 이상 인구') 다시 붙이지 않는다"""
+    who = []
+    if sex and not SEX_SAID.search(indicator):
+        who.append(SEX_WORD.get(sex, sex))
+    if ages and not AGE_SAID.search(indicator):
+        who.append(ages)
+    return " ".join(x for x in (period, region, *who, indicator) if x)
+
+
+def _leaves(r: dict) -> list[dict]:
+    if not r.get("split"):
+        return [r]
+    return [leaf for p in r["split"] for leaf in _leaves(p)]
+
+
+def _leaf_label(r: dict) -> dict[str, str | None]:
+    """묶음의 한 값을 가르는 조건: 지역 · 성별 · 월 · 시점"""
+    sex = r.get("sex")
+    return {
+        "region": str(r["region"]) if r.get("region") else None,
+        "sex": SEX_WORD.get(str(sex), str(sex)) if sex not in (None, "계") else None,
+        "month": str(r["month_label"]) if r.get("month_label") else None,
+        "period": _when(r),
+    }
+
+
+def _merged(r: dict) -> dict | None:
+    """지표 하나를 지역 · 성별 · 월로 나눈 묶음 → 값마다 한 줄인 결과 하나.
+    지역 비교처럼 figure 하나에 줄(rows)로 담는다. 지표가 여럿이거나, 값마다 추이 · 비교처럼
+    여러 줄이거나, 무엇으로 나눴는지 가를 수 없으면 None (보고서에 담지 않는다)"""
+    leaves = _leaves(r)
+    if len(leaves) < 2 or any(x.get("status") != "ok" for x in leaves):
+        return None
+    if any(k in x for x in leaves for k in ("series", "values", "ranking", "parts", "split")):
+        return None
+    if any("value" not in x or x.get("op") or x.get("members") for x in leaves):
+        return None
+    first = leaves[0]
+    for key in ("indicator", "subject", "unit", "kind"):
+        if len({str(x.get(key) or "") for x in leaves}) > 1:
+            return None
+    marks = [_leaf_label(x) for x in leaves]
+    varies = [k for k in ("region", "sex", "month", "period") if len({m[k] for m in marks}) > 1]
+    if not varies:
+        return None
+    labels = [" ".join(m[k] for k in varies if m[k]) for m in marks]
+    if len(set(labels)) < len(labels) or not all(labels):
+        return None
+    same = {k: marks[0][k] for k in ("region", "sex", "period") if k not in varies}
+    tbl_ids = [x["tbl_id"] for x in leaves if x.get("tbl_id")]
+    return {
+        **{k: first[k] for k in ("indicator", "subject", "unit", "kind", "basis") if k in first},
+        "status": "ok",
+        "region": same.get("region"),
+        "sex": next((s for s, w in SEX_WORD.items() if w == same.get("sex")), None),
+        "period_label": same.get("period"),
+        "values": [
+            {"region": label, "value": x.get("value")}
+            for label, x in zip(labels, leaves, strict=True)
+        ],
+        "tbl_id": tbl_ids[0] if tbl_ids else None,
+        "extra_sources": [{"tbl_id": t} for t in tbl_ids[1:]],
+        "is_projection": any(is_projection(x) for x in leaves),
+    }
+
+
 def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
     r = result or {}
-    if r.get("status") != "ok" or r.get("split"):
+    if r.get("status") == "ok" and r.get("split"):
+        if (merged := _merged(r)) is None:
+            return None
+        r = merged
+    if r.get("status") != "ok":
         return None
     shape = _shape(r)
     if shape is None:
@@ -136,7 +217,7 @@ def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
         "population": None,  # 단계 2: 표의 집계 대상
     }
     indicator = str(r.get("subject") or r.get("indicator") or "")
-    label = " ".join(x for x in (period, conditions["region"], indicator) if x)
+    label = _label(period, conditions["region"], conditions["sex"], conditions["ages"], indicator)
     tbl_ids = [r["tbl_id"]] if r.get("tbl_id") else []
     tbl_ids += [s["tbl_id"] for s in r.get("extra_sources") or [] if s.get("tbl_id")]
     return {
@@ -155,6 +236,49 @@ def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
     }
 
 
+def figures_of(result: dict | None, parsed: dict | None = None) -> list[dict] | None:
+    """답의 대표 수치 목록. 지표 하나면 [figure], 지표 여럿을 함께 물은 묶음이면 지표마다 하나.
+    한 지표라도 figure 를 만들지 못하면 None (일부만 담지 않는다). 교집합 답은 결론('둘 다 상위
+    3곳인 곳')이 figure 에 없어 담지 않는다"""
+    r = result or {}
+    if (single := figure_of(r, parsed)) is not None:
+        return [single]
+    if r.get("status") != "ok" or not r.get("split") or r.get("joined"):
+        return None
+    if r.get("split_by") not in (None, "indicator"):
+        return None
+    figs = [figure_of(p, parsed) for p in r["split"]]
+    if len(figs) < 2 or any(f is None for f in figs):
+        return None
+    names = [f.get("indicator") for f in figs if f]
+    if len(set(names)) < len(names):  # 같은 지표를 가를 수 없는 묶음 (연령 구간 등)
+        return None
+    return [f for f in figs if f]
+
+
+def figures(res: dict | None) -> list[dict]:
+    """응답 · 담은 snapshot 의 대표 수치들. figures 가 없던 기록은 figure 하나"""
+    res = res or {}
+    if res.get("figures"):
+        return list(res["figures"])
+    return [res["figure"]] if res.get("figure") else []
+
+
+ALSO_MISSING = "also_missing"
+JOINED = "joined"
+
+
+def why_not(res: dict) -> str | None:
+    """보고서에 담지 못하는 이유 가운데 사용자에게 따로 알릴 것 (reports._turn 이 문구로 바꾼다)"""
+    if res.get("status") != "ok":
+        return None
+    if res.get("also_missing"):
+        return ALSO_MISSING
+    if (res.get("result") or {}).get("joined"):
+        return JOINED
+    return None
+
+
 def _judge_ok(res: dict) -> bool:
     record = (res.get("trace") or {}).get("answer_judge")
     if not record:  # 판정을 끈 경우 · 판정 대상이 아닌 답
@@ -167,18 +291,19 @@ def _judge_ok(res: dict) -> bool:
 
 def reportable(res: dict) -> bool:
     """보고서에 담을 수 있는 답인가 (명세서 2.4). figure 가 붙은 뒤에 부른다"""
-    fig = res.get("figure")
-    if not fig or res.get("status") != "ok":
+    figs = figures(res)
+    if not figs or res.get("status") != "ok":
         return False
     if (res.get("result") or {}).get("reused"):
         return False
     if res.get("also_missing"):  # 묶음 질문 중 함께 물은 지표를 답하지 못함
         return False
-    if not fig["tbl_ids"]:
-        return False
-    if fig["value"] is None:
-        if not fig["rows"] or any(x.get("value") is None for x in fig["rows"]):
+    for fig in figs:
+        if not fig["tbl_ids"]:
             return False
-    if any(o["value"] is None for o in fig["operands"]):
-        return False
+        if fig["value"] is None:
+            if not fig["rows"] or any(x.get("value") is None for x in fig["rows"]):
+                return False
+        if any(o["value"] is None for o in fig["operands"]):
+            return False
     return _judge_ok(res)

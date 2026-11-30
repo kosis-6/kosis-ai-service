@@ -411,7 +411,10 @@ def _fallback(items: list[dict]) -> dict[str, list[dict]]:
     """LLM 없이: 각 결과의 요약 첫 문장 (코드가 만든 문장이라 숫자가 결과 그대로다)"""
     lines = []
     for it in items:
-        headline = ((it["snapshot"].get("summary") or {}).get("headline") or "").strip()
+        # 한 답에 지표가 여럿이면 답의 요약 첫 문장이 모든 지표를 말해 결과마다 되풀이된다
+        shared = it.get("shared")
+        headline = "" if shared else ((it["snapshot"].get("summary") or {}).get("headline") or "")
+        headline = headline.strip()
         if not headline:
             headline = f"{it['figure'].get('label')}: {report_compare.value_text(it)}"
         if it["figure"].get("is_projection") and not any(w in headline for w in PROJECTION):

@@ -15,7 +15,7 @@ import re
 from itertools import combinations
 from typing import Any
 
-from app.services import qa
+from app.services import figure, qa
 
 SPACES = re.compile(r"\s+")
 COUNT_TAIL = re.compile(r"(수|건수)$")
@@ -31,17 +31,18 @@ def items_of(snapshots: list[dict]) -> list[dict]:
     """담긴 순서대로 r1, r2 … 번호를 붙인 항목. figure 가 없는 snapshot 은 건너뛴다"""
     out = []
     for snap in snapshots:
-        fig = (snap.get("snapshot") or snap).get("figure")
-        if not fig:
-            continue
-        out.append(
-            {
-                "id": f"r{len(out) + 1}",
-                "turn_id": snap.get("turn_id"),
-                "figure": fig,
-                "snapshot": snap.get("snapshot") or snap,
-            }
-        )
+        body = snap.get("snapshot") or snap
+        figs = figure.figures(body)
+        for fig in figs:  # 지표 여럿을 함께 물은 답은 지표마다 한 결과 (r1, r2 …)
+            out.append(
+                {
+                    "id": f"r{len(out) + 1}",
+                    "turn_id": snap.get("turn_id"),
+                    "figure": fig,
+                    "snapshot": body,
+                    "shared": len(figs) > 1,
+                }
+            )
     return out
 
 

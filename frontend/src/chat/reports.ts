@@ -2,7 +2,8 @@ import type { Applied, AskResponse, Chart, ChartView, Source } from "../api/type
 import { authFetch } from "../auth/client";
 import { postJson } from "./api";
 
-// 보고서 하나에 담을 수 있는 답 수 (서버 app/services/reports.py MAX_ITEMS와 같다)
+// 보고서 하나에 담을 수 있는 수치 수 (서버 app/services/reports.py MAX_ITEMS와 같다).
+// 지표 여럿을 함께 물은 답은 지표마다 하나로 센다
 export const MAX_ITEMS = 8;
 
 // 보고서 API(/reports) 응답 중 화면이 쓰는 부분 (app/schemas/reports.py, 생성 결과는 report_writer.write)
@@ -38,7 +39,7 @@ export type Figure = {
   operands?: { label: string; value: number | null; unit: string }[];
 };
 // 담을 때 복사한 답 화면 내용 중 보고서가 쓰는 것
-export type ReportSnapshot = { applied?: Applied[]; figure?: Figure | null };
+export type ReportSnapshot = { applied?: Applied[]; figure?: Figure | null; figures?: Figure[] | null };
 export type Report = {
   id: number;
   session_id: string | null;
@@ -49,7 +50,8 @@ export type Report = {
   items: { turn_id: number; snapshot?: ReportSnapshot }[];
 };
 
-export type Pick = { turnId: number; question: string; answer: string };
+// size: 이 답이 차지하는 수치 수 (지표 여럿을 함께 물은 답은 지표 수)
+export type Pick = { turnId: number; question: string; answer: string; size: number };
 
 function lead(answer: string): string {
   const first = answer.split("\n").find((line) => line.trim()) ?? "";
@@ -61,7 +63,9 @@ function lead(answer: string): string {
  *  (요약은 보고서가 고른 답으로 직접 만든다. 고를 수 없는 답을 꺼 두고 보여 주면 '이미 쓴 답'처럼 읽혔다) */
 export function pickable(answers: AskResponse[]): Pick[] {
   return answers.flatMap((a) =>
-    a.reportable && a.turn_id != null ? [{ turnId: a.turn_id, question: a.question ?? "", answer: lead(a.answer) }] : [],
+    a.reportable && a.turn_id != null
+      ? [{ turnId: a.turn_id, question: a.question ?? "", answer: lead(a.answer), size: Math.max(1, a.figures?.length ?? 0) }]
+      : [],
   );
 }
 

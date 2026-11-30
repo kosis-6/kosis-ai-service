@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import text
 
 from app.agent import report_router
-from app.services import report_compare, reports
+from app.services import figure, report_compare, reports
 from app.services.reports import ReportError
 
 MAX_ASK_STAT = 3
@@ -155,14 +155,18 @@ class Ctx:
 
 
 def _label(response: dict) -> str | None:
-    return ((response or {}).get("figure") or {}).get("label")
+    """지표 여럿을 함께 물은 답은 지표 이름을 ' · '로 잇는다"""
+    names = [f.get("label") for f in figure.figures(response) if f.get("label")]
+    return " · ".join(names) or None
 
 
 def _value(response: dict) -> str | None:
-    fig = (response or {}).get("figure")
-    if not fig or fig.get("value") is None:
-        return None
-    return report_compare.value_text({"figure": fig})
+    shown = [
+        report_compare.value_text({"figure": f})
+        for f in figure.figures(response)
+        if f.get("value") is not None
+    ]
+    return " · ".join(shown) or None
 
 
 # 값 목록에 적을 줄 수 상한 (17개 시도 순위 · 긴 추이도 문맥을 많이 쓰지 않게)
@@ -173,12 +177,15 @@ def _values(response: dict) -> str | None:
     """여러 해 · 여러 지역 답의 값 전부를 코드가 쓴 글로 ("2023년 9,386,034명 · 2024년 …").
     value 는 대표 값 하나(추이면 마지막 해)라, 이것이 없으면 에이전트가 중간 해의 값이 없다고 보고
     다시 조회한다. 줄이 하나뿐이면 value 로 충분해 None"""
-    fig = (response or {}).get("figure") or {}
-    rows = [r for r in fig.get("rows") or [] if r.get("value") is not None]
-    if len(rows) < 2:
+    shown = []
+    for fig in figure.figures(response):
+        rows = [r for r in fig.get("rows") or [] if r.get("value") is not None]
+        if len(rows) < 2:
+            continue
+        unit = "%" if fig.get("kind") == "parts" else str(fig.get("unit") or "")
+        shown += [f"{r.get('label')} {report_compare._fmt(r['value'], unit)}" for r in rows]
+    if not shown:
         return None
-    unit = "%" if fig.get("kind") == "parts" else str(fig.get("unit") or "")
-    shown = [f"{r.get('label')} {report_compare._fmt(r['value'], unit)}" for r in rows]
     if len(shown) > MAX_VALUE_ROWS:
         shown = shown[:MAX_VALUE_ROWS] + [f"외 {len(shown) - MAX_VALUE_ROWS}개"]
     return " · ".join(shown)
