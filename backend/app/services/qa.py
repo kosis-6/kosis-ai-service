@@ -1130,7 +1130,8 @@ def _apply_time(question, parsed, fix, today):
     refs = timeref.find(question)
     if not refs:
         parsed.pop("time_refs", None)
-        _drop_unsaid_years(question, parsed, fix, set())
+        touched = _year_vs_now(question, parsed, fix, today)
+        _drop_unsaid_years(question, parsed, fix, touched)
         return
     end = None
     said = sorted({int(y) for y in YEAR.findall(question)})
@@ -1178,6 +1179,38 @@ def _apply_time(question, parsed, fix, today):
                 fix(key, None, "질문에 숫자로 없는 연도 (상대 기간은 코드가 센다)")
     _drop_unsaid_years(question, parsed, fix, touched)
     parsed["time_refs"] = resolved
+
+
+NOW_WORD = r"(?:최근|지금|현재|요즘)"
+WITH_WORD = r"(?:과|와|이랑|랑|하고|및|vs|VS)"
+YEAR_VS_NOW = re.compile(
+    rf"(?:19|20)\d{{2}}\s*년?\s*{WITH_WORD}\s*{NOW_WORD}(?!\s*\d)"
+    rf"|{NOW_WORD}\s*{WITH_WORD}\s*(?:19|20)\d{{2}}\s*년?"
+)
+
+
+def _year_vs_now(question, parsed, fix, today) -> set[str]:
+    """'2000년과 최근 서울 인구 비교': 숫자 연도 하나와 지금을 견준다. '2000년부터 지금까지'
+    (timeref until_now)와 같게 시작은 그 해, 끝은 비워 가장 최근 자료까지 본다. 그래야 올해 월별
+    최신 달(2026년 10월 말)까지 들고, '2025년과 최근'처럼 연간 자료 마지막 해를 물어도 두 번째
+    시점이 남는다. 끝이 없으면 '질문에 없는 연도'로 지워져 그 한 해 값으로 답했다 (11/30 S-21,
+    #291 리뷰). 고친 칸 이름을 돌려준다"""
+    said = sorted({int(y) for y in YEAR.findall(question)})
+    if len(said) != 1 or not (m := YEAR_VS_NOW.search(question)):
+        return set()
+    if parsed.get("type") not in ("compare", "value", "trend", None) or said[0] >= today.year:
+        return set()
+    now = re.search(NOW_WORD, m[0])[0]
+    why = f"'{said[0]}년과 {now}' = {said[0]}년부터 가장 최근 자료까지"
+    if parsed.get("start_year") != said[0]:
+        fix("start_year", said[0], why)
+    for key in ("end_year", "year"):
+        if parsed.get(key) is not None:
+            fix(key, None, why)
+    if parsed.get("type") != "trend":
+        fix("type", "trend", "그 해와 최근 두 시점을 견줌 (그 사이 추이)")
+    parsed["time_refs"] = [{"expr": now, "kind": "vs_now"}]
+    return {"start_year", "end_year", "year"}
 
 
 def _drop_unsaid_years(question, parsed, fix, touched):
@@ -1701,6 +1734,9 @@ def _one_region_years(parsed, fix):
     ):
         one = len(parsed["regions"]) == 1
         fix("type", "trend", f"{'한 지역' if one else '지역마다'}의 두 연도 비교는 그 기간의 추이")
+        # 판정 요약(answer_judge.describe)이 두 시점을 물어 추이로 답했다고 적는다: 없으면
+        # "두 시점을 물었는데 16개 연도로 답함"(기간이 다름)으로 막았다 (11/30 S-50 · S-21)
+        parsed["two_points"] = [y0, y1]
 
 
 def _change_rank(question, parsed, fix):
@@ -5456,6 +5492,43 @@ def _add_data_end_note(parsed, result, today=None):
     holder["notes"] = [*(holder.get("notes") or []), note]
 
 
+SUPPRESSED_WHY = (
+    "값이 아주 작아(5 미만 등) 개인이 드러날 수 있을 때 통계 작성 기관이 공표하지 않는 칸입니다"
+    "(비밀보호)."
+)
+SUPPRESSED_GUIDE = (
+    "대신 더 넓은 구분(합계, 더 넓은 연령 구간, 시도 단위)의 값은 확인할 수 있습니다."
+)
+
+
+def _suppressed(result: dict, flags: list | None) -> dict:
+    """값을 낸 답인데 값이 모두 비었고 값이 없는 칸이 모두 비공개(X)면 비밀보호 안내
+    (dynamic_indicator.suppressed_answer 와 같은 말). flags 는 lookup._empty_marks 가 값 없는 칸마다
+    남긴 표시(없는 행 · 표시 없는 빈 칸은 None). 하나라도 X 가 아니거나 값이 있으면 그대로 둔다:
+    X 칸과 그냥 빈 칸이 섞인 답을 통째로 비공개라 하지 않게 (11/30 #291 리뷰)"""
+    from app.services.dynamic_indicator import has_values
+
+    if not flags or any(f != "X" for f in flags) or result.get("status") != "ok":
+        return result
+    if has_values(result):
+        return result
+    if "value" in result and result["value"] is None and result.get("region"):
+        head = _value_text(result).replace(
+            "자료가 없습니다.", "값이 'X'로 표시되어 알 수 없습니다."
+        )
+    else:
+        head = "질문한 조건의 칸은 값이 'X'로 표시되어 알 수 없습니다."
+    kept = ("indicator", "region", "year", "sex", "unit", "source", "basis", "tbl_id", "url")
+    return {
+        **{k: result[k] for k in kept if result.get(k) is not None},
+        "status": "missing_data",
+        "reason": f"{head} {SUPPRESSED_WHY}",
+        "guide": SUPPRESSED_GUIDE,
+        "suppressed": True,
+        "final": True,  # 비공개는 다른 통계표에서도 같다: 표를 다시 찾지 않는다 (searchable_after)
+    }
+
+
 async def answer(parsed, trace=None, question=""):
     progress.now(progress.COMPUTE)
     trace = {} if trace is None else trace
@@ -5479,7 +5552,16 @@ async def answer(parsed, trace=None, question=""):
         result = await run_in_threadpool(ask_followup.missing_year, parsed)
     else:
         notes = await _refresh_recent(question, parsed, trace)
-        result = await _compute_fetching(parsed, trace)
+        # 사전 경로도 빈 칸의 표시(flag)를 모은다: 표 경로(dynamic_indicator._try_once)만 모아,
+        # 비공개(X) 칸이 "자료가 없습니다" · status ok 로 나갔다 (11/30 S-39 양구군 80~84세)
+        flags = [] if lookup.EMPTY_FLAGS.get() is None else None
+        flag_scope = lookup.EMPTY_FLAGS.set(flags) if flags is not None else None
+        try:
+            result = await _compute_fetching(parsed, trace)
+        finally:
+            if flag_scope is not None:
+                lookup.EMPTY_FLAGS.reset(flag_scope)
+        result = _suppressed(result, flags)
         if notes and result.get("status") == "ok":
             result["notes"] = list(result.get("notes") or []) + notes
         _add_data_end_note(parsed, result)

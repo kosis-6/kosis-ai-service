@@ -110,3 +110,48 @@ def test_value_uses_only_mapped_regions_when_region_axis_exists(
         if level != "전국":
             assert lookup.value(spec, "전국", 2018)["value"] is None
             assert lookup.value(spec, "부산광역시", 2018)["value"] is None
+
+
+@pytest.mark.parametrize(
+    ("cells", "marks"),
+    [
+        # (시점, 값, 표시) — 2024 · 2025 두 해를 물음
+        ([(2024, None, "X"), (2025, None, "X")], ["X", "X"]),  # 모두 비공개
+        ([(2024, None, None), (2025, None, "X")], [None, "X"]),  # 그냥 빈 칸 + 비공개
+        ([(2025, None, "X")], ["X", None]),  # 2024 는 행이 아예 없음
+        ([(2024, 15, None), (2025, None, "X")], ["X"]),  # 값 있는 칸은 남기지 않음
+    ],
+)
+def test_sum_marks_every_empty_cell_including_missing_rows(monkeypatch, cells, marks) -> None:
+    # 11/30 #291 리뷰: X 칸과 그냥 빈 칸 · 없는 칸이 섞여도 구분할 수 있게
+    # 값 없는 칸마다 표시를 남긴다
+    monkeypatch.setattr(lookup, "_tbl_key", lambda tbl: 7)
+    monkeypatch.setattr(lookup, "_region_dim", lambda tbl: None)
+    monkeypatch.setattr(lookup, "_conds", lambda *a: (["v.item_key = ?"], [1]))
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.execute(
+            "create table stat_value"
+            " (tbl_key int, period int, prd_se text, item_key int, value real, flag text)"
+        )
+        db.executemany(
+            "insert into stat_value values (7, ?, 'A', 1, ?, ?)", [tuple(c) for c in cells]
+        )
+        monkeypatch.setattr(
+            lookup,
+            "_rows",
+            lambda sql, p: [dict(r) for r in db.execute(sql.replace("::float8", ""), p)],
+        )
+        flags: list = []
+        token = lookup.EMPTY_FLAGS.set(flags)
+        try:
+            got = lookup._sum({"table": "T"}, ("11",), 2024, 2025, None, {}, None)
+        finally:
+            lookup.EMPTY_FLAGS.reset(token)
+    assert sorted(flags, key=str) == sorted(marks, key=str)
+    assert {k[0]: v for k, v in got.items()} == {y: v for y, v, _ in cells}
+
+
+def test_asked_months_roll_over_the_year() -> None:
+    assert lookup._asked_periods(202511, 202602, True) == [202511, 202512, 202601, 202602]
+    assert lookup._asked_periods(2024, 2025, False) == [2024, 2025]

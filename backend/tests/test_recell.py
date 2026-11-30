@@ -161,6 +161,8 @@ def test_class_pick_with_rank_words_ranks() -> None:
     plan = binding.retry_plan(b, "불법체류 외국인 국적 1, 2, 3위 알려줘", {"type": "value"})
     assert plan.multi[2] == "rank"
     plan = binding.retry_plan(b, "국적별로 보여줘", {"type": "value"})
+    assert plan.multi[2] == "list"  # 11/30 S-40: 비교 말이 없으면 목록 (가장 큰 칸 vs 작은 칸 아님)
+    plan = binding.retry_plan(b, "국적별 차이 보여줘", {"type": "value"})
     assert plan.multi[2] == "compare"
 
 

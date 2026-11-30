@@ -2504,7 +2504,7 @@ MAX_ATTEMPTS = 5
 MAX_FETCH_AT_ONCE = 3
 MAX_CELL_LLM = 3
 MAX_RECELL = 1
-SPLIT_OPS = ("rank", "compare")
+SPLIT_OPS = ("rank", "compare", "list")
 _cell_llm_budget: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
     "cell_llm_budget", default=None
 )
@@ -3834,7 +3834,9 @@ async def _try_once(
     if res["status"] == "ok" and not has_values(res.get("result") or {}):
         step["skip"] = "값이 없음 (비공개·결측)"
         step["skip_kind"] = SKIP_MISSING
-        if "X" in flags:
+        # 값 없는 칸이 모두 비공개일 때만 (lookup._empty_marks: 없는 행 · 표시 없는 빈 칸은 None).
+        # X 칸과 그냥 빈 칸이 섞이면 비공개 안내를 내지 않는다 (qa._suppressed 와 같은 규칙)
+        if flags and all(f == "X" for f in flags):
             step["flag"] = "X"
         return None, None
     if res["status"] in ("ok", "out_of_range", "band_mismatch"):
@@ -3863,12 +3865,43 @@ def _decimals(v) -> int:
     )
 
 
+SPOUSE_WORD = re.compile(r"배우자")
+SPOUSE_SIDE = re.compile(r"(?:외국인\s*)?(아내|남편)")
+
+
+def _spouse_side(question: str, dim_name: str) -> dict | None:
+    """'배우자'를 물었는데 표가 아내 · 남편 한쪽 기준일 때 (DT_1B85B21 외국인 아내의 국적별 이혼):
+    그 쪽으로 답했다는 바꾼 조건. 질문이 아내 · 남편을 직접 말했거나 한쪽 표가 아니면 None"""
+    if not SPOUSE_WORD.search(question) or SPOUSE_SIDE.search(question):
+        return None
+    if not (m := SPOUSE_SIDE.search(dim_name)):
+        return None
+    side = m[0].replace(" ", "")
+    side = side.replace("외국인", "외국인 ") if side.startswith("외국인") else side
+    other = side.replace(m[1], "남편" if m[1] == "아내" else "아내")
+    return {
+        "name": "배우자",
+        "from": "배우자 (아내 · 남편)",
+        "to": side,
+        "others": [],
+        "applied": {},
+        "because": "one_side_table",
+        "lead": f"이 통계표는 {side} 기준이라 {dim_name}로 답합니다. "
+        f"{other} 기준은 따로 물어 주세요.",
+    }
+
+
 def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     op = spec["parts_op"]
     region = (parsed.get("regions") or ["전국"])[0]
     year = parsed.get("year") or lookup._years(spec["sources"][0])[1]
     sex = parsed.get("sex") or "계"
     y0, y1 = parsed.get("start_year"), parsed.get("end_year")
+    if op["op"] == "list" and (len(parsed.get("regions") or []) > 1 or (y0 and y1 and y0 < y1)):
+        # 분류별 목록은 지역 하나 · 한 해만 센다. 지역 여럿 · 여러 해를 물었는데 첫 지역 · 한 해로
+        # 말없이 답하지 않고 이 경로를 넘긴다 (#291 리뷰: 2020~2022년 서울 · 부산이 서울 2025년으로)
+        why = "분류별 목록은 지역 하나 · 한 해만 계산함"
+        return {"status": "unsupported", "answer": why, "result": {"status": "unsupported"}}
     years = list(range(y0, y1 + 1)) if op["op"] == "sum" and y0 and y1 and y0 < y1 else [year]
     rows, first = [], None
     cells = []  # 계산에 쓴 칸 (lookup 의 source_cell): 지표끼리 같은 칸으로 계산했는지 견준다
@@ -3876,7 +3909,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         total_of_code = 0
         for y in years:
             r = lookup.value(_set_code(spec, op["col"], code), region, y, sex)
-            if r.get("status") != "ok" and op["op"] == "rank":
+            if r.get("status") != "ok" and op["op"] in ("rank", "list"):
                 total_of_code = None
                 break
             if r.get("status") != "ok":
@@ -3888,6 +3921,10 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
                 break
             total_of_code += r["value"]
         rows.append({"label": label, "value": total_of_code})
+    # 표에 이름이 같은 칸이 둘 있고 한쪽만 값이 있으면 빈 쪽을 뺀다 (DT_1B85B21 '몽골' 1928 · 1929:
+    # "몽골: 자료 없음"과 "몽골: 54건"이 함께 나갔다, 11/30 S-40)
+    filled = {x["label"] for x in rows if x["value"] is not None}
+    rows = [x for x in rows if x["value"] is not None or x["label"] not in filled]
     if first is None:
         return {"status": "missing_data", "answer": "", "result": {"status": "missing_data"}}
     unit, name = first.get("unit") or "", spec["name"]
@@ -3913,16 +3950,21 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     lines = []
     if op["op"] == "sum":
         total = sum(x["value"] for x in valid)
-        names = "·".join(x["label"] for x in rows)
+        names = "·".join(x["label"] for x in valid)
         text = f"{where}의 {names} {qa._josa(name, '은는')} 합해서 {val(total)}입니다."
         if op.get("word"):
             # 한 낱말을 가진 칸들의 합 ('고양이 보유 가구'): 이름이 그 대상이라 칸 이름은 목록에만
             text = f"{where}의 {qa._josa(name, '은는')} {val(total)}입니다."
+        if missing := [x["label"] for x in rows if x["value"] is None]:
+            # 값이 없는 칸은 더하지 않았다는 것을 밝힌다 (#291 리뷰: 걸어서만 더하고 '둘을 합해서')
+            text += f" {qa._josa('·'.join(missing), '은는')} 자료가 없어 더하지 않았습니다."
         lines = ["합계에 포함된 구분:"]
         lines += [f"- {x['label']}: {val(x['value'])}" for x in rows]
         lines.append(f"- 합계: {val(total)}")
         value = total
-        done = {"op": "sum", "labels": [x["label"] for x in rows]}
+        done = {"op": "sum", "labels": [x["label"] for x in valid]}
+        if missing:
+            done["missing"] = missing
     elif op["op"] == "compare" and len(valid) < 2:
         # 견줄 값이 하나뿐이면 비교가 아니다 ('A가 A보다 0 많습니다'가 되지 않게): 그 값을 답한다
         only = valid[0]
@@ -3949,6 +3991,14 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         done = {"op": "compare", "higher": hi["label"], "lower": lo["label"], "diff": val(diff)}
         if lo["value"]:
             done["times"] = round(hi["value"] / lo["value"], 2)
+    elif op["op"] == "list":
+        # 분류를 통째로 물은 답 ('국적별 이혼 통계'): 칸마다 값을 표 순서대로 보여 준다. 대표 값은
+        # 두지 않는다: 가장 큰 칸을 두면 보고서 대표 수치에 칸 이름 없이 전체 값처럼 들어갔다
+        # (#291 리뷰). 값이 있는지는 categories 로 본다 (has_values)
+        text = f"{where}의 {op['dim']} {qa._josa(name, '은는')} 다음과 같습니다."
+        lines = [f"- {x['label']}: {val(x['value'])}" for x in rows]
+        value = None
+        done = {"op": "list", "dim": op.get("dim"), "labels": [x["label"] for x in rows]}
     else:
         m = TOP_N.search(question)
         n = int(m[1] or m[2]) if m else (parsed.get("top") or 3)
@@ -3967,6 +4017,11 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         done["labels"] = [x["label"] for x in top]
     if spec.get("answer_note"):
         text += " " + spec["answer_note"]
+    spouse = _spouse_side(question, op.get("dim") or "")
+    if spouse:
+        # 11/30 S-40: '외국인 배우자'를 물었는데 아내 표 하나로 답했다. 첫 줄에 밝히고 바꾼 조건으로
+        # 남겨, 판정이 "남편 국적 누락"으로 걸어도 다시 계산하지 않고 밝힌 대안으로 본다
+        text = f"{spouse.pop('lead')}\n{text}"
     result = {
         "status": "ok",
         "method": "dynamic",
@@ -3980,6 +4035,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         # 보여 판정이 "더해야 · 차이를 구해야"로 걸었다 (11/27 분석 10건, 11/29 세진)
         "parts_op": {**done, **({"years": [years[0], years[-1]]} if len(years) > 1 else {})},
         **{k: first.get(k) for k in ("source", "basis", "tbl_id", "url", "is_projection")},
+        **({"changed_condition": spouse} if spouse else {}),
     }
     if cells and all(cells):
         # 칸 여럿으로 계산한 값의 칸: 칸 하나 값(lookup)처럼 남겨 두 지표가 같은 칸들을 더했으면
@@ -4128,7 +4184,12 @@ def has_values(result: dict) -> bool:
     for r in qa._leaves(result):
         if r.get("value") is not None or r.get("parts"):
             return True
-        rows = [*(r.get("series") or []), *(r.get("values") or []), *(r.get("ranking") or [])]
+        rows = [
+            *(r.get("series") or []),
+            *(r.get("values") or []),
+            *(r.get("ranking") or []),
+            *(r.get("categories") or []),  # 분류별 목록 (parts_answer list: 대표 값 없음)
+        ]
         if any(x.get("value") is not None for x in rows):
             return True
     return False

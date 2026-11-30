@@ -2261,3 +2261,55 @@ def test_count_said_in_native_words_sets_top(question: str, top: int) -> None:
 def test_native_count_words_that_are_not_a_top(question: str) -> None:
     p = qa.correct(question, parsed(type="rank", top=3), TODAY)
     assert p["top"] == 3
+
+
+@pytest.mark.parametrize(
+    ("question", "given"),
+    [
+        (
+            "2000년과 최근 서울 인구수 비교해줘",
+            {"year": 2025, "start_year": 2000, "end_year": 2025},
+        ),
+        ("2010년이랑 지금 부산 인구 비교", {"year": 2010}),
+        ("요즘이랑 2015년 대구 인구 비교", {"year": 2015}),
+        # 연간 자료 마지막 해(2025)를 물어도 두 번째 시점(올해 월별 최신 달)이 남는다 (#291)
+        ("2025년과 최근 서울 인구 비교", {"year": 2025, "start_year": 2025, "end_year": 2025}),
+    ],
+)
+def test_year_vs_now_runs_to_the_latest_data(question, given) -> None:
+    # 11/30 S-21: '2000년과 최근'의 끝(최근)이 '질문에 없는 연도'로 지워져 2000년 값 하나로
+    # 답했다. '그 해부터 지금까지'처럼 끝을 비워 월별 최신 달까지 본다. DB 를 읽지 않는다
+    # (빈 DB TypeError)
+    p = qa.correct(question, parsed(type="compare", indicator="총인구", **given), TODAY)
+    start = int(qa.YEAR.findall(question)[0])
+    assert (p["start_year"], p.get("end_year"), p.get("year")) == (start, None, None)
+    assert p["type"] == "trend"
+    assert p["time_refs"] == [{"expr": qa.re.search(qa.NOW_WORD, question)[0], "kind": "vs_now"}]
+
+
+@pytest.mark.parametrize(
+    "question", ["최근 서울 인구수", "2020년 서울 인구수", "2020년과 2025년 서울 인구 비교"]
+)
+def test_year_vs_now_leaves_other_questions(monkeypatch, question) -> None:
+    monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
+    p = qa.correct(question, parsed(indicator="총인구", regions=["서울"]), TODAY)
+    assert not any(r.get("kind") == "vs_now" for r in p.get("time_refs") or [])
+
+
+def test_two_year_compare_marks_two_points(monkeypatch) -> None:
+    # 11/30 S-50: 두 연도 비교를 추이로 답했다는 것을 판정 요약이 알 수 있게 두 시점을 남긴다
+    monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
+    p = qa.correct(
+        "2010년과 2025년 서울 인구수 비교해줘",
+        parsed(
+            type="compare", indicator="총인구", regions=["서울"], start_year=2010, end_year=2025
+        ),
+        TODAY,
+    )
+    assert p["type"] == "trend" and p["two_points"] == [2010, 2025]
+    p = qa.correct(
+        "2015~2025년 대구 인구 추이",
+        parsed(type="trend", indicator="총인구", regions=["대구"], start_year=2015, end_year=2025),
+        TODAY,
+    )
+    assert "two_points" not in p

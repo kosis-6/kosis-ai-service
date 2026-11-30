@@ -152,8 +152,17 @@ def _parts_shape(done: dict[str, Any]) -> list[str]:
     years = done.get("years")
     period = [f"기간: {years[0]}~{years[1]}년의 값을 모두 더함"] if years else []
     if done["op"] == "sum":
+        # 값이 없는 칸은 더하지 않았다: 더한 칸만 적고 빠진 칸을 밝힌다 (11/30 S-16 · #291 리뷰)
         names = ", ".join(str(x) for x in done.get("labels") or [])
-        return [f"형태: 합계 — {names}를 더한 값", *period]
+        line = f"형태: 합계 — {names}를 더한 값"
+        if missing := done.get("missing"):
+            line += f". {', '.join(str(x) for x in missing)}은(는) 자료가 없어 더하지 않음"
+        return [line, *period]
+    if done["op"] == "list":
+        # 분류를 통째로 물은 답 ('국적별 이혼 통계', 11/30 S-40): 비교 · 순위가 아니다
+        names = ", ".join(str(x) for x in (done.get("labels") or [])[:8])
+        dim = f"{done['dim']} " if done.get("dim") else ""
+        return [f"형태: {dim}구분별 값(목록) — {names}. 비교 · 순위가 아님", *period]
     if done["op"] == "compare":
         times = f", {done['times']}배" if done.get("times") is not None else ""
         return [
@@ -268,6 +277,16 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         # '많은 편 · 높은 지역들': 기준 숫자가 없는 말을 3곳으로 정하고 답에 밝혔다
         lines.insert(
             0, f"정한 기준: {a} (질문에 숫자 기준이 없음 · 답에 밝힘, 조건 누락 · 임의 해석 아님)"
+        )
+    ends = {(p["series"][0]["year"], p["series"][-1]["year"]) for p in parts if p.get("series")}
+    if (two := (parsed or {}).get("two_points")) and tuple(two) in ends:
+        # 이어 묻기가 앞 질문의 two_points 를 물려받아도 실제 추이의 처음 · 끝과 같을 때만 적는다
+        # 두 연도 비교 → 그 기간의 추이 (qa._one_region_years): 판정이 "두 시점을 물었는데 N개
+        # 연도로 답함"으로 막지 않게, 처음 → 끝 변화량이 두 시점의 비교라는 것을 적는다 (11/30 S-50)
+        lines.append(
+            f"형태 설명: {two[0]}년과 {two[1]}년 두 시점을 견준 질문은 그 사이 연도를 함께 보여 "
+            f"주는 추이로 답한다. 처음({two[0]}년) → 끝({two[1]}년) 변화량 · 증감률이 두 시점의 "
+            "비교다 (기간이 다른 것이 아님)"
         )
     if cc := substitute.common_change(result):
         # 대안 답변 (substitute): 판정이 바꾼 조건을 틀린 것으로 보지 않게
