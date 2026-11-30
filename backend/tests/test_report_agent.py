@@ -60,6 +60,12 @@ def run(coro):
         ("응 넣어", {"turn_no": 3, "report_agent": {"pending": {"question": "담을까요?"}}}, True),
         ("응 만들어줘", {"turn_no": 3, "report_agent": {"offer_turn": 3}}, True),
         ("응 만들어줘", {"turn_no": 4, "report_agent": {"offer_turn": 3}}, False),
+        # '레포트' · 'PDF'도 보고서 말, '보고서 말고'는 아니다 (11/30 PR 검토)
+        ("지금까지 본 거 레포트로 만들어줘", None, True),
+        ("지금까지 본 거 PDF로 뽑아줘", None, True),
+        ("보고서 말고 요약만 해줘", None, False),
+        ("리포트 대신 글로 정리해줘", None, False),
+        ("기존 보고서 말고 새 보고서로 만들어줘", None, True),
     ],
 )
 def test_router(q, state, expected):

@@ -1363,10 +1363,10 @@ async def split_talk(question: str, trace: dict) -> list[dict] | None:
 
 
 def wants_report(question: str) -> bool:
-    """여러 답을 묶어 달라는 말 가운데 보고서를 만들라는 말인가. '보고서 · 리포트'를 말했을 때만
-    보고서(차트를 담은 PDF)이고, '요약 · 정리 · 묶어'는 차트 없는 글 요약이다 (11/30 기능 정의:
+    """여러 답을 묶어 달라는 말 가운데 보고서를 만들라는 말인가. '보고서 · 리포트 · 레포트 · PDF'를
+    말했을 때만 보고서(차트를 담은 PDF)이고 ('보고서 말고'는 아니다, report_router.says_report), '요약 · 정리 · 묶어'는 차트 없는 글 요약이다 (11/30 기능 정의:
     보고서는 차트 포함 PDF, 요약은 차트 없이 텍스트)"""
-    return bool(report_router.REPORT_WORD.search(question))
+    return report_router.says_report(question)
 
 
 async def _talk_summary(state: dict, question: str, user_id: int | None):

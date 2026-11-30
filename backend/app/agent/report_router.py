@@ -4,7 +4,7 @@ LLM을 부르지 않는다. 통계 질문을 잘못 가로채면 답이 사라�
 
   1. 에이전트가 되물은 뒤의 답 (state.report_agent.pending)
   2. 제안 칩을 받은 직후의 수락 · 거절 (state.report_agent.offer)
-  3. "보고서"라는 말
+  3. "보고서 · 리포트 · 레포트 · PDF"라는 말 ("보고서 말고 요약만"처럼 아니라고 한 것은 뺀다)
   4. "담다" (담아 · 담기 · 담을 …): 통계 질문에는 거의 쓰지 않는다
   5. "그거 · 이것도 · 2015년 것도 넣어": 가리키는 말 + 넣다 ("서울도 넣어서 비교"는 통계 질문)
   6. 바로 앞 말이 보고서 경로였고 보고서를 고치는 말
@@ -13,7 +13,13 @@ LLM을 부르지 않는다. 통계 질문을 잘못 가로채면 답이 사라�
 
 import re
 
-REPORT_WORD = re.compile(r"보고서|리포트")
+REPORT_WORD = re.compile(r"보고서|리포트|레포트|pdf", re.I)
+# "보고서 말고 요약만 해줘" · "리포트 대신 글로": 보고서를 아니라고 한 말
+NOT_REPORT = re.compile(
+    rf"(?:{REPORT_WORD.pattern})\s*(?:는|은|를|을|가|이|로|으로)?\s*"
+    r"(?:말고|아니(?:고|라)|대신|없이|빼고)",
+    re.I,
+)
 PUT_IN = re.compile(r"담(아|기|을|고|는|았|게|겠)")
 POINTED_PUT = re.compile(
     r"(그거|그것|이거|이것|저거|저것|(?:[가-힣\d]+\s*)?(?:것|거))\s*(도|을|를|만|까지)?\s*(같이\s*)?넣"
@@ -27,6 +33,11 @@ NO = re.compile(r"(괜찮|됐어|안\s*해|아니|싫|나중에|필요\s*없)")
 STAT_REQUEST = re.compile(r"알려|구해|조회|계산|보여|몇|얼마|[?？]")
 
 
+def says_report(question: str) -> bool:
+    """'보고서'를 달라는 말인가: 보고서라는 말이 있고, 그 말을 '말고 · 대신 · 없이'로 물리지 않았다"""
+    return bool(REPORT_WORD.search(NOT_REPORT.sub(" ", question)))
+
+
 def agent_state(state: dict | None) -> dict:
     return (state or {}).get("report_agent") or {}
 
@@ -35,7 +46,7 @@ def wants(question: str, state: dict | None, *, standalone_stat: bool = False) -
     q = " ".join(question.split())
     mine = agent_state(state)
     turn_no = (state or {}).get("turn_no") or 0
-    if REPORT_WORD.search(q) or PUT_IN.search(q) or POINTED_PUT.search(q):
+    if says_report(q) or PUT_IN.search(q) or POINTED_PUT.search(q):
         return True
     if standalone_stat:
         return False
