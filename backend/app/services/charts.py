@@ -247,9 +247,14 @@ def _indicators(result: dict) -> dict | None:
     if len(parts) < 2 or len(units) != 1 or None in units or any(p.get("split") for p in parts):
         return None
     unit = units.pop()
-    names = [p.get("indicator") or "" for p in parts]
     regions = {p.get("region") for p in parts}
     where = parts[0].get("region") if len(regions) == 1 else None
+    shared_sex = len({_sex(p) for p in parts}) == 1
+    sex = _sex(parts[0]) if shared_sex else None
+
+    def sex_label(p: dict) -> str | None:
+        return None if shared_sex else _sex(p) or "(전체)"
+
     if all(p.get("series") for p in parts):
         by_year = [
             {s["year"]: s["value"] if _number(s.get("value")) else None for s in p["series"]}
@@ -262,9 +267,17 @@ def _indicators(result: dict) -> dict | None:
         ]
         if len(rows) < 2 or len(regions) != 1:
             return None
+        months = {p.get("month_label") for p in parts}
+        month = parts[0].get("month_label") if len(months) == 1 else None
+        names = [
+            _title(
+                p.get("indicator"), p.get("month_label") if len(months) > 1 else None, sex_label(p)
+            )
+            for p in parts
+        ]
         return {
             "type": "line",
-            "title": _title(where, f"{rows[0]['label']}~{rows[-1]['label']}년"),
+            "title": _title(where, f"{rows[0]['label']}~{rows[-1]['label']}년", month, sex),
             "category": "연도",
             "rows": rows,
             "series": names,
@@ -273,17 +286,25 @@ def _indicators(result: dict) -> dict | None:
         }
     if any(p.get("series") for p in parts) or not all(_number(p.get("value")) for p in parts):
         return None
-    years = {p.get("year") for p in parts}
-
-    def label(p: dict) -> str:
-        when = f"{p['year']}년" if len(years) > 1 and p.get("year") else None
-        return _title(when, p.get("region") if len(regions) > 1 else None, p.get("indicator"))
+    periods = {_when(p) for p in parts}
+    rows = [
+        {
+            "label": _title(
+                _when(p) if len(periods) > 1 else None,
+                p.get("region") if len(regions) > 1 else None,
+                p.get("indicator"),
+                sex_label(p),
+            ),
+            "value": p["value"],
+        }
+        for p in parts
+    ]
 
     return {
         "type": "bar",
-        "title": _title(_when(parts[0]) if len(years) == 1 else None, where, _sex(parts[0])),
+        "title": _title(_when(parts[0]) if len(periods) == 1 else None, where, sex),
         "category": "지표",
-        "rows": [{"label": label(p), "value": p["value"]} for p in parts],
+        "rows": rows,
         "note": None,
         "unit": unit,
     }

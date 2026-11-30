@@ -438,6 +438,27 @@ def test_indicator_trends_with_the_same_unit_draw_one_line_each() -> None:
     assert [r["values"] for r in chart["rows"]] == [[230028, 352511], [238317, 358569]]
 
 
+def test_indicator_charts_keep_each_measures_month_and_sex() -> None:
+    parts = [
+        _measure("출생아 수", 10, "명", as_of="2020년 1월", month_label="1월", sex="남"),
+        _measure("사망자 수", 20, "명", as_of="2020년 2월", month_label="2월", sex="여"),
+    ]
+    result = {"status": "ok", "split": parts, "split_by": "indicator"}
+    bars = charts.build(result)
+    assert bars["title"] == "전국"
+    assert bars["rows"] == [
+        {"label": "2020년 1월 출생아 수 (남)", "value": 10},
+        {"label": "2020년 2월 사망자 수 (여)", "value": 20},
+    ]
+
+    for part in parts:
+        part["series"] = [{"year": y, "value": part["value"]} for y in (2019, 2020)]
+    lines = charts.build(result)
+    assert lines["title"] == "전국 2019~2020년"
+    assert lines["series"] == ["출생아 수 1월 (남)", "사망자 수 2월 (여)"]
+    assert lines["rows"][-1]["values"] == [10, 20]
+
+
 def test_indicators_with_different_units_or_shapes_are_not_one_chart() -> None:
     """명과 %를 한 축에 놓지 않고, 값 하나와 추이를 한 그래프에 섞지 않는다"""
     mixed = [_measure("출생아 수", 1, "명"), _measure("고령인구 비율", 20.1, "%")]
