@@ -385,3 +385,24 @@ def test_metros_by_is_the_six_metros():
 )
 def test_by_group_members(q, expected):
     assert qa._by_group_members(q) is expected
+
+
+@pytest.mark.needs_data
+def test_group_rule_applies_after_a_composition_misread() -> None:
+    """질문 이해가 '영남권 시도별 인구'를 구성비로 읽어도, 구성비가 아니라고 고친 뒤 묶음 규칙을
+    본다 (지역별 목록으로 가면 전국 17개 시도 순위가 된다)"""
+    parsed = {
+        "type": "composition",
+        "indicator": "총인구",
+        "regions": ["부산", "대구", "울산", "경북", "경남"],
+        "year": None,
+        "start_year": None,
+        "end_year": None,
+        "sex": "계",
+        "level": None,
+        "top": None,
+        "ascending": False,
+    }
+    p = qa.correct("영남권 시도별 인구", parsed)
+    assert p["type"] == "compare" and p["group"] == "영남권"
+    assert len(p["regions"]) == 5 and not p.get("sido")

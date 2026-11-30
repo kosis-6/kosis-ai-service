@@ -303,6 +303,26 @@ def test_ask_stat_limit(db, monkeypatch):
     assert [s["result"]["ask_stat_left"] for s in steps[:4]] == [2, 1, 0, 0]
 
 
+def test_rate_limited_ask_stat_is_a_tool_error_not_a_failed_turn(db, monkeypatch):
+    """handle 이 호출 제한을 429(HcxError)로 알려도 에이전트에게는 그 질문만 못 가져온 결과다"""
+    sid, uid, _ = db
+    from app.services import ask_session
+    from app.services.hcx_client import RATE_LIMIT_CODE, HcxError
+
+    async def limited(*a, **k):
+        raise HcxError(RATE_LIMIT_CODE, "호출 제한", 429, retry_after=12)
+
+    monkeypatch.setattr(ask_session, "handle", limited)
+    script(
+        monkeypatch,
+        [act("ask_stat", question="2020년 서울 1인 가구 수"), act("finish", message="끝")],
+    )
+    res = run(ra.run("서울 1인 가구 보고서 써줘", sid, {"turn_no": 3}, uid))
+    step = res["trace"]["report_agent"]["steps"][0]
+    assert "호출 제한" in step["result"]["error"] and "12초" in step["result"]["error"]
+    assert "처리하지 못했어요" not in res["answer"]
+
+
 def test_invalid_twice_asks_user(db, monkeypatch):
     sid, uid, _ = db
     script(monkeypatch, [None, {"action": "dance"}])

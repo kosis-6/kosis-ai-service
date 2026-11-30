@@ -3,7 +3,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from app.services import agegroup, lookup, search
+from app.services import agegroup, band, lookup, search
 from app.services import dynamic_indicator as di
 
 logger = logging.getLogger(__name__)
@@ -250,11 +250,25 @@ def bind(
         elif b is None:
             out.unbound.append(Unbound("item", item, "맞는 칸 없음"))
 
+    # 질문의 단위 구간 · 정의어가 덮는 칸들 ('2.5kg 미만' → 체중별 칸 셋)
+    bands = {
+        u.dim_no: u
+        for u in band.find(
+            [question, *(cond.get("items") or [])], dims, region_dim, info.get("tbl_nm") or ""
+        )
+    }
     for cls in cond.get("classes") or []:
         d = _class_dim(cls, dims, region_dim, sex_dim, age_dim)
         aged = any(x.cond == "age" or x.by == "age_range" for x in out.bound)
         if d is not None and d is age_dim and aged:
             out.bound.append(Bound("class", cls, "age_range", d.no, note="연령 조건으로"))
+            continue
+        if d is None and bands and _said_before_band(cls, question, bands.values()):
+            d = by_no[next(no for no, u in bands.items() if _said_before_band(cls, question, [u]))]
+        if d is not None and (u := bands.get(d.no)):
+            # 구간이 좁힌 분류는 나눠 볼 분류가 아니다: 그 구간의 칸들을 잇는다 (합)
+            names = [d.codes[c] for c in u.codes]
+            out.bound.append(Bound("class", cls, "band", d.no, list(u.codes), names, u.label))
             continue
         if d is None:
             out.unbound.append(Unbound("class", cls, "그 분류가 없음"))
@@ -291,7 +305,7 @@ def bind(
     return out
 
 
-MATCHED_BY = {"value", "forced", "dim"}
+MATCHED_BY = {"value", "forced", "dim", "band"}
 
 
 def _bind_topic(slots, parsed, sex, sex_dim, out: Binding) -> None:
@@ -388,6 +402,14 @@ JOINERS = {"및", "와", "과", "랑", "이랑", "하고", "또는", "그리고"
 def _words(text: str) -> list[str]:
     parts = re.split(r"[^0-9A-Za-z가-힣]+", text or "")
     return [search.norm(p) for p in parts if len(search.norm(p)) >= 2 and p not in JOINERS]
+
+
+def _said_before_band(cls: str, question: str, unions) -> bool:
+    """'혼인 지속기간 5년 미만': 분류 이름 바로 뒤에 구간을 말했다 (표가 그 축을 다른 이름으로
+    불러도 그 구간의 축이다)"""
+    text = di._norm(question)
+    word = di._norm(cls)
+    return any(word + di._norm(u.label) in text for u in unions if not u.defined)
 
 
 def _class_dim(cls, dims, region_dim, sex_dim, age_dim) -> "di.Dim | None":

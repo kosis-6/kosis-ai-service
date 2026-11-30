@@ -1,5 +1,5 @@
-"""답 판정 고리의 끝 처리 (ask_session._loop_end, 11/25): 고리가 답을 바꾸지 못하고 끝났을 때
-경우 1 값은 냈는데 판정이 거절 → 처음 답 + 주의 한 줄
+"""답 판정 고리의 끝 처리 (ask_session._loop_end): 고리가 답을 바꾸지 못하고 끝났을 때
+경우 1 값은 냈는데 판정이 거절 → 거부된 값을 버리고 답변 불가
 경우 2 어느 시도도 값을 못 냄  → 답변 불가 (마지막 실패 사유, 없으면 partial_match)
 경우 3 다시 계산이 되묻기를 냄 → 그 되묻기를 전달
 """
@@ -51,7 +51,10 @@ def _retry(monkeypatch: pytest.MonkeyPatch, *outcomes) -> None:
     seq = iter(outcomes)
 
     async def retry(action, res, verdict, state, asked, user_id, done=None):
-        again, how, outcome = next(seq)
+        attempt = next(seq)
+        if isinstance(attempt, Exception):
+            raise attempt
+        again, how, outcome = attempt
         ask_session._retry_outcome.set(outcome)
         return again, how
 
@@ -98,6 +101,37 @@ def test_case2_without_any_failure_code_is_partial_match(monkeypatch: pytest.Mon
     assert res["status"] == "partial_match"
 
 
+def test_retry_exception_does_not_return_the_rejected_value(monkeypatch) -> None:
+    _judge(monkeypatch, RETRY)
+    _actions(monkeypatch, agent_action.RETABLE)
+    _retry(monkeypatch, RuntimeError("조회 실패"))
+
+    res = _run(_first_answer())
+
+    assert res["status"] == "partial_match" and "value" not in res["result"]
+    assert "933만" not in res["answer"]
+    record = res["trace"]["answer_judge"]
+    assert record["attempts"][0]["error"] is True and record["end"]["case"] == "답변 불가"
+
+
+def test_retry_exception_allows_a_later_verified_answer(monkeypatch) -> None:
+    _judge(monkeypatch, RETRY, OK)
+    _actions(monkeypatch, agent_action.RETABLE, agent_action.REPLAN)
+    # 숫자가 처음 답과 같으면 판정 없이 다음 행동으로 넘긴다(같은 숫자 규칙): 다른 값을 낸 답으로
+    again = {
+        **_first_answer(),
+        "answer": "검증된 다른 답",
+        "result": {"status": "ok", "value": 9340000},
+        "trace": {},
+    }
+    _retry(monkeypatch, RuntimeError("조회 실패"), (again, "재계획", None))
+
+    res = _run(_first_answer())
+
+    assert res["status"] == "ok" and res["answer"] == "검증된 다른 답"
+    assert res["trace"]["answer_judge"]["replaced"]["attempt"] == 2
+
+
 def test_case1_keeps_first_answer_with_caution(monkeypatch: pytest.MonkeyPatch) -> None:
     _judge(monkeypatch, RETRY, RETRY)  # 처음 판정 · 다시 한 답의 판정
     _actions(monkeypatch, agent_action.RETABLE)
@@ -135,7 +169,10 @@ def test_no_attempt_at_all_keeps_first_answer_with_caution(monkeypatch: pytest.M
     assert res["answer"].endswith(ask_session.CAUTION)
 
 
-def test_case3_clarification_from_retry_is_passed_through(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("later_failure", [False, True])
+def test_case3_clarification_from_retry_is_passed_through(
+    monkeypatch: pytest.MonkeyPatch, later_failure: bool
+) -> None:
     _judge(monkeypatch, RETRY)
     _actions(monkeypatch, agent_action.RETABLE, agent_action.REPLAN)
     asking = {
@@ -151,7 +188,9 @@ def test_case3_clarification_from_retry_is_passed_through(monkeypatch: pytest.Mo
     _retry(
         monkeypatch,
         (None, "다음 후보 표", {"status": "clarify_question", "clarification": asking}),
-        (None, "재계획", {"status": "partial_match", "clarification": None}),
+        RuntimeError("조회 실패")
+        if later_failure
+        else (None, "재계획", {"status": "partial_match", "clarification": None}),
     )
     res = _run(_first_answer())
     assert res["status"] == "clarify_question"
@@ -184,7 +223,6 @@ def test_success_after_clarification_wins_over_it(monkeypatch: pytest.MonkeyPatc
     )
     res = _run(_first_answer())
     assert res["status"] == "ok" and "940만" in res["answer"]
-    assert ask_session.CAUTION not in res["answer"]
 
 
 def test_ok_verdict_leaves_the_answer_alone(monkeypatch: pytest.MonkeyPatch) -> None:

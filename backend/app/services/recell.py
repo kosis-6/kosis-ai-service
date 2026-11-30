@@ -138,6 +138,10 @@ def apply(
         if not isinstance(no, int) or not 1 <= no <= len(conds) or how == prompt.NONE:
             continue
         u = conds[no - 1]
+        if how == prompt.CLASS and u.cond not in ("class", JUDGE):
+            # 나눠 볼 분류는 '무엇별'로 물은 분류 말(class=)뿐이다. 대상 · 항목 말('인구')이
+            # 분류 전체에 이어지면 칸을 좁히지 않는 말이라 표 전체의 말로 본다 (칸끼리 견주지 않음)
+            how = prompt.TABLE
         if how == prompt.TABLE:
             new = Bound(u.cond, u.value, "table", note=NOTE)
             shown = tbl_nm or "표 전체"

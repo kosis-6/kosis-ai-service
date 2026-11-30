@@ -49,7 +49,7 @@ from app.services import (
     understand_merged,
 )
 from app.services import asked as asked_mod
-from app.services.hcx_client import HcxClient, HcxError
+from app.services.hcx_client import RATE_LIMIT_CODE, HcxClient, HcxError
 from app.services.josa import josa
 from app.services.log_redaction import mask, redact
 from app.services.memory_cache import MISSING, MemoryCache
@@ -128,7 +128,6 @@ SUMMARY_REQUEST = re.compile(
 SEX_WORDS = re.compile(r"남자|여자|남성|여성|남녀|(?<![구특])성별")
 
 LABELS = {"indicator": "지표", "regions": "지역", "period": "기간", "sex": "성별"}
-SOURCE_WORDS = {"inherited": "이어받음", "default": "기본값"}
 
 _locks: dict[str, asyncio.Lock] = {}
 
@@ -176,6 +175,12 @@ def sources_of(question: str, parsed: dict) -> dict[str, str]:
     }
 
 
+def _pair_when(pair: list) -> str:
+    """묶음 하나의 시점 ('2020년(서울)' · '2020년 3월(서울)')"""
+    month = f" {qa._month_label(*pair[2])}" if len(pair) > 2 else ""
+    return f"{pair[1]}년{month}({pair[0]})"
+
+
 def period_text(c: dict) -> str | None:
     start, end = c.get("start_year"), c.get("end_year")
     if c.get("dated_months") and start and end and (months := c.get("months")):
@@ -184,6 +189,11 @@ def period_text(c: dict) -> str | None:
         return f"{start}~{end}년" if start != end else f"{start}년"
     if c.get("type") == "rank" and c.get("change_from") and c.get("year"):
         return f"{c['change_from']}년 → {c['year']}년"
+    if len(pairs := c.get("pairs") or []) > 1:
+        return " · ".join(_pair_when(p) for p in pairs)
+    if c.get("year") and len(months := c.get("months_each") or []) == 1:
+        m0, m1 = months[0]
+        return f"{c['year']}년 {m0}월" if m0 == m1 else f"{c['year']}년 {m0}~{m1}월"
     return f"{c['year']}년" if c.get("year") else None
 
 
@@ -237,6 +247,10 @@ def effective(parsed: dict, result: dict) -> dict:
         c["year"] = result["year"]
         if "ranking" in result:
             c["change_from"] = result.get("change_from")
+        if (c.get("asked") or {}).get("latest") and not result.get("as_of"):
+            # '최신'을 그해 연간 값으로 답했다: 이어 묻는 말도 그해로 ('시도별 인구 순위' 뒤의
+            # '부산은?'이 최신 달 값으로 바뀌지 않게). 월 값으로 답했으면 최신 그대로
+            c["asked"] = {**c["asked"], "latest": False}
     if sex_not_split(parsed, result):
         c["sex"] = "계"
     return c
@@ -329,8 +343,11 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         else:
             current = names
         c["regions"] = current
-        for key in ("group", "aggregate", "sub_area", "ungrounded_region"):
+        pairs = c.get("pairs") or []
+        for key in ("group", "aggregate", "sub_area", "ungrounded_region", "pairs"):
             c.pop(key, None)
+        if pairs and op in ("add", "remove"):
+            _keep_pairs(c, pairs, current)
         changed.add("regions")
 
     year, start, end = (_year(changes.get(k)) for k in ("year", "start_year", "end_year"))
@@ -344,10 +361,20 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
     elif year:
         c["year"], c["start_year"], c["end_year"] = year, None, None
         changed.add("period")
+    if (months := changes.get("months_each")) and isinstance(months, list):
+        if c.get("dated_months") and not (start or end):
+            # '2024년 1월부터 2025년 3월까지' 뒤 '6월은?': 두 해는 연월 범위의 것이라 함께 푼다
+            # (남기면 추이가 된다). 그 달은 끝 연도의 달로 본다
+            c["start_year"] = c["end_year"] = None
+        _clear_dated_months(c)
+        c["months_each"] = [list(m) for m in months]
+        c["months"] = None
+        changed.add("period")
     if "period" in changed:
         _clear_period_questions(c)
         _clear_dated_months(c)
         c.pop("time_refs", None)
+        c.pop("pairs", None)  # 묶음마다 연도가 달랐다: 기간을 바꾸면 한 기간으로
     if "indicator" in changed or "regions" in changed:
         for key in ("movement_route", "movement_reason", "movement_ratio"):
             c.pop(key, None)
@@ -401,11 +428,31 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
 
     if changed and "type" not in changes:
         _retype(c, changed)
+    if c.get("type") not in qa.PAIR_KINDS or "view" in changed:
+        # 순위 · 추이로 바꿨거나 지역 단위 · 범위를 바꿨다('시도별로는?'): 묶음은 지역 몇 곳의
+        # 값 질문 조건이다
+        c.pop("pairs", None)
     if changed and (measures := c.get("measure_conditions")):
         c["measure_conditions"] = {
             name: apply_changes(measure, changes)[0] for name, measure in measures.items()
         }
     return c, changed
+
+
+def _keep_pairs(c: dict, pairs: list, regions: list[str]) -> None:
+    """묶음(지역마다 다른 해)에서 지역을 빼거나 더했다: 남은 지역은 제 해를 지킨다
+    ('2020년 서울 · 2025년 부산' → '부산 빼고' = 2020년 서울). 더한 지역은 묶음의 가장 최근 해"""
+    latest = max(p[1] for p in pairs)
+    kept = [p for p in pairs if any(_same_region(p[0], x) for x in regions)]
+    added = [[x, latest] for x in regions if not any(_same_region(x, p[0]) for p in kept)]
+    now = kept + added
+    if not now:
+        return
+    c["year"] = max(p[1] for p in now)
+    if len({qa.pair_period(p) for p in now}) > 1:
+        c["pairs"] = now
+    elif len(now[0]) > 2:
+        c["months_each"] = [list(now[0][2])]
 
 
 def _retype(c: dict, changed: set[str]) -> None:
@@ -437,6 +484,29 @@ YEAR_ONLY_REPLY = re.compile(
     rf"\s*{slots.YEAR.pattern}\s*(?:년도?\s*)?(?:(?:으로|로)\s*)?(?:은|는|도|만)?\s*(?:이?요)?"
     r"(?:\s*(?:보여|알려|바꿔)\s*(?:줘요?|주세요))?\s*[?.!]*"
 )
+# 기간 말을 빼고 남은 말이 이것뿐이면 기간만 바꾸는 말이다 ('12월은?', '2026년 상반기로 보여줘')
+PERIOD_REPLY_REST = re.compile(
+    r"(?:(?:으로|로)\s*)?(?:은|는|도|만)?\s*(?:이?요)?(?:\s*(?:보여|알려|바꿔)\s*(?:줘요?|주세요))?\s*[?.!]*"
+)
+
+
+def month_reply(question: str) -> dict | None:
+    """달(과 연도)만 바꾸는 말 → 바꿀 조건 ('12월은?', '2026년 12월은?', '상반기는?', '3분기는?').
+    새 질문의 달은 코드(qa.months_asked)가 읽는다: 이어 묻는 말도 같은 코드로 읽는다"""
+    months = qa.months_asked(question)
+    if not months:
+        return None
+    rest = qa.MONTH_SPAN.sub(" ", question)
+    rest = qa.QUARTER.sub(" ", qa.MONTH_ONE.sub(" ", rest))
+    for word in qa.HALF:
+        rest = rest.replace(word, " ")
+    changes: dict = {"months_each": months}
+    if year := re.search(rf"{slots.YEAR.pattern}\s*년도?", rest):
+        changes["year"] = int(year[1])
+        rest = rest.replace(year[0], " ")
+    return changes if PERIOD_REPLY_REST.fullmatch(" ".join(rest.split())) else None
+
+
 BIRTH_RATIO_REVERSE_REPLY = re.compile(r"\s*(?:그럼\s*|그러면\s*)?반대(?:로)?(?:는|도)?\s*[?.!]*")
 BIRTH_RATIO_COUNT_REPLY = re.compile(
     rf"\s*(?:그럼\s*|그러면\s*)?(?P<count>{qa.BIRTH_RATIO_COUNT})\s*명"
@@ -474,6 +544,7 @@ def with_recent(conditions: dict, changed: set[str], n: int) -> tuple[dict, set[
     c = copy.deepcopy(conditions)
     c["asked"] = {**(c.get("asked") or {}), "recent": n}
     c.pop("time_refs", None)
+    c.pop("pairs", None)  # 묶음마다 연도가 달랐다: 최근 N년이면 한 기간으로
     _clear_dated_months(c)
     c["start_year"] = c["end_year"] = None
     if c.get("type") in ("value", "compare"):
@@ -616,9 +687,12 @@ def inherit(
     prev_sources: dict,
     question: str = "",
     said_alone: str = "",
+    subject: str = "",
 ) -> tuple[dict, dict]:
     """said_alone: 직전 지역 · 기간을 붙이기 전 사용자가 한 말 ('혼인도 알려줘').
-    붙인 질문('2025년 서울 혼인도 알려줘')에서는 낱말 하나만 말했는지 알 수 없어 이 말로 본다"""
+    붙인 질문('2025년 서울 혼인도 알려줘')에서는 낱말 하나만 말했는지 알 수 없어 이 말로 본다.
+    subject: 지표마다 나눠 묻는 말의 지표. 사전에 없는 이름이어도 그 지표를 물은 말이라 앞 지표를
+    이어받지 않는다"""
     p, s = copy.deepcopy(parsed), dict(sources)
     kind = p.get("type")
     if kind in NO_CONDITIONS or prev.get("type") in NO_CONDITIONS:
@@ -630,7 +704,7 @@ def inherit(
         if not p.get("indicator") and not p.get("term"):
             p["term"] = word
         flow.add("지표 이어받기", "안 함", "질문이 " + josa(f"'{word}'", "을를") + " 물음")
-    elif question and prev.get("indicator") and not names_indicator(question, p):
+    elif question and prev.get("indicator") and not subject and not names_indicator(question, p):
         keys = [
             "indicator",
             "term",
@@ -667,6 +741,20 @@ def inherit(
         kind = p.get("type")
         if prev_sources.get("period") in ("user", "inherited"):
             s["period"] = "inherited"
+    if (
+        prev.get("pairs")
+        and kind in qa.PAIR_KINDS
+        and s.get("regions") == "default"
+        and s.get("period") == "default"
+    ):
+        # 묶음마다 지역과 연도가 달랐다 (2020년 서울 · 2025년 부산): 지역 · 기간을 따로 이어받으면
+        # 한 기간의 지역 비교가 된다. 지역도 기간도 말하지 않은 값 질문이면 묶음째 이어받는다.
+        # 순위 · 추이를 물었으면 묶음은 맞지 않는다
+        p["pairs"] = copy.deepcopy(prev["pairs"])
+        p["regions"] = [pair[0] for pair in prev["pairs"]]
+        p["year"], p["start_year"], p["end_year"] = prev.get("year"), None, None
+        p["type"] = kind = "value"
+        s["regions"] = s["period"] = "inherited"
     if s.get("regions") == "default" and kind != "rank" and prev.get("regions"):
         p["regions"] = list(prev["regions"])
         s["regions"] = "inherited"
@@ -675,7 +763,7 @@ def inherit(
         if p["sido"]:
             s["regions"] = "inherited"
     if p.get("type") == "value" and s.get("regions") == "inherited" and len(p["regions"]) > 1:
-        if p.get("aggregate") != "sum":
+        if p.get("aggregate") != "sum" and not p.get("pairs"):
             p["type"] = kind = "compare"
     if (
         s.get("period") == "default"
@@ -723,17 +811,6 @@ def sido_of(regions: list[str]) -> str | None:
         return None
     found = indicators.resolve_region(regions[0])
     return regions[0] if found.get("status") == "ok" and found.get("kind") == "시도" else None
-
-
-def without_inherited_period(
-    parsed: dict, original: dict, sources: dict
-) -> tuple[dict, dict] | None:
-    if sources.get("period") != "inherited":
-        return None
-    p = copy.deepcopy(parsed)
-    for key in ("year", "start_year", "end_year"):
-        p[key] = original.get(key)
-    return p, {**sources, "period": "default"}
 
 
 def without_inherited(parsed: dict, original: dict, sources: dict):
@@ -1166,6 +1243,16 @@ def ratio_followup(question: str, state: dict) -> str | None:
 PEOPLE_WORDS = re.compile(r"사람|인구|주민")
 
 
+def asks_new_view(question: str, changes: dict) -> bool:
+    """지표 이름과 보는 방식('순위' · '추이' · '비교' …)을 함께 말한 이어 묻는 말인데 변경
+    추출이 유형을 정하지 않았다"""
+    return (
+        "type" not in (changes or {})
+        and bool(VIEW_ASK.search(question))
+        and bool(indicators.find_in_text(question))
+    )
+
+
 def asks_other_people(question: str, conditions: dict) -> bool:
     q = qa.without_survey(question)
     if not PEOPLE_WORDS.search(q) or indicators.find_in_text(q):
@@ -1191,16 +1278,63 @@ def inherited_question(parsed: dict) -> str:
 
 
 def measure_questions(conditions: dict) -> list[tuple[str, str]]:
-    """지표마다 표에서 계산한 조건(measure_conditions) → [(지표, 그 지표만 묻는 문장)].
-    표 경로로 계산한 지표가 둘 이상일 때만 (사전 지표는 qa.compute 가 지표마다 계산한다)"""
+    """여러 지표의 답 → [(지표, 그 지표만 묻는 문장)]. 표에서 계산한 지표가 하나라도 있을 때만
+    (사전 지표만이면 qa.compute 가 지표마다 계산한다).
+    조건을 남기지 않은 지표는 답 전체의 조건으로 묻는다"""
     measures = conditions.get("measure_conditions") or {}
-    if len(measures) < 2 or not all(m.get("dynamic_spec") for m in measures.values()):
+    names = conditions.get("indicators") or list(measures)
+    if len(names) < 2 or not any(m.get("dynamic_spec") for m in measures.values()):
         return []
     clean = {"term": None, "indicators": None, "measure_conditions": None, "dynamic_spec": None}
+    asks = []
+    for name in names:
+        measure = {**measures.get(name, conditions), **clean, "indicator": name}
+        recent = (measure.get("asked") or {}).get("recent")
+        if measure.get("type") == "trend" and recent and not measure.get("end_year"):
+            # 자료의 마지막 해를 기준으로 각 표에서 기간을 정한다. 앞 답의 연도는 쓰지 않는다.
+            text = inherited_question({**measure, "year": None})
+            asks.append((name, f"최근 {recent}년 {text} 추이"))
+        elif measure.get("type") == "rank":
+            asks.append((name, rank_question(measure)))
+        elif measure.get("type") == "composition":
+            asks.append((name, f"{inherited_question(measure)} 구성비"))
+        else:
+            asks.append((name, inherited_question(measure)))
+    return asks
+
+
+def rank_question(m: dict) -> str:
+    """순위로 물은 지표를 그 지표만 다시 묻는 말 ('2024년 시도별 출생아 수 상위 3곳').
+    지역 목록이 아니라 단위 · 범위 · 순서가 질문의 모양이다"""
+    scope = m.get("within") or m.get("sido") or ""
+    order = "하위" if m.get("ascending") else "상위"
+    tail = "낮은 순으로 순위" if m.get("ascending") else "순위"
+    if top := m.get("top"):
+        tail = f"{order} {top}곳"
+    what = _with_demographics(m.get("term") or m.get("indicator") or "", m)
+    level = f"{m.get('level') or '시도'}별"
+    return " ".join(p for p in (period_text(m), scope, level, what, tail) if p)
+
+
+def lost_measures(conditions: dict) -> list[str]:
+    """지표마다 남긴 표 계산 중 qa.compute 가 함께 다시 하지 못하는 지표. 칸 여러 개를 더한 계산
+    (parts_op)이나 바뀐 조건에 맞지 않는 계산은 사전 지표도 아니면 그 지표만 빠진 답이 된다"""
     return [
-        (name, inherited_question({**m, **clean, "indicator": name}))
-        for name, m in measures.items()
+        name
+        for name, m in (conditions.get("measure_conditions") or {}).items()
+        if m.get("dynamic_spec")
+        and not qa._dynamic_fits(m)
+        and not indicators.spec(m.get("indicator") or "")
     ]
+
+
+async def _measures_apart(question: str, asks: list, state: dict, user_id: int | None) -> dict:
+    """지표마다 바뀐 조건으로 다시 찾아 계산한다. 한 문장으로 다시 찾으면 지표를 다시 나눠야
+    하는데 그 나눔이 늘 같지 않다"""
+    searched = " 그리고 ".join(asked for _, asked in asks)
+    res, _, _ = await _separate_measures(searched, asks, state, user_id)
+    res.update(question=question, search_question=searched)
+    return res
 
 
 def summary_request(question: str) -> bool:
@@ -1380,10 +1514,6 @@ def talk_scope_missing(scope: dict[str, set]) -> str:
 _talk_split_inner: ContextVar[bool] = ContextVar("ask_talk_split_inner", default=False)
 
 
-def whole_talk_text(state: dict) -> str:
-    return talk_lines(state.get("history") or [answer_line(state["last"])])
-
-
 def talk_lines(said: list[str]) -> str:
     if len(said) == 1:
         return said[0]
@@ -1404,11 +1534,13 @@ def redraw(
     if not chart:
         prefix = f"{CHART_CANNOT[view]}. " if view in ("scatter", "pie") else ""
         if status == "ok" and split_by == "indicator":
-            # 지표마다 나눠 답한 값은 여럿이다 ('값이 하나라'가 아니다)
+            # 지표마다 나눠 답한 값은 여럿이다 ('값이 하나라'가 아니다). 단위가 같은 지표는
+            # 차트가 있다(charts._indicators): 여기는 단위나 모양(값 · 추이)이 다른 지표다
+            shape = "표" if view == "table" else "그래프"
             return None, (
-                f"{prefix}직전 답은 지표마다 따로 계산한 값이라 한 그래프로 그리지 않습니다. "
-                "지표 하나를 '최근 5년 추이로'처럼 기간을 넓히거나 '서울도 같이'처럼 지역을 더하면 "
-                "그래프로 보여 드립니다."
+                f"{prefix}직전 답은 단위나 모양(값 · 추이)이 다른 지표들이라 한 {shape}로 "
+                "보여 드리지 않습니다. 지표 하나를 '최근 5년 추이로'처럼 기간을 넓히거나 "
+                "'서울도 같이'처럼 지역을 더하면 그래프로 보여 드립니다."
             )
         if status == "ok":
             return None, (
@@ -1709,6 +1841,8 @@ async def _sure_rule(state: dict, question: str) -> str | None:
             return "출생성비 기준 인원"
     if YEAR_ONLY_REPLY.fullmatch(question):
         return "연도만"
+    if month_reply(question):
+        return "달만"
     if await asyncio.to_thread(ratio_followup, question, state):
         return "비율 후속"
     if await asyncio.to_thread(region_split_changes, question, state["conditions"]):
@@ -1980,6 +2114,7 @@ async def _new(
     *,
     scoped_age_ratio: bool = False,
     said_alone: str = "",
+    subject: str = "",
 ) -> tuple[dict, dict, str | None]:
     kept: dict[str, Any] = {}
     prev = state["conditions"] if state and state.get("conditions") else None
@@ -1993,7 +2128,7 @@ async def _new(
         kept["sources"] = sources_of(question, parsed)
         if prev:
             parsed, kept["sources"] = inherit(
-                parsed, kept["sources"], prev, state["sources"], question, said_alone
+                parsed, kept["sources"], prev, state["sources"], question, said_alone, subject
             )
         if scoped_age_ratio:
             parsed.update(unsupported=True, cross=None, indicators=None, dynamic_spec=None)
@@ -2008,8 +2143,12 @@ async def _new(
         return refused, {}, None
     _prefetch(question)
     res = await qa.ask(question, adjust=adjust)
-    if alt := await _composite(question, res, state):
+    # 복합 답은 질문 글로 계획해 계산한다: 앞 질문에서 이어받은 조건(기간 · 지역 · 성별)이 아니라
+    # 질문 그대로의 이해로 값을 가져오고, 이어받았다고 알리지 않는다
+    stated = kept.get("original") or res.get("parsed") or {}
+    if alt := await _composite(question, {**res, "parsed": stated}, state):
         res = alt
+        kept["sources"] = sources_of(question, stated)
     parsed = res.get("parsed") or {}
     sources = kept.get("sources") or sources_of(question, parsed)
     notice = inherited_notice(parsed, sources)
@@ -2076,9 +2215,15 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
         return None
     trace = res.get("trace") or {}
     ranked_scope = composite.RANKED_SCOPE.search(question)
-    if not ranked_scope and not await composite.is_composite(question, trace):
+    # 값의 조건을 만족하는 지역을 묻는 말('…보다 많은 시도는')은 판별 LLM 없이 복합으로 본다:
+    # 사전 경로는 지역 하나(전국)의 값이나 전체 순위로 답해 조건을 거르지 않는다
+    filter_scope = composite.FILTER_SCOPE.search(question)
+    gated = ranked_scope or filter_scope
+    if not gated and not await composite.is_composite(question, trace):
         return None
-    flow.add("복합 판별", "복합", str((trace.get("composite_gate") or {}).get("why") or "")[:120])
+    why = "값의 조건을 만족하는 지역을 물음" if filter_scope and not ranked_scope else ""
+    why = why or str((trace.get("composite_gate") or {}).get("why") or "")
+    flow.add("복합 판별", "복합", why[:120])
     sid = (state or {}).get("search_session") or table_guide.new_search_session()
     try:
         found = _keep(await table_guide.find_tables(question, sid, None, None))
@@ -2086,6 +2231,16 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     except Exception:
         logger.exception("복합 질문 계산 실패")
         alt = None
+    if alt is None and filter_scope and not ranked_scope:
+        flow.add("복합 계산", "답변 불가", "조건을 만족하는 지역을 고르지 못함")
+        return {
+            "status": "partial_match",
+            "answer": "질문의 조건을 만족하는 지역을 골라 계산하지 못했습니다.",
+            "parsed": parsed,
+            "result": {"status": "partial_match", "final": True},
+            "sources": [],
+            "trace": trace,
+        }
     if alt is None:
         if not ranked_scope or not _ranked_by_other(question, ranked_scope, parsed, trace):
             return None
@@ -2134,13 +2289,13 @@ async def _separate_measures(question, measures, state, user_id):
         refused.update(request_type=NEW, question=question)
         return refused, {}, None
 
-    async def answer_measure(asked):
-        res, sources, _ = await _new(asked, state)
+    async def answer_measure(name, asked):
+        res, sources, _ = await _new(asked, state, subject=name)
         await _attach_tables(res, None, asked, user_id)
         return res, sources
 
     outcomes = await asyncio.gather(
-        *(answer_measure(asked) for _, asked in measures), return_exceptions=True
+        *(answer_measure(name, asked) for name, asked in measures), return_exceptions=True
     )
     answers = []
     primary = None
@@ -2182,11 +2337,14 @@ async def _separate_measures(question, measures, state, user_id):
 
     res, sources = primary
     parsed = {**res["parsed"], "grounded": True}
-    if len(measure_conditions) > 1:
-        parsed["measure_conditions"] = measure_conditions
     combined = multi_indicator.side_by_side(
         question, parsed, answers, res.get("trace") or {}, allow_partial=True
     )
+    # 지표마다 따로 물어 답한 조건(답한 시점으로 맞춘 것)을 남긴다: 이어 묻는 말이 지표마다 그
+    # 조건으로 다시 계산한다
+    names = combined["parsed"].get("indicators") or []
+    if len(kept := {n: measure_conditions[n] for n in names if n in measure_conditions}) > 1:
+        combined["parsed"]["measure_conditions"] = kept
     combined.update(question=question, request_type=NEW, chart=charts.build(combined["result"]))
     return combined, sources, None
 
@@ -2565,6 +2723,9 @@ async def _turn(
                 "unclear": None,
             }
             flow.add("후속 질문", "연도 변경", f"{year_reply[1]}년")
+        elif months := month_reply(question):
+            delta = {"request_type": CHANGE, "changes": months, "chart": None, "unclear": None}
+            flow.add("후속 질문", "달 변경", str(months))
         elif period_length_reply(question) or recent_trend_reply(question, state["conditions"]):
             # 기간 길이는 아래 recent_years가 읽어 '자료 마지막 해까지 N년'으로 바꾼다
             delta = {"request_type": CHANGE, "changes": {}, "chart": None, "unclear": None}
@@ -2607,6 +2768,12 @@ async def _turn(
                 and await asyncio.to_thread(asks_other_people, question, state["conditions"])
             ):
                 delta["request_type"] = NEW
+            if delta["request_type"] == CHANGE and asks_new_view(question, delta["changes"]):
+                # '시도별 출생아 수 순위는?': 지표와 보는 방식(순위 · 추이 …)을 함께 말했는데 변경
+                # 추출이 유형을 놓쳤다. 앞 조건에 지표만 바꿔 넣으면 앞 질문의 모양(값 · 묶음)으로
+                # 답한다: 새 질문으로 읽고 지역 · 기간만 이어받는다
+                flow.add("후속 질문", NEW, "지표와 보는 방식을 함께 말함 → 새 질문")
+                delta["request_type"] = NEW
         recent = None
         if delta["request_type"] != NEW and not names_indicator(question, {}):
             anchor = next((r for r in timeref.find(question) if r["kind"] == "span_until"), None)
@@ -2626,6 +2793,12 @@ async def _turn(
                 elif year:
                     changes["year"] = year
                 delta.update(request_type=CHANGE, unclear=None, changes=changes)
+            if not (anchor or recent) and (months := qa.months_asked(question)):
+                # 변경 추출 칸에는 달이 없다: 새 질문처럼 코드가 읽은 달을 바꾼다 ('부산 12월은?')
+                delta["changes"] = {**(delta.get("changes") or {}), "months_each": months}
+        elif delta["request_type"] == CHANGE and (months := qa.months_asked(question)):
+            # 지표와 달을 함께 말한 이어 묻기 ('출생아 수 3월은?'): 지표는 변경 추출이, 달은 코드가
+            delta["changes"] = {**(delta.get("changes") or {}), "months_each": months}
         if delta["unclear"]:
             return _unclear(state, delta["unclear"]), state["sources"], None
         if delta["request_type"] == SUMMARY and delta["changes"]:
@@ -2636,53 +2809,52 @@ async def _turn(
                 conditions, changed = with_recent(conditions, changed, recent)
             if changed:
                 res = None
+                sources = {**state["sources"], **{k: "user" for k in changed if k in LABELS}}
+                asks = measure_questions(conditions)
                 if "regions" in changed and (state.get("last") or {}).get("status") == TABLES:
                     res = await _household_age_ratio(inherited_question(conditions))
-                if res is None:
-                    gated = _dict_swap(delta.get("changes") or {}, conditions)
-                    if gated:
-                        # 앞 지표(표 경로)의 게이트 사유 · 근거 없음 · 표 계산 명세를 물려받으면
-                        # 게이트가 돌지 않거나 앞 사유로 넘긴다: 바뀐 사전 지표로 새로 본다
-                        conditions = {k: v for k, v in conditions.items() if k not in PREV_ROUTE}
-                    res = await _answer(conditions, trace, question if gated else "")
-                    if gated and (res.get("parsed") or {}).get("gate_reasons"):
-                        # 변경 추출이 사전 지표로 바꿔 넣었는데 사용자의 말에 그 지표가 담지 못한
-                        # 조건이 있다 ('전체 이혼 수 중 외국인 아내와 이혼한 수의 비율' →
-                        # '혼인 대비 이혼 건수 비율'). 새 질문과 같은 게이트로 걸러 말 그대로 새
-                        # 질문 경로로 보낸다 (11/30 D안)
-                        why = " · ".join(res["parsed"]["gate_reasons"])
-                        flow.add(
-                            "이어 묻기 지표",
-                            "사전 지표 버림",
-                            f"{conditions['indicator']}: {why}"[:200],
-                        )
-                        return await _new(question, state)
+                if res is None and asks and lost_measures(conditions):
+                    # 함께 다시 계산하면 그 표 지표만 빠진 답이 된다: 처음부터 지표마다 나눠 묻는다
+                    res = await _measures_apart(question, asks, state, user_id)
+                else:
+                    if res is None:
+                        gated = _dict_swap(delta.get("changes") or {}, conditions)
+                        if gated:
+                            # 앞 지표(표 경로)의 게이트 사유 · 근거 없음 · 표 계산 명세를 물려받으면
+                            # 게이트가 돌지 않거나 앞 사유로 넘긴다: 바뀐 사전 지표로 새로 본다
+                            conditions = {
+                                k: v for k, v in conditions.items() if k not in PREV_ROUTE
+                            }
+                        res = await _answer(conditions, trace, question if gated else "")
+                        if gated and (res.get("parsed") or {}).get("gate_reasons"):
+                            # 변경 추출이 사전 지표로 바꿔 넣었는데 사용자의 말에 그 지표가
+                            # 담지 못한 조건이 있다 ('전체 이혼 수 중 외국인 아내와 이혼한 수의
+                            # 비율' → '혼인 대비 이혼 건수 비율'). 새 질문과 같은 게이트로 걸러
+                            # 말 그대로 새 질문 경로로 보낸다 (11/30 D안)
+                            why = " · ".join(res["parsed"]["gate_reasons"])
+                            flow.add(
+                                "이어 묻기 지표",
+                                "사전 지표 버림",
+                                f"{conditions['indicator']}: {why}"[:200],
+                            )
+                            return await _new(question, state)
+                    status = res.get("status")
+                    retry_region = (
+                        status in REGION_RETRY_STATUSES
+                        and "regions" in changed
+                        and conditions.get("dynamic_spec")
+                    )
+                    retry_period = "period" in changed and status == "out_of_range"
+                    if (status in table_guide.SEARCH_INSTEAD or retry_period) and asks:
+                        res = await _measures_apart(question, asks, state, user_id)
+                    elif status in table_guide.SEARCH_INSTEAD or retry_region or retry_period:
+                        res["search_question"] = inherited_question(conditions)
                 res["request_type"] = CHANGE
                 # 판정 대상 고르기(judgeable)에 쓴다. apply_changes 가 따라 바꾼 것
                 # (지역이 늘어 값 → 비교)은 changed 에 안 남아 앞 · 뒤 조건을 견준다
                 res["changed"] = changed_for_judge(
                     state["conditions"], conditions, changed, delta.get("changes") or {}
                 )
-                status = res.get("status")
-                retry_region = (
-                    status in REGION_RETRY_STATUSES
-                    and "regions" in changed
-                    and conditions.get("dynamic_spec")
-                )
-                retry_period = "period" in changed and status == "out_of_range"
-                sources = {**state["sources"], **{k: "user" for k in changed if k in LABELS}}
-                if (status in table_guide.SEARCH_INSTEAD or retry_period) and (
-                    asks := measure_questions(conditions)
-                ):
-                    # 지표마다 표에서 계산한 답: 지표마다 바뀐 조건으로 다시 찾아 계산한다.
-                    # 한 문장으로 다시 찾으면 지표를 다시 나눠야 하는데 그 나눔이 늘 같지 않다
-                    res, _, _ = await _separate_measures(
-                        inherited_question(conditions), asks, state, user_id
-                    )
-                    res["request_type"] = CHANGE
-                    return res, sources, with_asked_shape(res, question, delta.get("chart"))
-                if status in table_guide.SEARCH_INSTEAD or retry_region or retry_period:
-                    res["search_question"] = inherited_question(conditions)
                 return res, sources, with_asked_shape(res, question, delta.get("chart"))
             delta["request_type"] = NEW
         if delta["request_type"] == CHART:
@@ -3051,7 +3223,7 @@ def searchable_after(res: dict) -> bool:
     )
 
 
-def _year_found_elsewhere(res: dict, found: dict) -> str | None:
+def _year_found_elsewhere(res: dict, found: dict, asked: str = "") -> str | None:
     result = res.get("result") or {}
     if res.get("status") != "out_of_range" or found.get("status") not in ("ok", "partial_match"):
         return None
@@ -3067,6 +3239,10 @@ def _year_found_elsewhere(res: dict, found: dict) -> str | None:
         None,
     )
     if not picked or (picked.get("checks") or {}).get("year") is not True:
+        return None
+    if asked and dynamic_indicator.other_population(asked, picked.get("tbl_id") or ""):
+        # 그해가 있어도 집계 대상이 다른 조사의 표다 (외국인주민 수 ↔ 인구총조사 외국인):
+        # '그해 자료는 아래 표에 있다'고 하지 않고 기간 밖 안내를 둔다
         return None
     name = (res.get("parsed") or {}).get("indicator") or result.get("indicator")
     span = result.get("available_years") or []
@@ -3089,6 +3265,14 @@ async def _search_after(
         computed = await dynamic_indicator.compute_from_handoff(
             searched or asked, parsed, found, trace
         )
+        pairs = parsed.get("pairs") or []
+        if (
+            parsed.get("aggregate") == "sum"
+            and len(pairs) > 1
+            and (computed or {}).get("status") == "ok"
+            and (computed.get("result") or {}).get("pairs") != pairs
+        ):
+            computed = None
     except Exception:
         logger.exception("사전에 자료가 없는 지표의 통계표 찾기 · 계산 실패")
         return False
@@ -3099,7 +3283,7 @@ async def _search_after(
     }
     if computed is None or (computed.get("status") != "ok" and not computed.get("clarification")):
         recs = found.get("recommendations") or []
-        if (head := _year_found_elsewhere(res, found)) is not None:
+        if (head := _year_found_elsewhere(res, found, searched or asked)) is not None:
             trace["replaced"] = {
                 "indicator": parsed.get("indicator"),
                 "answer": lead(res.get("answer") or ""),
@@ -3190,7 +3374,6 @@ async def _dynamic_side(
 
 SAME_TABLE_FILLER = {"사람", "수", "명", "출신", "국적", "국적자", "온"}
 SAME_TABLE_OPTIONS_MAX = 50
-SAME_TABLE_STATUSES = ("ok", "uncovered", "no_cell", "not_count")
 
 
 def _leftover_words(phrase: str) -> list[str]:
@@ -3922,7 +4105,8 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
                                                  partial_match)
       경우 1  값은 냈는데 그 값도 판정에 걸렸다   → 처음 답 그대로 + 주의 한 줄 (판정이 맞는
                                                  답을 걸 수도 있어 지우지 않는다)
-    시도가 하나도 없었으면(첫 행동이 give_up) 경우 1처럼 둔다. 예외로 끝난 고리는 부르지 않는다."""
+    시도가 하나도 없었으면(첫 행동이 give_up) 경우 1처럼 둔다. 예외로 끝난 고리는 부르지 않는다.
+    (#292 의 '거부된 값은 답변 불가'는 받지 않음 — 11/30 세진: 안전장치 B · keep_first 유지)"""
     attempts = record.get("attempts") or []
     real = [a for a in attempts if a.get("how") not in (None, "give_up", "timeout")]
     kind = res.get("request_type")
@@ -4113,22 +4297,26 @@ def _failure_missing(res: dict) -> str:
 
 
 async def _judged(res: dict, state: dict | None, question: str, user_id: int | None) -> None:
-    """답 판정 (ANSWER_JUDGE=true): 이 답이 질문에 맞는지 Gemma 가 보고, 틀렸다고 보면 한 번 다시
-    계산한다. 다시 한 답이 판정을 통과할 때만 바꾸고, 아니면 처음 답을 그대로 낸다 (판정이 맞는
-    답을 잘못 막을 수 있어 잃는 것을 줄인다). '답할 수 없는 질문' 판정은 기록만
-    한다 (답변 불가는 따로 구현한다). 판정 내용은 trace["answer_judge"]"""
+    """답 판정 (ANSWER_JUDGE=true): 맞지 않는 답은 다시 계산하고, 대체 답이 검증되지 않으면
+    내지 않는다. 답할 수 없다는 판정은 숫자 답변을 제거하고 답변 불가 안내로 바꾼다.
+    판정 내용은 trace에 기록한다."""
     judging = answer_judge.enabled()
     failure = None
     if not (judging and judgeable(res)):
         failure = failed_retryable(res) if get_settings().agent_on_failure else None
         if failure is None:
+            qa.finish_understand_cache(res, None)
+            await dynamic_indicator.finish_plan_cache(res, None)
             return
     shown, asked = judge_question(res, state, question)
     original = res.get("question") or question  # 응답의 question 은 사용자 말 그대로
+    kind = res.get("request_type")
     if failure is None:
         progress.now(progress.CHECK)
         first = await answer_judge.verdict(shown, res.get("parsed"), res.get("result"))
         if first is None:
+            qa.finish_understand_cache(res, None)
+            await dynamic_indicator.finish_plan_cache(res, None)
             return
         record: dict = {"first": first}
         flow.add("답 판정", first["verdict"], f"{first['reason']} · {first['missing']}")
@@ -4148,6 +4336,8 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         record["keep_first"] = record["keep_partial"] = True
     record["shown"] = shown  # 후보 칸 다시가 후보마다 같은 질문 글로 판정한다
     res.setdefault("trace", {})["answer_judge"] = record
+    qa.finish_understand_cache(res, first["verdict"] == "ok" if failure is None else None)
+    await dynamic_indicator.finish_plan_cache(res, first["verdict"])
     if first["verdict"] == "retry" and _disclosed_change(res, first):
         # 대안 답변: 자료가 없어 조건 하나를 바꾸고 첫 문장에 밝혔다. 판정이 그 조건을 걸면 잘못이
         # 아니라 밝힌 대안이다
@@ -4158,6 +4348,16 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         # 범위 밖 지표: 표를 찾지 않고 빼고 답 끝에 밝혔다. 다시 찾아도 범위 밖이다
         flow.add("답 판정", "밝히고 뺀 지표", f"판정이 짚은 '{first['missing']}'는 범위 밖")
         record["disclosed_left_out"] = True
+        return
+    if first["verdict"] == "refuse":
+        code = "out_of_scope"
+        why = f"답 판정: {first.get('reason')} · {first.get('missing') or '-'}"
+        flow.add("답변 불가 사유", code, why)
+        refused = _refusal_answer(res, code, why)
+        res.clear()
+        res.update(refused)
+        res["request_type"], res["question"] = kind, original
+        res.setdefault("trace", {})["answer_judge"] = record
         return
     if first["verdict"] != "retry":
         return
@@ -4177,10 +4377,22 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
     # 이 답을 본다 (verdict 가 이 답의 판정이다). 고리가 실패로 끝나면 내는 것은 처음 답(res)이다
     cur = res
     started = time.monotonic()
+
+    def left() -> float:
+        return agent_action.MAX_SECONDS - (time.monotonic() - started)
+
+    def timed_out():
+        flow.add("다시 계산", "중단", f"{agent_action.MAX_SECONDS}초 넘음")
+        return _loop_end(res, record, "timeout", asked_back, original)
+
     while True:
         cells, fits, blocked = False, True, False
         if verdict.get("reason") in agent_action.REPICK_REASONS and agent_action.REPICK not in done:
-            evidence = await repick_cells(cur, verdict, _found_now.get(), asked)
+            try:
+                async with asyncio.timeout(left()):
+                    evidence = await repick_cells(cur, verdict, _found_now.get(), asked)
+            except TimeoutError:
+                return timed_out()
             cells, fits = bool(evidence["cells"]), bool(evidence.get("fits", True))
             blocked = bool(evidence.get("blocked"))
             if not blocked and _settled_options(cur):
@@ -4206,33 +4418,28 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             attempt["how"], attempt["computed"] = "give_up", False
             record.setdefault("retry", {"how": "give_up", "computed": False})
             return _loop_end(res, record, "give_up", asked_back, original)
-        if time.monotonic() - started > agent_action.MAX_SECONDS:
-            flow.add("다시 계산", "중단", f"{agent_action.MAX_SECONDS}초 넘음")
+        if left() <= 0:
             attempt["how"], attempt["computed"] = "timeout", False
-            return _loop_end(res, record, "timeout", asked_back, original)
+            return timed_out()
         done.add(action.name)
         tried += 1
         _retry_outcome.set(None)
         _retry_found.set(None)
         # 행동 하나에 남은 시간만 준다: 상한 확인이 행동을 시작할 때만이면, 시작한 행동(표 여러 개를
         # 새로 불러오는 retable 등)이 몇 분을 써도 끊기지 않는다 (11/30: 한 행동이 250초)
-        left = agent_action.MAX_SECONDS - (time.monotonic() - started)
         try:
-            # asyncio.timeout: 같은 작업 안에서 잘라 _retry 가 남기는 ContextVar(_retry_outcome ·
-            # _retry_found)가 그대로 보인다 (wait_for 는 판에 따라 따로 작업을 만든다)
-            async with asyncio.timeout(max(left, 1)):
+            # 상한은 시작 전에만 보면 그 안의 일(후보 칸마다 계산 · 판정)이 상한을 넘긴다
+            async with asyncio.timeout(left()):
                 again, how = await _retry(action, cur, verdict, state, asked, user_id, done)
         except TimeoutError:
-            flow.add("다시 계산", "중단", f"{action.name}: {agent_action.MAX_SECONDS}초 넘음")
             attempt["how"], attempt["computed"] = "timeout", False
-            return _loop_end(res, record, "timeout", asked_back, original)
+            return timed_out()
         except Exception:
             logger.exception("답 판정 뒤 다시 계산 실패")
-            attempt["error"] = True
+            attempt.update(how=action.name, computed=False, error=True)
             record.setdefault("retry", {"error": True})
-            if asked_back is not None:
-                _loop_end(res, record, "error", asked_back, asked)
-            return
+            flow.add("다시 계산", "실패", f"{action.name}: 예외 발생 → 다음 행동")
+            continue
         attempt.update(how=how, computed=again is not None)
         if again is not None:  # 버려도 무엇이었는지 · 판정이 무엇을 봤는지 남긴다
             attempt["answer"] = lead(again.get("answer") or "")[:200]
@@ -4283,13 +4490,23 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         else:
             progress.now(progress.CHECK)
             # 후보 칸 다시(_repick_candidates)는 후보마다 판정을 이미 받았다: 다시 부르지 않는다
-            second = again.pop("_prejudged", None) or await answer_judge.verdict(
-                shown, again.get("parsed"), again.get("result")
-            )
+            second = again.pop("_prejudged", None)
+            try:
+                async with asyncio.timeout(left()):
+                    second = second or await answer_judge.verdict(
+                        shown, again.get("parsed"), again.get("result")
+                    )
+            except TimeoutError:
+                attempt["timed_out"] = True
+                await dynamic_indicator.finish_plan_cache(again, None)
+                return timed_out()
             attempt["second"] = second
             if len(attempts) == 1:
                 record["second"] = second
             if not second or second["verdict"] != "ok":
+                await dynamic_indicator.finish_plan_cache(
+                    again, second["verdict"] if second else None
+                )
                 why = f"{second['reason']} · {second['missing']}" if second else "판정하지 못함"
                 flow.add(
                     "다시 계산", "버림", f"{how}: 다시 한 답도 판정에 걸림 ({why}) → 다음 행동"
@@ -4303,6 +4520,9 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
                     verdict = second  # 새 판정 이유로 다음 행동을 고른다
                     cur = _now_fixing(cur, again, record)  # 그 판정을 받은 답을 고친다
                 continue
+        await dynamic_indicator.finish_plan_cache(
+            again, "ok" if second and second.get("verdict") == "ok" else None
+        )
         record["replaced"] = {
             "indicator": (res.get("parsed") or {}).get("indicator"),
             "answer": lead(res.get("answer") or ""),
@@ -4729,6 +4949,13 @@ def _summary(result: dict | None) -> dict | None:
         return None
 
 
+# 계산하지 못한 답: 호출 제한에 걸린 단계가 있었다면 그 때문일 수 있다
+UNCOMPUTED = ("tables", "partial_match", "no_joint_table")
+# 답이 정해진 뒤의 LLM 단계: 이 단계가 호출 제한에 걸려도 값을 못 낸 까닭이 아니다
+# (판정은 답을 그대로 두고, 사유 문장 · 보고서는 답을 바꾸지 않는다)
+AFTER_ANSWER_STAGES = ("answer_judge", "refusal_reason", "report_agent", "report_write")
+
+
 async def handle(
     session_id: str | None,
     question: str,
@@ -4781,6 +5008,15 @@ async def handle(
         await _attach_tables(res, state, asked, user_id)
         await refusal.finalize(res, asked)
         await _judged(res, state, asked, user_id)
+        if res.get("status") in UNCOMPUTED:
+            computing = [c for c in calls if c.get("stage") not in AFTER_ANSWER_STAGES]
+            if limited := llm_calls.last_rate_limit(computing):
+                raise HcxError(
+                    RATE_LIMIT_CODE,
+                    "호출 제한으로 답을 내지 못함",
+                    429,
+                    retry_after=limited.get("retry_after"),
+                )
         progress.now(progress.WRAP_UP)
         if "summary" not in res:  # 직전 답을 다시 쓴 응답(_reuse)은 그 요약을 이미 들고 있다
             res["summary"] = _summary(res.get("result"))

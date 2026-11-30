@@ -56,8 +56,11 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     if f := p.get("filtered"):
         # 복합 질문의 조건 걸러내기 결과: 순위로 읽혀 "하나를 물었는데 N곳" · "걸러야 하는데 순위"로
         # 막히지 않게
+        from app.services.qa import cond_before
+
+        cond = cond_before(str(f.get("cond")))
         return [
-            f"형태: 조건 걸러내기 — {f.get('cond')}인 {p.get('level') or ''} 전부 "
+            f"형태: 조건 걸러내기 — {cond} {p.get('level') or ''} 전부 "
             f"({f.get('count')}곳, 전체 {f.get('total')}곳 중). 순위가 아님"
         ]
     if (picked := p.get("listed")) and p.get("ranking"):
@@ -240,7 +243,18 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         return None
     parts = leaves(result)
     top = (parsed or {}).get("top")
+    # 칸을 더한 답(parts_answer)의 '형태: 합계 — …를 더한 값'은 _part 가 결과의 parts_op 로 쓴다
+    # (#292 의 합계 블록과 같은 일이라 하나만 둔다)
     lines = [_part(p, top) for p in parts[:MAX_PARTS]]
+    tables = list(
+        dict.fromkeys(
+            str(p.get("source") or p.get("tbl_id"))
+            for p in parts
+            if p.get("source") or p.get("tbl_id")
+        )
+    )
+    if tables:
+        lines.append("사용한 통계표: " + " / ".join(tables[:MAX_PARTS]))
     if result.get("kind") == "composite" and result.get("steps_text"):
         # 복합 질문(계산 계획)은 걸러내기 · 변화량 · 순위를 코드가 차례로 계산한 답이다. 마지막
         # 값만 보면 "앞 단계가 빠졌다"고 틀리게 걸므로 계산 순서와 앞 단계 결과를 먼저 보인다

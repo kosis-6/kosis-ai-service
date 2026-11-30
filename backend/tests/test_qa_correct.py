@@ -672,7 +672,7 @@ def test_region_word_before_population_is_not_a_modifier(question: str, modifier
 @pytest.mark.parametrize(
     ("question", "modifier"),
     [
-        # 11/29 점검: '성별'은 남녀로 나눈 인구라 인구를 좁히지 않는다 ('연령대별'과 같다)
+        # '성별'은 남녀로 나눈 인구라 인구를 좁히지 않는다 ('연령대별'과 같다)
         ("2023년 부산 성별 인구 구성비", None),
         ("서울 성별 인구 몇 명", None),
         ("2020년 서울 연령대별 인구 구성비", None),
@@ -808,13 +808,39 @@ def test_unsupported_condition(question: str, condition) -> None:
     assert p.get("unsupported_condition") == condition
 
 
-def test_unsupported_condition_is_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unsupported_condition_goes_to_table_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """사전 지표가 나눠 두지 않은 조건은 버리지도 거절하지도 않고 통계표 찾기로 넘긴다
+    (unknown_indicator): 출생 통계에는 체중 · 임신 주수별 표가 있다"""
     monkeypatch.setattr(qa.lookup, "refresh_if_reloaded", lambda: False)
     monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
     q = parsed(indicator="출생아 수", regions=[], year=2025, unsupported_condition="3.2kg")
     r = qa.compute(q)
-    assert r["status"] == "band_mismatch" and "'3.2kg' 조건" in r["reason"]
-    assert "조건 없는 전국 출생아 수는 확인할 수 있습니다" in r["alternative"]
+    assert r["status"] == "unknown_indicator" and "'3.2kg' 조건" in r["reason"]
+
+
+@pytest.mark.parametrize(
+    ("question", "condition"),
+    [
+        ("2024년 혼인 지속기간 5년 미만 이혼 건수", "5년 미만"),
+        ("2024년 고령산모 출생아 수", "고령산모"),
+        ("2024년 저체중아 수", "저체중아"),
+        ("2.5kg 미만 출생아 수", "2.5kg"),
+        ("2015~2024년 출생아 수", None),  # 연도 범위는 기간
+        ("최근 5년 출생아 수", None),
+        ("65세 이상 인구", None),
+        # 기간을 말한 '년' 구간: 대상 없이 말한 두 해 사이 · 때를 말하는 말 뒤 · 변화를 묻는 말 앞
+        ("23~24년 출생아 수", None),
+        ("서울 23~24년 출생아 수", None),
+        ("최근 5년 넘게 출생아 수가 줄어든 시도", None),
+        ("5년 넘게 인구가 줄어든 시군구", None),
+        # 그 길이를 가진 대상을 앞에 말했으면 조건
+        ("결혼 5년 미만 이혼 건수", "5년 미만"),
+        ("혼인 지속기간 20~24년 이혼 건수", "20~24년"),
+        ("10년 이상 거주한 외국인 수", "10년 이상"),
+    ],
+)
+def test_unsplit_condition(question: str, condition) -> None:
+    assert qa.unsplit_condition(question) == condition
 
 
 @pytest.mark.parametrize(
@@ -831,6 +857,23 @@ def test_unsupported_condition_is_not_dropped(monkeypatch: pytest.MonkeyPatch) -
         ("주민등록인구", None),
         ("강남 인구 알려줘", None),
         ("수원 인구는?", None),
+        # 숫자로 시작하는 꾸미는 말과 숫자에 붙은 단위
+        ("2024년 3인가구 인구", "3인가구"),
+        ("2세대가구 인구", "2세대가구"),
+        ("3세대 인구", "3세대"),
+        ("2자녀가구 인구", "2자녀가구"),
+        ("2025년인구", None),
+        ("30대 인구", None),
+        ("1990년생 인구", None),
+        ("100만 인구 도시", None),
+        # 숫자 단위 뒤의 때 말도 단위다
+        ("2025년까지 인구", None),
+        ("2020년부터 인구", None),
+        ("2025년기준 인구", None),
+        ("5년간 인구", None),
+        ("2020년대 인구", None),
+        ("2025년말 인구", None),
+        ("3대가구 인구", "3대가구"),
     ],
 )
 def test_population_modifier(monkeypatch, question: str, word) -> None:
@@ -2009,6 +2052,118 @@ def test_rank_with_one_sido_in_regions_becomes_scope() -> None:
         TODAY,
     )
     assert not p.get("sido") or p.get("target")
+
+
+@pytest.mark.parametrize(
+    ("question", "modifier"),
+    [
+        # '2025년 인구'의 '년'은 숫자에 붙은 단위다
+        ("서울 2025년 인구", None),
+        ("2025년 인구는?", None),
+        ("서울 2025년 10월 인구", None),
+        ("2025년 외국인 인구", "외국인"),
+    ],
+)
+def test_year_right_before_population_is_not_a_modifier(question: str, modifier) -> None:
+    assert qa.population_modifier(question) == modifier
+
+
+@pytest.mark.needs_data  # 지역 이름을 resolve_region 으로 찾는다
+@pytest.mark.parametrize(
+    ("question", "pairs"),
+    [
+        ("2020년 서울 인구와 2025년 부산 인구", [["서울", 2020], ["부산", 2025]]),
+        ("2020년 서울과 2025년 부산 출생아 수 차이는?", [["서울", 2020], ["부산", 2025]]),
+        ("서울은 2020년, 부산은 2025년 인구", [["서울", 2020], ["부산", 2025]]),
+        ("2025년 서울과 부산 인구", None),  # 같은 해 두 지역은 지역 비교
+        ("2020년과 2025년 서울 인구", None),  # 같은 지역 두 해는 기간
+        ("2020년 서울 출생아 수와 2025년 부산 사망자 수", None),  # 묶음마다 다른 지표
+    ],
+)
+def test_scope_pairs_read_groups_with_their_own_region_and_year(question: str, pairs) -> None:
+    assert qa.scope_pairs(question) == pairs
+
+
+@pytest.mark.needs_data
+def test_pairs_are_computed_one_by_one_side_by_side() -> None:
+    """'2020년 서울 인구와 2025년 부산 인구': 지역 목록 하나와 기간 하나로는 담을 수 없다"""
+    q = qa.correct(
+        "2020년 서울 인구와 2025년 부산 인구",
+        parsed(indicator="총인구", regions=["서울"], year=2020),
+        TODAY,
+    )
+    assert q["pairs"] == [["서울", 2020], ["부산", 2025]] and q["regions"] == ["서울", "부산"]
+    r = qa.compute(q)
+    assert r["split_by"] == "pair"
+    assert [(p["region"], p["year"]) for p in r["split"]] == [
+        ("서울특별시", 2020),
+        ("부산광역시", 2025),
+    ]
+    assert "2020년 서울특별시가" in qa.summary(r)
+    # 순위로 물으면 묶음은 쓰지 않는다 (값 질문의 조건)
+    ranked = qa.compute({**q, "type": "rank", "level": "시도", "regions": []})
+    assert ranked.get("split_by") != "pair"
+
+
+def test_trend_until_a_year_ends_at_that_year() -> None:
+    """'2025년까지 서울 인구'를 추이로 읽었는데 끝 연도를 비우면 자료 마지막 달까지 간다"""
+    q = qa.correct(
+        "2025년까지 서울 인구",
+        parsed(type="trend", indicator="총인구", regions=["서울"], start_year=2020),
+        TODAY,
+    )
+    assert q["end_year"] == 2025 and q["year"] == 2025
+
+
+def test_pairs_keep_their_own_months() -> None:
+    """'2020년 3월 서울 출생아 수와 2025년 5월 부산 출생아 수': 묶음마다 달까지 다르다. 달 말이
+    섞였다고 묶음을 놓치면 2020년이 말없이 빠진다"""
+    q = qa.correct(
+        "2020년 3월 서울 출생아 수와 2025년 5월 부산 출생아 수",
+        parsed(indicator="출생아 수", regions=["서울", "부산"], year=2025, months=[3, 5]),
+        TODAY,
+    )
+    assert q["pairs"] == [["서울", 2020, [3, 3]], ["부산", 2025, [5, 5]]]
+    assert not q.get("months") and not q.get("months_each")
+    r = qa.compute(q)
+    assert [(p["year"], p["as_of"]) for p in r["split"]] == [
+        (2020, "2020년 3월"),
+        (2025, "2025년 5월"),
+    ]
+
+
+def test_pairs_are_summed_when_the_question_asks_a_sum() -> None:
+    """'2020년 서울 출생아 수와 2025년 부산 출생아 수를 합산해줘': 두 값과 비교가 아니라 합계"""
+    q = qa.correct(
+        "2020년 서울 출생아 수와 2025년 부산 출생아 수를 합산해줘",
+        parsed(indicator="출생아 수", regions=["서울"], year=2020, aggregate="sum"),
+        TODAY,
+    )
+    r = qa.compute(q)
+    seoul, busan = (m["value"] for m in r["members"])
+    assert r["value"] == seoul + busan and "합계" in qa.summary(r)
+    assert [m["region"] for m in r["members"]] == ["2020년 서울특별시", "2025년 부산광역시"]
+
+
+def test_a_pair_without_data_is_left_out_not_the_whole_answer() -> None:
+    q = {**parsed(indicator="출생아 수", regions=["서울", "부산"], year=2027),
+         "pairs": [["서울", 2020], ["부산", 2027]]}  # fmt: skip
+    r = qa.compute(q)
+    assert r["status"] == "ok" and r["region"] == "서울특별시" and r["year"] == 2020
+    assert any(n.startswith("2027년 부산은 값을 낼 수 없어 뺐습니다") for n in r["notes"])
+
+
+def test_month_without_monthly_data_says_it_is_the_annual_value() -> None:
+    """'2025년 서울 인구' 뒤 '3월은?': 그달 월별 인구를 받지 못하면(시험에서는 KOSIS 호출 없음)
+    연간(12월 말) 값을 '3월 · 월별 자료'로 적지 않고 연간 값이라고 밝힌다.
+    월별 자료가 있는 지표(출생아 수)는 그달 값"""
+    base = {"type": "value", "regions": ["서울"], "year": 2024, "sex": "계"}
+    for extra in ({"months_each": [[3, 3]]}, {"months": [3, 3]}):
+        people = qa.compute({**base, **extra, "indicator": "총인구"})
+        assert not people.get("as_of") and "3월" not in qa.summary(people)
+        assert "총인구는 그달 월별 자료가 없어 2024년 연간 값으로 답했습니다" in people["notes"]
+    births = qa.compute({**base, "months_each": [[3, 3]], "indicator": "출생아 수"})
+    assert births["as_of"] == "2024년 3월"
 
 
 def test_region_founded_later_starts_at_its_founding(monkeypatch) -> None:

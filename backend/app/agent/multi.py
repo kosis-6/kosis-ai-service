@@ -120,6 +120,10 @@ def _years(ind: dict[str, Any]) -> tuple[Any, Any]:
     return cond.get("year_from"), cond.get("year_to")
 
 
+# 1위 표가 같은 지표를 하나로 합쳐 한 표에서 계산하는 결합
+MERGE_OPS = ("ratio", "diff", "sum")
+
+
 def merge_same(
     inds: list[dict[str, Any]], combine: dict[str, Any] | None = None
 ) -> tuple[list[dict[str, Any]], list[list[str]]]:
@@ -154,7 +158,13 @@ async def handoff(s: State, config: RunnableConfig) -> dict[str, Any]:
     p = s.get("plan") or {}
     n_planned = len(in_scope(p))
     inds = sorted(s.get("ind_results") or [], key=lambda x: x.get("order", 0))
-    inds, merged = merge_same(inds, p.get("combine"))
+    merged: list[list[str]] = []
+    if (p.get("combine") or {}).get("op") in MERGE_OPS:
+        # 두 값으로 한 값을 계산하는 질문(비율 · 차이 · 합)만 1위 표가 같은 지표를 합친다 (한 표에서
+        # 함께 계산). 나란히 놓거나 견주는 질문은 지표마다 값이 있어야 한다: 합치면 질문 전체로
+        # 그 표에서 값 하나만 낸다 ('강아지 키우는 집과 고양이 키우는 집 비교' → 개 보유 가구만).
+        # 비율 · 차이의 분자 · 분모 두 쪽은 merge_same 이 합치지 않는다
+        inds, merged = merge_same(inds, p.get("combine"))
     is_multi = len(inds) >= 2
     whole: list[dict[str, Any]] = []
     if s.get("slots"):
