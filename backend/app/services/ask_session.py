@@ -1309,15 +1309,6 @@ def in_scope(fig: dict, scope: dict[str, set]) -> bool:
     return True
 
 
-def scoped_turns(turns: list[dict], question: str) -> tuple[list[dict], dict[str, set]]:
-    """정리할 답을 질문이 말한 범위로 거른다. 범위를 말하지 않았으면 그대로"""
-    scope = talk_scope(question)
-    if not any(scope.values()):
-        return turns, scope
-    kept = [t for t in turns if in_scope((t.get("response") or {}).get("figure") or {}, scope)]
-    return kept, scope
-
-
 TALK_MAX_CHARS = 100
 TALK_KINDS = ("summary", "question")
 
@@ -1363,12 +1354,10 @@ async def split_talk(question: str, trace: dict) -> list[dict] | None:
 
 
 async def _talk_summary(state: dict, question: str, user_id: int | None):
-    """대화 정리: 로그인 사용자는 대화 보고서(_report_turn), 담을 답이 없거나 로그인하지 않았으면
-    대화 전체 요약 글"""
-    if user_id is not None:
-        res, sources, notice = await _report_turn(state, question, user_id)
-        if res.get("answer") != REPORT_NO_TURNS:
-            return res, sources, notice
+    """대화 정리: 차트 없는 대화 전체 요약 글. 보고서(차트를 담은 PDF)는 '보고서'라고 했을 때
+    보고서 에이전트가 만든다 (handle 의 report_router.wants → _agent_turn. 11/30 기능 정의)"""
+    if not state.get("last"):
+        return _nothing_to_summarize(), state.get("sources") or {}, None
     said = state.get("history") or [answer_line(state["last"])]
     if any((scope := talk_scope(question)).values()):
         # 범위를 말한 정리 ('지금까지 물어본 서울 인구'): 그 범위의 답만
@@ -1759,7 +1748,7 @@ async def _restated(
         return None
     if outcome == REPORT:
         flow.add("이어 묻기 판단", REPORT, r.get("why") or "지금까지의 답을 묶어 달라는 말")
-        return await _report_turn(state, question, user_id)
+        return await _talk_summary(state, question, user_id)
     if outcome == "unclear":
         r = {**r, "relation": "unclear"}
     relation, restored, note = verify_restate(r, state["conditions"], question)
@@ -2611,7 +2600,7 @@ async def _turn(
                 delta["request_type"] = NEW
             if delta["request_type"] == REPORT and has_last:
                 flow.add("후속 질문", REPORT, "지금까지의 답을 묶어 달라는 말")
-                return await _report_turn(state, question, user_id)
+                return await _talk_summary(state, question, user_id)
             if (
                 delta["request_type"] == CHANGE
                 and "indicator" not in delta["changes"]
@@ -2756,39 +2745,6 @@ def other_subject_question(question: str, conditions: dict) -> str | None:
     return f"{lead} {question.strip()}" if lead else None
 
 
-REPORT_NO_TURNS = (
-    "이 대화에는 아직 보고서로 묶을 수 있는 답이 없습니다."
-    " 통계 수치를 물어본 뒤 다시 말씀해 주세요."
-)
-REPORT_LOGIN = (
-    "보고서는 로그인한 사용자만 만들 수 있습니다."
-    " 로그인하면 이 내용을 보고서로 저장하고 분석 문장까지 만들어 드립니다."
-)
-
-
-async def _session_turns(session_id: str, user_id: int | None) -> list[dict]:
-    """이 대화에서 보고서에 담을 수 있는 답(reportable · figure) → [{id, question, response}].
-    순서대로, 최근 reports.MAX_ITEMS 개"""
-    from app.core.db import engine
-
-    owner = "user_id = :uid" if user_id is not None else "user_id is null"
-    async with engine.begin() as conn:
-        rows = await conn.execute(
-            text(
-                "select id, message as question, response from app.chat_turns"
-                f" where session_id = :sid and {owner} order by turn_no, id"
-            ),
-            {"sid": session_id, "uid": user_id},
-        )
-        turns = [dict(r) for r in rows.mappings()]
-    kept = [
-        t
-        for t in turns
-        if (t["response"] or {}).get("reportable") and figure.figures(t["response"])
-    ]
-    return kept[-reports.MAX_ITEMS :]
-
-
 def report_text(content: dict) -> str:
     """보고서 content(report_writer.write)를 답 글로"""
     lines = [content.get("title") or reports.DEFAULT_TITLE]
@@ -2799,16 +2755,6 @@ def report_text(content: dict) -> str:
         lines += ["", "한계", *[f"- {x}" for x in limits]]
     lines += [f"※ {w}" for w in content.get("warnings") or []]
     return "\n".join(lines)
-
-
-def headlines_text(turns: list[dict]) -> str:
-    """로그인하지 않은 대화: 각 답의 요약 첫 문장을 차례로 (코드가 만든 문장이라 숫자가 그대로)"""
-    lines = ["지금까지의 답을 정리했습니다."]
-    for t in turns:
-        response = t["response"] or {}
-        head = ((response.get("summary") or {}).get("headline") or "").strip()
-        lines.append(f"- {head or lead(response.get('answer') or '')}")
-    return "\n".join([*lines, "", REPORT_LOGIN])
 
 
 async def _talk_and_ask(
@@ -2842,66 +2788,7 @@ async def _talk_and_ask(
         "request_type": summary_res.get("request_type"),
         "asked": asked,
     }
-    if report := summary_res.get("report_ref"):
-        res["report_ref"] = report
     return res, sources, notice
-
-
-async def _report_turn(
-    state: dict, question: str, user_id: int | None
-) -> tuple[dict, dict, str | None]:
-    """'지금까지 물어본 거 정리해줘': 이 대화의 답을 모아 보고서로 (변경 추출 · 이어 묻기 복원의
-    report 선택지). 로그인 사용자는 보고서를 만들어 저장하고 문장을 만든다(reports.create ·
-    generate, 화면 [보고서] 버튼과 같은 함수). 로그인하지 않았으면 저장 없이 요약 문장을 모은다"""
-    progress.now(progress.REPORT)
-    sid = _session_now.get()
-    turns = await _session_turns(sid, user_id) if sid else []
-    res = {
-        "status": "ok",
-        "answer": REPORT_NO_TURNS,
-        "parsed": state["conditions"],
-        "result": {"status": "ok", "reused": True, "report": None},
-        "sources": [],
-        "chart": None,
-        "summary": None,
-        "request_type": REPORT,
-        "trace": {},
-    }
-    if not turns:
-        flow.add("대화 보고서", "담을 답 없음", "")
-        return res, state["sources"], None
-    kept, scope = scoped_turns(turns, question)
-    if any(scope.values()):
-        # '지금까지 물어본 서울 인구를 보고서로': 말한 범위의 답만 담는다
-        flow.add("대화 보고서", "범위", f"{scope_text(scope)}: 답 {len(kept)}/{len(turns)}개")
-        if not kept:
-            res["answer"] = talk_scope_missing(scope)
-            return res, state["sources"], None
-        turns = kept
-    if user_id is None:
-        res["answer"] = headlines_text(turns)
-        flow.add("대화 보고서", "요약 모음", f"답 {len(turns)}개 (로그인 안 함)")
-        return res, state["sources"], None
-    try:
-        made = await reports.create(user_id, turn_ids=[t["id"] for t in turns], session_id=sid)
-        done = await asyncio.wait_for(
-            reports.generate(user_id, made["id"]), timeout=get_settings().report_timeout
-        )
-    except reports.ReportError as e:
-        res["answer"] = e.message
-        flow.add("대화 보고서", "실패", e.message)
-        return res, state["sources"], None
-    except TimeoutError:
-        res["answer"] = headlines_text(turns).replace(
-            REPORT_LOGIN, "보고서 문장을 만드는 데 시간이 오래 걸려 각 답의 요약만 보여 드립니다."
-        )
-        res["report_ref"] = res["result"]["report"] = {"id": made["id"], "status": "draft"}
-        flow.add("대화 보고서", "시간 초과", f"보고서 {made['id']} 초안만 저장")
-        return res, state["sources"], None
-    res["answer"] = report_text(done.get("content") or {})
-    res["report_ref"] = res["result"]["report"] = {"id": done["id"], "status": done["status"]}
-    flow.add("대화 보고서", done.get("status"), f"보고서 {done['id']} · 답 {len(turns)}개")
-    return res, state["sources"], None
 
 
 def next_state(state: dict | None, question: str, res: dict, sources: dict) -> dict:
@@ -2937,11 +2824,6 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
     if res.get("request_type") in (CHART, SUMMARY, DETAIL, SOURCE):
         last = {**prev["last"], "chart": res.get("chart") or prev["last"].get("chart")}
         return {**prev, "last": last, "recent": recent, "turn_no": turn_no}
-    if res.get("request_type") == REPORT:
-        # 대화 보고서('지금까지 정리해줘', 로그인)는 앞 답들을 묶은 글이다: 직전 통계 답 · 답 기록 ·
-        # 조건을 그대로 둬 다음 '막대로' · '자세히'가 그 통계 답을 가리킨다
-        # (보고서 에이전트 길 _agent_turn 과 같다)
-        return {**prev, "recent": recent, "turn_no": turn_no}
     if res.get(ASK_INDICATOR):
         pending = {"missing": "indicator", "place": res[ASK_INDICATOR]}
         return {**prev, "pending": pending, "recent": recent, "turn_no": turn_no}
@@ -3474,8 +3356,6 @@ DICTIONARY_ANSWERED = (
 
 # 이 턴의 통계표 찾기 결과 (답 판정이 다시 계산할 때 다시 찾지 않게). handle 이 턴마다 비운다
 _found_now: ContextVar[dict | None] = ContextVar("ask_found_now", default=None)
-# 지금 대화의 session_id: 대화 보고서(_report_turn)가 이 대화의 답을 모을 때 쓴다
-_session_now: ContextVar[str | None] = ContextVar("ask_session_now", default=None)
 # 다시 계산이 값을 못 냈을 때 그 이유 (status · 되묻기).
 # _retable · _repick_compute · _replan_compute 가 두고 _judged 가 읽는다
 _retry_outcome: ContextVar[dict | None] = ContextVar("ask_retry_outcome", default=None)
@@ -4877,7 +4757,7 @@ async def handle(
             # 로그인하지 않은 대화는 보기를 저장할 곳이 없어 화면이 질문과 함께 보낸다.
             # 없으면 막대로 바꾼 뒤 '자세히 말해줘'가 처음 모양(꺾은선)으로 돌아갔다
             _show_chart_as(state, chart_view)
-        # 보고서 말은 에이전트로 ('정리해줘' 보고서는 _turn 안에서 따로 간다)
+        # 보고서 말은 에이전트로 (보고서를 만드는 길은 여기 하나). 정리 · 요약은 _turn 에서 글로
         if listed and report_router.wants(question, state):
             standalone_stat = bool(
                 report_router.STAT_REQUEST.search(question)
@@ -4890,10 +4770,8 @@ async def handle(
             if state and (agent := report_router.agent_state(state)).get("pending"):
                 state = {**state, "report_agent": {**agent, "pending": None, "candidates": []}}
         _found_now.set(None)
-        _session_now.set(sid)
         res, sources, notice = await _turn(state, question, selections, user_id)
         talk = res.get("talk_summary")
-        report_ref = res.get("report_ref")
         asked = talk["asked"] if talk else question
         if res.get("request_type") == NEW:
             # 새 질문도 함께 말한 차트 모양으로 ('부산 출생아 수 최근 5년 막대그래프로').
@@ -4929,8 +4807,6 @@ async def handle(
                 parts.reverse()
             res["answer"] = "\n\n".join(p for p in parts if p).strip()
             res["talk_summary"] = talk
-        if report_ref:
-            res["report_ref"] = report_ref
         res.setdefault("question", question)
         res["session_id"] = sid
         res["applied"] = (

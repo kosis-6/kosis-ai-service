@@ -35,6 +35,9 @@ def follow_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "follow_restate", False)
     monkeypatch.setattr(settings, "follow_sure_rules", False)
     monkeypatch.setattr(settings, "follow_llm", "hcx")
+    # .env 에 GEMMA_BASE_URL 이 있으면 답 판정(Gemma)이 실제로 불려 답을 버리기도 한다.
+    # 대화 단위 테스트는 판정 없이 돈다 (판정 경로는 test_answer_judge · test_judged_* 몫)
+    monkeypatch.setattr(settings, "answer_judge", False)
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +58,9 @@ def names(monkeypatch: pytest.MonkeyPatch) -> None:
         return {"status": "unknown_region", "region": name}
 
     monkeypatch.setattr(stats_db, "_engine", no_db)
+    # '최근 5년'의 끝 연도는 통계 DB 에서 읽는다. no_db 의 pytest.fail 은 except Exception 에
+    # 잡히지 않아 대체값(작년)으로 넘어가지 못하므로 자료 연도를 고정한다
+    monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(indicators, "resolve_region", resolve_region)
     monkeypatch.setattr(lookup, "_table", lambda table: {})
     known = {"출생아 수", "사망자 수", "합계출산율", "고령인구 비율"}
@@ -3062,37 +3068,10 @@ REPORT_STATE = {
     "sources": {},
     "last": {"status": "ok"},
 }
-TURNS = [
-    {"id": 11, "question": "2025년 서울 출생아 수", "response": {
-        "reportable": True, "figure": {"kind": "value"},
-        "summary": {"headline": "2025년 서울 출생아 수는 45,516명입니다."}}},
-    {"id": 12, "question": "사망자도", "response": {
-        "reportable": True, "figure": {"kind": "value"},
-        "answer": "2025년 서울 사망자 수는 52,535명입니다.\n출처 …"}},
-]  # fmt: skip
-
-
-def _report_env(monkeypatch, turns):
-    monkeypatch.setattr(s, "_session_turns", lambda sid, uid: _async(turns))
-    s._session_now.set("sid-1")
 
 
 async def _async(value):
     return value
-
-
-def test_report_turn_without_answers_says_so(monkeypatch) -> None:
-    _report_env(monkeypatch, [])
-    res, _, _ = asyncio.run(s._report_turn(REPORT_STATE, "지금까지 정리해줘", 7))
-    assert res["answer"] == s.REPORT_NO_TURNS and res["request_type"] == s.REPORT
-
-
-def test_report_turn_logged_out_lists_headlines(monkeypatch) -> None:
-    _report_env(monkeypatch, TURNS)
-    res, _, _ = asyncio.run(s._report_turn(REPORT_STATE, "지금까지 정리해줘", None))
-    assert "- 2025년 서울 출생아 수는 45,516명입니다." in res["answer"]
-    assert "- 2025년 서울 사망자 수는 52,535명입니다." in res["answer"]
-    assert s.REPORT_LOGIN in res["answer"] and res["result"]["report"] is None
 
 
 def _scoped_turn(tid: int, indicator: str, region: str, period: str, headline: str) -> dict:
@@ -3107,20 +3086,6 @@ SCOPED_TURNS = [
     _scoped_turn(32, "사망자 수", "서울", "2025년", "2025년 서울 사망자 수는 52,535명입니다."),
     _scoped_turn(33, "출생아 수", "부산", "2021~2025년", "부산 출생아 수는 5년 동안 줄었습니다."),
 ]
-
-
-def test_scoped_report_keeps_only_the_named_answers(monkeypatch) -> None:
-    """'지금까지 물어본 서울 출생아 수를 보고서로': 말한 지역 · 지표의 답만 담는다"""
-    _report_env(monkeypatch, SCOPED_TURNS)
-    asked = "지금까지 물어본 서울 출생아 수를 보고서로 정리해줘"
-    res, _, _ = asyncio.run(s._report_turn(REPORT_STATE, asked, None))
-    assert "- 2025년 서울 출생아 수는 45,516명입니다." in res["answer"]
-    assert "사망자" not in res["answer"] and "부산" not in res["answer"]
-    # 연도는 기간 안에 들면 맞다 (2021~2025년 추이의 2023년)
-    res, _, _ = asyncio.run(s._report_turn(REPORT_STATE, "앞에서 본 2023년 출생아 수 정리", None))
-    assert "부산 출생아 수" in res["answer"] and "서울" not in res["answer"]
-    res, _, _ = asyncio.run(s._report_turn(REPORT_STATE, "앞에서 본 2019년 출생아 수 정리", None))
-    assert res["answer"] == s.talk_scope_missing(s.talk_scope("2019년 출생아 수"))
 
 
 SCOPED_ASK = "지금까지 물어본 서울 사망자 수 정리해줘"
@@ -3144,56 +3109,19 @@ def test_scoped_talk_summary_lists_only_the_named_answers(
     assert res["request_type"] == s.NEW and len(talk.asked) == asked_before + 1
 
 
-def test_scoped_talk_report_holds_only_the_named_answers(
+def test_logged_in_talk_summary_is_text_not_report(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """로그인한 대화의 범위 정리는 그 범위의 답만 담은 보고서로 만든다"""
+    """'정리 · 요약'은 로그인해도 보고서를 만들지 않고 차트 없는 글로 답한다 (11/30 기능 정의:
+    보고서는 차트 포함 PDF, 요약은 차트 없이 텍스트)"""
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.say("서울은?")
     talk.store[talk.sid][0]["answered"] = ANSWERED
-    monkeypatch.setattr(s, "_session_turns", lambda sid, uid: _async(SCOPED_TURNS))
-    made: dict = {}
-
-    async def create(user_id, turn_ids=None, session_id=None, **_):
-        made["turn_ids"] = turn_ids
-        return {"id": 9}
-
-    async def generate(user_id, report_id):
-        content = {"title": "보고서", "summary": [{"text": "서울 사망자 수"}], "analysis": []}
-        return {"id": report_id, "status": "ready", "content": content}
-
-    monkeypatch.setattr(s.reports, "create", create)
-    monkeypatch.setattr(s.reports, "generate", generate)
+    made: list = []
+    monkeypatch.setattr(s.reports, "create", lambda *a, **k: made.append(1))
     res = talk.say(SCOPED_ASK, request_type="new")
-    assert res["request_type"] == s.REPORT and made["turn_ids"] == [32]
-
-
-def test_report_turn_logged_in_makes_and_writes_report(monkeypatch) -> None:
-    _report_env(monkeypatch, TURNS)
-    made = {}
-
-    async def create(user_id, turn_ids=None, session_id=None, **_):
-        made.update(user_id=user_id, turn_ids=turn_ids, session_id=session_id)
-        return {"id": 5}
-
-    async def generate(user_id, report_id):
-        content = {
-            "title": "통계 분석 보고서",
-            "summary": [{"text": "서울 출생아 수는 45,516명입니다."}],
-            "analysis": [{"text": "사망자 수가 출생아 수보다 많습니다."}],
-            "limits": [],
-            "warnings": [],
-        }
-        return {"id": report_id, "status": "ready", "content": content}
-
-    monkeypatch.setattr(s.reports, "create", create)
-    monkeypatch.setattr(s.reports, "generate", generate)
-    res, _, _ = asyncio.run(s._report_turn(REPORT_STATE, "보고서로 만들어줘", 7))
-    assert made == {"user_id": 7, "turn_ids": [11, 12], "session_id": "sid-1"}
-    assert res["result"]["report"] == {"id": 5, "status": "ready"}
-    assert res["report_ref"] == {"id": 5, "status": "ready"}
-    assert res["answer"].splitlines()[:3] == ["통계 분석 보고서", "", "요약"]
-    assert "- 사망자 수가 출생아 수보다 많습니다." in res["answer"]
+    assert res["request_type"] == s.SUMMARY and res["answer"] == "2025년 서울 사망자 수"
+    assert res.get("chart") is None and not res.get("report_ref") and made == []
 
 
 def test_scatter_notice_when_last_result_has_no_chart() -> None:
@@ -3203,50 +3131,23 @@ def test_scatter_notice_when_last_result_has_no_chart() -> None:
     assert "값이 하나" in answer and "최근 5년 추이" in answer
 
 
-def test_report_turn_shows_report_error(monkeypatch) -> None:
-    _report_env(monkeypatch, TURNS)
-
-    async def create(*a, **k):
-        raise s.reports.ReportError("not_reportable", "검증된 수치로 답한 결과만 담을 수 있습니다.")
-
-    monkeypatch.setattr(s.reports, "create", create)
-    res, _, _ = asyncio.run(s._report_turn(REPORT_STATE, "보고서로 만들어줘", 7))
-    assert res["answer"] == "검증된 수치로 답한 결과만 담을 수 있습니다."
-
-
-def test_report_choice_from_change_extraction_goes_to_report(monkeypatch) -> None:
-    # 끔(변경 추출)에서 LLM이 report 를 고르면 대화 보고서로 간다
-    state = {
-        **REPORT_STATE,
-        "last": {"status": "ok", "answer": "…"},
-        "recent": ["2025년 서울 출생아 수"],
-    }
-    monkeypatch.setattr(s, "_chat", lambda prompt, system: _async('{"request_type": "report"}'))
-    called = {}
-
-    async def report_turn(st, q, uid):
-        called["q"] = q
-        return {"status": "ok", "answer": "보고서", "request_type": s.REPORT}, {}, None
-
-    monkeypatch.setattr(s, "_report_turn", report_turn)
-    res, _, _ = asyncio.run(s._turn(state, "앞에서 본 결과들 묶어서 정리해줘", None, 7))
-    assert called["q"] == "앞에서 본 결과들 묶어서 정리해줘" and res["request_type"] == s.REPORT
-
-
-def test_whole_talk_summary_falls_back_to_text_when_report_has_no_turns(monkeypatch) -> None:
-    # 로그인 사용자의 '지금까지 정리해줘': 보고서에 담을 답이 없으면 대화 전체 요약 글 (11/27)
+def test_report_choice_in_multi_turn_is_text_summary(monkeypatch) -> None:
+    # 멀티턴 길(_turn)에서 LLM 이 report 를 고르면 늘 차트 없는 글 요약이다
     state = {
         **REPORT_STATE,
         "last": {"status": "ok", "answer": "2025년 서울 출생아 수는 1명입니다."},
         "history": ["2025년 서울 출생아 수는 1명입니다.", "2025년 부산 출생아 수는 2명입니다."],
+        "recent": ["2025년 서울 출생아 수"],
     }
-
-    async def report_turn(st, q, uid):
-        return {"status": "ok", "answer": s.REPORT_NO_TURNS, "request_type": s.REPORT}, {}, None
-
-    monkeypatch.setattr(s, "_report_turn", report_turn)
-    res, _, _ = asyncio.run(s._turn(state, "지금까지 요약해줘", None, 7))
-    assert res["request_type"] == s.SUMMARY and "지금까지 본 내용 2가지" in res["answer"]
+    monkeypatch.setattr(s, "_chat", lambda prompt, system: _async('{"request_type": "report"}'))
+    made: list = []
+    monkeypatch.setattr(s.reports, "create", lambda *a, **k: made.append(1))
+    for q in ("앞에서 본 결과들 묶어서 정리해줘", "앞에서 본 결과들 묶어서 보고서로 만들어줘"):
+        res, _, _ = asyncio.run(s._turn(state, q, None, 7))
+        assert res["request_type"] == s.SUMMARY and res["chart"] is None
+        assert "지금까지 본 내용 2가지" in res["answer"]
+    # 보고서는 보고서 에이전트만 만든다 ('보고서'라는 말은 handle 에서 에이전트가 먼저 받는다)
+    assert made == []
 
 
 def test_parse_requests_keeps_order_and_rejects_bad_items() -> None:
@@ -3324,16 +3225,12 @@ def test_talk_split_question_first_keeps_spoken_order(monkeypatch, ask_sessions)
     assert res["answer"].startswith("새 답") and "지금까지 본 내용 2가지" in res["answer"]
 
 
-def test_talk_summary_and_report_remain_after_new_question_refusal(monkeypatch, ask_sessions):
+def test_talk_summary_remains_after_new_question_refusal(monkeypatch, ask_sessions):
     from app.schemas.ask import AskResponse
 
     question = "지금까지 요약해주고 해운대동 혼인 건수도 구해줘"
     asked = "해운대동 혼인 건수 구해줘"
-    summary = {
-        "answer": "이전 대화 보고서",
-        "request_type": s.REPORT,
-        "report_ref": {"id": 5, "status": "ready"},
-    }
+    summary = {"answer": "이전 대화 요약", "request_type": s.SUMMARY}
     real_turn = s._turn
 
     async def split(q, trace):
@@ -3359,7 +3256,6 @@ def test_talk_summary_and_report_remain_after_new_question_refusal(monkeypatch, 
     async def attach(res, state, q, uid):
         assert q == asked
         res.pop("talk_summary")
-        res.pop("report_ref")
 
     ask_sessions["sessions"]["talk"] = {**_talk_state(), "user_id": 7}
     monkeypatch.setattr(s, "_turn", turn)
@@ -3369,9 +3265,9 @@ def test_talk_summary_and_report_remain_after_new_question_refusal(monkeypatch, 
     response = AskResponse.model_validate(asyncio.run(s.handle("talk", question, 7)))
 
     assert response.status == "no_region_level"
-    assert response.answer.startswith("이전 대화 보고서\n\n")
+    assert response.answer.startswith("이전 대화 요약\n\n")
     assert "해운대동" in response.answer and "읍면동" in response.answer
-    assert response.report_ref.model_dump() == summary["report_ref"]
+    assert response.report_ref is None
     assert response.talk_summary.asked == asked
 
 
@@ -3467,15 +3363,15 @@ def test_named_scope_is_a_summary_only_when_the_talk_has_that_answer() -> None:
 def _report_spy(monkeypatch: pytest.MonkeyPatch) -> list:
     called: list = []
 
-    async def report_turn(state, question, user_id):
+    async def talk_summary(state, question, user_id):
         called.append(question)
-        res = s._reuse(state, "보고서", None, s.REPORT)
+        res = s._reuse(state, "요약", None, s.SUMMARY)
         return res, state["sources"], None
 
     async def no_split(question, trace):
         return None
 
-    monkeypatch.setattr(s, "_report_turn", report_turn)
+    monkeypatch.setattr(s, "_talk_summary", talk_summary)
     monkeypatch.setattr(s, "split_talk", no_split)
     return called
 
@@ -3483,22 +3379,13 @@ def _report_spy(monkeypatch: pytest.MonkeyPatch) -> list:
 def test_report_pick_with_an_indicator_is_a_new_question(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """변경 추출이 '서울 전체 인구 정리해줘'를 report 로 골라 앞 답들의 보고서를 만들었다
+    """변경 추출이 '서울 전체 인구 정리해줘'를 report 로 골라 앞 답들을 정리했다
     (가짜 사전이라 지표는 사망자 수로)"""
     called = _report_spy(monkeypatch)
     talk.say("부산 출생아 최근 5년 보여 줘")
     res = talk.say("서울 전체 사망자 수 정리해줘", request_type="report")
     assert called == []
     assert res["request_type"] == s.NEW and talk.asked[-1] == "서울 전체 사망자 수 정리해줘"
-
-
-def test_report_pick_without_indicator_or_year_still_makes_the_report(
-    talk: Talk, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    called = _report_spy(monkeypatch)
-    talk.say("부산 출생아 최근 5년 보여 줘")
-    talk.say("지금까지 본 서울 자료 묶어줘", request_type="report")
-    assert called == ["지금까지 본 서울 자료 묶어줘"]
 
 
 def test_split_table_answer_follow_up_asks_each_measure() -> None:
@@ -3561,24 +3448,6 @@ def test_report_agent_state_survives_a_refusal_turn() -> None:
         after = s.next_state(prev, "q", res, {})
         assert after["report_agent"]["declined"] is True and after["report_agent"]["report_id"] == 7
     assert "report_agent" not in s.next_state({"turn_no": 1}, "q", valued, {})
-
-
-def test_report_answer_keeps_the_last_statistics_answer() -> None:
-    """'지금까지 정리해줘'(로그인 → 대화 보고서) 뒤 '막대로' · '자세히'는 앞 통계 답을 가리킨다
-    (11/29 PR 검토 #249/#250: 보고서 글이 직전 답이 되어 '값이 하나라 그래프로 그릴 수 없습니다')"""
-    last = {"status": "ok", "answer": "서울 출생아 수 추이", "chart": {"type": "line"}}
-    prev = {"turn_no": 1, "last": last, "history": ["추이"], "conditions": {"type": "trend"}}
-    report = {
-        "status": "ok",
-        "answer": "통계 분석 보고서 …",
-        "request_type": s.REPORT,
-        "result": {"status": "ok", "reused": True},
-        "parsed": {},
-        "chart": None,
-    }
-    after = s.next_state(prev, "지금까지 정리해줘", report, {})
-    assert after["last"] == last and after["history"] == ["추이"]
-    assert after["conditions"] == {"type": "trend"} and after["turn_no"] == 2
 
 
 def test_age_change_drops_the_birth_year() -> None:

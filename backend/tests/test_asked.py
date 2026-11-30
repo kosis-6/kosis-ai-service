@@ -2,7 +2,7 @@
 
 import asyncio
 
-from app.services import asked, dict_binding
+from app.services import asked, dict_binding, indicators
 
 PLAN = {
     "shared": {"region": "서울", "year": 2020},
@@ -53,6 +53,8 @@ def test_gate_checks_each_indicator_against_its_own_table(monkeypatch):
 
     monkeypatch.setattr(asked, "plan", fake_plan)
     monkeypatch.setattr(dict_binding, "shadow", fake_shadow)
+    # 지역 이름은 통계 DB(region_aliases)에서 읽는다. 데이터 없는 CI DB 에서도 돌게 막는다
+    monkeypatch.setattr(indicators, "find_regions", lambda t: ["서울"] if "서울" in t else [])
     result = {
         "status": "ok",
         "split_by": "indicator",

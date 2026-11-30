@@ -27,7 +27,7 @@ export async function deleteConversation(sessionId: string): Promise<void> {
 }
 
 /** 화면에서 바꾼 차트 모양(꺾은선 · 막대 · 표)을 그 답에 남긴다. 보고서는 서버의 답을 복사해
- *  만들어서, 남기지 않으면 말로 만든 보고서('보고서 만들어줘' · 제안 칩 · '정리해줘')와 다시 연
+ *  만들어서, 남기지 않으면 말로 만든 보고서('보고서 만들어줘' · 제안 칩 · '보고서로 정리해줘')와 다시 연
  *  대화가 처음 모양으로 돌아갔다 */
 export async function saveChartView(sessionId: string, turnId: number, view: ChartView): Promise<void> {
   const res = await authFetch(`/conversations/${encodeURIComponent(sessionId)}/turns/${turnId}/chart-view`, {
