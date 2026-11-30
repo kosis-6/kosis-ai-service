@@ -136,3 +136,14 @@ def no_question_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.core.config import get_settings
 
     monkeypatch.setattr(get_settings(), "question_cache", False)
+
+
+@pytest.fixture(autouse=True)
+def no_answer_judge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """답 판정(Gemma)은 테스트에서 기본으로 끈다 (네트워크 없이). 설정에 Gemma 주소가 있으면
+    대화 테스트가 실제 판정을 불러, 판정이 '틀림'이면 다시 계산하다 실제 통계 DB를 불렀고
+    실행마다 결과가 바뀌었다. 판정 고리는 test_judged_* · test_repick 등이 enabled 와 verdict 를
+    직접 바꿔 본다"""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "answer_judge", False)
