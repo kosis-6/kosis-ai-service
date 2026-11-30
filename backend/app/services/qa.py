@@ -3042,6 +3042,9 @@ def _substituted(q, result):
         # 혼자 조건을 바꿔 '성공'이 된다. 표 경로는 후보를 모두 정확히 계산해 본 뒤 자기 대안
         # 단계(dynamic_indicator._substituted)로 간다
         return result
+    if rest := result.get("rest_regions"):
+        # 여러 지역 중 그해에 없던 지역을 빼고 남은 한 지역 (calc_existing): 그 지역의 값 질문으로
+        q = {**q, "regions": rest, "type": "value"}
     swap = substitute.plan(q, result, _dong_labels)
     if swap is None:
         return result
@@ -3058,6 +3061,11 @@ def _substituted(q, result):
         return result
     flow.add("대안 답변", "ok", f"{swap.name} {swap.before} → {swap.after}")
     marked = substitute.mark(again, swap)
+    if rest:
+        # 뺀 지역 안내(물은 해 기준)와 판정 요약의 '자료 없는 지역'을 바꾼 답에도 남긴다
+        absent = [n for n in result.get("notes") or [] if n not in (marked.get("notes") or [])]
+        marked["notes"] = [*absent, *(marked.get("notes") or [])]
+        marked["absent_regions"] = result.get("absent_regions")
     if (swap.name == "연도" and result.get("status") == "out_of_range") or swap.name == "연령":
         # 사전 표에 물은 해 · 연령 구간이 없을 뿐, 다른 통계표에는 있을 수 있다.
         # 대안을 내기 전에 통계표를 먼저 찾는다 (ask_session._table_for_asked_year)
@@ -3400,7 +3408,12 @@ def _compute(q):
             return whole
         again = calc(rest) if len(rest) > 1 else parts[rest[0]]
         if again.get("status") != "ok":
-            return whole
+            if len(rest) > 1 or again.get("status") != "out_of_range":
+                return whole
+            # 남은 지역도 그해 자료가 없다 ('1990년 세종 · 대전': 총인구는 2008년부터). 남은 지역의
+            # 결과로 넘겨 연도 대안이 남은 지역 하나의 값으로 바꿔 답하게 한다 (_substituted 가
+            # rest_regions 를 본다). 세종은 자료가 없다고 밝힌다 (11/30 세진)
+            again["rest_regions"] = rest
         notes = []
         for r, p in gone.items():
             where = p.get("region") or r

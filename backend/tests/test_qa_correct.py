@@ -2058,6 +2058,35 @@ def test_compare_answers_regions_that_existed_and_says_when_all_can_be_compared(
     assert seen[0] == ("compare", ["세종", "대전"]) and ("value", ["대전"]) in seen
 
 
+def test_remaining_region_before_the_data_uses_the_year_alternative(monkeypatch) -> None:
+    """'1990년 세종이랑 대전': 세종은 그 해에 없고 대전도 자료가 2008년부터면 대전만 2008년 값으로
+    답하고(연도 대안), 세종은 1990년 값이 없다고 밝힌다 (11/30 세진: 대전만 답하고 세종 안내)"""
+    monkeypatch.setattr(qa, "get_settings", lambda: type("S", (), {"alternative_answer": True})())
+
+    def fake(q, ind, kind, regions, year, sex, ages, hi):
+        if "세종" in regions:
+            return {
+                "status": "region_not_in_year",
+                "region": "세종특별자치시",
+                "available_from": 2012,
+            }
+        if year < 2008:
+            return {
+                "status": "out_of_range",
+                "indicator": "총인구",
+                "available_years": [2008, 2025],
+            }
+        return {"status": "ok", "region": regions[0], "value": 1480895, "notes": []}
+
+    monkeypatch.setattr(qa, "_compute_population", fake)
+    q = {"type": "compare", "indicator": "총인구", "regions": ["세종", "대전"], "year": 1990}
+    r = qa.compute(q)
+    assert r["status"] == "ok" and r["value"] == 1480895
+    assert r["changed_condition"]["to"] == "2008년"
+    assert "세종특별자치시는 2012년에 생겨 1990년 값이 없습니다" in r["notes"]
+    assert r["absent_regions"] == [{"region": "세종특별자치시", "born": 2012}]
+
+
 @pytest.mark.parametrize(
     ("question", "top"),
     [
