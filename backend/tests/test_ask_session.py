@@ -3672,6 +3672,51 @@ def test_lost_measures_are_table_measures_compute_cannot_redo() -> None:
     assert s.lost_measures(conditions) == ["개 키우는 가구 수"]
 
 
+def test_split_measure_follow_up_keeps_the_recent_period_and_is_judged(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    talk.user_id = None
+    value = {**BASE, "type": "value", "year": 2020, "start_year": None, "end_year": None}
+    talk.parsed = value
+    first = "2020년 부산 출생아 수"
+    talk.say(first)
+    table_measure = "개 보유 가구"
+    table = {
+        **value,
+        "indicator": table_measure,
+        "dynamic_spec": {"name": table_measure, "fixed": {"type": "parts"}},
+    }
+    measures = {"출생아 수": value, table_measure: table}
+    talk.store[talk.sid][0]["conditions"].update(
+        indicators=list(measures), measure_conditions=measures
+    )
+
+    async def ask(question, adjust=None):
+        talk.asked.append(question)
+        name = table_measure if table_measure in question else "출생아 수"
+        parsed = {**BASE, "indicator": name, "year": 2025, "start_year": 2021, "end_year": 2025}
+        res = talk._result(adjust(parsed) if adjust else parsed, question)
+        res["result"]["sex"] = "계"
+        return res
+
+    judged = []
+
+    async def verdict(question, parsed, result):
+        judged.append((question, parsed["type"], [len(p["series"]) for p in result["split"]]))
+        return {"reason": "없음", "missing": "", "verdict": "ok"}
+
+    monkeypatch.setattr(qa, "ask", ask)
+    monkeypatch.setattr(s.answer_judge, "enabled", lambda: True)
+    monkeypatch.setattr(s.answer_judge, "verdict", verdict)
+
+    res = talk.say("최근 5년은?")
+
+    assert res["status"] == "ok" and res["request_type"] == s.CHANGE
+    assert res["changed"] == ["period", "type"]
+    assert talk.asked[1:] == ["최근 5년 부산 출생아 수 추이", "최근 5년 부산 개 보유 가구 추이"]
+    assert judged == [(f"{first} → 이어서: 최근 5년은?", "trend", [5, 5])]
+
+
 def test_measure_question_does_not_inherit_the_previous_indicator() -> None:
     """지표마다 나눠 묻는 말은 그 지표를 물은 말이다: 사전에 없는 이름이어도 앞 지표를 이어받지
     않는다. 지역 · 기간은 전처럼 이어받는다"""

@@ -1257,10 +1257,17 @@ def measure_questions(conditions: dict) -> list[tuple[str, str]]:
     if len(names) < 2 or not any(m.get("dynamic_spec") for m in measures.values()):
         return []
     clean = {"term": None, "indicators": None, "measure_conditions": None, "dynamic_spec": None}
-    return [
-        (name, inherited_question({**measures.get(name, conditions), **clean, "indicator": name}))
-        for name in names
-    ]
+    asks = []
+    for name in names:
+        measure = {**measures.get(name, conditions), **clean, "indicator": name}
+        recent = (measure.get("asked") or {}).get("recent")
+        if measure.get("type") == "trend" and recent and not measure.get("end_year"):
+            # 자료의 마지막 해를 기준으로 각 표에서 기간을 정한다. 앞 답의 연도는 쓰지 않는다.
+            text = inherited_question({**measure, "year": None})
+            asks.append((name, f"최근 {recent}년 {text} 추이"))
+        else:
+            asks.append((name, inherited_question(measure)))
+    return asks
 
 
 def lost_measures(conditions: dict) -> list[str]:
@@ -1275,11 +1282,12 @@ def lost_measures(conditions: dict) -> list[str]:
     ]
 
 
-async def _measures_apart(conditions: dict, asks: list, state: dict, user_id: int | None) -> dict:
+async def _measures_apart(question: str, asks: list, state: dict, user_id: int | None) -> dict:
     """지표마다 바뀐 조건으로 다시 찾아 계산한다. 한 문장으로 다시 찾으면 지표를 다시 나눠야
     하는데 그 나눔이 늘 같지 않다"""
-    res, _, _ = await _separate_measures(inherited_question(conditions), asks, state, user_id)
-    res["request_type"] = CHANGE
+    searched = " 그리고 ".join(asked for _, asked in asks)
+    res, _, _ = await _separate_measures(searched, asks, state, user_id)
+    res.update(question=question, search_question=searched)
     return res
 
 
@@ -2765,28 +2773,27 @@ async def _turn(
                     res = await _household_age_ratio(inherited_question(conditions))
                 if res is None and asks and lost_measures(conditions):
                     # 함께 다시 계산하면 그 표 지표만 빠진 답이 된다: 처음부터 지표마다 나눠 묻는다
-                    res = await _measures_apart(conditions, asks, state, user_id)
-                    return res, sources, with_asked_shape(res, question, delta.get("chart"))
-                if res is None:
-                    res = await _answer(conditions, trace)
+                    res = await _measures_apart(question, asks, state, user_id)
+                else:
+                    if res is None:
+                        res = await _answer(conditions, trace)
+                    status = res.get("status")
+                    retry_region = (
+                        status in REGION_RETRY_STATUSES
+                        and "regions" in changed
+                        and conditions.get("dynamic_spec")
+                    )
+                    retry_period = "period" in changed and status == "out_of_range"
+                    if (status in table_guide.SEARCH_INSTEAD or retry_period) and asks:
+                        res = await _measures_apart(question, asks, state, user_id)
+                    elif status in table_guide.SEARCH_INSTEAD or retry_region or retry_period:
+                        res["search_question"] = inherited_question(conditions)
                 res["request_type"] = CHANGE
                 # 판정 대상 고르기(judgeable)에 쓴다. apply_changes 가 따라 바꾼 것
                 # (지역이 늘어 값 → 비교)은 changed 에 안 남아 앞 · 뒤 조건을 견준다
                 res["changed"] = changed_for_judge(
                     state["conditions"], conditions, changed, delta.get("changes") or {}
                 )
-                status = res.get("status")
-                retry_region = (
-                    status in REGION_RETRY_STATUSES
-                    and "regions" in changed
-                    and conditions.get("dynamic_spec")
-                )
-                retry_period = "period" in changed and status == "out_of_range"
-                if (status in table_guide.SEARCH_INSTEAD or retry_period) and asks:
-                    res = await _measures_apart(conditions, asks, state, user_id)
-                    return res, sources, with_asked_shape(res, question, delta.get("chart"))
-                if status in table_guide.SEARCH_INSTEAD or retry_region or retry_period:
-                    res["search_question"] = inherited_question(conditions)
                 return res, sources, with_asked_shape(res, question, delta.get("chart"))
             delta["request_type"] = NEW
         if delta["request_type"] == CHART:
