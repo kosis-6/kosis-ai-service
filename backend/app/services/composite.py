@@ -204,6 +204,8 @@ class Getter:
             # 질문 전체의 변화량 순위(두 해 차이로 매김)는 change step 이 한다: get 은 그 해의 값만
             "rank_by": None,
             "change_from": None,
+            # 질문 전체의 '지역들의 평균'(region_mean)은 aggregate step 이 한다: get 은 지역마다 값
+            "region_mean": False,
             "asked": {**(self.parsed.get("asked") or {}), "latest": year is None},
         }
         if sex:
@@ -275,6 +277,7 @@ class Getter:
                     "end_year": None,
                     "rank_by": None,
                     "change_from": None,
+                    "region_mean": False,
                     "asked": {**(self.parsed.get("asked") or {}), "latest": year is None},
                     **({"sex": sex, "split_sex": False} if sex else {}),
                 }
@@ -308,6 +311,7 @@ class Getter:
             "end_year": None,
             "rank_by": None,
             "change_from": None,
+            "region_mean": False,
             **({"sex": sex, "split_sex": False} if sex else {}),
         }
         self.calls += 1
@@ -603,11 +607,17 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         )
     if assumed := _assumed(p["steps"], all_):
         result["assumed"] = assumed
+    time_notes = getter.time_notes
+    if "~" in str(result.get("as_of") or "") and time_notes:
+        # 여러 해 답(5년 합 · 매년)에 "2025년 기준으로 답했습니다"를 그대로 두면 판정이
+        # "한 해만 봤다"고 건다. 기간을 밝힌다
+        last = str(result["as_of"]).rstrip("년").split("~")[-1]
+        time_notes = [f"{result['as_of']} 값으로 답했습니다 (가장 최근 자료인 {last}년까지)"]
     result["notes"] = [
         *assumed,
         *result["notes"],
         *leads,
-        *getter.time_notes,
+        *time_notes,
         "질문을 계산 순서로 나눠 차례로 계산했습니다",
     ]
     # 답 판정이 "걸러내기 · 변화량이 빠졌다"고 틀리게 걸지 않도록 계산 순서를 결과에 남긴다

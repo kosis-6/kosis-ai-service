@@ -269,14 +269,15 @@ def test_filter_above_nation_names_the_base_value() -> None:
 
 
 def test_getter_fetches_nation_and_asked_regions_without_the_question_change(monkeypatch) -> None:
-    """get 은 그 해 값만: 질문 전체의 변화량 순위(rank_by · change_from)를 물려받지 않는다.
+    """get 은 그 해 값만: 질문 전체의 변화량 순위(rank_by · change_from) · 지역 평균
+    (region_mean)을 물려받지 않는다.
     걸러내기 기준 전국 값은 따로, 질문이 정한 지역(춘천시)은 지역 값으로 가져온다"""
     from app.services import multi_indicator
 
     seen: list[tuple] = []
 
     async def one(asked, p, found, target, kind=None):
-        seen.append((kind, p.get("regions"), p.get("rank_by"), p.get("change_from")))
+        seen.append((kind, p.get("regions"), p.get("rank_by") or p.get("region_mean")))
         if kind == "rank":
             ranking = [{"region": "서울", "value": 20.0}, {"region": "전남", "value": 28.0}]
             result = {"status": "ok", "year": 2025, "unit": "%", "ranking": ranking}
@@ -288,16 +289,16 @@ def test_getter_fetches_nation_and_asked_regions_without_the_question_change(mon
 
     monkeypatch.setattr(multi_indicator, "_one", one)
     targets = [{"span": "고령인구 비율", "question": "고령인구 비율", "conditions": {}}]
-    parsed = {"rank_by": "increase", "change_from": 2021}
+    parsed = {"rank_by": "increase", "change_from": 2021, "region_mean": True}
     getter = composite.Getter("질문", parsed, {}, targets, {})
     getter.need_nation = True
     t = asyncio.run(getter(0, "all", ["latest"]))
     assert t.single("전국") == 22.0 and t.single("전남") == 28.0
-    assert seen == [("rank", [], None, None), ("value", ["전국"], None, None)]
+    assert seen == [("rank", [], False), ("value", ["전국"], False)]
     seen.clear()
     getter.pinned = ["춘천시"]
     t = asyncio.run(getter(0, ["춘천시"], ["latest"]))
-    assert t.regions() == ["춘천시"] and seen == [("value", ["춘천시"], None, None)]
+    assert t.regions() == ["춘천시"] and seen == [("value", ["춘천시"], False)]
 
 
 def test_single_target_without_span_uses_the_dictionary_indicator(monkeypatch) -> None:
