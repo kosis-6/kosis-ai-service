@@ -4359,7 +4359,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
     if not (judging and judgeable(res)):
         failure = failed_retryable(res) if get_settings().agent_on_failure else None
         if failure is None:
-            qa.finish_understand_cache(res, False)
+            qa.finish_understand_cache(res, None)
             await dynamic_indicator.finish_plan_cache(res, None)
             return
     shown, asked = judge_question(res, state, question)
@@ -4369,7 +4369,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         progress.now(progress.CHECK)
         first = await answer_judge.verdict(shown, res.get("parsed"), res.get("result"))
         if first is None:
-            qa.finish_understand_cache(res, False)
+            qa.finish_understand_cache(res, None)
             await dynamic_indicator.finish_plan_cache(res, None)
             return
         record: dict = {"first": first}
@@ -4385,7 +4385,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         record["continue_after_refusal"] = True
     record["shown"] = shown  # 후보 칸 다시가 후보마다 같은 질문 글로 판정한다
     res.setdefault("trace", {})["answer_judge"] = record
-    qa.finish_understand_cache(res, first["verdict"] == "ok")
+    qa.finish_understand_cache(res, first["verdict"] == "ok" if failure is None else None)
     await dynamic_indicator.finish_plan_cache(res, first["verdict"])
     if first["verdict"] == "retry" and _disclosed_change(res, first):
         # 대안 답변: 자료가 없어 조건 하나를 바꾸고 첫 문장에 밝혔다. 판정이 그 조건을 걸면 잘못이

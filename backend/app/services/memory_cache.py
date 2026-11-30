@@ -41,9 +41,11 @@ class MemoryCache:
             while len(self._items) > self.maxsize:
                 self._items.popitem(last=False)
 
-    def delete(self, key: Any) -> None:
+    def delete(self, key: Any, *, value: Any = MISSING) -> None:
         with self._lock:
-            self._items.pop(key, None)
+            item = self._items.get(key)
+            if item is not None and (value is MISSING or item[1] is value):
+                del self._items[key]
 
     def clear(self) -> None:
         with self._lock:

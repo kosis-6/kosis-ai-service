@@ -100,3 +100,22 @@ def test_answer_with_a_different_interpretation_does_not_cache_the_original(hcx)
 
     asyncio.run(ask_twice())
     assert len(hcx) == 2
+
+
+@pytest.mark.parametrize("verdict", [False, None, True])
+def test_only_an_explicit_rejection_evicts_a_used_interpretation(hcx, verdict) -> None:
+    async def query():
+        question = "서울 인구 몇 명이야?"
+        trace = {}
+        parsed = await qa.understand(question, trace)
+        qa.finish_understand_cache({"parsed": parsed, "trace": trace}, accepted=True)
+        used = {}
+        parsed = await qa.understand(question, used)
+        assert used["understand_cached"] is True
+        qa.finish_understand_cache({"parsed": parsed, "trace": used}, accepted=verdict)
+        again = {}
+        await qa.understand(question, again)
+        assert bool(again.get("understand_cached")) is (verdict is not False)
+
+    asyncio.run(query())
+    assert len(hcx) == (2 if verdict is False else 1)

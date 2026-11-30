@@ -72,7 +72,9 @@ UNDERSTAND_CACHE = MemoryCache("understand", maxsize=1024, ttl=3600)
 _UNDERSTAND_CACHE_CANDIDATE: ContextVar[dict | None] = ContextVar(
     "understand_cache_candidate", default=None
 )
-_UNDERSTAND_CACHE_HIT: ContextVar[bool] = ContextVar("understand_cache_hit", default=False)
+_UNDERSTAND_CACHE_HIT: ContextVar[tuple[tuple, dict] | None] = ContextVar(
+    "understand_cache_hit", default=None
+)
 
 
 CACHE_TAIL = re.compile(r"[\s?？!！.。~]+$")
@@ -89,7 +91,7 @@ async def understand(question, trace=None):
     use_cache = get_settings().question_cache
     key = _cache_key(question, hi)
     if use_cache and (hit := UNDERSTAND_CACHE.get(key)) is not MISSING:
-        _UNDERSTAND_CACHE_HIT.set(True)
+        _UNDERSTAND_CACHE_HIT.set((key, hit))
         if trace is not None:
             trace["hcx_raw"], trace["understand_cached"] = hit["raw"], True
         flow.add("질문 이해", "캐시", _understood(hit["parsed"]))
@@ -131,11 +133,15 @@ async def understand(question, trace=None):
     return result
 
 
-def finish_understand_cache(res: dict, accepted: bool) -> None:
+def finish_understand_cache(res: dict, accepted: bool | None) -> None:
     """최종 답 판정을 통과한 질문 해석만 캐시에 저장한다. 미검증 후보는 요청 종료 때 버린다."""
     trace = res.setdefault("trace", {})
-    if _UNDERSTAND_CACHE_HIT.get():
+    if hit := _UNDERSTAND_CACHE_HIT.get():
         trace["understand_cached"] = True
+        if accepted is False:
+            key, entry = hit
+            UNDERSTAND_CACHE.delete(key, value=entry)
+    _UNDERSTAND_CACHE_HIT.set(None)
     candidate = trace.pop("understand_candidate", None) or _UNDERSTAND_CACHE_CANDIDATE.get()
     _UNDERSTAND_CACHE_CANDIDATE.set(None)
     if not accepted or not candidate or not get_settings().question_cache:
@@ -5165,7 +5171,7 @@ async def _loading_result(error):
 async def ask(question, adjust=None):
     question = _localized_question(question)
     _UNDERSTAND_CACHE_CANDIDATE.set(None)
-    _UNDERSTAND_CACHE_HIT.set(False)
+    _UNDERSTAND_CACHE_HIT.set(None)
     trace = {}
     start = time.perf_counter()
     parsed = await understand(question, trace)
