@@ -2750,7 +2750,9 @@ async def _session_turns(session_id: str, user_id: int | None) -> list[dict]:
         )
         turns = [dict(r) for r in rows.mappings()]
     kept = [
-        t for t in turns if (t["response"] or {}).get("reportable") and t["response"].get("figure")
+        t
+        for t in turns
+        if (t["response"] or {}).get("reportable") and figure.figures(t["response"])
     ]
     return kept[-reports.MAX_ITEMS :]
 
@@ -4588,11 +4590,15 @@ def _same_dictionary_table(parsed: dict, computed: dict | None, found: dict | No
 def _attach_figure(res: dict) -> None:
     """대표 수치(figure)와 보고서에 담을 수 있는지(reportable)를 붙인다. 답은 바꾸지 않는다"""
     try:
-        res["figure"] = figure.figure_of(res.get("result"), res.get("parsed"))
+        figs = figure.figures_of(res.get("result"), res.get("parsed")) or []
+        # 지표 하나면 figure, 지표 여럿을 함께 물은 묶음이면 figures (지표마다 하나)
+        res["figure"] = figs[0] if len(figs) == 1 else None
+        res["figures"] = figs if len(figs) > 1 else None
         res["reportable"] = figure.reportable(res)
+        res["unreportable"] = None if res["reportable"] else figure.why_not(res)
     except Exception:
         logger.exception("대표 수치 만들기 실패")
-        res["figure"], res["reportable"] = None, False
+        res["figure"], res["figures"], res["reportable"] = None, None, False
 
 
 def _summary(result: dict | None) -> dict | None:
