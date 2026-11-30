@@ -83,7 +83,14 @@ def record(
     }
     if error is not None:
         row["error"] = str(getattr(error, "code", "") or type(error).__name__)
+        if (after := getattr(error, "retry_after", None)) is not None:
+            row["retry_after"] = round(after, 1)
     calls.append(row)
+
+
+def last_rate_limit(calls: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """이 요청에서 호출 제한에 걸린 마지막 호출. 없으면 None"""
+    return next((c for c in reversed(calls or []) if c.get("outcome") == "rate_limit"), None)
 
 
 def totals(calls: list[dict[str, Any]] | None) -> dict[str, Any]:

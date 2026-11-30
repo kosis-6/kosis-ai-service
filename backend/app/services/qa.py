@@ -3,6 +3,8 @@ import json
 import logging
 import re
 import time
+import unicodedata
+from contextvars import ContextVar
 from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -34,6 +36,7 @@ from app.services import (
     timeref,
     understand_merged,
 )
+from app.services import band as unit_band
 from app.services.hcx_client import HcxClient, HcxError
 from app.services.josa import josa, ro
 from app.services.memory_cache import MISSING, MemoryCache
@@ -66,6 +69,12 @@ async def _chat(prompt, system, temperature=0.1, trace=None):
 
 
 UNDERSTAND_CACHE = MemoryCache("understand", maxsize=1024, ttl=3600)
+_UNDERSTAND_CACHE_CANDIDATE: ContextVar[dict | None] = ContextVar(
+    "understand_cache_candidate", default=None
+)
+_UNDERSTAND_CACHE_HIT: ContextVar[tuple[tuple, dict] | None] = ContextVar(
+    "understand_cache_hit", default=None
+)
 
 
 CACHE_TAIL = re.compile(r"[\s?？!！.。~]+$")
@@ -82,6 +91,7 @@ async def understand(question, trace=None):
     use_cache = get_settings().question_cache
     key = _cache_key(question, hi)
     if use_cache and (hit := UNDERSTAND_CACHE.get(key)) is not MISSING:
+        _UNDERSTAND_CACHE_HIT.set((key, hit))
         if trace is not None:
             trace["hcx_raw"], trace["understand_cached"] = hit["raw"], True
         flow.add("질문 이해", "캐시", _understood(hit["parsed"]))
@@ -109,8 +119,42 @@ async def understand(question, trace=None):
     result = await run_in_threadpool(correct, question, parsed)
     flow.add("질문 이해", llm, _understood(result))
     if use_cache:
-        UNDERSTAND_CACHE.set(key, {"raw": text, "parsed": copy.deepcopy(result)})
+        # 질문 해석만 성공해도 정답인 것은 아니다. 최종 답 판정이 통과한 요청에서만
+        # finish_understand_cache()가 저장하도록 후보로 보류한다.
+        if trace is not None:
+            candidate = {
+                "key": key,
+                "value": {"raw": text, "parsed": copy.deepcopy(result)},
+            }
+            trace["understand_candidate"] = candidate
+            # 표 계산으로 res/trace 객체가 교체돼도 최종 판정까지 후보를 보존한다.
+            # ContextVar 는 동시에 처리되는 요청마다 분리된다.
+            _UNDERSTAND_CACHE_CANDIDATE.set(candidate)
     return result
+
+
+def finish_understand_cache(res: dict, accepted: bool | None) -> None:
+    """최종 답 판정을 통과한 질문 해석만 캐시에 저장한다. 미검증 후보는 요청 종료 때 버린다."""
+    trace = res.setdefault("trace", {})
+    if hit := _UNDERSTAND_CACHE_HIT.get():
+        trace["understand_cached"] = True
+        if accepted is False:
+            key, entry = hit
+            UNDERSTAND_CACHE.delete(key, value=entry)
+    _UNDERSTAND_CACHE_HIT.set(None)
+    candidate = trace.pop("understand_candidate", None) or _UNDERSTAND_CACHE_CANDIDATE.get()
+    _UNDERSTAND_CACHE_CANDIDATE.set(None)
+    if not accepted or not candidate or not get_settings().question_cache:
+        return
+    # 판정은 최종 답에 대한 것이다. 표 검색이나 조건 대안으로 해석이 바뀌었으면 최초 해석을
+    # 승인한 것이 아니다. 풀이 과정에 붙는 기록만 빼고 두 해석이 같은지 확인한다.
+    diagnostics = {"corrections", "raw", "gate_reasons", "dictionary_shortcut"}
+    before, after = candidate["value"]["parsed"], res.get("parsed") or {}
+    if {k: v for k, v in before.items() if k not in diagnostics} != {
+        k: v for k, v in after.items() if k not in diagnostics
+    }:
+        return
+    UNDERSTAND_CACHE.set(candidate["key"], candidate["value"])
 
 
 MERGED_MAX_TOKENS = 512
@@ -457,7 +501,9 @@ BIRTH_PAIR_NOTE = (
 BIRTH_PER_WOMAN = re.compile(r"한\s*명(?:이|당)|평생")
 BIRTH_CLEAR = re.compile(r"한\s*명(?:이|당)|평생|태어|낳았|낳은")
 LEVEL_CITY = re.compile(r"전국\s*(의\s*)?시\s*(중|가운데)|시\s*단위")
-ASCENDING = re.compile(r"꼴찌|최하위|가장\s*(낮|적)|제일\s*(낮|적)")
+ASCENDING = re.compile(
+    r"꼴찌|최하위|가장\s*(낮|적)|제일\s*(낮|적)|(?:낮은|적은|작은)\s*순|오름차순"
+)
 DESCENDING = re.compile(r"(높|많)(은|게|을)|상위|1등|1위|top", re.I)
 DECREASE = re.compile(r"낮|적은|적게|감소|줄|유출|빠져")
 TOP_N = re.compile(r"(상위|하위)\s*(\d+)|(\d+)\s*(곳|개|위까지)(?!\s*\S*\s*중)")
@@ -519,6 +565,55 @@ UNSUPPORTED_MEASURE = re.compile(
     r"\d+\s*년\s*반|\d+\s*개월|(?:결혼|혼인|동거|거주|근속|재직)\s*기간|체중|몸무게|키가|"
     r"임신\s*(?:기간|주수|\d+\s*주)|\d+\s*주\s*(?:차|에서|부터|\s*~|\s*사이|\s*만에|\s*미만|\s*이상)"
 )
+
+
+def unsplit_condition(question):
+    """사전 지표가 나눠 두지 않은 조건 (체중 · 임신 주수 · 혼인 기간 · '5년 미만' 같은 단위 구간,
+    '고령산모' · '저체중아' 같은 구간 정의어). 사전으로는 그 값을 낼 수 없어 그 조건으로 나뉜
+    통계표를 찾는다. 기간을 말한 '년' 구간('2015~2024년' · '23~24년' · '최근 5년 넘게')은 뺀다"""
+    if words := unit_band.asked_words([question]):
+        return words[0].word
+    if m := UNSUPPORTED_MEASURE.search(question):
+        return m[0].strip()
+    for b, shown in unit_band.parse_ask(question):
+        if not _period_band(question, b, shown):
+            return shown
+    return None
+
+
+def _period_band(question, band, shown):
+    """'년' 구간이 조건이 아니라 기간인가. 그 길이를 가진 대상을 바로 앞에 말했으면 조건이다
+    ('혼인 지속기간 5년 미만' · '결혼 5년 미만' · '동거기간 20~24년'). 대상 없이 말한 두 해
+    사이('23~24년'), 때를 말하는 말 뒤('최근 5년 넘게'), 뒤에 변화를 묻는 말('5년 넘게 인구가
+    줄어든')은 기간이다. 연도('2015~2024년')는 언제나 기간"""
+    if band.unit != "년":
+        return False
+    if any(v is not None and v >= 1900 for v in (band.lo, band.hi)):
+        return True
+    text = unicodedata.normalize("NFKC", question)
+    at = text.find(shown)
+    if at < 0:
+        return False
+    before = text[:at].split()
+    word = POPULATION_PARTICLE.sub("", before[-1]) if before else ""
+    timed = bool(word) and (bool(LATEST.fullmatch(word)) or _time_word(word))
+    if word and not timed and not indicators.find_regions(word):
+        return False  # 앞의 말이 그 길이를 가진 대상이다
+    if timed or (band.lo is not None and band.hi is not None):
+        return True
+    return bool(CHANGE_ASK.search(text[at + len(shown) :]))
+
+
+def _unsplit(indicator, cond):
+    """사전으로 답하지 않고 그 조건으로 나뉜 통계표를 찾는다 (unknown_indicator → 통계표 찾기)"""
+    return {
+        "status": "unknown_indicator",
+        "indicator": indicator,
+        "reason": f"{indicator} 자료는 '{cond}' 조건으로 나뉘어 있지 않아 "
+        "그 조건으로 나뉜 통계표를 찾아야 합니다.",
+    }
+
+
 WILL_CHANGE = r"(오를|내릴|늘|줄|늘어날|줄어들|증가할|감소할|떨어질|올라갈|내려갈|회복할|반등할)"
 PREDICT = re.compile(rf"앞으로|향후|미래에?|전망|예측|예상(?!보다)|{WILL_CHANGE}\s*(까|지)")
 GUESS_TAIL = re.compile(r"(?:것|거)\s*같|(?:될|할)\s*(?:거|것)\s*래")
@@ -1279,9 +1374,17 @@ def correct(question, parsed, today=None):
     sp = indicators.spec(parsed.get("indicator"))
     is_comp = sp is not None and lookup.kind_of(sp) == "composition"
     group_compare = False
+    not_composition = False
     if is_comp and kind not in ("composition", "causal"):
         fix("type", "composition", "구성비 지표")
-    elif kind in ("value", "rank", "compare") and not is_comp and _by_group_members(question):
+    elif kind == "composition" and not is_comp:
+        population = sp is None or sp["name"] == "총인구"
+        if not (population and COMPOSITION_WORDS.search(question) and not ages):
+            kind = "rank" if BY_REGION.search(question) else "value"
+            fix("type", kind, "구성·비중을 묻지 않음")
+            not_composition = True
+    # 묶음 규칙은 유형을 고친 뒤에 본다: 질문 이해가 구성비로 읽은 '영남권 시도별 인구'도 묶음이다
+    if kind in ("value", "rank", "compare") and not is_comp and _by_group_members(question):
         # '영남권 시도별 … 비교' · '수도권 지역별' · '광역시별': 묶음 지역끼리 비교.
         # 지역별 목록(_read_region_list)으로 가면 전국 순위가 되거나('시별' → 첫 시도의 구 순위)
         # 묶음이 사라진다
@@ -1289,13 +1392,8 @@ def correct(question, parsed, today=None):
         if kind != "compare":
             fix("type", "compare", "묶음 안 지역별 비교")
             kind = "compare"
-    elif kind == "composition" and not is_comp:
-        population = sp is None or sp["name"] == "총인구"
-        if not (population and COMPOSITION_WORDS.search(question) and not ages):
-            new = "rank" if BY_REGION.search(question) else "value"
-            fix("type", new, "구성·비중을 묻지 않음")
-            if new == "rank":
-                _region_list(question, parsed, fix)
+    elif not_composition and kind == "rank":
+        _region_list(question, parsed, fix)
     _apply_time(question, parsed, fix, today)
     by_region_change = (
         not is_comp and not group_compare and _read_region_list(question, parsed, fix)
@@ -1486,6 +1584,7 @@ def correct(question, parsed, today=None):
     if housing := housing_population_condition(question):
         parsed["housing_condition"] = housing
     _one_region_years(parsed, fix)
+    _scope_pairs(question, parsed, fix)
     if (
         (route := _movement_route(question))
         and not parsed.get("indicators")
@@ -1513,14 +1612,17 @@ def correct(question, parsed, today=None):
         parsed["dated_months"] = True
         parsed.pop("months_each", None)
         parsed.setdefault("asked", {})["latest"] = False
+        _stock_months(parsed, fix)
         if fixes:
             parsed["corrections"] = fixes
         return parsed
     many_regions = len(parsed.get("regions") or []) > 1
+    # 묶음마다 달을 정했으면 ('2020년 3월 서울 … 2025년 5월 부산') 질문 전체의 달로 다시 읽지 않는다
+    pair_months = any(len(p) > 2 for p in parsed.get("pairs") or [])
     if parsed.get("months") and (parsed.get("type") != "value" or many_regions):
         fix("months_each", [list(parsed["months"][:2])], "달 범위를 지역 비교 · 순위에도")
         parsed["months"] = None
-    each = months_asked(question)
+    each = [] if pair_months else months_asked(question) or _month_ends(question, parsed)
     if not parsed.get("months") and each and _month_points_ok(question, parsed):
         parsed["months_each"] = each
         if len(each) > 1 and many_regions:
@@ -1532,9 +1634,38 @@ def correct(question, parsed, today=None):
             fix("type", "compare", "여러 지역의 달 값")
         elif parsed.get("type") == "trend" and not parsed.get("start_year"):
             fix("type", "value", "한 해의 달")
+    _stock_months(parsed, fix)
     if fixes:
         parsed["corrections"] = fixes
     return parsed
+
+
+def _each_month_end(q, spans):
+    """인구 계산 지표는 한 시점(그달 말)의 값이라 달을 더하지 않는다: 달 범위('1~3월')는
+    달마다 그달 말 값이다. 추이는 그대로. 나눌 것이 없으면 None"""
+    sp = indicators.spec(q.get("indicator") or "")
+    if not (sp and sp.get("method") == "computed") or q.get("type") == "trend":
+        return None
+    if all(a == b for a, b in spans):
+        return None
+    return [[m, m] for m in dict.fromkeys(m for a, b in spans for m in range(a, b + 1))]
+
+
+def _stock_months(parsed, fix):
+    """한 해 안의 달 범위를 물은 인구 질문 ('2024년 1~3월 서울 인구') → 달마다 그달 말 값.
+    해를 넘는 연월 범위는 그대로"""
+    spans = [parsed["months"][:2]] if parsed.get("months") else []
+    spans += list(parsed.get("months_each") or [])
+    y0, y1 = parsed.get("start_year"), parsed.get("end_year")
+    if (y0 and y1 and y0 != y1) or not (each := _each_month_end(parsed, spans)):
+        return
+    fix("months_each", each, "인구는 그달 말 값이라 달마다")
+    parsed["months"] = None
+    parsed.pop("dated_months", None)
+    if y0 and y0 == y1:
+        parsed["start_year"] = parsed["end_year"] = None
+    if len(parsed.get("regions") or []) > 1 and parsed.get("type") == "value":
+        fix("type", "compare", "여러 지역의 달 값")
 
 
 def _movement_route(question):
@@ -1658,7 +1789,9 @@ def _cross(question, parsed, fix):
     else:
         fix("indicator", found.name, f"두 지표를 나눈 값 ({found.formula})")
         parsed["cross"] = found.as_dict()
-    if parsed.get("type") in (None, "other", "parse_error"):
+    if found.operand_years:
+        fix("type", "value", "명시한 두 연도의 값으로 하는 계산")
+    elif parsed.get("type") in (None, "other", "parse_error"):
         fix("type", "trend" if parsed.get("start_year") else "value", "두 지표를 나눈 값")
     elif parsed.get("type") == "compare" and len(parsed.get("regions") or []) <= 1:
         fix("type", "value", "'대비'는 두 지표를 나눈 것 (비교할 지역이 하나)")
@@ -1754,7 +1887,13 @@ def population_modifier(question):
                 if word := _modifier_word(before[-1]):
                     return word
             continue
-        if word := _modifier_word(m[1]):
+        start = m.start(1)
+        while start and question[start - 1].isdigit():
+            start -= 1
+        # 숫자까지 한 낱말로 본다: '2025년 인구'의 '년'은 숫자에 붙은 때 단위라 꾸미는 말이 아니고,
+        # '3인가구 인구'의 '3인가구'는 가구를 꾸미는 말이다
+        token = question[start : m.end(1)]
+        if word := _numeric_modifier(token) if start < m.start(1) else _modifier_word(token):
             return word
         # '가구의 85세 이상 인구' · '외국인 30대 인구': 숫자 연령은 이름 연령(노인 · 청년)과 달리
         # 위에서 지우지 않아 '인구' 바로 앞이 '이상' · '세'가 된다. 그 숫자 연령을 건너뛰고 앞의
@@ -1776,6 +1915,23 @@ def _modifier_word(token):
     ):
         return None
     return min(words, key=len)
+
+
+# 숫자에 붙은 때 · 연령 · 수량 단위로 시작하는 말 ('2025년' · '2025년까지' · '3월' · '30대' ·
+# '1990년생' · '100만' · '3개'): 단위 뒤에 무엇이 붙어도 꾸미는 말이 아니다.
+# '3세대' · '3대'(세대 수) · '3인가구'는 꾸미는 말의 일부다 (연령 '대'는 10의 배수: '30대')
+NUMERIC_UNIT = re.compile(
+    r"(?:\d+\s*(?:년|월|일|분기|세(?!대)|살|만|천|백|억|명|개|곳|위)|\d*0\s*대)"
+)
+
+
+def _numeric_modifier(token):
+    """숫자로 시작하는 '인구' 앞 말이 꾸미는 말이면 그 말 ('3인가구' · '2세대가구' · '2자녀가구').
+    숫자에 붙은 단위일 뿐이면 None ('2025년' · '30대')"""
+    word = POPULATION_PARTICLE.sub("", token) or token
+    if NUMERIC_UNIT.match(word) or _time_word(word):
+        return None
+    return word
 
 
 NUMERIC_AGE_TAIL = {"이상", "이하", "미만", "초과", "세", "살", "대", "만", "~", "-"}
@@ -1900,6 +2056,62 @@ def separate_measures(question):
     first, second = map(_measure_text, parts)
     questions = (_share_measure_scope(first, second), _share_measure_scope(second, first))
     return list(zip(names, questions, strict=True))
+
+
+def scope_pairs(question):
+    """묶음마다 연도와 지역이 함께 다른 질문 → [[지역, 연도], ...] ('2020년 서울 인구와 2025년 부산
+    인구'). 지역 목록 하나와 기간 하나로는 담을 수 없어 묶음마다 계산한다. 같은 해 두 지역 · 같은
+    지역 두 해는 조건 하나로 담고, 묶음마다 다른 지표를 말하면 지표 나누기가 맡는다 (None)"""
+    parts = [p.strip() for p in MEASURE_JOIN.split(question.strip()) if p.strip()]
+    if len(parts) < 2:
+        return None
+    pairs = []
+    for part in parts:
+        years = set(YEAR.findall(part))
+        places = [r for r in indicators.find_regions(part) if r != "전국"]
+        if len(years) != 1 or len(places) != 1:
+            return None
+        pair = [places[0], int(next(iter(years)))]
+        if len(months := months_asked(part)) == 1:
+            pair.append(months[0])  # 묶음마다 달 ('2020년 3월 서울 … 2025년 5월 부산')
+        pairs.append(pair)
+    if len({pair_period(p) for p in pairs}) < 2 or len({p[0] for p in pairs}) < 2:
+        return None
+    relation = re.compile(rf"(?:{MEASURE_RELATION.pattern})\S*")  # '비교해줘' · '차이는?'
+    measures = {m for p in parts if (m := _measure_phrase(relation.sub(" ", _without_months(p))))}
+    return pairs if len(measures) <= 1 else None
+
+
+def pair_period(pair):
+    return pair[1], tuple(pair[2]) if len(pair) > 2 else ()
+
+
+def _without_months(text):
+    """묶음 구절의 달 말('3월' · '1~3월' · '상반기')을 뺀 것: 묶음마다 다른 달은 측정이 아니다"""
+    text = MONTH_SPAN.sub(" ", text)
+    for word in HALF:
+        text = text.replace(word, " ")
+    return MONTH_ONE.sub(" ", QUARTER.sub(" ", text))
+
+
+def _scope_pairs(question, parsed, fix):
+    if (
+        parsed.get("type") not in ("value", "compare", "trend")
+        or len(parsed.get("indicators") or []) > 1
+        or parsed.get("cross")
+        or parsed.get("group")
+        or not (pairs := scope_pairs(question))
+    ):
+        return
+    parsed["pairs"] = pairs
+    if any(len(p) > 2 for p in pairs):
+        parsed["months"] = parsed["months_each"] = None  # 달은 묶음마다 (_pair_question)
+    fix("regions", [p[0] for p in pairs], "묶음마다 지역")
+    fix("year", max(p[1] for p in pairs), "묶음마다 연도")
+    parsed["start_year"] = parsed["end_year"] = None
+    if parsed.get("type") != "value":
+        fix("type", "value", "묶음마다 값")
+    parsed.setdefault("asked", {})["latest"] = False
 
 
 def unlisted_measure(question):
@@ -2551,8 +2763,8 @@ def _read_question(question, parsed, fix):
     if CAUSAL.search(question) and kind not in ("causal", "composition", "other"):
         fix("type", "causal", "원인·효과를 묻는 질문")
         kind = "causal"
-    if (m := UNSUPPORTED_MEASURE.search(question)) and kind not in ("other", "parse_error"):
-        parsed["unsupported_condition"] = m[0].strip()
+    if kind not in ("other", "parse_error") and (cond := unsplit_condition(question)):
+        parsed["unsupported_condition"] = cond
     guess = asks_guess(question)
     if guess:
         parsed["guess"] = True
@@ -2648,6 +2860,15 @@ def _read_question(question, parsed, fix):
         if kind != "trend":
             fix("type", "trend", "과거부터의 변화를 물음")
             kind = "trend"
+    if (
+        kind == "trend"
+        and (m := UNTIL.search(question))
+        and not SPAN.search(question)
+        and parsed.get("end_year") != int(m[1])
+    ):
+        # '2025년까지 서울 인구' 추이: 끝 연도를 비우면 자료 마지막 달(최신 월)까지 간다
+        fix("end_year", int(m[1]), "질문의 끝 연도 ('까지')")
+        fix("year", int(m[1]), "질문의 끝 연도")
     fixed_span = any(r.get("kind") == "span_from" for r in parsed.get("time_refs") or [])
     if (m := SINCE.search(question)) and not SPAN.search(question) and not fixed_span:
         asked["since"] = int(m[1])
@@ -2852,21 +3073,56 @@ def months_asked(question):
 
 
 MONTH_POINT = re.compile(r"\d{1,2}\s*월\s*(?:말|기준|현재|\d+\s*일)")
+MONTH_END = re.compile(r"(?<![\d개])(\d{1,2})\s*월\s*(?:말|기준|현재)")
+
+
+def _month_ends(question, parsed):
+    """인구 계산 지표는 한 시점의 값이라 '3월 말 · 3월 기준 · 3월 현재'도 그달 말 값을 묻는다"""
+    sp = indicators.spec(parsed.get("indicator") or "")
+    if not (sp and sp.get("method") == "computed"):
+        return []
+    found = (int(m[1]) for m in MONTH_END.finditer(question))
+    return [[m, m] for m in dict.fromkeys(found) if 1 <= m <= 12]
 
 
 def _month_points_ok(question, parsed):
-    if MONTH_POINT.search(question):
-        return False
+    """질문의 달을 계산에 붙이는가. 인구 계산 지표는 한 시점의 값이라 '3월' · '3월 말' 모두 그달
+    말 값이다 (KOSIS 월별 인구). 다른 지표의 '3월 말 · 3월 기준'은 그달의 값이 아니라 시점 말이다"""
     sp = indicators.spec(parsed.get("indicator") or "")
-    return not (sp and sp.get("method") == "computed")
+    if sp and sp.get("method") == "computed":
+        return True
+    return not MONTH_POINT.search(question)
 
 
 def _month_label(m0, m1):
     return f"{m0}월" if m0 == m1 else f"{m0}~{m1}월"
 
 
+def _annual_only(name):
+    """인구 계산 지표: 한 달을 물으면 KOSIS 월별 자료의 그달 말 값이고(기준 시점 as_of),
+    그 값을 받지 못했거나 여러 달을 물으면 연간(12월 말) 값이다 (lookup 지표는 월별 자료를
+    쓰거나 값 없음으로 끝난다)"""
+    if name == "인구 구성":
+        return True
+    sp = indicators.spec(name or "")
+    return bool(sp) and sp.get("method") != "lookup"
+
+
+def _annual_note(r, name, months=None):
+    """달을 물었는데 연간 값으로 답했다고 밝힌다. 인구는 한 시점의 값이라 여러 달을 더하지 않는다"""
+    if months and months[0] != months[1]:
+        why = f"한 시점의 값이라 여러 달({_month_label(*months[:2])})을 더할 수 없어"
+    else:
+        why = "그달 월별 자료가 없어"
+    note = f"{josa(name, '은는')} {why} {r['year']}년 연간 값으로 답했습니다"
+    if note not in (r.get("notes") or []):
+        r.setdefault("notes", []).append(note)
+
+
 def _with_months(q):
     months = q.get("months_each") or []
+    if each := _each_month_end(q, months):
+        q, months = {**q, "months_each": each}, each
     if len(months) > 1:
         parts = [compute({**q, "months_each": [m]}) for m in months]
         return _combine(parts, by="month")
@@ -2884,7 +3140,11 @@ def _with_months(q):
     finally:
         lookup.MONTHS.reset(token)
     for r in _leaves(result):
-        if r.get("year"):
+        if r.get("year") and _annual_only(r.get("indicator")):
+            # 인구 계산 지표의 실제 시점은 기준 시점(as_of: 그달 말)이다. 없으면 연간 값이다
+            if not r.get("as_of"):
+                _annual_note(r, r.get("indicator") or "", (m0, m1))
+        elif r.get("year"):
             r["as_of"] = f"{r['year']}년 {_month_label(m0, m1)}"
             r["month_label"] = _month_label(m0, m1)
             r["months"] = [m0, m1]
@@ -2895,7 +3155,20 @@ def _with_months(q):
     return result
 
 
+# 묶음(지역마다 다른 연도)으로 답하는 질문: 값을 하나씩 내 나란히 놓는 질문뿐이다
+PAIR_KINDS = ("value", "compare")
+
+
 def compute(q):
+    pairs = (q.get("pairs") or []) if q.get("type") in PAIR_KINDS else []
+    if len(pairs) > 1:
+        # 묶음마다 지역과 연도가 함께 다르다: 묶음 하나씩 값으로 계산해 나란히
+        asked = {k: v for k, v in (q.get("asked") or {}).items() if k != "latest"}
+        base = {**q, "pairs": None, "type": "value", "start_year": None, "end_year": None}
+        parts = [compute(_pair_question(base, pair, asked)) for pair in pairs]
+        if q.get("aggregate") == "sum":
+            return _sum_pairs(pairs, parts, q.get("indicator"))
+        return _pairs_answered(pairs, parts)
     if q.get("months_each"):
         return _with_months(q)
     if (
@@ -3261,11 +3534,7 @@ def _compute(q):
         return _mean_of_regions(q)
     if q.get("cross"):
         if cond := q.get("unsupported_condition"):
-            return {
-                "status": "band_mismatch",
-                "indicator": ind,
-                "reason": f"'{cond}' 조건으로 나뉜 자료가 없어 그 값을 낼 수 없습니다.",
-            }
+            return _unsplit(ind, cond)
         if q["cross"].get("dynamic"):
             return {
                 "status": CROSS_DYNAMIC,
@@ -3341,14 +3610,7 @@ def _compute(q):
         }
 
     if (cond := q.get("unsupported_condition")) and not q.get("dynamic_spec"):
-        where = " ".join(regions) if regions else "전국"
-        return {
-            "status": "band_mismatch",
-            "indicator": sp["name"],
-            "reason": f"{sp['name']} 자료는 '{cond}' 조건으로 나뉘어 있지 않아 "
-            "그 값을 낼 수 없습니다.",
-            "alternative": f"대신 조건 없는 {where} {sp['name']}는 확인할 수 있습니다",
-        }
+        return _unsplit(sp["name"], cond)
 
     survey = (q.get("asked") or {}).get("survey")
     if survey and not dyn and (alt := indicators.alt_spec(sp, survey, year=q.get("year"))):
@@ -3375,7 +3637,21 @@ def _compute(q):
         at = at or q
         if sp["method"] == "lookup":
             return _compute_lookup(at, sp, kind, rs, year, sex, ages)
-        return _compute_population(at, sp["name"], kind, rs, year, sex, ages, hi)
+        months = at.get("months")
+        token = None
+        if months and lookup.MONTHS.get() is None and not at.get("start_year"):
+            # 인구는 한 시점의 값: 물은 달이면 KOSIS 월별 자료의 그달 말 값으로 계산한다
+            token = lookup.MONTHS.set((months[0], months[1]))
+        try:
+            result = _compute_population(at, sp["name"], kind, rs, year, sex, ages, hi)
+        finally:
+            if token is not None:
+                lookup.MONTHS.reset(token)
+        if months and result.get("status") == "ok":
+            for r in _leaves(result):
+                if r.get("year") and not r.get("as_of"):
+                    _annual_note(r, sp["name"], months)
+        return result
 
     def calc_since(r):
         """지역마다 추이: 시작 해에 아직 없던 지역(세종 등)은 생긴 해부터 보고 그렇게 밝힌다.
@@ -3754,9 +4030,7 @@ def _compute_lookup(q, sp, kind, regions, year, sex, ages):
             return monthly
         r = lookup.value(sp, regions[0], year, sex, ages)
         if r.get("status") == "ok":
-            r.setdefault("notes", []).append(
-                f"{josa(sp['name'], '은는')} 월별 자료가 없어 {year}년 연간 값으로 답했습니다"
-            )
+            _annual_note(r, sp["name"])
         return r
     if kind == "value":
         return lookup.value(sp, regions[0], year, sex, ages)
@@ -3974,6 +4248,76 @@ def _sum_indicators(parts, q):
             if r.get("tbl_id") != rows[0].get("tbl_id")
         ],
         "notes": notes,
+    }
+
+
+def _pair_question(base, pair, asked):
+    """묶음 하나의 값 질문: 그 지역 · 그해 (달이 있으면 그달)"""
+    q = {**base, "regions": [pair[0]], "year": pair[1], "asked": asked}
+    if len(pair) > 2:
+        q.update(months_each=[list(pair[2])], months=None)
+    return q
+
+
+def _pairs_answered(pairs, parts):
+    """묶음마다 낸 값을 나란히. 못 낸 묶음은 빼고 이유를 밝힌다 (하나가 실패했다고 답 전체를
+    그 실패로 바꾸지 않는다). 모두 못 내면 첫 실패"""
+    ok = [p for p in parts if p.get("status") == "ok"]
+    if not ok or len(ok) == len(parts):
+        return _combine(parts, "pair")
+    failed = [
+        (f"{pair[1]}년 {pair[0]}", p)
+        for pair, p in zip(pairs, parts, strict=True)
+        if p.get("status") != "ok"
+    ]
+    why = failed[0][1].get("reason") or ""
+    said = josa(", ".join(label for label, _ in failed), "은는")
+    note = f"{said} 값을 낼 수 없어 뺐습니다" + (f" ({why.rstrip('.')})" if why else "")
+    _leaves(ok[0])[0].setdefault("notes", []).append(note)
+    return ok[0] if len(ok) == 1 else _combine(ok, "pair")
+
+
+def _sum_pairs(pairs, rows, indicator):
+    """요청한 모든 묶음에 같은 단위의 건수 값이 있을 때만 더한다."""
+    missing = [
+        pair
+        for pair, r in zip(pairs, rows, strict=True)
+        if r.get("status") != "ok" or r.get("value") is None or r.get("changed_condition")
+    ]
+    if missing:
+        labels = ", ".join(
+            f"{year}년" + (f" {_month_label(*period[0])}" if period else "") + f" {region}"
+            for region, year, *period in missing
+        )
+        return {
+            "status": "missing_data",
+            "indicator": indicator,
+            "reason": f"{labels} 자료가 없어 요청한 합계를 계산할 수 없습니다.",
+        }
+    if len({r.get("unit") for r in rows}) > 1 or any(
+        r.get("split") or (r.get("kind", "count") != "count" and r.get("unit") not in ("명", "건"))
+        for r in rows
+    ):
+        return {
+            "status": "partial_match",
+            "indicator": indicator,
+            "reason": "같은 단위의 건수로 확인할 수 없어 요청한 합계를 계산할 수 없습니다.",
+        }
+    labels = [f"{_when(r)} {r.get('region') or ''}".strip() for r in rows]
+    first = rows[0]
+    return {
+        **{k: first[k] for k in ("source", "basis", "tbl_id", "url", "unit", "sex") if k in first},
+        "status": "ok",
+        "kind": "count",
+        "indicator": first.get("indicator"),
+        "region": "합계",
+        "pairs": pairs,
+        "period_label": "와 ".join(labels) if len(labels) == 2 else ", ".join(labels),
+        "value": sum(r["value"] for r in rows),
+        "members": [
+            {"region": label, "value": r["value"]} for label, r in zip(labels, rows, strict=True)
+        ],
+        "notes": list(dict.fromkeys(n for r in rows for n in r.get("notes", []))),
     }
 
 
@@ -4242,6 +4586,12 @@ def _projection_text(r):
 def _trend_text(r):
     name, unit, c = _subject(r), r.get("unit", ""), r["change"]
     first, last = r["series"][0], r["series"][-1]
+    if not c:
+        return (
+            f"{_when(first)} {r['region']}의 {_josa(name, '은는')} "
+            f"{_val(first['value'], unit, full=True)}입니다. "
+            "비교할 시점이 하나뿐이라 증감을 계산할 수 없습니다."
+        )
     text = (
         f"{r['region']}의 {_josa(name, '은는')} {_when(first)} "
         f"{_val(first['value'], unit, full=True)}, {_when(last)} "
@@ -4376,10 +4726,15 @@ def _compare_text(r):
     )
 
 
+def cond_before(cond: str) -> str:
+    """조건 글을 지역 앞에 붙는 꼴로 ('30% 이상' → '30% 이상인', '전국보다 높은'은 그대로)"""
+    return cond if cond.endswith(("은", "는")) else f"{cond}인"
+
+
 def _filtered_text(r):
     """복합 질문의 조건 걸러내기 결과: 순위가 아니라 조건을 만족하는 지역 목록"""
     f, unit = r["filtered"], r.get("unit", "")
-    head = f"{_when(r)} {_subject(r)}이(가) {f['cond']}인 {r['level']}"
+    head = f"{_when(r)} {_josa(_subject(r), '이가')} {cond_before(f['cond'])} {r['level']}"
     if not r["ranking"]:
         return f"{head}는 없습니다 (전체 {f['total']}곳 중)."
     listed = ", ".join(f"{x['region']}({_val(x['value'], unit)})" for x in r["ranking"][:25])
@@ -4481,7 +4836,10 @@ def _refusal_text(r):
         guide = f"속한 시군구({r['alternative']})로 다시 질문해 주세요."
         if r.get("also"):
             guide += " " + r["also"]
-    if status == "out_of_range" and r.get("available_years"):
+    if status == "out_of_range" and (latest := r.get("latest_month")):
+        y, m = latest
+        guide = f"가장 최근 자료인 {y}년 {m}월로 다시 질문해 주세요."
+    elif status == "out_of_range" and r.get("available_years"):
         lo, hi = r["available_years"]
         asked = r.get("asked_year")
         near = lo if isinstance(asked, int) and asked < lo else hi
@@ -4544,6 +4902,8 @@ def _split_tail(r, parts):
             gap = round(abs(vals[0] - vals[1]), 3)
             unit = lookup.diff_unit({"unit": hi["unit"], "kind": hi.get("kind")})
             who = hi.get("month_label") if r.get("split_by") == "month" else hi["indicator"]
+            if r.get("split_by") == "pair":
+                who = f"{hi.get('year')}년 {hi.get('region')}"
             word = "많습니다" if hi.get("kind", "count") == "count" else "높습니다"
             same = a.get("indicator") == b.get("indicator")
             if same and {a.get("sex"), b.get("sex")} == {"남", "여"}:
@@ -4630,6 +4990,8 @@ def _body(r):
             lines.append(line)
             prev_year = s["year"]
         c = r["change"]
+        if not c:
+            return lines
         total = _signed(c["diff"], c["diff_unit"])
         if "rate" in c:
             total += f", {_signed(c['rate'], c['rate_unit'])}"
@@ -4650,7 +5012,7 @@ def _body(r):
         return lines
     if r.get("filtered"):
         f = r["filtered"]
-        head = f"{_when(r)} {name} {f['cond']}인 {r['level']}"
+        head = f"{_when(r)} {name} {cond_before(f['cond'])} {r['level']}"
         lines = [f"{head} ({f['count']}곳, 전체 {f['total']}곳 중)"]
         lines += [f"- {x['region']}: {_num(x['value'], unit)}" for x in r["ranking"]]
         return lines
@@ -4836,6 +5198,8 @@ async def _loading_result(error):
 
 async def ask(question, adjust=None):
     question = _localized_question(question)
+    _UNDERSTAND_CACHE_CANDIDATE.set(None)
+    _UNDERSTAND_CACHE_HIT.set(None)
     trace = {}
     start = time.perf_counter()
     parsed = await understand(question, trace)
@@ -4912,7 +5276,10 @@ async def answer(parsed, trace=None, question=""):
         from app.services.dynamic_indicator import has_values
 
         months = parsed.get("months") or parsed.get("months_each")
-        if months and not has_values(result):
+        unpublished = result.get("status") == "out_of_range" and result.get("latest_month")
+        if months and not has_values(result) and not unpublished:
+            # 사전 표에 월별 값이 없을 때만 넘긴다. 월별 값은 있는데 그달이 아직 없으면(공표 전)
+            # 다른 표에도 없다: 마지막 달을 알리는 사전 답을 둔다
             _hard_ungrounded(parsed, "월별 값 없음")
             parsed["gate_reasons"] = ["월을 물었는데 사전 표에 월별 값이 없음"]
             flow.add("사전 게이트", "넘김", parsed["gate_reasons"][0])

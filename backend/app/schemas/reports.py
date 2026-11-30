@@ -34,20 +34,6 @@ class ReportRead(BaseModel):
     items: list[ReportItemRead]
 
 
-class ReportSummary(BaseModel):
-    id: int
-    title: str
-    status: str
-    created_at: datetime
-    updated_at: datetime
-    items: int = Field(description="담은 결과 수")
-
-
-class ReportList(BaseModel):
-    total: int
-    reports: list[ReportSummary]
-
-
 class ReportCreate(BaseModel):
     title: str | None = Field(default=None, max_length=TITLE_MAX)
     purpose: str | None = Field(default=None, max_length=PURPOSE_MAX)
@@ -66,21 +52,4 @@ class ReportCreate(BaseModel):
     )
     chart_views: dict[int, Literal["line", "bar", "table"]] = Field(
         default_factory=dict, max_length=MAX_ITEMS, description="선택한 답의 차트 표시 방식"
-    )
-
-
-class ReportUpdate(BaseModel):
-    title: str | None = Field(default=None, min_length=1, max_length=TITLE_MAX)
-    purpose: str | None = Field(default=None, max_length=PURPOSE_MAX)
-    order: list[int] | None = Field(
-        default=None, max_length=MAX_ITEMS, description="담긴 turn_id 전부를 새 순서로"
-    )
-
-
-class DraftAdd(BaseModel):
-    turn_id: int
-    session_id: str | None = Field(
-        default=None,
-        max_length=64,
-        description="답의 대화. 보내지 않아도 서버가 답에서 정하고, 보내면 맞는지만 본다",
     )

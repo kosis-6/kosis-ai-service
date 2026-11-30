@@ -394,3 +394,79 @@ def test_ranking_keeps_the_asked_region_below_the_cut() -> None:
     ranking[3]["value"] = None
     labels = [r["label"] for r in charts.build(result)["rows"]]
     assert len(labels) == charts.MAX_BARS == len(set(labels)) and labels[-1] == "지역15"
+
+
+def test_region_year_pairs_draw_one_bar_each() -> None:
+    parts = [
+        {"status": "ok", "indicator": "총인구", "region": "서울특별시", "year": 2020,
+         "value": 9668465, "unit": "명", "sex": "계"},
+        {"status": "ok", "indicator": "총인구", "region": "부산광역시", "year": 2025,
+         "value": 3241600, "unit": "명", "sex": "계"},
+    ]  # fmt: skip
+    chart = charts.build({"status": "ok", "split": parts, "split_by": "pair"})
+    assert chart["type"] == "bar" and chart["unit"] == "명"
+    assert [r["label"] for r in chart["rows"]] == ["2020년 서울특별시", "2025년 부산광역시"]
+    # 월 기준 값은 막대 이름에도 그 시점 (연간 값과 섞여 보이지 않게)
+    monthly = [parts[0], {**parts[1], "year": 2026, "as_of": "2026년 10월 말"}]
+    chart = charts.build({"status": "ok", "split": monthly, "split_by": "pair"})
+    assert [r["label"] for r in chart["rows"]] == ["2020년 서울특별시", "2026년 10월 말 부산광역시"]
+
+
+def _measure(indicator: str, value, unit: str = "가구", **over) -> dict:
+    return {"status": "ok", "indicator": indicator, "region": "전국", "year": 2020,
+            "value": value, "unit": unit, "sex": "계", **over}  # fmt: skip
+
+
+def test_indicators_with_the_same_unit_draw_one_bar_each() -> None:
+    """지표마다 나눠 답한 값('개 보유 가구' · '고양이 보유 가구')도 단위가 같으면 지표별 막대로
+    그린다: 표 · 그래프로 달라는 이어 묻기가 이 차트로 답한다"""
+    parts = [_measure("개 보유 가구", 2423417), _measure("고양이 보유 가구", 717221)]
+    chart = charts.build({"status": "ok", "split": parts, "split_by": "indicator"})
+    assert chart["type"] == "bar" and chart["unit"] == "가구" and chart["category"] == "지표"
+    assert [r["label"] for r in chart["rows"]] == ["개 보유 가구", "고양이 보유 가구"]
+    assert chart["title"] == "2020년 전국"
+    # 연도가 다르면 막대 이름에 연도를 붙인다
+    other = [_measure("출생아 수", 1, "명"), _measure("사망자 수", 2, "명", year=2021)]
+    chart = charts.build({"status": "ok", "split": other, "split_by": "indicator"})
+    assert [r["label"] for r in chart["rows"]] == ["2020년 출생아 수", "2021년 사망자 수"]
+
+
+def test_indicator_trends_with_the_same_unit_draw_one_line_each() -> None:
+    def trend(name: str, values: list) -> dict:
+        series = [{"year": 2023 + i, "value": v} for i, v in enumerate(values)]
+        return _measure(name, values[-1], "명", series=series)
+
+    parts = [trend("출생아 수", [230028, 238317]), trend("사망자 수", [352511, 358569])]
+    chart = charts.build({"status": "ok", "split": parts, "split_by": "indicator"})
+    assert chart["type"] == "line" and chart["series"] == ["출생아 수", "사망자 수"]
+    assert [r["values"] for r in chart["rows"]] == [[230028, 352511], [238317, 358569]]
+
+
+def test_indicator_charts_keep_each_measures_month_and_sex() -> None:
+    parts = [
+        _measure("출생아 수", 10, "명", as_of="2020년 1월", month_label="1월", sex="남"),
+        _measure("사망자 수", 20, "명", as_of="2020년 2월", month_label="2월", sex="여"),
+    ]
+    result = {"status": "ok", "split": parts, "split_by": "indicator"}
+    bars = charts.build(result)
+    assert bars["title"] == "전국"
+    assert bars["rows"] == [
+        {"label": "2020년 1월 출생아 수 (남)", "value": 10},
+        {"label": "2020년 2월 사망자 수 (여)", "value": 20},
+    ]
+
+    for part in parts:
+        part["series"] = [{"year": y, "value": part["value"]} for y in (2019, 2020)]
+    lines = charts.build(result)
+    assert lines["title"] == "전국 2019~2020년"
+    assert lines["series"] == ["출생아 수 1월 (남)", "사망자 수 2월 (여)"]
+    assert lines["rows"][-1]["values"] == [10, 20]
+
+
+def test_indicators_with_different_units_or_shapes_are_not_one_chart() -> None:
+    """명과 %를 한 축에 놓지 않고, 값 하나와 추이를 한 그래프에 섞지 않는다"""
+    mixed = [_measure("출생아 수", 1, "명"), _measure("고령인구 비율", 20.1, "%")]
+    assert charts.build({"status": "ok", "split": mixed, "split_by": "indicator"}) is None
+    series = [{"year": 2023, "value": 1}, {"year": 2024, "value": 2}]
+    shapes = [_measure("출생아 수", 2, "명", series=series), _measure("사망자 수", 3, "명")]
+    assert charts.build({"status": "ok", "split": shapes, "split_by": "indicator"}) is None

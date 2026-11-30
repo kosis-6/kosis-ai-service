@@ -51,8 +51,89 @@ def parse(content: str) -> Plan:
 def correct(question: str, p: Plan, today: date | None = None) -> Plan:
     p["_dropped"] = ground_plan(question, p)
     p["_fixed"] = fix_periods_and_level(question, p, today) + fix_indicators(question, p)
+    p["_fixed"] += merge_same_measure(question, p)
     fill_dict(p)
     return p
+
+
+YEAR_KEYS = ("year_from", "year_to")
+YEAR_WORDS = re.compile(r"(?:19|20)\d{2}\s*년도?\s*")
+SCALAR_OPERATIONS = {
+    "ratio": re.compile(r"몇\s*(?:배|퍼센트|%)|배율|나눈\s*값|나눠|나누면|÷"),
+    "sum": re.compile(r"합산|합쳐|더한\s*값|더하면|합계(?:는|를|가|\s|[?？]|$)"),
+    "diff": re.compile(r"차이(?:는|를|가|[?？]|$)|빼면|뺀\s*값"),
+}
+
+
+def _bare_span(span: str) -> str:
+    """구절에서 연도와 앞의 범위 말(전국 · 시도별 …)을 뗀 측정 구절 ('2016년 인구' → '인구')"""
+    return _LEVEL_PREFIX.sub("", YEAR_WORDS.sub("", span or "").strip()).strip()
+
+
+def explicit_operand_years(question: str, spans: list[str], op: str) -> tuple[int, int] | None:
+    """같은 지표의 두 절대 연도를 지정하고 두 값에 적용할 연산을 물었는가."""
+    pattern = SCALAR_OPERATIONS.get(op)
+    if len(spans) != 2 or not pattern or not pattern.search(question):
+        return None
+    names = [search.norm(_bare_span(span)) for span in spans]
+    if not names[0] or names[0] != names[1] or not all(span in question for span in spans):
+        return None
+    left, right = [re.findall(r"((?:19|20)\d{2})\s*년", span) for span in spans]
+    if len(left) == len(right) == 1 and left != right:
+        return int(left[0]), int(right[0])
+    return None
+
+
+def merge_same_measure(question: str, p: Plan) -> list[tuple]:
+    """연도나 범위(전국 · 시도별)만 달리해 같은 구절을 나눈 지표는 한 지표다 ('2016년 인구' ·
+    '2025년 인구', '전국 고령인구 비율' · '시도별 고령인구 비율'). 둘로 두면 계산 단계가 지표 둘로
+    읽어 두 시점의 변화나 전국과의 비교를 한 지표 안에서 하지 못한다: 한 지표로 합치고 연도는 그
+    범위로 둔다. 연령 · 성별 · 지역은 구절에 남으므로('노인 인구' · '어린이 인구') 구절이 다르면
+    합치지 않는다"""
+    op = (p.get("combine") or {}).get("op")
+    if (
+        isinstance(op, str)
+        and (explicit := SCALAR_OPERATIONS.get(op))
+        and explicit.search(question)
+    ):
+        # '두 시점의 몇 배'처럼 별도 값에 적용할 연산을 물으면 두 관측값을 남긴다.
+        return []
+    if op == "which_larger":
+        # 큰 쪽 비교는 견줄 것(pair: 성별 · 시점)을 남겨야 해 재계획의 _collapse_split 이 맡는다
+        return []
+    shared = p.get("shared") or {}
+    inds = p.get("indicators") or []
+    groups: dict[tuple, list[dict]] = {}
+    for ind in inds:
+        bare = _bare_span(ind.get("span") or "")
+        if ind.get("scope") == "out" or not bare:
+            continue
+        rest = {k: v for k, v in (ind.get("override") or {}).items() if k not in YEAR_KEYS}
+        key = (search.norm(bare), json.dumps(rest, sort_keys=True, default=str))
+        groups.setdefault(key, []).append(ind)
+    fixes: list[tuple] = []
+    for same in groups.values():
+        if len(same) < 2:
+            continue
+        years = [
+            y
+            for ind in same
+            for k in YEAR_KEYS
+            if (y := (ind.get("override") or {}).get(k) or shared.get(k))
+        ]
+        keep, spans = same[0], [i.get("span") for i in same]
+        bare = _bare_span(keep.get("span") or "")
+        if bare in question:
+            keep["span"] = bare
+        if len(set(years)) > 1:
+            override = keep.get("override") or {}
+            keep["override"] = {**override, "year_from": min(years), "year_to": max(years)}
+        p["indicators"] = inds = [i for i in inds if i is keep or i not in same]
+        combine = p.get("combine") or {}
+        if {combine.get("num"), combine.get("den")} <= set(spans) | {None} and len(inds) == 1:
+            p["combine"] = {"op": "none", "num": None, "den": None, "note": "한 지표"}
+        fixes.append(("같은 측정 합침", spans, keep["span"]))
+    return fixes
 
 
 # search 앞의 지역 단위 말과 분류 축 말 ("시도별 노년부양비", "국적별 결혼이민자 수"): 사전 이름을

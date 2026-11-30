@@ -107,13 +107,20 @@ def expand(
 
 
 def keyword_text(
-    question: str, table: dict[str, str] | None = None, exclude: list[str] | None = None
+    question: str,
+    table: dict[str, str] | None = None,
+    exclude: list[str] | None = None,
+    whole: list[str] | None = None,
 ) -> str:
+    """검색어. whole 의 말('고령산모' 같은 정의어)은 한 낱말이라 안의 말('고령')을 펼치지 않는다"""
     question = agegroup.native_to_digits(question)
     table = load() if table is None else table
     if agegroup.said(question):
         table = {k: "연령별 출산율" if FERTILITY.fullmatch(k) else v for k, v in table.items()}
-    return expand(clean_query(question), table, exclude, source=question)
+    source = question
+    for word in whole or []:
+        source = source.replace(word, " ")
+    return expand(clean_query(question), table, exclude, source=source)
 
 
 if __name__ == "__main__":

@@ -56,8 +56,11 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     if f := p.get("filtered"):
         # 복합 질문의 조건 걸러내기 결과: 순위로 읽혀 "하나를 물었는데 N곳" · "걸러야 하는데 순위"로
         # 막히지 않게
+        from app.services.qa import cond_before
+
+        cond = cond_before(str(f.get("cond")))
         return [
-            f"형태: 조건 걸러내기 — {f.get('cond')}인 {p.get('level') or ''} 전부 "
+            f"형태: 조건 걸러내기 — {cond} {p.get('level') or ''} 전부 "
             f"({f.get('count')}곳, 전체 {f.get('total')}곳 중). 순위가 아님"
         ]
     if p.get("ranking"):
@@ -169,7 +172,30 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         return None
     parts = leaves(result)
     top = (parsed or {}).get("top")
-    lines = [_part(p, top) for p in parts[:MAX_PARTS]]
+    spec = (parsed or {}).get("dynamic_spec") or {}
+    parts_op = spec.get("parts_op") or {}
+    categories = result.get("categories") or []
+    if parts_op.get("op") == "sum" and categories and result.get("value") is not None:
+        # parts_answer 는 질문에 포함된 하위 칸들을 더해 단일 총계를 만든다. 결과에도 원천
+        # 구분값이 categories 로 남아 있지만 이를 순위/구분별 답으로 요약하면, 총계를 물은
+        # 질문이 형태 불일치로 잘못 거부된다.
+        labels = ", ".join(str(c.get("label")) for c in categories[:8])
+        more = f" 외 {len(categories) - 8}개" if len(categories) > 8 else ""
+        lines = [
+            f"형태: 합계 — {spec.get('name') or result.get('indicator')}의 "
+            f"{len(categories)}개 하위 구분({labels}{more}) 값을 더해 총계 하나로 답함"
+        ]
+    else:
+        lines = [_part(p, top) for p in parts[:MAX_PARTS]]
+    tables = list(
+        dict.fromkeys(
+            str(p.get("source") or p.get("tbl_id"))
+            for p in parts
+            if p.get("source") or p.get("tbl_id")
+        )
+    )
+    if tables:
+        lines.append("사용한 통계표: " + " / ".join(tables[:MAX_PARTS]))
     if result.get("kind") == "composite" and result.get("steps_text"):
         # 복합 질문(계산 계획)은 걸러내기 · 변화량 · 순위를 코드가 차례로 계산한 답이다. 마지막
         # 값만 보면 "앞 단계가 빠졌다"고 틀리게 걸므로 계산 순서와 앞 단계 결과를 먼저 보인다

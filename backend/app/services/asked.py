@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import re
 from typing import Any
 
 from app.services import indicators, prefetch
@@ -67,7 +68,18 @@ def _name(ind: dict[str, Any]) -> str | None:
         ind.get("dict")
         or planner.dict_name(ind.get("span"))
         or planner.dict_name(ind.get("search"))
+        or planner.dict_name(_without_conditions(ind.get("span")))
     )
+
+
+SPAN_YEAR = re.compile(r"(?:19|20)\d{2}\s*년도?")
+
+
+def _without_conditions(span: str | None) -> str:
+    """대상 구절에서 연도 · 지역 말을 뗀 것 ('2020년 서울 인구' → '인구'). 계획은 그 조건을 따로
+    적는다 (override · search): 구절째로는 사전 이름이 되지 않아 답의 지표와 같은지 못 본다"""
+    words = SPAN_YEAR.sub(" ", span or "").split()
+    return " ".join(w for w in words if not indicators.find_regions(w))
 
 
 def targets(p: dict[str, Any] | None, parsed: dict[str, Any]) -> list[dict[str, Any]]:
@@ -126,11 +138,12 @@ SIDE_BY_SIDE = (None, "none", "compare")
 
 
 def answered(result: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """답이 담은 지표별 값 (지표마다 나눈 답이면 나눈 값마다, 아니면 답 하나)"""
+    """답이 담은 지표별 값 (지표마다 · 묶음마다 나눈 답이면 나눈 값마다, 아니면 답 하나).
+    묶음('2020년 서울 인구와 2025년 부산 인구')은 묶음 하나가 물은 대상 하나다"""
     r = result or {}
     if r.get("status") != "ok":
         return []
-    if r.get("split_by") == "indicator":
+    if r.get("split_by") in ("indicator", "pair"):
         return [p for p in r.get("split") or [] if p.get("status") == "ok"]
     return [r] if r.get("indicator") or r.get("subject") else []
 

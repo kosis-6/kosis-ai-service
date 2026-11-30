@@ -246,6 +246,23 @@ def test_sum_follows_lookup_rules() -> None:
 
 
 @pytest.mark.usefixtures("kosis")
+def test_sum_with_required_bands_rejects_missing_and_null_cells() -> None:
+    t = table()
+    fill(t)
+    t.region_rows = [{**m, "valid_from": None} for m in t.region_rows]
+    src = {"table": TBL, "level": "시도", "item_id": "T10", "complete_dims": [3]}
+    filters = {"c2_id": "2", "c3_id": ["01", "03"]}
+
+    def read(year):
+        return lookup._sum(src, ["21"], year, year, "item_id", filters, None)
+
+    assert read(2016) == {}  # '01' 칸이 비공개
+    assert read(2018) == {(2018, "21"): sum(value(2018, "21", "2", c) for c in ("01", "03"))}
+    del t.rows[(2018, "A", ("T10", "21", "2", "01"))]
+    assert read(2018) == {}
+
+
+@pytest.mark.usefixtures("kosis")
 def test_unit_and_years_from_received_rows() -> None:
     t = table()
     assert lookup._item_years(TBL, ("T10",)) == (2015, 2020)

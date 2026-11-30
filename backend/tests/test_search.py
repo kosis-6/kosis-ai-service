@@ -272,6 +272,20 @@ def test_keyword_query_from_question_with_synonyms() -> None:
     assert kq("생명표 찾아주세요").startswith("생명표")
 
 
+def test_defined_word_searches_its_axis_not_its_parts() -> None:
+    """정의어('고령산모' = 모의 연령 35세 이상)는 한 낱말이다: 안의 '고령'을 고령자로 펼치지 않고
+    그 축('모의 연령')으로 찾는다. 그 축이 있는 표는 정의어 조건이 맞는 표다"""
+    q = se.keyword_query(_slots("2024년 서울 고령산모 비율", "고령산모 비율"))
+    assert "모의 연령" in q and "고령자" not in q
+    assert "고령자" in se.keyword_query(_slots("2024년 서울 고령인구 비율", "고령인구 비율"))
+    birth = _t("B", "시도/모의 연령별(5세간격) 출생", 2000, 2024, "FB")
+    old = _t("O", "주요 연령계층별 추계인구(고령인구 등)", 1970, 2052, "FO")
+    tables = se.prepare([birth, old])
+    s = _slots("2024년 서울 고령산모 비율", "고령산모 비율", items=["고령 산모"])
+    assert se.check(tables[0], s)["item:고령 산모"] is True
+    assert se.check(tables[1], s)["item:고령 산모"] is False
+
+
 def test_hybrid_keyword_normalized_per_question() -> None:
     tables = se.prepare(
         [
