@@ -3275,11 +3275,7 @@ async def cached_answer(question: str, parsed: dict, trace: dict) -> dict | None
             trace["plan_cache"] = {"hit": plan["id"], "tbl_id": plan["tbl_id"]}
             used = f"전에 계산한 표 {plan['tbl_id']} (통계표 찾기 건너뜀)"
             flow.add("계산 방법 캐시", "씀", used)
-            if res.get("status") == "ok":
-                try:
-                    await plan_cache.used(plan["id"])
-                except Exception:
-                    logger.exception("계산 방법 캐시 기록 실패")
+            res.setdefault("trace", trace)
             return res
     return None
 
@@ -3310,6 +3306,11 @@ def reusable_forced(
 
 
 async def _remember(parsed: dict, tbl_id: str, forced: dict, res: dict, words=()) -> None:
+    """계산 방법을 바로 저장하지 않고 답 판정이 통과할 때까지 보류한다.
+
+    status=ok 은 표에서 숫자를 계산했다는 뜻일 뿐, 질문한 지표·조건을 맞게 골랐다는 뜻은 아니다.
+    바로 저장하면 답 판정이 틀렸다고 찾아낸 표·칸도 다음 질문에서 재사용된다.
+    """
     spec = (res.get("parsed") or {}).get("dynamic_spec")
     from app.core.config import get_settings
 
@@ -3318,9 +3319,59 @@ async def _remember(parsed: dict, tbl_id: str, forced: dict, res: dict, words=()
     try:
         found = await run_in_threadpool(plan_cache.key_of, parsed)
         if found:
-            await plan_cache.save(found[0], found[1], tbl_id, forced, spec, words)
+            trace = res.setdefault("trace", {})
+            candidates = trace.setdefault("plan_cache_candidates", [])
+            candidate = {
+                "key": found[0],
+                "term": found[1],
+                "tbl_id": tbl_id,
+                "forced": dict(forced or {}),
+                "spec": dict(spec),
+                "words": list(words or []),
+            }
+            if candidate not in candidates:
+                candidates.append(candidate)
     except Exception:
-        logger.exception("계산 방법 캐시 저장 실패")
+        logger.exception("계산 방법 캐시 후보 만들기 실패")
+
+
+async def finish_plan_cache(res: dict, verdict: str | None) -> None:
+    """최종 답 판정에 따라 보류한 계산 방법을 저장하거나, 틀린 캐시 항목을 폐기한다.
+
+    verdict=None 은 판정 불가/미실행: 새 항목은 저장하지 않고 기존 검증 항목도 유지한다.
+    """
+    trace = res.get("trace") or {}
+    candidates = trace.pop("plan_cache_candidates", [])
+    hit = trace.get("plan_cache")
+    hit_id = hit.get("hit") if isinstance(hit, dict) else None
+    if verdict not in ("ok", "retry", "refuse"):
+        return
+    from app.core.config import get_settings
+
+    if not get_settings().plan_cache:
+        return
+    try:
+        if verdict == "ok":
+            if hit_id is not None:
+                await plan_cache.used(hit_id)
+            for candidate in candidates:
+                await plan_cache.save(**candidate)
+                flow.add(
+                    "계산 방법 캐시",
+                    "답 판정 통과 후 저장",
+                    f"{candidate['tbl_id']} · {candidate['term']}",
+                )
+        elif hit_id is not None:
+            # 판정기가 캐시 경로의 답을 틀렸다고 판단했다. 저장 경로 자체를 지워 다음번에
+            # 같은 잘못된 표·칸을 다시 내지 않게 하고, 일반 표 검색/재계획으로 보낸다.
+            removed = await plan_cache.drop(hit_id)
+            flow.add(
+                "계산 방법 캐시",
+                "판정 불통과 항목 폐기",
+                f"항목 {hit_id} · 삭제 {'완료' if removed else '이미 없음'}",
+            )
+    except Exception:
+        logger.exception("답 판정 뒤 계산 방법 캐시 정리 실패")
 
 
 async def _try(

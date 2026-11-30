@@ -24,21 +24,27 @@ def hcx(monkeypatch):
 
 
 def test_same_question_is_understood_once(hcx) -> None:
-    first = asyncio.run(qa.understand("서울 인구 몇 명이야?"))
     trace: dict = {}
+    first = asyncio.run(qa.understand("서울 인구 몇 명이야?", trace))
+    qa.finish_understand_cache({"trace": trace}, accepted=True)
+    trace = {}
     again = asyncio.run(qa.understand("서울  인구 몇 명이야? ", trace))
     assert hcx == ["서울 인구 몇 명이야?"] and again == first
     assert trace["understand_cached"] is True and trace["hcx_raw"]
 
 
 def test_cached_result_is_a_copy(hcx) -> None:
-    first = asyncio.run(qa.understand("서울 인구 몇 명이야?"))
+    trace: dict = {}
+    first = asyncio.run(qa.understand("서울 인구 몇 명이야?", trace))
+    qa.finish_understand_cache({"trace": trace}, accepted=True)
     first["regions"].append("부산")
     assert asyncio.run(qa.understand("서울 인구 몇 명이야?"))["regions"] == ["서울"]
 
 
 def test_new_data_year_misses_the_cache(hcx, monkeypatch) -> None:
-    asyncio.run(qa.understand("작년 서울 인구"))
+    trace: dict = {}
+    asyncio.run(qa.understand("작년 서울 인구", trace))
+    qa.finish_understand_cache({"trace": trace}, accepted=True)
     monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2026))
     asyncio.run(qa.understand("작년 서울 인구"))
     assert len(hcx) == 2
@@ -63,7 +69,9 @@ def test_parse_error_is_not_cached(hcx, monkeypatch) -> None:
 
 
 def test_end_punctuation_is_same_question(hcx) -> None:
-    asyncio.run(qa.understand("서울 인구 몇 명이야?"))
+    trace: dict = {}
+    asyncio.run(qa.understand("서울 인구 몇 명이야?", trace))
+    qa.finish_understand_cache({"trace": trace}, accepted=True)
     asyncio.run(qa.understand("서울 인구 몇 명이야"))
     asyncio.run(qa.understand("서울 인구 몇 명이야 ?!"))
     assert len(hcx) == 1

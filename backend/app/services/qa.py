@@ -110,8 +110,23 @@ async def understand(question, trace=None):
     result = await run_in_threadpool(correct, question, parsed)
     flow.add("질문 이해", llm, _understood(result))
     if use_cache:
-        UNDERSTAND_CACHE.set(key, {"raw": text, "parsed": copy.deepcopy(result)})
+        # 질문 해석만 성공해도 정답인 것은 아니다. 최종 답 판정이 통과한 요청에서만
+        # finish_understand_cache()가 저장하도록 후보로 보류한다.
+        if trace is not None:
+            trace["understand_candidate"] = {
+                "key": key,
+                "value": {"raw": text, "parsed": copy.deepcopy(result)},
+            }
     return result
+
+
+def finish_understand_cache(res: dict, accepted: bool) -> None:
+    """최종 답 판정을 통과한 질문 해석만 캐시에 저장한다. 미검증 후보는 요청 종료 때 버린다."""
+    trace = res.get("trace") or {}
+    candidate = trace.pop("understand_candidate", None)
+    if not accepted or not candidate or not get_settings().question_cache:
+        return
+    UNDERSTAND_CACHE.set(candidate["key"], candidate["value"])
 
 
 MERGED_MAX_TOKENS = 512

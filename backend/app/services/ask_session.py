@@ -4232,6 +4232,8 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
     if not (judging and judgeable(res)):
         failure = failed_retryable(res) if get_settings().agent_on_failure else None
         if failure is None:
+            qa.finish_understand_cache(res, False)
+            await dynamic_indicator.finish_plan_cache(res, None)
             return
     shown, asked = judge_question(res, state, question)
     original = res.get("question") or question  # 응답의 question 은 사용자 말 그대로
@@ -4239,6 +4241,8 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         progress.now(progress.CHECK)
         first = await answer_judge.verdict(shown, res.get("parsed"), res.get("result"))
         if first is None:
+            qa.finish_understand_cache(res, False)
+            await dynamic_indicator.finish_plan_cache(res, None)
             return
         record: dict = {"first": first}
         flow.add("답 판정", first["verdict"], f"{first['reason']} · {first['missing']}")
@@ -4252,6 +4256,8 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         record["keep_first"] = True
     record["shown"] = shown  # 후보 칸 다시가 후보마다 같은 질문 글로 판정한다
     res.setdefault("trace", {})["answer_judge"] = record
+    qa.finish_understand_cache(res, first["verdict"] == "ok")
+    await dynamic_indicator.finish_plan_cache(res, first["verdict"])
     if first["verdict"] == "retry" and _disclosed_change(res, first):
         # 대안 답변: 자료가 없어 조건 하나를 바꾸고 첫 문장에 밝혔다. 판정이 그 조건을 걸면 잘못이
         # 아니라 밝힌 대안이다
@@ -4384,11 +4390,15 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
                     )
             except TimeoutError:
                 attempt["timed_out"] = True
+                await dynamic_indicator.finish_plan_cache(again, None)
                 return timed_out()
             attempt["second"] = second
             if len(attempts) == 1:
                 record["second"] = second
             if not second or second["verdict"] != "ok":
+                await dynamic_indicator.finish_plan_cache(
+                    again, second["verdict"] if second else None
+                )
                 why = f"{second['reason']} · {second['missing']}" if second else "판정하지 못함"
                 flow.add(
                     "다시 계산", "버림", f"{how}: 다시 한 답도 판정에 걸림 ({why}) → 다음 행동"
@@ -4402,6 +4412,9 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
                     verdict = second  # 새 판정 이유로 다음 행동을 고른다
                     cur = _now_fixing(cur, again, record)  # 그 판정을 받은 답을 고친다
                 continue
+        await dynamic_indicator.finish_plan_cache(
+            again, "ok" if second and second.get("verdict") == "ok" else None
+        )
         record["replaced"] = {
             "indicator": (res.get("parsed") or {}).get("indicator"),
             "answer": lead(res.get("answer") or ""),

@@ -75,7 +75,9 @@ def hcx(monkeypatch):
 
 def test_understanding_is_recorded_with_code_fixes(hcx) -> None:
     steps = flow.start()
-    asyncio.run(qa.understand("작년 서울 인구"))
+    trace: dict = {}
+    asyncio.run(qa.understand("작년 서울 인구", trace))
+    qa.finish_understand_cache({"trace": trace}, accepted=True)
     asyncio.run(qa.understand("작년 서울 인구"))
     assert [s["result"] for s in steps] == ["HCX", "캐시"]
     assert "지표=총인구" in steps[0]["detail"] and "지역=서울" in steps[0]["detail"]
