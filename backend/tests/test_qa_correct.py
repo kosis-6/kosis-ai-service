@@ -2027,3 +2027,33 @@ def test_region_founded_later_starts_at_its_founding(monkeypatch) -> None:
     sejong, ulsan = r["split"]
     assert sejong["start"] == 2012 and ulsan["start"] == 2008
     assert "세종특별자치시는 2012년에 생겨 2012년부터 봤습니다" in sejong["notes"]
+
+
+@pytest.mark.parametrize(
+    ("question", "given"),
+    [
+        (
+            "2000년과 최근 서울 인구수 비교해줘",
+            {"year": 2025, "start_year": 2000, "end_year": 2025},
+        ),
+        ("2010년이랑 지금 부산 인구 비교", {"year": 2010}),
+        ("요즘이랑 2015년 대구 인구 비교", {"year": 2015}),
+    ],
+)
+def test_year_vs_now_keeps_the_latest_end(monkeypatch, question, given) -> None:
+    # 11/30 S-21: '2000년과 최근'의 끝(최근)이 '질문에 없는 연도'로 지워져 2000년 값 하나로 답했다
+    monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
+    p = qa.correct(question, parsed(type="compare", indicator="총인구", **given), TODAY)
+    start = int(qa.YEAR.findall(question)[0])
+    assert (p["start_year"], p["end_year"]) == (start, 2025)
+    assert p["type"] in ("compare", "trend")
+    assert p["time_refs"][0]["kind"] == "vs_now" and p["time_refs"][0]["year"] == 2025
+
+
+@pytest.mark.parametrize(
+    "question", ["최근 서울 인구수", "2020년 서울 인구수", "2020년과 2025년 서울 인구 비교"]
+)
+def test_year_vs_now_leaves_other_questions(monkeypatch, question) -> None:
+    monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
+    p = qa.correct(question, parsed(indicator="총인구", regions=["서울"]), TODAY)
+    assert not any(r.get("kind") == "vs_now" for r in p.get("time_refs") or [])

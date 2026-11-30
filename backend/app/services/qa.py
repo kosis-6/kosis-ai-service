@@ -1030,7 +1030,8 @@ def _apply_time(question, parsed, fix, today):
     refs = timeref.find(question)
     if not refs:
         parsed.pop("time_refs", None)
-        _drop_unsaid_years(question, parsed, fix, set())
+        touched = _year_vs_now(question, parsed, fix)
+        _drop_unsaid_years(question, parsed, fix, touched)
         return
     end = None
     said = sorted({int(y) for y in YEAR.findall(question)})
@@ -1078,6 +1079,39 @@ def _apply_time(question, parsed, fix, today):
                 fix(key, None, "질문에 숫자로 없는 연도 (상대 기간은 코드가 센다)")
     _drop_unsaid_years(question, parsed, fix, touched)
     parsed["time_refs"] = resolved
+
+
+NOW_WORD = r"(?:최근|지금|현재|요즘)"
+WITH_WORD = r"(?:과|와|이랑|랑|하고|및|vs|VS)"
+YEAR_VS_NOW = re.compile(
+    rf"(?:19|20)\d{{2}}\s*년?\s*{WITH_WORD}\s*{NOW_WORD}(?!\s*\d)"
+    rf"|{NOW_WORD}\s*{WITH_WORD}\s*(?:19|20)\d{{2}}\s*년?"
+)
+
+
+def _year_vs_now(question, parsed, fix) -> set[str]:
+    """'2000년과 최근 서울 인구 비교': 숫자 연도 하나와 지금을 견준다. 끝은 자료 마지막 해
+    ('최근 N년'과 같게 indicators._data_years). 이것이 없으면 끝이 '질문에 없는 연도'로 지워져
+    한 지역 비교가 그 한 해 값으로 답했다 (11/30 S-21). 고친 칸 이름을 돌려준다"""
+    said = sorted({int(y) for y in YEAR.findall(question)})
+    if len(said) != 1 or not (m := YEAR_VS_NOW.search(question)):
+        return set()
+    if parsed.get("type") not in ("compare", "value", "trend", None):
+        return set()
+    end = indicators._data_years()[1]
+    if said[0] >= end:
+        return set()
+    now = re.search(NOW_WORD, m[0])[0]
+    why = f"'{said[0]}년과 {now}' = {said[0]}년과 가장 최근 자료({end}년)"
+    for key, value in (("start_year", said[0]), ("end_year", end)):
+        if parsed.get(key) != value:
+            fix(key, value, why)
+    if parsed.get("year") is not None:
+        fix("year", None, why)
+    if parsed.get("type") in ("value", None):
+        fix("type", "compare", "두 시점을 견줌")
+    parsed["time_refs"] = [{"expr": now, "kind": "vs_now", "year": end}]
+    return {"start_year", "end_year", "year"}
 
 
 def _drop_unsaid_years(question, parsed, fix, touched):
