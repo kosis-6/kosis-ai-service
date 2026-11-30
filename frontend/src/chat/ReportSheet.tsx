@@ -52,7 +52,7 @@ export function ReportPreview({ report, onBack }: { report: Report; onBack: () =
 }
 
 /** 대화창 [보고서]: 이 대화의 답 중 고른 것만으로 보고서를 만들고, 앱 안에서 먼저 보여 준다
- *  (한 대화의 답만, 1개부터 MAX_ITEMS개까지) */
+ *  (한 대화의 답만, 수치 MAX_ITEMS개까지) */
 export function ReportSheet({ sessionId, answers, onClose }: Props) {
   const picks = pickable(answers);
   const [chosen, setChosen] = useState<number[]>([]);
@@ -137,7 +137,7 @@ export function ReportSheet({ sessionId, answers, onClose }: Props) {
         })}
       </ul>
       <div className="report-actions">
-        <span className="sheet-text">{`${chosen.length}/${MAX_ITEMS} 선택`}</span>
+        <span className="sheet-text">{`${used}/${MAX_ITEMS} 선택`}</span>
         <button type="button" className="btn primary" disabled={!chosen.length || making} onClick={() => void make()}>
           {making ? "보고서를 만들고 있어요" : "보고서 만들기"}
         </button>
