@@ -1411,25 +1411,29 @@ def _with_bands(name: str, plan: Plan, dims: list[Dim], tbl_nm: str = "") -> str
     for no, (_, label) in plan.bands.items():
         if _norm(label) in _norm(name):
             continue
-        axis = _axis_name(next(d for d in dims if d.no == no), tbl_nm)
+        axis = _axis_name(next(d for d in dims if d.no == no), tbl_nm, dims)
         bare = "(" in label or not axis or _norm(axis) in _norm(name)
         name = f"{label} {name}" if bare else f"{axis} {label} {name}"
     return name
 
 
 TITLE_AXIS = re.compile(r"([가-힣]+)별")
-PLACE_AXES = {"시도", "시군구", "읍면동", "행정구역", "성", "성별"}
 
 
-def _axis_name(d: Dim, tbl_nm: str = "") -> str:
-    """분류 축의 이름 ('동거기간별' → '동거기간'). 항목(0번) 축은 이름이 '항목'뿐이라 표 이름에서
-    그 축을 찾는다 ('시도/임신기간별 출생' → '임신기간'). 못 찾으면 빈 말
-    (이름에 '항목'을 쓰지 않는다)"""
+def _axis_name(d: Dim, tbl_nm: str = "", dims: list[Dim] | tuple = ()) -> str:
+    """분류 축의 이름 ('동거기간별' → '동거기간'). 항목(0번) 축은 이름이 '항목'뿐이라 표 이름의
+    'OO별' 가운데 다른 분류 축이 아닌 것이 그 축이다 ('시도/임신기간별 출생': 시도는 지역 축 →
+    '임신기간'). 하나로 정해지지 않으면 빈 말 (이름에 '항목'을 쓰지 않는다)"""
     name = re.sub(r"별$", "", d.name.strip())
     if d.no != 0 or name != "항목":
         return name
-    axes = [a for a in TITLE_AXIS.findall(tbl_nm or "") if a not in PLACE_AXES]
-    return axes[-1] if axes else ""
+    others = [_norm(re.sub(r"별$", "", x.name)) for x in dims if x.no != 0]
+    axes = [
+        a
+        for a in dict.fromkeys(TITLE_AXIS.findall(tbl_nm or ""))
+        if not any(_norm(a) in o or o in _norm(a) for o in others if o)
+    ]
+    return axes[0] if len(axes) == 1 else ""
 
 
 def _is_cohort_dim(d: Dim) -> bool:
@@ -1479,7 +1483,7 @@ def _plain_name(
     words = [d.codes[plan.matched[d.no]] for d in named]
     # 구간 칸('20년 이상')은 그 말만으로는 무엇의 구간인지 몰라 축 이름을 붙인다
     ranges = {
-        _label_name(w): " ".join(x for x in (_axis_name(d, tbl_nm), _label_name(w)) if x)
+        _label_name(w): " ".join(x for x in (_axis_name(d, tbl_nm, dims), _label_name(w)) if x)
         for d, w in zip(named, words, strict=True)
         if band.parse_label(w) is not None
     }
@@ -1880,21 +1884,26 @@ def table_subject(tbl_nm: str) -> str:
     return re.sub(r"\(.*$|-[^-]*$", "", (tbl_nm or "").split("별")[-1]).strip()
 
 
-def _measure_item(d: Dim, plan: Plan, parsed: dict) -> str | None:
-    """항목 축 구간('35-39세' · '40-44세')의 전체: 물은 측정과 이름이 같은 항목 칸
-    ('출생아 수' → '출생아수(명)'). 합계 표시('-계')가 없는 항목 축의 비율 분모"""
+def _measure_item(d: Dim, plan: Plan, parsed: dict, src: dict) -> str | None:
+    """항목 축 구간('35-39세' · '40-44세')의 전체. 합계 표시('-계')가 없는 항목 축의 비율 분모.
+    물은 측정과 이름이 같은 항목 칸('출생아 수' → '출생아수(명)')이 먼저고, 없으면 구간 칸이 아닌
+    칸 가운데 구간 칸을 모두 품는 칸(값으로 확인)이 하나뿐일 때 그 칸"""
     if d.no != 0 or 0 not in plan.bands:
         return None
     said = {_norm(x) for x in (parsed.get("indicator"), parsed.get("term")) if x}
-    inside = set(plan.bands[0][0])
-    return next(
-        (
-            c
-            for c, n in d.codes.items()
-            if c not in inside and _norm(UNIT_TAIL.sub("", _label_name(n))) in said
-        ),
-        None,
-    )
+    inside = list(plan.bands[0][0])
+    others = [c for c in d.codes if c not in inside]
+    named = [c for c in others if _norm(UNIT_TAIL.sub("", _label_name(d.codes[c]))) in said]
+    if named:
+        return named[0]
+    holds = [
+        c
+        for c in others
+        if band.parse_label(d.codes[c]) is None
+        and not is_subtotal(d.codes[c])
+        and part_within_whole(src, d.col, inside, c) is None
+    ]
+    return holds[0] if len(holds) == 1 else None
 
 
 def _item_whole(d: Dim, tbl_nm: str) -> str | None:
@@ -2035,7 +2044,7 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
         den = population_codes if population_ages else age_dim.total()
         parts.append((age_dim.col, codes, den, "·".join(map(indicators.age_label, ages))))
     for d in dims:
-        whole = d.total() or _item_whole(d, tbl_nm) or _measure_item(d, plan, parsed)
+        whole = d.total() or _item_whole(d, tbl_nm) or _measure_item(d, plan, parsed, src)
         if d.no in plan.bands and whole:
             codes, label = plan.bands[d.no]
             parts.append((d.col, list(codes), whole, label))
@@ -3627,6 +3636,13 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         lines += [f"- {x['label']}: {val(x['value'])}" for x in rows]
         lines.append(f"- 합계: {val(total)}")
         value = total
+    elif op["op"] == "compare" and len(valid) < 2:
+        # 견줄 값이 하나뿐이면 비교가 아니다 ('A가 A보다 0 많습니다'가 되지 않게): 그 값을 답한다
+        only = valid[0]
+        text = f"{where}의 {qa._josa(only['label'], '은는')} {val(only['value'])}입니다."
+        lines = [f"- {x['label']}: {val(x['value']) if x['value'] is not None else '자료 없음'}"
+                 for x in rows]  # fmt: skip
+        value = only["value"]
     elif op["op"] == "compare":
         hi, lo = (
             sorted(valid, key=lambda x: -x["value"])[0],

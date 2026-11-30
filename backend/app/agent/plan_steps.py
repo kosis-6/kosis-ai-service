@@ -10,6 +10,7 @@ import copy
 import re
 from typing import Any
 
+from app.services import agegroup
 from app.services import plan_exec as pe
 
 YEAR_EXPR = re.compile(r"^(?:(?:19|20)\d{2}|latest(?:-\d{1,2})?)$")
@@ -233,9 +234,11 @@ def ground_change(question: str, steps: list[dict[str, Any]], spans: list[str]) 
 
 
 MORE_THAN = re.compile(r"보다\s*(?:값이\s+)?(?:더\s*)?(?:(많|높|크)|(적|낮|작))")
-# '보다' 바로 앞의 배수 · 비율 ('사망자 수의 2배보다', '절반보다', '120%보다')
+# 수 말: 아라비아 숫자와 고유어 수 ('2' · '두' · '다섯', agegroup.NATIVE_COUNT)
+NUMBER_WORD = "|".join([r"\d+(?:\.\d+)?", *sorted(agegroup.NATIVE_COUNT, key=len, reverse=True)])
+# '보다' 바로 앞의 배수 · 비율 ('사망자 수의 2배보다' · '세 곱절보다' · '절반보다' · '120%보다')
 TIMES_BEFORE = re.compile(
-    r"(?:\d+(?:\.\d+)?\s*(?:배|%|퍼센트)|(?:두|세|네|다섯|열)\s*배|절반|반)\s*$"
+    rf"(?:(?:{NUMBER_WORD})\s*(?:배|곱절|곱)|곱절|\d+(?:\.\d+)?\s*(?:%|퍼센트)|절반|반)\s*$"
 )
 
 
@@ -277,17 +280,14 @@ def ground_comparison(question: str, steps: list[dict[str, Any]], spans: list[st
     return [f"'{spans[1 - b]}'이 '{spans[b]}'보다 {'많음' if m[1] else '적음'} → 차이로 거름"]
 
 
-NATIVE_TIMES = {"두": 2.0, "세": 3.0, "네": 4.0, "다섯": 5.0, "열": 10.0}
-
-
 def _multiple(said: str) -> float | None:
-    """'2배' · '두 배' · '절반' · '120%' → 비율의 기준값 (2 · 2 · 0.5 · 1.2)"""
+    """'2배' · '두 배' · '세 곱절' · '곱절' · '절반' · '120%' → 비율의 기준값"""
     said = said.strip()
-    if m := re.match(r"(\d+(?:\.\d+)?)\s*(배|%|퍼센트)", said):
-        return float(m[1]) if m[2] == "배" else float(m[1]) / 100
-    if m := re.match(r"(두|세|네|다섯|열)\s*배", said):
-        return NATIVE_TIMES[m[1]]
-    return 0.5 if said in ("절반", "반") else None
+    if m := re.match(rf"({NUMBER_WORD})\s*(?:배|곱절|곱)", said):
+        return float(agegroup.NATIVE_COUNT.get(m[1]) or m[1])
+    if m := re.match(r"(\d+(?:\.\d+)?)\s*(?:%|퍼센트)", said):
+        return float(m[1]) / 100
+    return {"곱절": 2.0, "절반": 0.5, "반": 0.5}.get(said)
 
 
 # change.how 마다 그 계산을 이르는 말. 지표 이름 끝에 붙으면 ('인구 증가율') change 가 계산할 몫

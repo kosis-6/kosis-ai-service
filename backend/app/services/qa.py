@@ -1596,6 +1596,7 @@ def correct(question, parsed, today=None):
         parsed["dated_months"] = True
         parsed.pop("months_each", None)
         parsed.setdefault("asked", {})["latest"] = False
+        _stock_months(parsed, fix)
         if fixes:
             parsed["corrections"] = fixes
         return parsed
@@ -1605,7 +1606,7 @@ def correct(question, parsed, today=None):
     if parsed.get("months") and (parsed.get("type") != "value" or many_regions):
         fix("months_each", [list(parsed["months"][:2])], "달 범위를 지역 비교 · 순위에도")
         parsed["months"] = None
-    each = [] if pair_months else months_asked(question)
+    each = [] if pair_months else months_asked(question) or _month_ends(question, parsed)
     if not parsed.get("months") and each and _month_points_ok(question, parsed):
         parsed["months_each"] = each
         if len(each) > 1 and many_regions:
@@ -1617,9 +1618,38 @@ def correct(question, parsed, today=None):
             fix("type", "compare", "여러 지역의 달 값")
         elif parsed.get("type") == "trend" and not parsed.get("start_year"):
             fix("type", "value", "한 해의 달")
+    _stock_months(parsed, fix)
     if fixes:
         parsed["corrections"] = fixes
     return parsed
+
+
+def _each_month_end(q, spans):
+    """인구 계산 지표는 한 시점(그달 말)의 값이라 달을 더하지 않는다: 달 범위('1~3월')는
+    달마다 그달 말 값이다. 추이는 그대로. 나눌 것이 없으면 None"""
+    sp = indicators.spec(q.get("indicator") or "")
+    if not (sp and sp.get("method") == "computed") or q.get("type") == "trend":
+        return None
+    if all(a == b for a, b in spans):
+        return None
+    return [[m, m] for m in dict.fromkeys(m for a, b in spans for m in range(a, b + 1))]
+
+
+def _stock_months(parsed, fix):
+    """한 해 안의 달 범위를 물은 인구 질문 ('2024년 1~3월 서울 인구') → 달마다 그달 말 값.
+    해를 넘는 연월 범위는 그대로"""
+    spans = [parsed["months"][:2]] if parsed.get("months") else []
+    spans += list(parsed.get("months_each") or [])
+    y0, y1 = parsed.get("start_year"), parsed.get("end_year")
+    if (y0 and y1 and y0 != y1) or not (each := _each_month_end(parsed, spans)):
+        return
+    fix("months_each", each, "인구는 그달 말 값이라 달마다")
+    parsed["months"] = None
+    parsed.pop("dated_months", None)
+    if y0 and y0 == y1:
+        parsed["start_year"] = parsed["end_year"] = None
+    if len(parsed.get("regions") or []) > 1 and parsed.get("type") == "value":
+        fix("type", "compare", "여러 지역의 달 값")
 
 
 def _movement_route(question):
@@ -1869,11 +1899,11 @@ def _modifier_word(token):
     return min(words, key=len)
 
 
-# 숫자에 붙은 때 · 연령 · 수량 단위 ('2025년' · '3월' · '30대' · '1990년생' · '100만' · '3개').
-# 그 뒤의 때 말까지 단위다 ('2025년까지' · '2020년대' · '5년간' · '2025년말' · '2025년기준')
+# 숫자에 붙은 때 · 연령 · 수량 단위로 시작하는 말 ('2025년' · '2025년까지' · '3월' · '30대' ·
+# '1990년생' · '100만' · '3개'): 단위 뒤에 무엇이 붙어도 꾸미는 말이 아니다.
+# '3세대' · '3대'(세대 수) · '3인가구'는 꾸미는 말의 일부다 (연령 '대'는 10의 배수: '30대')
 NUMERIC_UNIT = re.compile(
-    r"\d+\s*(?:년도?|년대|년생|월|일|분기|세|살|대|만|천|백|억|명|개|곳|위)"
-    r"(?:\s*(?:간|말|초|중반|중|경|까지|부터|기준|이후|이전|현재|당시|동안))*"
+    r"(?:\d+\s*(?:년|월|일|분기|세(?!대)|살|만|천|백|억|명|개|곳|위)|\d*0\s*대)"
 )
 
 
@@ -1881,7 +1911,7 @@ def _numeric_modifier(token):
     """숫자로 시작하는 '인구' 앞 말이 꾸미는 말이면 그 말 ('3인가구' · '2세대가구' · '2자녀가구').
     숫자에 붙은 단위일 뿐이면 None ('2025년' · '30대')"""
     word = POPULATION_PARTICLE.sub("", token) or token
-    if NUMERIC_UNIT.fullmatch(word) or _time_word(word):
+    if NUMERIC_UNIT.match(word) or _time_word(word):
         return None
     return word
 
@@ -3021,13 +3051,25 @@ def months_asked(question):
 
 
 MONTH_POINT = re.compile(r"\d{1,2}\s*월\s*(?:말|기준|현재|\d+\s*일)")
+MONTH_END = re.compile(r"(?<![\d개])(\d{1,2})\s*월\s*(?:말|기준|현재)")
+
+
+def _month_ends(question, parsed):
+    """인구 계산 지표는 한 시점의 값이라 '3월 말 · 3월 기준 · 3월 현재'도 그달 말 값을 묻는다"""
+    sp = indicators.spec(parsed.get("indicator") or "")
+    if not (sp and sp.get("method") == "computed"):
+        return []
+    found = (int(m[1]) for m in MONTH_END.finditer(question))
+    return [[m, m] for m in dict.fromkeys(found) if 1 <= m <= 12]
 
 
 def _month_points_ok(question, parsed):
-    if MONTH_POINT.search(question):
-        return False
+    """질문의 달을 계산에 붙이는가. 인구 계산 지표는 한 시점의 값이라 '3월' · '3월 말' 모두 그달
+    말 값이다 (KOSIS 월별 인구). 다른 지표의 '3월 말 · 3월 기준'은 그달의 값이 아니라 시점 말이다"""
     sp = indicators.spec(parsed.get("indicator") or "")
-    return not (sp and sp.get("method") == "computed")
+    if sp and sp.get("method") == "computed":
+        return True
+    return not MONTH_POINT.search(question)
 
 
 def _month_label(m0, m1):
@@ -3035,21 +3077,28 @@ def _month_label(m0, m1):
 
 
 def _annual_only(name):
-    """달을 물어도 연간 값으로 계산하는 지표: 인구 계산 지표 (lookup 지표는 월별 자료를 쓰거나
-    값 없음으로 끝난다)"""
+    """인구 계산 지표: 한 달을 물으면 KOSIS 월별 자료의 그달 말 값이고(기준 시점 as_of),
+    그 값을 받지 못했거나 여러 달을 물으면 연간(12월 말) 값이다 (lookup 지표는 월별 자료를
+    쓰거나 값 없음으로 끝난다)"""
     sp = indicators.spec(name or "")
     return bool(sp) and sp.get("method") != "lookup"
 
 
-def _annual_note(r, name):
-    """달을 물었는데 월별 자료가 없어 연간 값으로 답했다고 밝힌다"""
-    note = f"{josa(name, '은는')} 월별 자료가 없어 {r['year']}년 연간 값으로 답했습니다"
+def _annual_note(r, name, months=None):
+    """달을 물었는데 연간 값으로 답했다고 밝힌다. 인구는 한 시점의 값이라 여러 달을 더하지 않는다"""
+    if months and months[0] != months[1]:
+        why = f"한 시점의 값이라 여러 달({_month_label(*months[:2])})을 더할 수 없어"
+    else:
+        why = "그달 월별 자료가 없어"
+    note = f"{josa(name, '은는')} {why} {r['year']}년 연간 값으로 답했습니다"
     if note not in (r.get("notes") or []):
         r.setdefault("notes", []).append(note)
 
 
 def _with_months(q):
     months = q.get("months_each") or []
+    if each := _each_month_end(q, months):
+        q, months = {**q, "months_each": each}, each
     if len(months) > 1:
         parts = [compute({**q, "months_each": [m]}) for m in months]
         return _combine(parts, by="month")
@@ -3068,10 +3117,9 @@ def _with_months(q):
         lookup.MONTHS.reset(token)
     for r in _leaves(result):
         if r.get("year") and _annual_only(r.get("indicator")):
-            # 인구 계산 지표는 수집한 자료가 연간(12월 말) 값이다: 그 값을 그달 값처럼 적지 않는다.
-            # 기준 시점(as_of)이 이미 있으면 그 값이 실제 시점이다 (최신 달 인구)
+            # 인구 계산 지표의 실제 시점은 기준 시점(as_of: 그달 말)이다. 없으면 연간 값이다
             if not r.get("as_of"):
-                _annual_note(r, r.get("indicator") or "")
+                _annual_note(r, r.get("indicator") or "", (m0, m1))
         elif r.get("year"):
             r["as_of"] = f"{r['year']}년 {_month_label(m0, m1)}"
             r["month_label"] = _month_label(m0, m1)
@@ -3565,12 +3613,20 @@ def _compute(q):
         at = at or q
         if sp["method"] == "lookup":
             return _compute_lookup(at, sp, kind, rs, year, sex, ages)
-        result = _compute_population(at, sp["name"], kind, rs, year, sex, ages, hi)
-        if at.get("months") and result.get("status") == "ok":
-            # 인구는 수집한 자료가 연간(12월 말) 값이다: 달을 물었으면 연간 값이라고 밝힌다
+        months = at.get("months")
+        token = None
+        if months and lookup.MONTHS.get() is None and not at.get("start_year"):
+            # 인구는 한 시점의 값: 물은 달이면 KOSIS 월별 자료의 그달 말 값으로 계산한다
+            token = lookup.MONTHS.set((months[0], months[1]))
+        try:
+            result = _compute_population(at, sp["name"], kind, rs, year, sex, ages, hi)
+        finally:
+            if token is not None:
+                lookup.MONTHS.reset(token)
+        if months and result.get("status") == "ok":
             for r in _leaves(result):
                 if r.get("year") and not r.get("as_of"):
-                    _annual_note(r, sp["name"])
+                    _annual_note(r, sp["name"], months)
         return result
 
     def calc_since(r):

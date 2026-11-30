@@ -709,6 +709,33 @@ def test_placeholder_sentence_must_match_its_result(text, ok) -> None:
             ["r1", "r2"],
             False,
         ),
+        # 괄호 없이 값 뒤에 쓴 지역도 그 절의 값의 지역이다
+        (
+            "2020년 1인가구는 {r1.value}로 서울특별시였고 {r2.value}로 부산광역시였습니다.",
+            ["r1", "r2"],
+            True,
+        ),
+        (
+            "2020년 1인가구는 {r1.value}로 부산광역시였고 {r2.value}로 서울특별시였습니다.",
+            ["r1", "r2"],
+            False,
+        ),
+        (
+            "서울특별시 1인가구는 {r1.value}였고 부산광역시는 {r2.value}였습니다.",
+            ["r1", "r2"],
+            True,
+        ),
+        (
+            "서울특별시 1인가구는 {r2.value}였고 부산광역시는 {r1.value}였습니다.",
+            ["r1", "r2"],
+            False,
+        ),
+        # 값 뒤의 지역이 주어가 아니면 그 값의 지역이 아니다
+        (
+            "서울특별시 1인가구는 {r1.value}로 부산광역시 다음이었고 부산광역시는 {r2.value}였다.",
+            ["r1", "r2"],
+            True,
+        ),
     ],
 )
 def test_each_value_sits_next_to_its_own_region(text, refs, ok) -> None:
@@ -747,6 +774,8 @@ def test_a_base_year_is_not_the_year_of_the_value() -> None:
     )
     wrong = w._misbound("2025년 서울특별시 인구는 2020년보다 줄어든 {r1.value}입니다.", by_id)
     assert wrong and "그 결과가 아닌 연도(2025년)" in wrong
+    compared = "2025년 서울특별시 인구는 2020년과 비교해 줄어든 {r2.value}입니다."
+    assert w._misbound(compared, by_id) is None
 
 
 def test_a_series_and_a_single_year_are_not_a_change_between_two_points() -> None:

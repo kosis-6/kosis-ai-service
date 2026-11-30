@@ -148,6 +148,9 @@ def test_more_than_becomes_a_positive_difference() -> None:
         ("출생아 수가 사망자 수의 2배보다 많은 시도는?", {"gt": 2.0}),
         ("출생아 수가 사망자 수의 두 배보다 많은 시도는?", {"gt": 2.0}),
         ("출생아 수가 사망자 수의 절반보다 적은 시도는?", {"lt": 0.5}),
+        ("출생아 수가 사망자 수의 세 곱절보다 많은 시도는?", {"gt": 3.0}),
+        ("출생아 수가 사망자 수의 곱절보다 많은 시도는?", {"gt": 2.0}),
+        ("출생아 수가 사망자 수의 여섯배보다 많은 시도는?", {"gt": 6.0}),
     ],
 )
 def test_a_multiple_before_more_than_is_a_ratio_against_that_multiple(question, cond) -> None:

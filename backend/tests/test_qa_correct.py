@@ -873,6 +873,7 @@ def test_unsplit_condition(question: str, condition) -> None:
         ("5년간 인구", None),
         ("2020년대 인구", None),
         ("2025년말 인구", None),
+        ("3대가구 인구", "3대가구"),
     ],
 )
 def test_population_modifier(monkeypatch, question: str, word) -> None:
@@ -2152,14 +2153,15 @@ def test_a_pair_without_data_is_left_out_not_the_whole_answer() -> None:
     assert any(n.startswith("2027년 부산은 값을 낼 수 없어 뺐습니다") for n in r["notes"])
 
 
-def test_month_of_an_annual_only_indicator_says_it_is_the_annual_value() -> None:
-    """'2025년 서울 인구' 뒤 '3월은?': 총인구는 연간(12월 말) 값뿐이다. 그 값을 '3월 · 월별 자료'로
-    적지 않고 연간 값이라고 밝힌다. 월별 자료가 있는 지표(출생아 수)는 그달 값"""
+def test_month_without_monthly_data_says_it_is_the_annual_value() -> None:
+    """'2025년 서울 인구' 뒤 '3월은?': 그달 월별 인구를 받지 못하면(시험에서는 KOSIS 호출 없음)
+    연간(12월 말) 값을 '3월 · 월별 자료'로 적지 않고 연간 값이라고 밝힌다.
+    월별 자료가 있는 지표(출생아 수)는 그달 값"""
     base = {"type": "value", "regions": ["서울"], "year": 2024, "sex": "계"}
     for extra in ({"months_each": [[3, 3]]}, {"months": [3, 3]}):
         people = qa.compute({**base, **extra, "indicator": "총인구"})
         assert not people.get("as_of") and "3월" not in qa.summary(people)
-        assert "총인구는 월별 자료가 없어 2024년 연간 값으로 답했습니다" in people["notes"]
+        assert "총인구는 그달 월별 자료가 없어 2024년 연간 값으로 답했습니다" in people["notes"]
     births = qa.compute({**base, "months_each": [[3, 3]], "indicator": "출생아 수"})
     assert births["as_of"] == "2024년 3월"
 

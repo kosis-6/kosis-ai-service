@@ -327,54 +327,73 @@ def _figure_years(figure: dict) -> set[str]:
     return set(YEAR_ONLY.findall(" ".join(words)))
 
 
-def _last_region(segment: str, stems: set[str]) -> str | None:
-    """구간에서 마지막에 쓴 결과 지역. 'A보다'의 A는 견주는 기준이라 그 값의 지역이 아니다"""
-    found = [
-        (m.start(), len(stem), stem)
-        for stem in stems
-        for m in re.finditer(re.escape(stem), segment)
-        if not re.match(r"\S*?보다", segment[m.end() :])
-    ]
-    return max(found)[2] if found else None
-
-
 # 값 바로 뒤 괄호에 쓴 말 ('{r1.value}(부산광역시)' · '{r1.value}명(2020년)'): 그 값의 지역 · 연도
 AFTER_VALUE = re.compile(r"^\s*[가-힣%]{0,3}\s*\(([^()]*)\)")
-# 비교 기준으로 쓴 연도 ('2020년보다' · '2020년 대비' · '2020년에서'): 값의 연도가 아니다
-BASE_YEAR = re.compile(r"\s*(?:보다|대비|에\s*비해|에서|부터)")
+# 비교 기준 표지: 이 말이 붙은 지역 · 연도는 견주는 기준이라 값의 것이 아니다
+BASE_MARK = r"\s*(?:보다|대비|에\s*비해|에\s*비하면|[과와]\s*비교)"
+BASE_REGION = re.compile(r"\S*?" + BASE_MARK)
+# 연도는 시작점('2020년에서 · 2020년부터')도 기준이다
+BASE_YEAR = re.compile(rf"(?:{BASE_MARK}|\s*(?:에서|부터))")
+# 절 경계: 쉼표 · 쌍점, 서술어 뒤의 이음말 ('…였고 ' · '…많으며 ' · '…지만 ' · '…는데 ')
+CLAUSE_END = re.compile(r"[,;·]|(?<=[가-힣])(?:고|며|지만|는데)\s+")
+# 지역 뒤의 주어 · 서술 표지 ('서울특별시가' · '서울특별시는' · '서울특별시였'): 그 절의 값의 지역
+SUBJECT_TAIL = re.compile(r"\S*?(?:이|가|은|는|였|이었|입니다|이다)(?=[\s,.]|$)")
 
 
 def _misbound(text: str, by_id: dict) -> str | None:
-    """값마다 그 값에 붙여 쓴 지역 · 연도가 그 결과의 것인가. 값 바로 뒤 괄호에 쓴 것
-    ('{r1.value}(부산광역시)')이 먼저, 없으면 바로 앞(앞 값과 그 괄호 뒤부터)에 쓴 것을 본다.
-    문장 전체의 지역 · 연도가 근거 안에 있어도 두 결과의 값을 바꿔 붙이면
-    ('서울 {r2.value}, 부산 {r1.value}' · '{r1.value}(부산), {r2.value}(서울)') 틀린 문장"""
+    """값마다 그 값에 붙여 쓴 지역 · 연도가 그 결과의 것인가. 문장 전체의 지역 · 연도가 근거
+    안에 있어도 두 결과의 값을 바꿔 붙이면 틀린 문장이다 ('서울 {r2.value}, 부산 {r1.value}' ·
+    '{r1.value}(부산), {r2.value}(서울)' · '{r2.value}로 서울이 가장 많고').
+    값마다 바로 뒤 괄호, 없으면 바로 앞(앞 값과 그 괄호 뒤부터)에 쓴 것을 본다. 값이 하나뿐인
+    절은 값 뒤에 주어로 쓴 지역도 그 값의 것이다 ('부산광역시의 두 배' · '전국 평균보다'는 아님)"""
     stems = {
         i: _region_stem((it["figure"].get("conditions") or {}).get("region"))
         for i, it in by_id.items()
     }
     known = {s for s in stems.values() if len(s) >= 2}
-    start = 0
-    for m in PLACEHOLDER.finditer(text):
-        segment, rid = text[start : m.start()], m.group(1)
-        after = AFTER_VALUE.match(text[m.end() :])
-        start = m.end() + (after.end() if after else 0)
-        if rid not in by_id:  # 비교 값(cN)은 두 결과에 걸친다
-            continue
-        own = after[1] if after else ""
-        where = "뒤에" if after and _last_region(own, known) else "앞에"
-        if (said := _last_region(own, known) or _last_region(segment, known)) and said != stems[
-            rid
-        ]:
-            return f"{{{rid}.value}} {where} 그 결과가 아닌 지역({said})을 썼습니다"
-        years = _value_years(own) or _value_years(segment)
-        if years and years[-1] not in _figure_years(by_id[rid]["figure"]):
-            return f"{{{rid}.value}} 앞에 그 결과가 아닌 연도({years[-1]}년)를 썼습니다"
+    for clause in CLAUSE_END.split(text):
+        alone = sum(1 for m in PLACEHOLDER.finditer(clause) if m.group(1) in by_id) == 1
+        start = 0
+        for m in PLACEHOLDER.finditer(clause):
+            segment, rid = clause[start : m.start()], m.group(1)
+            after = AFTER_VALUE.match(clause[m.end() :])
+            start = m.end() + (after.end() if after else 0)
+            if rid not in by_id:  # 비교 값(cN)은 두 결과에 걸친다
+                continue
+            own = after[1] if after and _regions_in(after[1], known) else ""
+            near = own or segment
+            where = "뒤에" if own else "앞에"
+            if why := _bound_wrong(rid, _regions_in(near, known), near, by_id, stems, where):
+                return why
+            subjects = _regions_in(clause[start:], known, SUBJECT_TAIL) if alone else []
+            if why := _bound_wrong(rid, subjects, "", by_id, stems, "뒤에"):
+                return why
     return None
 
 
+def _bound_wrong(rid, regions, years_text, by_id, stems, where) -> str | None:
+    if wrong := [s for s in regions if s != stems[rid]]:
+        return f"{{{rid}.value}} {where} 그 결과가 아닌 지역({wrong[-1]})을 썼습니다"
+    years = _value_years(years_text)
+    if wrong := [y for y in years if y not in _figure_years(by_id[rid]["figure"])]:
+        return f"{{{rid}.value}} {where} 그 결과가 아닌 연도({wrong[-1]}년)를 썼습니다"
+    return None
+
+
+def _regions_in(text: str, stems: set[str], tail: re.Pattern | None = None) -> list[str]:
+    """글에 쓴 결과 지역 (쓴 순서). 비교 기준('부산보다')은 빼고, tail 이 있으면 그 뒤말이
+    붙은 것만"""
+    found = sorted(
+        (m.start(), stem)
+        for stem in stems
+        for m in re.finditer(re.escape(stem), text)
+        if not BASE_REGION.match(text[m.end() :]) and (tail is None or tail.match(text[m.end() :]))
+    )
+    return [stem for _, stem in found]
+
+
 def _value_years(segment: str) -> list[str]:
-    """구간에서 값의 연도로 쓴 것. 비교 기준('2020년보다')은 빼고"""
+    """구간에서 값의 연도로 쓴 것. 비교 기준('2020년보다' · '2020년에서')은 빼고"""
     return [m[1] for m in YEAR_WORD.finditer(segment) if not BASE_YEAR.match(segment[m.end() :])]
 
 

@@ -693,6 +693,15 @@ def test_compare_two_cells() -> None:
 
 
 @pytest.mark.usefixtures("commute")
+def test_compare_with_one_value_is_that_value(monkeypatch) -> None:
+    """견줄 값이 하나뿐이면 비교가 아니다 ('걸어서가 걸어서보다 0명 많습니다'가 되지 않게)"""
+    monkeypatch.setitem(VALUES, "B", None)
+    res = answer_for("2010년 걸어서 통근한 사람과 자전거로 한 사람 차이는?")
+    assert res["answer"].startswith("2010년 전국의 걸어서는 7명입니다.")
+    assert "보다" not in res["answer"].split("\n")[0]
+
+
+@pytest.mark.usefixtures("commute")
 def test_rank_within_classification_skips_totals() -> None:
     res = answer_for("2010년 가장 많이 이용한 교통수단 top2는?", type="other")
     assert "교통수단 가운데" in res["answer"]
@@ -2886,6 +2895,23 @@ def test_definition_word_needs_its_cells(fake_table: dict, monkeypatch) -> None:
     assert spec["sources"][0]["item_id"] == ["T6", "T7"]
     # 비율의 분모는 물은 측정과 이름이 같은 항목 칸 ('출생아수(명)')
     ratio = build("2024년 고령산모 출생아 비율", indicator="출생아 수")
+    assert ratio["kind"] == "ratio" and "÷ 출생아수(명)" in ratio["formula"]
+
+
+def test_ratio_whole_is_the_one_item_holding_the_band(fake_table: dict, monkeypatch) -> None:
+    """물은 측정의 이름이 항목 칸 이름과 달라도('고령산모 비율') 구간 칸을 모두 품는 칸이 하나뿐이면
+    그 칸이 분모다 (값으로 확인). 구간 칸을 품지 못하는 칸('평균 출산연령')은 분모가 아니다"""
+    items = {"T1": "출생아수(명)", "T5": "30-34세(명)", "T6": "35-39세(명)",
+             "T7": "40-44세(명)", "T9": "모의 평균 출산연령(세)"}  # fmt: skip
+    fake_table["tables"]["DT_1PL1502"] = ([d.Dim(0, "항목", items), ONE_PERSON[1]], 1, "시도")
+    title = "시군구/ 모의 평균 출산연령, 모의 연령별(5세간격) 출생"
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": title})
+    monkeypatch.setattr(
+        d,
+        "_part_rows",
+        lambda tbl, col, num, den, fixed, item: [(100.0, 200.0 if den == "T1" else 33.0)],
+    )
+    ratio = build("2024년 고령산모 비율", indicator="고령산모 비율")
     assert ratio["kind"] == "ratio" and "÷ 출생아수(명)" in ratio["formula"]
 
 
