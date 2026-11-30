@@ -702,6 +702,8 @@ def _indicator_target(
             break
     return {
         "span": ind.get("span"),
+        # 계획이 표 제목처럼 쓴 검색어 (비율 답의 이름이 구절로는 꼬일 때 씀: multi_indicator)
+        "search": ind.get("search"),
         "merged_spans": list(ind.get("merged_spans") or []),
         "scope": ind.get("scope") or "in",
         "role": ind.get("role"),

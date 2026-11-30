@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.agent import plan
 from app.services import cross_indicator, dynamic_indicator, indicators, qa
-from app.services.josa import josa
+from app.services.josa import josa, ro
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +19,19 @@ REGION_FILTER = re.compile(
     r"(시|군|구|도|지역|곳|도시|시도|시군구)\S*\s*(는|은|가|이|를)?\s*(어디|알려|$)|어디"
 )
 RATE_WORDS = re.compile(r"비율|비중|%|퍼센트|몇\s*프로")
+# '이혼률 · 이혼율'처럼 -률/-율로 물은 비율 (조사가 붙어도). '몇 배'를 물으면 배로 둔다
+RATE_PARTICLE = r"(?:은|는|이|가|을|를|도|만|의|과|와|로)?"
+RATE_SUFFIX = re.compile(rf"(?P<word>[가-힣]+(?:률|율)){RATE_PARTICLE}(?![가-힣])")
+# -률/-율로 끝나도 비율이 아닌 낱말
+NOT_RATE = ("법률", "효율", "자율", "규율", "환율", "확률", "선율", "음률", "운율", "계율")
+TIMES_ASKED = re.compile(r"몇\s*배")
+
+
+def rate_word(text: str) -> bool:
+    """'-률/-율'로 비율을 말했나 (법률 · 환율 같은 낱말은 빼고)"""
+    return any(not m.group("word").endswith(NOT_RATE) for m in RATE_SUFFIX.finditer(text or ""))
+
+
 TOP_REGION_OF = re.compile(
     r"(가장|제일)\s*(많|높|적|낮|큰|작)\S*\s*(시도|시군구|지역|도시|시|군|구|곳|동네)\S*?\s*의"
 )
@@ -369,6 +382,92 @@ def ratio_order(question: str, ta: dict, tb: dict, combine: dict) -> tuple[bool,
     return False, "default"
 
 
+def asks_rate(question: str) -> bool:
+    """분자 ÷ 분모를 %로 낼까: 비율 · 비중 · % 를 말했거나 '-률/-율'로 물었다 ('몇 배'는 배)"""
+    if RATE_WORDS.search(question):
+        return True
+    return rate_word(question) and not TIMES_ASKED.search(question)
+
+
+# 검색어 앞의 분류 낱말 ('시도별 외국인 아내 이혼 건수' → '외국인 아내 이혼 건수')
+AXIS_WORD = re.compile(r"^(?:\S+별\s+)+")
+# 출처 글 '기관, 표 이름 (표 ID)' 의 표 이름
+SOURCE_TABLE = re.compile(r",\s*(?P<name>[^,]+?)\s*\([A-Za-z0-9_]+\)\s*$")
+# 질문 구절 끝의 '-률/-율' (조사가 붙어도: '… 중의 이혼률은' → '… 중의 이혼 비율')
+RATE_TAIL = re.compile(rf"(?P<stem>[가-힣]+)(?P<suffix>률|율){RATE_PARTICLE}\s*$")
+# 구절 끝의 '비율 · 비중' 뒤 조사 ('노인 비율은' → '노인 비율')
+RATE_WORD_TAIL = re.compile(r"(비율|비중)(?:은|는|이|가|을|를|도|만|의)\s*$")
+
+
+def _search_name(target: dict) -> str:
+    return AXIS_WORD.sub("", (target.get("search") or "").strip()).strip()
+
+
+def _table_name(target: dict, value: dict) -> str:
+    """값을 실제로 읽은 표로 만든 이름
+    ('시도/시군구/외국인 아내의 국적별 이혼' → '외국인 아내의 이혼 건수'):
+    마지막 '/' 뒤 표 제목에서 분류 낱말 '…별'을 빼고 단위에 맞는 말을 붙인다"""
+    tbl_id = value.get("tbl_id")
+    name = next(
+        (c.get("tbl_nm") for c in target.get("candidates") or [] if c.get("tbl_id") == tbl_id),
+        None,
+    )
+    if not name and (m := SOURCE_TABLE.search(str(value.get("source") or ""))):
+        name = m.group("name")
+    if not name:
+        return ""
+    words = [w for w in name.split("/")[-1].split() if not w.endswith("별")]
+    base = " ".join(words).strip()
+    if not base or base.endswith(("수", "건수")):
+        return base
+    return f"{base} {'건수' if value.get('unit') == '건' else '수'}"
+
+
+def rate_title(span: str) -> str:
+    """비율 답의 제목: 질문의 말에서 끝말만 '비율'로 ('… 중의 이혼률' → '… 중의 이혼 비율')"""
+    span = span.strip()
+    if RATE_WORDS.search(span):
+        return RATE_WORD_TAIL.sub(r"\1", span)
+    m = RATE_TAIL.search(span)
+    if m and not (m.group("stem") + m.group("suffix")).endswith(NOT_RATE):
+        return f"{span[: m.start()]}{m.group('stem')} 비율"
+    return f"{span} 비율"
+
+
+def event_ratio_note(num_name: str, den_name: str, num: dict, den: dict) -> str | None:
+    """다른 사건의 건수끼리 나눈 비율의 정의 주석 (둘 다 '건'일 때).
+    같은 해 이혼 ÷ 같은 해 혼인은 혼인한 사람을 따라가 센 이혼 비율이 아니다"""
+    if num.get("unit") != "건" or den.get("unit") != "건":
+        return None
+    head = f"같은 해 {josa(num_name, '을를')} 같은 해 {ro(den_name)} 나눈 값으로"
+    if "이혼" in num_name and "혼인" in den_name:
+        return f"{head}, 혼인한 사람 중 이혼한 비율과는 다릅니다"
+    return f"{head}, 같은 대상을 따라가며 센 비율과는 다릅니다"
+
+
+def ratio_names(tn: dict, td: dict, num: dict, den: dict) -> tuple[str, str, bool]:
+    """비율 답에 쓸 분자 · 분모 이름. 보통은 질문 구절(span) 그대로다
+    ('1인 가구 중 노인 1인 가구 비율'처럼 분자가 분모를 품는 것은 정상이다).
+    구절이 꼬이면 값을 읽은 표 이름으로 바꾼다 (표 이름을 못 만들면 계획의 검색어):
+    - 분자 구절이 '분모 + 중'을 품을 때 ('미혼 남성 중 취업자' → '미혼 남성 중 미혼 남성 중 취업자')
+    - 분자 구절이 비율 말(-률 · 비율)이라 건수의 이름이 아닐 때
+      ('외국인 여성과 결혼한 사람들 중의 이혼률': '… 사람들 중 … 사람들 중의 이혼률 비율'이 되고,
+      답 판정이 '이혼률 5,743건'을 보고 계산식이 틀렸다고 거절했다).
+    계획의 검색어는 LLM 이 쓴 말이라 '혼인자 중 이혼자 수'처럼 값보다 센 말이 될 수 있어
+    표 이름이 먼저다"""
+    n, d = _span(tn), _span(td)
+    nested = bool(d) and d != n and re.search(re.escape(d) + r"\s*중", n) is not None
+    if not (nested or rate_word(n) or RATE_WORDS.search(n)):
+        return n, d, False
+    for sn, sd in (
+        (_table_name(tn, num), _table_name(td, den)),
+        (_search_name(tn), _search_name(td)),
+    ):
+        if sn and sd and sn != sd:
+            return sn, sd, True
+    return n, d, False
+
+
 def _two(op: str, question: str, parsed: dict, ok, trace: dict, combine=None) -> dict | None:
     (ta, ra), (tb, rb) = ok
     a, b = _value(ra), _value(rb)
@@ -380,6 +479,7 @@ def _two(op: str, question: str, parsed: dict, ok, trace: dict, combine=None) ->
         return None
     if different_years and a.get("unit") != b.get("unit"):
         return None
+    renamed = False
     if op == "diff":
         if a.get("unit") != b.get("unit"):
             return None
@@ -392,15 +492,18 @@ def _two(op: str, question: str, parsed: dict, ok, trace: dict, combine=None) ->
         a_is_num, by = ratio_order(question, ta, tb, combine or {})
         trace.setdefault("multi", {})["ratio_by"] = by
         (tn, num), (td, den) = ((ta, a), (tb, b)) if a_is_num else ((tb, b), (ta, a))
-        scale = 100 if RATE_WORDS.search(question) else 1
+        scale = 100 if asks_rate(question) else 1
         cell = num.get("source_cell")
         if scale == 100 and cell and cell == den.get("source_cell") and _span(tn) != _span(td):
             # 다른 대상을 물었는데 분자와 분모가 같은 원자료를 읽으면 조건이 빠진 계산이다.
             trace.setdefault("multi", {})["ratio_skip"] = "분자와 분모가 같은 원자료 항목을 사용함"
             return None
-        c = cross_indicator.Cross(
-            _span(tn), _span(td), scale, "within" if scale == 100 else "versus"
-        )
+        num_name, den_name, renamed = ratio_names(tn, td, num, den)
+        if renamed:
+            trace.setdefault("multi", {})["ratio_names"] = [num_name, den_name]
+        # 이름을 바꾼 비율은 '중 … 비율'(부분 ÷ 전체)로 단정하지 않고 '대비'로 쓴다
+        form = "within" if scale == 100 and not renamed else "versus"
+        c = cross_indicator.Cross(num_name, den_name, scale, form)
     c.units = {c.num: num.get("unit"), c.den: den.get("unit")}
     result = cross_indicator.combine_value(
         c,
@@ -412,18 +515,15 @@ def _two(op: str, question: str, parsed: dict, ok, trace: dict, combine=None) ->
     if result.get("status") != "ok":
         return None
     result["method"] = "multi"
-    notes = ()
-    if op == "ratio" and c.units.get(c.num) == "건" and c.units.get(c.den) == "건":
-        # '건'은 한 해 동안 생긴 일(혼인 · 이혼 신고)의 수: 같은 해 건수끼리 나눈 값이지 같은 대상을
-        # 따라가 센 비율('결혼한 사람 중 나중에 이혼한 사람')이 아니다 (11/30 세진)
-        notes = (EVENT_RATIO_NOTE,)
-    return _response(question, parsed, result, trace, notes, [c.num, c.den])
-
-
-EVENT_RATIO_NOTE = (
-    "두 값 모두 한 해 동안 신고된 건수라, 같은 해 건수끼리 나눈 값입니다. "
-    "같은 대상을 따라가 센 비율(예: 결혼한 사람 중 나중에 이혼한 사람의 비율)과는 다릅니다"
-)
+    if renamed and c.scale == 100:
+        # 제목은 물은 말에서 끝말만 '비율'로, 무엇을 나눴는지는 값 뒤 괄호에 ('… 중의 이혼 비율은
+        # 39.13%(외국인 아내의 이혼 건수 ÷ 외국인 아내의 혼인 건수 × 100)입니다')
+        result["indicator"] = rate_title(_span(tn))
+        result["formula_inline"] = c.formula
+    if op == "ratio" and (note := event_ratio_note(c.num, c.den, num, den)):
+        # 건 ÷ 건이면 이름을 바꾸지 않았어도 늘 붙인다 (11/30 세진: 지연님 방식 + 항상)
+        result["notes"] = [note, *(result.get("notes") or [])]
+    return _response(question, parsed, result, trace, (), [c.num, c.den])
 
 
 async def _filter_then_lookup(question, parsed, found, targets, trace) -> dict | None:
