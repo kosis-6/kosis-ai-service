@@ -3510,9 +3510,25 @@ async def _substituted(
             fixed["swap_items"] = dict.fromkeys(age_items, swap.after)
         else:
             fixed["checks"]["region_level"] = True
+        before = len(trace.get("dynamic") or [])
         res = await run(fixed, {**q, **swap.change, "substituted": True})
         ok = bool(res) and res.get("status") == "ok"
         log.append({"tbl_id": entry["tbl_id"], "what": f"{swap.before} → {swap.after}", "ok": ok})
+        hidden = next(
+            (s for s in (trace.get("dynamic") or [])[before:] if s.get("flag") == "X"), None
+        )
+        if not ok and hidden and len(log) == 1:
+            # (실험 12/01) 조건을 바꿔 본 첫 표의 그 칸이 비공개(X)다: 순위가 낮은 표(다른 조사 ·
+            # 옛 판)로 넘어가 대안 값을 내지 않고 비공개 안내로 끝낸다. 0b7932c 가 후보 계산 중의
+            # 사전 대안을 끈 뒤, 1위 표의 가까운 구간이 X 인데 옛 총조사 표의 값으로 답하던 것
+            trace["substitute"] = log
+            trace.setdefault("handoff", {})["suppressed"] = entry["tbl_id"]
+            flow.add(
+                "대안 답변", "비공개", f"{entry['tbl_id']} {swap.before} → {swap.after} 칸이 X"
+            )
+            return await run_in_threadpool(
+                suppressed_answer, {**q, **swap.change}, entry["tbl_id"], hidden.get("cells") or ""
+            )
         if ok:
             trace["substitute"] = log
             trace.setdefault("handoff", {})["used"] = {

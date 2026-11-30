@@ -371,3 +371,36 @@ def test_swap_lead_says_it_assumed_the_sub_area() -> None:
     )
     plain = sb.region_swap({**q, "sub_area": ["중동", "경기 부천시", []]}, result, [])
     assert plain.lead == "'중동' 같은 읍면동 단위 자료는 없어 부천시 값으로 답합니다."
+
+
+def test_table_alternative_stops_when_the_first_swapped_cell_is_suppressed(monkeypatch):
+    """(실험 12/01) 구간을 바꿔 본 첫 표의 칸이 비공개(X)면 낮은 순위 표의 값으로 대안을 내지 않고
+    비공개 안내로 끝낸다"""
+    ran: list[str] = []
+    trace: dict = {"dynamic": []}
+
+    async def run(entry, _parsed):
+        ran.append(entry["tbl_id"])
+        if entry["tbl_id"] == "T1":
+            trace["dynamic"].append({"tbl_id": "T1", "flag": "X", "cells": "항목 가"})
+            return None
+        return {"status": "ok", "result": {"status": "ok", "value": 1}}
+
+    monkeypatch.setattr(dynamic_indicator, "_age_bands", lambda _t: [(15, 19), (20, 24)])
+    monkeypatch.setattr(
+        dynamic_indicator,
+        "suppressed_answer",
+        lambda parsed, tbl_id, cells: {
+            "status": "missing_data",
+            "suppressed": tbl_id,
+            "cells": cells,
+        },
+    )
+    checks = {"class:연령": True, "item:18살에서 23살 사이": False, "region_level": True}
+    entries = [
+        {"tbl_id": "T1", "tbl_nm": "첫 표", "kind": "a", "checks": dict(checks)},
+        {"tbl_id": "T2", "tbl_nm": "옛 표", "kind": "a", "checks": dict(checks)},
+    ]
+    out = asyncio.run(dynamic_indicator._substituted(entries, {"ages": [[18, 23]]}, run, trace))
+    assert out == {"status": "missing_data", "suppressed": "T1", "cells": "항목 가"}
+    assert ran == ["T1"] and trace["handoff"]["suppressed"] == "T1"
