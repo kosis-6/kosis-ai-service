@@ -38,7 +38,7 @@ def _trend(last_year: int) -> dict:
 
 @pytest.fixture(autouse=True)
 def _fixed_today(monkeypatch):
-    monkeypatch.setattr(qa, "date", _Today)
+    monkeypatch.setattr(qa.figures, "date", _Today)
 
 
 def _ytd(monkeypatch, value=90):

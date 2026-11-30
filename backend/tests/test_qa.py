@@ -89,7 +89,9 @@ def test_compute_group_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     values = [{"region": "인천광역시", "value": 2}, {"region": "부산광역시", "value": 1}]
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(qa.indicators, "spec", lambda name: {"name": name, "method": "lookup"})
-    monkeypatch.setattr(qa, "_compute_lookup", lambda *a: {"status": "ok", "values": values})
+    monkeypatch.setattr(
+        qa.figures, "_compute_lookup", lambda *a: {"status": "ok", "values": values}
+    )
     q = {
         "type": "compare",
         "indicator": "혼인 건수",
@@ -105,7 +107,7 @@ def test_calc_error_hides_internal_text(monkeypatch: pytest.MonkeyPatch) -> None
 
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(qa.indicators, "spec", lambda name: {"name": name, "method": "lookup"})
-    monkeypatch.setattr(qa, "_compute_lookup", broken)
+    monkeypatch.setattr(qa.figures, "_compute_lookup", broken)
     r = qa.compute({"type": "value", "indicator": "혼인 건수", "regions": ["서울"], "year": 2024})
     assert r["status"] == "error" and r["reason"] == qa.CALC_ERROR_TEXT
     assert len(r["error_id"]) == 8 and "raw" not in str(r) and "DT_TEST" not in str(r)
@@ -389,7 +391,7 @@ def test_compute_trend_for_each_region(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(qa.indicators, "spec", lambda name: {"name": name, "method": "lookup"})
-    monkeypatch.setattr(qa, "_compute_lookup", fake)
+    monkeypatch.setattr(qa.figures, "_compute_lookup", fake)
     q = {"type": "trend", "indicator": "출생아 수", "regions": ["서울", "부산"]}
     r = qa.compute(q)
     assert asked == [("trend", ["서울"]), ("trend", ["부산"])]
@@ -404,7 +406,7 @@ def test_trend_for_many_regions_keeps_every_region(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(qa.indicators, "spec", lambda name: {"name": name, "method": "lookup"})
     monkeypatch.setattr(
-        qa,
+        qa.figures,
         "_compute_lookup",
         lambda q, sp, kind, regions, *rest: _region_trend(regions[0], [3, 2, 1]),
     )
@@ -470,7 +472,7 @@ def test_compute_each_indicator(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(qa.indicators, "spec", lambda name: {"name": name, "method": "lookup"})
-    monkeypatch.setattr(qa, "_compute_lookup", fake)
+    monkeypatch.setattr(qa.figures, "_compute_lookup", fake)
     q = {
         "type": "value",
         "indicator": "출생아 수",
@@ -630,7 +632,7 @@ def test_sigungu_future_year_is_prediction_with_sido_projection(monkeypatch) -> 
 
 
 def test_lookup_trend_entirely_before_coverage_is_out_of_range(monkeypatch) -> None:
-    monkeypatch.setattr(qa, "_lookup_span", lambda sp, region, sex: (1990, 2025))
+    monkeypatch.setattr(qa.figures, "_lookup_span", lambda sp, region, sex: (1990, 2025))
     sp = {"name": "이혼 건수"}
     q = {"type": "trend", "start_year": 1970, "end_year": 1980}
     r = qa._lookup_trend(q, sp, "서울", None, "계", None)
@@ -652,7 +654,7 @@ def test_latest_month_out_of_range_retries_with_annual(monkeypatch) -> None:
             return {"status": "out_of_range"}
         return {"status": "ok", "value": 1}
 
-    monkeypatch.setattr(qa, "_compute", fake)
+    monkeypatch.setattr(qa.computing, "_compute", fake)
     assert qa.compute({"asked": {"latest": True}})["status"] == "ok" and seen == [True, False]
     seen.clear()
     assert qa.compute({"asked": {"latest": True}, "year": 2030})["status"] == "out_of_range"
@@ -738,7 +740,7 @@ def test_population_comparison_and_ranking_use_one_time_basis(monkeypatch, month
 
 def test_annual_population_composition_is_not_labeled_as_monthly(monkeypatch) -> None:
     composition = {"status": "ok", "indicator": "인구 구성", "year": 2025}
-    monkeypatch.setattr(qa, "compute", lambda q: composition)
+    monkeypatch.setattr(qa.computing, "compute", lambda q: composition)
     result = qa._with_months({"months_each": [[3, 3]]})
     assert "as_of" not in result
     assert "2025년 연간 값으로 답했습니다" in result["notes"][0]
@@ -851,7 +853,7 @@ def test_pair_sum_with_a_missing_observation_explains_the_failed_sum(monkeypatch
             return {"status": "missing_data", "reason": "부산 자료 없음"}
         return {"status": "ok", "region": "서울", "year": 2024, "unit": "명", "value": 100}
 
-    monkeypatch.setattr(qa, "_compute", compute)
+    monkeypatch.setattr(qa.computing, "_compute", compute)
     monkeypatch.setattr(qa.get_settings(), "alternative_answer", False)
     result = qa.compute(
         {
@@ -885,7 +887,7 @@ def test_mean_of_regions_averages_ranking(monkeypatch) -> None:
         assert not q["region_mean"] and q["top"] is None
         return {"status": "ok", "kind": "count", "unit": "명", "ranking": rows, "level": "시도"}
 
-    monkeypatch.setattr(qa, "_compute", fake)
+    monkeypatch.setattr(qa.computing, "_compute", fake)
     r = qa._mean_of_regions({"region_mean": True, "level": "시도", "top": 3})
     assert r["value"] == 15 and r["region"] == "2개 시도 평균" and "ranking" not in r
 
@@ -954,8 +956,8 @@ def test_dictionary_answer_says_suppressed_cell(monkeypatch) -> None:
     async def no_refresh(question, parsed, trace):
         return []
 
-    monkeypatch.setattr(qa, "_refresh_recent", no_refresh)
-    monkeypatch.setattr(qa, "_compute_fetching", _empty_cell("X"))
+    monkeypatch.setattr(qa.service, "_refresh_recent", no_refresh)
+    monkeypatch.setattr(qa.service, "_compute_fetching", _empty_cell("X"))
     parsed = {"indicator": "미혼 인구", "type": "value", "regions": ["양구군"], "year": 2025}
     res = asyncio.run(qa.answer(parsed, {}, "2025년 양구군 80~84세 여자 미혼 인구"))
     assert res["status"] == "missing_data" and res["result"]["final"] is True

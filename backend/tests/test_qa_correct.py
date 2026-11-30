@@ -1,3 +1,4 @@
+import re
 from datetime import date
 
 import pytest
@@ -1191,7 +1192,7 @@ def test_rank_by_change(monkeypatch) -> None:
         return {"status": "ok", "indicator": "총인구", "unit": "명", "ranking": rows,
                 "level": "시도", "order": "높은 순", "year": q["year"]}  # fmt: skip
 
-    monkeypatch.setattr(qa, "compute", fake)
+    monkeypatch.setattr(qa.computing, "compute", fake)
     r = qa._rank_by_change({"type": "rank", "rank_by": "decrease", "year": 2025, "top": 2}, 2025)
     assert [(x["region"], x["value"]) for x in r["ranking"]] == [("서울", -20), ("부산", -5)]
     assert r["order"] == "감소 폭이 큰 순" and "2024년 → 2025년" in r["notes"][0]
@@ -1211,7 +1212,7 @@ def test_rank_by_change_names_regions_left_out(monkeypatch) -> None:
         return {"status": "ok", "indicator": "총인구", "unit": "명", "ranking": rows,
                 "level": "시도", "order": "높은 순", "year": q["year"]}  # fmt: skip
 
-    monkeypatch.setattr(qa, "compute", fake)
+    monkeypatch.setattr(qa.computing, "compute", fake)
     q = {"type": "rank", "rank_by": "increase", "year": 2020, "change_from": 2008}
     r = qa._rank_by_change(q, 2020)
     assert [x["region"] for x in r["ranking"]] == ["서울"] and r["total_regions"] == 1
@@ -1320,7 +1321,7 @@ def test_sex_split_asked(question: str, kind: str, split, expected_kind: str) ->
 
 def test_sex_split_computes_men_and_women(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        qa, "_compute", lambda q: {"status": "ok", "indicator": "총인구", "sex": q["sex"]}
+        qa.computing, "_compute", lambda q: {"status": "ok", "indicator": "총인구", "sex": q["sex"]}
     )
     q = {
         "type": "value",
@@ -1336,7 +1337,7 @@ def test_sex_split_computes_men_and_women(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_sex_split_sentence_compares_sexes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa, "summary", lambda p: "")
+    monkeypatch.setattr(qa.wording, "summary", lambda p: "")
     part = {"status": "ok", "indicator": "총인구", "unit": "명", "kind": "count"}
     r = {"split": [{**part, "sex": "남", "value": 100}, {**part, "sex": "여", "value": 130}]}
     assert qa._split_text(r).strip() == "여성이 30명 더 많습니다 (1.3배)."
@@ -1452,7 +1453,7 @@ def test_n_years_end_at_this_year_when_it_has_data(monkeypatch) -> None:
         return {"status": "ok", "series": [{"year": y, "value": 1} for y in range(a, b + 1)]}
 
     monkeypatch.setattr(indicators, "trend", fake_trend)
-    monkeypatch.setattr(qa, "_with_this_year", lambda ind, region, sex, ages, end: 2026)
+    monkeypatch.setattr(qa.figures, "_with_this_year", lambda ind, region, sex, ages, end: 2026)
     span = {"type": "trend", "start_year": 2019, "time_refs": [{"kind": "span", "n": 7}]}
     qa._compute_population(span, "총인구", "trend", ["대구광역시"], 2025, "계", None, 2025)
     recent = {"type": "trend", "asked": {"recent": 5}}
@@ -1465,7 +1466,7 @@ def test_n_years_end_at_this_year_when_it_has_data(monkeypatch) -> None:
 def test_n_years_end_at_data_end_without_this_year(monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(indicators, "trend", lambda ind, reg, a, b, *rest: calls.append((a, b)))
-    monkeypatch.setattr(qa, "_with_this_year", lambda ind, region, sex, ages, end: end)
+    monkeypatch.setattr(qa.figures, "_with_this_year", lambda ind, region, sex, ages, end: end)
     span = {"type": "trend", "start_year": 2019, "time_refs": [{"kind": "span", "n": 7}]}
     qa._compute_population(span, "총인구", "trend", ["대구광역시"], 2025, "계", None, 2025)
     assert calls == [(2019, 2025)]
@@ -1507,7 +1508,7 @@ def test_n_years_fall_back_when_this_year_value_is_missing(monkeypatch) -> None:
         return {"status": "ok", "series": [{"year": y, "value": 1} for y in years]}
 
     monkeypatch.setattr(indicators, "trend", fake_trend)
-    monkeypatch.setattr(qa, "_with_this_year", lambda ind, region, sex, ages, end: 2026)
+    monkeypatch.setattr(qa.figures, "_with_this_year", lambda ind, region, sex, ages, end: 2026)
     recent = {"type": "trend", "asked": {"recent": 5}}
     qa._compute_population(recent, "세대당 인구", "trend", ["서울특별시"], 2025, "계", None, 2025)
     assert calls == [(2022, 2026), (2021, 2025)]
@@ -1572,7 +1573,7 @@ def test_blank_values_are_cleaned(given: dict, want: dict) -> None:
 
 
 def test_trend_end_note_only_when_end_asked(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa, "_lookup_span", lambda sp, region, sex: (2015, 2024))
+    monkeypatch.setattr(qa.figures, "_lookup_span", lambda sp, region, sex: (2015, 2024))
     monkeypatch.setattr(qa.lookup, "trend", lambda *a: {"status": "ok", "notes": []})
     sp = {"name": "외국인주민 수", "sources": []}
     q = {"type": "trend", "indicator": "외국인주민 수", "regions": ["서울"]}
@@ -1649,7 +1650,9 @@ def test_rank_falls_back_to_annual_when_month_drops_regions(
         "total_regions": 17,
         "ranking": [{"region": "서울특별시", "value": 1}],
     }
-    monkeypatch.setattr(qa, "_compute", lambda q: monthly if q["asked"]["latest"] else annual)
+    monkeypatch.setattr(
+        qa.computing, "_compute", lambda q: monthly if q["asked"]["latest"] else annual
+    )
     r = qa.compute({"type": "rank", "indicator": "총인구", "asked": {"latest": True}})
     assert r["year"] == 2025
     assert r["notes"] == [
@@ -1661,7 +1664,9 @@ def test_rank_falls_back_to_annual_when_month_drops_regions(
 def test_empty_month_falls_back_to_annual(monkeypatch: pytest.MonkeyPatch) -> None:
     monthly = {"status": "ok", "as_of": "2026년 10월 말", "year": 2026, "value": None}
     annual = {"status": "ok", "year": 2025, "value": 2.07}
-    monkeypatch.setattr(qa, "_compute", lambda q: monthly if q["asked"]["latest"] else annual)
+    monkeypatch.setattr(
+        qa.computing, "_compute", lambda q: monthly if q["asked"]["latest"] else annual
+    )
     r = qa.compute({"type": "value", "indicator": "세대당 인구", "asked": {"latest": True}})
     assert r["value"] == 2.07
 
@@ -1696,7 +1701,7 @@ def test_indicators_aligned_to_common_year_and_summed(monkeypatch: pytest.Monkey
         return {"status": "ok", "indicator": "등록외국인 수", "unit": "명", "kind": "count",
                 "region": "춘천시", "year": 2025, "value": 5637}  # fmt: skip
 
-    monkeypatch.setattr(qa, "compute", fake)
+    monkeypatch.setattr(qa.computing, "compute", fake)
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     q = {"type": "value", "indicators": ["총인구", "등록외국인 수"], "aggregate": "sum",
          "regions": ["춘천"]}  # fmt: skip
@@ -1718,7 +1723,7 @@ def test_sum_needs_every_asked_indicator(monkeypatch: pytest.MonkeyPatch) -> Non
             return {"status": "missing_data", "reason": "자료 없음"}
         return _count("등록외국인 수", 7, 2025)
 
-    monkeypatch.setattr(qa, "compute", fake)
+    monkeypatch.setattr(qa.computing, "compute", fake)
     q = {"type": "value", "indicators": ["총인구", "등록외국인 수"], "aggregate": "sum",
          "regions": ["가시"]}  # fmt: skip
     r = qa._compute(q)
@@ -1755,7 +1760,7 @@ def test_default_value_next_to_alt_is_of_the_same_year(monkeypatch: pytest.Monke
         seen.append((asked.get("latest"), q.get("year")))
         return {"status": "ok", "value": 56.8, "unit": "세", "year": 2025}
 
-    monkeypatch.setattr(qa, "_compute", fake)
+    monkeypatch.setattr(qa.computing, "_compute", fake)
     q = {"type": "value", "indicator": "중위연령"}
     qa.compute({**q, "asked": {"survey": "인구총조사", "latest": True}})
     assert seen == [(None, 2025)]
@@ -2174,7 +2179,7 @@ def test_region_founded_later_starts_at_its_founding(monkeypatch) -> None:
             return {"status": "region_not_in_year", "region": "세종특별자치시"}
         return {"status": "ok", "region": regions[0], "series": [], "start": q["start_year"]}
 
-    monkeypatch.setattr(qa, "_compute_population", fake)
+    monkeypatch.setattr(qa.figures, "_compute_population", fake)
     q = {"type": "trend", "indicator": "총인구", "regions": ["세종", "울산"], "year": 2020,
          "start_year": 2008, "end_year": 2020}  # fmt: skip
     r = qa.compute(q)
@@ -2201,7 +2206,7 @@ def test_compare_answers_regions_that_existed_and_says_when_all_can_be_compared(
             }
         return {"status": "ok", "region": regions[0], "value": 1503664, "notes": []}
 
-    monkeypatch.setattr(qa, "_compute_population", fake)
+    monkeypatch.setattr(qa.figures, "_compute_population", fake)
     q = {"type": "compare", "indicator": "총인구", "regions": ["세종", "대전"], "year": 2010}
     r = qa.compute(q)
     assert r["status"] == "ok" and r["region"] == "대전"
@@ -2216,7 +2221,9 @@ def test_compare_answers_regions_that_existed_and_says_when_all_can_be_compared(
 def test_remaining_region_before_the_data_uses_the_year_alternative(monkeypatch) -> None:
     """'1990년 세종이랑 대전': 세종은 그 해에 없고 대전도 자료가 2008년부터면 대전만 2008년 값으로
     답하고(연도 대안), 세종은 1990년 값이 없다고 밝힌다 (11/30 세진: 대전만 답하고 세종 안내)"""
-    monkeypatch.setattr(qa, "get_settings", lambda: type("S", (), {"alternative_answer": True})())
+    monkeypatch.setattr(
+        qa.computing, "get_settings", lambda: type("S", (), {"alternative_answer": True})()
+    )
 
     def fake(q, ind, kind, regions, year, sex, ages, hi):
         if "세종" in regions:
@@ -2233,7 +2240,7 @@ def test_remaining_region_before_the_data_uses_the_year_alternative(monkeypatch)
             }
         return {"status": "ok", "region": regions[0], "value": 1480895, "notes": []}
 
-    monkeypatch.setattr(qa, "_compute_population", fake)
+    monkeypatch.setattr(qa.figures, "_compute_population", fake)
     q = {"type": "compare", "indicator": "총인구", "regions": ["세종", "대전"], "year": 1990}
     r = qa.compute(q)
     assert r["status"] == "ok" and r["value"] == 1480895
@@ -2284,7 +2291,7 @@ def test_year_vs_now_runs_to_the_latest_data(question, given) -> None:
     start = int(qa.YEAR.findall(question)[0])
     assert (p["start_year"], p.get("end_year"), p.get("year")) == (start, None, None)
     assert p["type"] == "trend"
-    assert p["time_refs"] == [{"expr": qa.re.search(qa.NOW_WORD, question)[0], "kind": "vs_now"}]
+    assert p["time_refs"] == [{"expr": re.search(qa.NOW_WORD, question)[0], "kind": "vs_now"}]
 
 
 @pytest.mark.parametrize(

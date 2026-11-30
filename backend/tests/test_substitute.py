@@ -162,7 +162,7 @@ def test_dictionary_alternative_reports_and_inherits_the_calculated_age(monkeypa
             "tbl_id": "T1",
         }
 
-    monkeypatch.setattr(qa, "_compute", compute)
+    monkeypatch.setattr(qa.computing, "_compute", compute)
     asked = {"type": "value", "ages": [[33, 38]], "year": 2024}
     res = asyncio.run(qa.answer(asked))
     assert asked["ages"] == [[33, 38]]
@@ -189,7 +189,7 @@ def test_rejected_dictionary_alternative_hands_off_the_original_age(monkeypatch)
             "requested_indicator": "등록외국인 수",
         }
 
-    monkeypatch.setattr(qa, "_compute_fetching", compute)
+    monkeypatch.setattr(qa.service, "_compute_fetching", compute)
     monkeypatch.setattr(dict_binding, "shadow", shadow)
     monkeypatch.setattr(qa.get_settings(), "binding_dict_gate", True)
     asked = {"type": "value", "indicator": "미혼", "grounded": True, "ages": [[33, 38]]}
@@ -326,7 +326,7 @@ def places(monkeypatch: pytest.MonkeyPatch) -> None:
 
     codes = {"경기 부천시": "41190", "부산": "26", "해운대구": "26350", "경기": "41"}
     kinds = {"26": "시도", "41": "시도"}
-    monkeypatch.setattr(qa, "_dong_labels", lambda: DONGS)
+    monkeypatch.setattr(qa.computing, "_dong_labels", lambda: DONGS)
 
     def resolve(name, *a, **k):
         code = codes.get(name)

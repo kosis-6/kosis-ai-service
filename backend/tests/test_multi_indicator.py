@@ -544,7 +544,7 @@ def test_dictionary_target_uses_dictionary(monkeypatch) -> None:
 
     monkeypatch.setattr(indicators, "spec", lambda n: {"name": n} if n == "출생아 수" else None)
     monkeypatch.setattr(indicators, "canonical_name", lambda n: n if n == "출생아 수" else None)
-    monkeypatch.setattr(qa, "answer", fake_answer)
+    monkeypatch.setattr(qa.service, "answer", fake_answer)
     monkeypatch.setattr(d, "_compute_target", fail_target)
     found = _found([_target("출생아 수")])
     found["handoff"]["targets"].append(_target("출생아 수"))
