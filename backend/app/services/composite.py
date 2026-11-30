@@ -95,6 +95,8 @@ def simple_plan(steps: list[dict]) -> bool:
     def own(s: dict) -> bool:
         if s.get("op") in ("rank", "change"):
             return True
+        if s.get("op") == "aggregate" and s.get("how") == "sum":
+            return True  # 지역 합 · 여러 해 합 하나는 지금 경로가 지역 · 해마다 값과 함께 답한다
         return s.get("op") == "combine" and ind.get(s.get("a"), -1) == ind.get(s.get("b"), -2)
 
     return len(others) <= 1 and all(own(s) for s in others) and not back
@@ -144,7 +146,7 @@ async def plan(question: str, spans: list[str], record: dict) -> dict | None:
             years = {
                 str(year)
                 for step in steps
-                for year in [*(step.get("years") or []), step.get("from"), step.get("to")]
+                for year in [*_years(step.get("years")), step.get("from"), step.get("to")]
                 if isinstance(year, (str, int)) and ABSOLUTE_YEAR.fullmatch(str(year))
             }
             if not (extra := years - set(ABSOLUTE_YEAR.findall(question))):
@@ -164,6 +166,7 @@ class Getter:
         self.calls = 0
         self.need_nation = False
         self.pinned: list[str] = []
+        self.time_notes: list[str] = []  # get 이 받은 자료 시점 안내 (판정이 시점을 알게)
 
     def _name(self, ind: int) -> str:
         """표 · 답에 쓰는 지표 이름. 꾸러미에 지표 이름(span)이 없으면 질문 전체가 이름이 되므로
@@ -237,7 +240,18 @@ class Getter:
             )
         r = res["result"]
         self.sources.append({k: r.get(k) for k in ("source", "basis", "tbl_id", "url") if r.get(k)})
+        self._keep_time_notes(r)
         return r
+
+    def _keep_time_notes(self, r: dict) -> None:
+        """'가장 최근 연간 자료인 2025년 기준으로 답했습니다' 같은 시점 안내를 복합 답에 옮긴다.
+        없으면 판정이 "올해(월별) 값이 아니라 지난해 값"이라고 건다"""
+        from app.services import answer_judge
+
+        for n in r.get("notes") or []:
+            n = str(n)
+            if any(k in n for k in answer_judge.DATA_TIME_NOTE) and n not in self.time_notes:
+                self.time_notes.append(n)
 
     async def _values(self, ind: int, years: list[str], sex: str | None, name: str) -> Table:
         """질문이 정한 지역만 값으로 가져온다 (시군구 하나를 시도 순위에서 찾지 않게)"""
@@ -271,6 +285,7 @@ class Getter:
                     raise PlanError("missing_data", None, f"{_span(target)} {region}: {why}")
                 src = {k: r.get(k) for k in ("source", "basis", "tbl_id", "url") if r.get(k)}
                 self.sources.append(src)
+                self._keep_time_notes(r)
                 unit = unit or r.get("unit")
                 period = str(r.get("year") or expr)
                 rows.setdefault(str(r.get("region") or region), {})[period] = r["value"]
@@ -349,13 +364,22 @@ COND_WORDS = {
 }  # fmt: skip
 
 
-def _cond_text(cond: dict, unit: str | None, base: tuple | None = None) -> str:
+def _cond_text(cond: dict, unit: str | None, base: tuple | None = None, every: bool = False) -> str:
     key, val = next(iter(cond.items()))
     if key in ("ge", "gt", "le", "lt"):
         val = f"{_num(float(val), unit)}"
     elif key in ("above", "below") and base and base[1] is not None:
         val = f"{base[0]}({_num(base[1], unit)})"
-    return COND_WORDS.get(key, "{v}").format(v=val)
+    text = COND_WORDS.get(key, "{v}").format(v=val)
+    return f"매년 {text}" if every else text
+
+
+def _years(years) -> list[str]:
+    """계획의 years (구간 "2016~2020" 은 그 사이 해로). 틀린 구간은 검증이 따로 잡는다"""
+    try:
+        return plan_exec.expand_years(list(years or []))
+    except ValueError:
+        return list(years or [])
 
 
 def _result(table: Table, getter: Getter, level: str) -> dict:
@@ -378,6 +402,16 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
         s for s in extra if s.get("tbl_id") not in seen and not seen.add(s.get("tbl_id"))
     ]
     regions = table.regions()
+    if table.meta.get("every") and len(ps := table.periods()) > 1:
+        # 매년 조건: 한 해 값만 보이면 판정이 "한 해만 봤다"고 건다. 기간과 해마다 값을 보인다
+        base["year"], base["as_of"] = None, f"{ps[0]}~{ps[-1]}년"
+        base["notes"].append(
+            "해마다 값: "
+            + "; ".join(
+                f"{r} " + ", ".join(f"{p}년 {_num(table.rows[r].get(p), table.unit)}" for p in ps)
+                for r in regions[:10]
+            )
+        )
     if (cond := table.meta.get("cond")) is not None:
         # 조건 걸러내기 결과 (filter): 순위가 아니다 (순위로 실으면 판정이 "걸러야 하는데 상위
         # N곳 순위로 답함"으로 거절하고, 0곳이면 "순위를 매길 자료가 없습니다"가 된다).
@@ -386,7 +420,9 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
         return {
             **base,
             "filtered": {
-                "cond": _cond_text(cond, table.unit, table.meta.get("base")),
+                "cond": _cond_text(
+                    cond, table.unit, table.meta.get("base"), bool(table.meta.get("every"))
+                ),
                 "count": len(regions),
                 "total": table.meta.get("total_regions") or len(regions),
             },
@@ -395,6 +431,15 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
             "level": level,
             "total_regions": table.meta.get("total_regions") or len(regions),
         }
+    if (pair := table.meta.get("scalar")) is not None:
+        # 값 하나끼리 계산 ('상위 3곳 평균 − 최하위'): 두 값을 함께 밝힌다
+        unit = pair.get("unit")
+        base["notes"].append(
+            " · ".join(f"{name} {_num(v, unit)}" for name, v in (pair["a"], pair["b"]))
+        )
+    if (agg := table.meta.get("agg")) and agg.get("over") == "regions":
+        members = agg.get("members") or []
+        base["notes"].append(f"{plan_exec.AGG_KO[agg['how']]}을 낸 지역: {', '.join(members)}")
     if len(regions) == 1 and table.order is None:
         r = regions[0]
         return {**base, "region": r, "value": table.single(r)}
@@ -506,6 +551,8 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         s.get("op") == "filter"
         and (cond := s.get("cond") or {})
         and next(iter(cond)) in ("above", "below")
+        # 기준이 앞 step 의 값({"from_step": k})이면 전국 값은 필요 없다
+        and not isinstance(cond[next(iter(cond))], dict)
         and (not isinstance(cond[next(iter(cond))], str) or cond[next(iter(cond))] == NATION)
         for s in p["steps"]
     )
@@ -539,7 +586,12 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         leads.append(
             "지역별 전 → 후: " + ", ".join(f"{r} {_cell(out, r)}" for r in out.regions()[:10])
         )
-    result["notes"] = [*leads, "질문을 계산 순서로 나눠 차례로 계산했습니다"]
+    result["notes"] = [
+        *result["notes"],
+        *leads,
+        *getter.time_notes,
+        "질문을 계산 순서로 나눠 차례로 계산했습니다",
+    ]
     # 답 판정이 "걸러내기 · 변화량이 빠졌다"고 틀리게 걸지 않도록 계산 순서를 결과에 남긴다
     result["steps_text"] = " → ".join(
         f"{i + 1}. {s.get('why') or s['op']}" for i, s in enumerate(p["steps"])

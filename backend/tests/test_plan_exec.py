@@ -207,3 +207,75 @@ def test_rank_keeps_ties_at_the_cut() -> None:
     assert out.order == ["전북", "전남"] and out.meta["total_regions"] == 3
     assert pe.rank(t, top=2).order == ["전북", "전남"]
     assert pe.rank(t, top=1, ascending=True).order == ["충남"]
+
+
+def test_aggregate_regions_then_combine_with_one_region() -> None:
+    """'상위 2곳 평균 − 가장 낮은 곳': 값 하나끼리는 지역이 달라도 계산한다"""
+    plan = {
+        "indicators": [{}, {}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "rank", "of": 0, "top": 2},
+            {"op": "aggregate", "of": 1, "how": "mean", "over": "regions"},
+            {"op": "rank", "of": 0, "top": 1, "ascending": True},
+            {"op": "combine", "a": 2, "b": 3, "how": "diff"},
+        ],
+    }
+    out, all_, _ = _run(plan)
+    assert all_[2].rows == {"서울·부산 평균": {"2024": 37.5}}
+    assert out.rows == {"서울·부산 평균 − 인천": {"2024": 11.5}}
+    assert out.meta["scalar"]["a"] == ("서울·부산 평균", 37.5)
+    assert out.meta["scalar"]["b"] == ("인천", 26.0)
+
+
+def test_aggregate_years_and_every_year_filter_on_a_year_range() -> None:
+    """구간 years 는 그 사이 모든 해를 가져오고, over years 는 지역마다 합, every 는 매년 조건"""
+    data = {
+        "가": {"2022": 3.0, "2023": 4.0, "2024": 5.0},
+        "나": {"2022": 6.0, "2023": 1.0, "2024": 7.0},
+        "전국": {"2022": 4.0, "2023": 4.0, "2024": 4.0},
+    }
+    seen = []
+
+    async def get(ind, regions, years, sex=None):
+        seen.append(years)
+        ys = [str(2024 - int(y.split("-")[1])) if "-" in y else "2024" for y in years]
+        return Table({r: {y: v[y] for y in ys} for r, v in data.items()}, unit="명")
+
+    steps = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest-2~latest"]},
+        {"op": "aggregate", "of": 0, "how": "sum", "over": "years"},
+        {"op": "filter", "of": 0, "cond": {"ge": 3}, "every": True},
+    ]
+    out, all_ = asyncio.run(pe.run({"indicators": [{}], "steps": steps}, get))
+    assert seen == [["latest-2", "latest-1", "latest"]]
+    assert all_[1].rows["가"] == {"2022~2024": 12.0} and all_[1].rows["나"] == {"2022~2024": 14.0}
+    assert out.regions() == ["가"] and out.meta["every"] is True
+
+
+def test_filter_above_a_value_from_an_earlier_step() -> None:
+    """기준이 앞 step 의 값 하나 ({"from_step": k}): '지역 평균보다 높은 곳'"""
+    plan = {
+        "indicators": [{}, {}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "aggregate", "of": 0, "how": "mean", "over": "regions"},
+            {"op": "filter", "of": 0, "cond": {"above": {"from_step": 1}}},
+        ],
+    }
+    out, _, _ = _run(plan)
+    assert out.regions() == ["서울", "부산"]  # 평균 33.5 보다 높은 곳 (전국 빼고)
+    assert out.meta["base"] == ("4곳 평균", 33.5)
+
+
+def test_validation_of_new_ops_and_year_ranges() -> None:
+    assert pe.expand_years(["2016~2018", "latest"]) == ["2016", "2017", "2018", "latest"]
+    assert pe.expand_years(["latest-2~latest"]) == ["latest-2", "latest-1", "latest"]
+    bad = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest-20~latest"]},
+        {"op": "aggregate", "of": 0, "how": "median"},
+        {"op": "filter", "of": 0, "cond": {"ge": {"from_step": 1}}},
+    ]
+    problems = " / ".join(pe.validate(bad, 1))
+    assert "구간은 11개 해까지" in problems and "aggregate.how" in problems
+    assert "기준 from_step" in problems

@@ -132,3 +132,17 @@ def test_normalize_moves_a_cond_on_combine_into_a_filter_step() -> None:
 def test_combine_how_reads_a_plus_formula_as_sum() -> None:
     assert ps._combine_how("고령 사망자 증가 + 출생아 수 변화 = 사망 증가 − 출생 감소") == "sum"
     assert ps._combine_how("두 값의 차이") == "diff"
+
+
+def test_normalize_keeps_aggregate_every_and_step_base() -> None:
+    raw = [
+        {"op": "get", "indicator": 0, "years": ["latest-4~latest"], "why": "5년"},
+        {"op": "aggregate", "of": 0, "how": "sum", "over": None, "why": "합"},
+        {"op": "filter", "of": 0, "cond": {"above": {"from_step": 1}}, "every": False, "why": "x"},
+        {"op": "filter", "of": 0, "cond": {"ge": 3}, "every": True, "why": "매년"},
+    ]
+    steps, problems = ps.normalize(raw, 1, {"step": 3, "with": []})
+    assert problems == []
+    assert steps[1] == {"op": "aggregate", "of": 0, "how": "sum", "over": "regions", "why": "합"}
+    assert "every" not in steps[2] and steps[3]["every"] is True
+    assert steps[2]["cond"] == {"above": {"from_step": 1}}

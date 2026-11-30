@@ -1,6 +1,6 @@
 """계산 계획의 steps: JSON 스키마 · 코드 검증 · 지금 combine 과의 호환 변환.
 
-계획기(LLM)가 내는 steps 는 plan_exec 의 연산 6개 순서다. 여기서는 LLM 없이
+계획기(LLM)가 내는 steps 는 plan_exec 의 연산 7개 순서다. 여기서는 LLM 없이
 - schema(): 계획 스키마에 steps · answer 칸을 더한 것 (복합 질문일 때만 이 스키마로 부른다)
 - normalize(): LLM 출력의 steps 를 정리하고 plan_exec.validate 로 검증 → (steps, 틀린 점)
 - from_combine(): 지금 계획(combine.op 하나)을 같은 뜻의 steps 로 바꾼다 (호환)"""
@@ -14,6 +14,10 @@ from typing import Any
 from app.services import plan_exec as pe
 
 YEAR_EXPR = re.compile(r"^(?:(?:19|20)\d{2}|latest(?:-\d{1,2})?)$")
+# get.years 에만: 구간 "latest-4~latest" · "2016~2020" (그 사이 모든 해, aggregate over years 용)
+YEAR_RANGE = re.compile(
+    r"^(?:(?:19|20)\d{2}~(?:19|20)\d{2}|latest(?:-\d{1,2})?~latest(?:-\d{1,2})?)$"
+)
 NULL_OR = lambda t: {"anyOf": [{"type": "null"}, t]}  # noqa: E731
 
 STEP_SCHEMA: dict[str, Any] = {
@@ -42,7 +46,11 @@ STEP_SCHEMA: dict[str, Any] = {
         "of": NULL_OR({"type": "integer"}),
         "from": NULL_OR({"type": "string"}),
         "to": NULL_OR({"type": "string"}),
-        "how": NULL_OR({"type": "string", "enum": sorted({*pe.CHANGE_HOW, *pe.COMBINE_HOW})}),
+        "how": NULL_OR(
+            {"type": "string", "enum": sorted({*pe.CHANGE_HOW, *pe.COMBINE_HOW, *pe.AGG_HOW})}
+        ),
+        # aggregate: 지역들을 하나로(regions) 또는 지역마다 시점들을 하나로(years)
+        "over": NULL_OR({"type": "string", "enum": list(pe.AGG_OVER)}),
         # combine
         "a": NULL_OR({"type": "integer"}),
         "b": NULL_OR({"type": "integer"}),
@@ -52,15 +60,28 @@ STEP_SCHEMA: dict[str, Any] = {
         "top_pct": NULL_OR({"type": "number"}),
         "ascending": NULL_OR({"type": "boolean"}),
         # filter: 조건 하나만. 값은 숫자(ge · gt · le · lt · top_pct · bottom_pct) 또는
-        # 비교 기준 지역 이름(above · below, 보통 "전국")
+        # 비교 기준(above · below): 지역 이름(보통 "전국") 또는 {"from_step": k}(앞 step 의 값 하나)
         "cond": NULL_OR(
             {
                 "type": "object",
                 "properties": {
-                    k: {"anyOf": [{"type": "number"}, {"type": "string"}]} for k in pe.FILTER_KEYS
+                    k: {
+                        "anyOf": [
+                            {"type": "number"},
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {"from_step": {"type": "integer"}},
+                                "required": ["from_step"],
+                            },
+                        ]
+                    }
+                    for k in pe.FILTER_KEYS
                 },
             }
         ),
+        # filter: 모든 시점이 조건을 만족해야 (매년)
+        "every": NULL_OR({"type": "boolean"}),
         "why": {"type": "string"},
     },
     "required": ["op", "why"],
@@ -91,8 +112,9 @@ _KEYS = {
     "change": ("of", "from", "to", "how"),
     "combine": ("a", "b", "how", "scale"),
     "rank": ("of", "top", "top_pct", "ascending"),
-    "filter": ("of", "cond"),
+    "filter": ("of", "cond", "every"),
     "pick": ("of", "regions"),
+    "aggregate": ("of", "how", "over"),
 }
 
 
@@ -113,6 +135,10 @@ def _clean(step: dict[str, Any]) -> dict[str, Any]:
         out["regions"] = "all"
     if op == "change" and "how" not in out:
         out["how"] = "diff"
+    if op == "aggregate" and "over" not in out:
+        out["over"] = "regions"
+    if op == "filter" and out.get("every") is False:
+        out.pop("every")
     if op == "combine" and "how" not in out:
         out["how"] = _combine_how(str(step.get("why") or ""))
     return out
@@ -134,6 +160,16 @@ def _split_conds(raw: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[
         if isinstance(regs, dict) and isinstance(regs.get("from_step"), int):
             if 0 <= regs["from_step"] < len(shift):
                 s["regions"] = {"from_step": shift[regs["from_step"]]}
+        if s.get("op") == "filter" and isinstance(s.get("cond"), dict):
+            # 기준이 앞 step 의 값({"from_step": k})이면 그 번호도 민다
+            s["cond"] = {
+                k: {"from_step": shift[v["from_step"]]}
+                if isinstance(v, dict)
+                and isinstance(v.get("from_step"), int)
+                and 0 <= v["from_step"] < len(shift)
+                else v
+                for k, v in s["cond"].items()
+            }
         shift.append(len(out))
         out.append(s)
         if isinstance(cond, dict) and (cond := {k: v for k, v in cond.items() if v is not None}):
@@ -171,17 +207,23 @@ def normalize(
     problems = pe.validate(steps, n_indicators)
     for i, s in enumerate(steps):
         if s["op"] == "get":
-            bad = [y for y in s.get("years") or [] if not YEAR_EXPR.match(str(y))]
+            bad = [
+                y
+                for y in s.get("years") or []
+                if not (YEAR_EXPR.match(str(y)) or YEAR_RANGE.match(str(y)))
+            ]
             if bad:
-                problems.append(f"step {i}: 연도는 숫자 연도 또는 latest · latest-N 만 ({bad})")
+                problems.append(
+                    f"step {i}: 연도는 숫자 연도 · latest · latest-N · 구간(A~B) 만 ({bad})"
+                )
         if s["op"] == "change":
             for k in ("from", "to"):
                 if k in s and not YEAR_EXPR.match(str(s[k])):
                     problems.append(f"step {i}: {k} 는 숫자 연도 또는 latest · latest-N 만")
         if s["op"] == "filter" and isinstance(s.get("cond"), dict) and s["cond"]:
             key, val = next(iter(s["cond"].items()))
-            if key in ("above", "below") and not isinstance(val, str):
-                problems.append(f"step {i}: {key} 의 값은 비교 기준 지역 이름")
+            if key in ("above", "below") and not isinstance(val, str | dict):
+                problems.append(f"step {i}: {key} 의 값은 비교 기준 지역 이름 또는 from_step")
             if key not in ("above", "below") and not isinstance(val, int | float):
                 problems.append(f"step {i}: {key} 의 값은 숫자")
     if isinstance(answer, dict):
