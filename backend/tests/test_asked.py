@@ -139,6 +139,24 @@ def test_gap_counts_from_the_plan(monkeypatch):
     assert asyncio.run(asked.gap("q", {}, both))["missing"] == []
 
 
+def test_gap_counts_each_pair_as_an_answered_target(monkeypatch):
+    """'2020년 서울 인구와 2025년 부산 인구': 묶음마다 나눈 답은 묶음 하나가 물은 대상 하나다.
+    맨 위에 지표 이름이 없다고 둘 다 빠졌다고 보면 같은 값을 통계표로 다시 계산해 덧붙인다"""
+    # 실제 계획처럼 dict 가 없고 구절에 연도 · 지역이 붙어 있다 (조건은 override · search 에)
+    seoul = {"span": "2020년 서울 인구", "search": "서울시 인구 현황", "scope": "in"}
+    busan = {"span": "2025년 부산 인구", "search": "부산시 인구 현황", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(seoul, busan)))
+    pairs = {
+        "status": "ok",
+        "split_by": "pair",
+        "split": [
+            {"status": "ok", "indicator": "총인구", "region": "서울특별시", "year": 2020},
+            {"status": "ok", "indicator": "총인구", "region": "부산광역시", "year": 2025},
+        ],
+    }
+    assert asyncio.run(asked.gap("q", {}, pairs))["missing"] == []
+
+
 def test_gap_checks_the_indicator_not_the_count(monkeypatch):
     """'출생아 수 · 1인 가구 수'를 물었는데 '출생아 수 · 사망자 수'로 답했으면, 답한 수가 같아도
     1인 가구 수는 빠졌다 (전에는 답한 수만 보고 빠진 것이 없다고 했다)"""

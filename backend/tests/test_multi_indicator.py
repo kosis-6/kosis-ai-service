@@ -623,6 +623,22 @@ def _measure(span: str, value: int, spec: dict | None) -> tuple[dict, dict]:
     return {"span": span}, {"status": "ok", "parsed": parsed, "result": result}
 
 
+def test_targets_with_the_same_search_sentence_are_told_apart_by_their_words() -> None:
+    """계획이 두 지표를 같은 검색 문장으로 바꿔 쓰면 그 문장으로는 지표를 가르지 못한다: 질문에서
+    그 지표를 말한 부분으로 계산한다. 문장이 다르면 계획의 문장 그대로"""
+    question = "2020년 서울 강아지 키우는 집과 고양이 키우는 집 알려줘"
+    same = "서울 반려동물 양육 가구 현황"
+    targets = [
+        {"span": "강아지 키우는 집", "question": same},
+        {"span": "고양이 키우는 집", "question": same},
+    ]
+    told = multi_indicator._told_apart(question, targets)
+    assert "강아지" in told[0]["question"] and "고양이" not in told[0]["question"]
+    assert "고양이" in told[1]["question"] and "강아지" not in told[1]["question"]
+    own = [{**targets[0], "question": "강아지 가구"}, {**targets[1], "question": "고양이 가구"}]
+    assert multi_indicator._told_apart(question, own) == own
+
+
 def test_dictionary_and_table_measures_keep_each_condition() -> None:
     """사전 지표와 표에서 계산한 지표를 나란히 놓으면 둘 다 지표마다의 조건을 남긴다: 표 지표는
     이름만으로 다시 찾지 못한다. 사전 지표만이면 남기지 않는다 (qa.compute 가 이름으로 계산)"""
@@ -638,14 +654,19 @@ def test_dictionary_and_table_measures_keep_each_condition() -> None:
     assert "measure_conditions" not in res["parsed"]
 
 
-def test_measure_conditions_given_by_the_caller_are_kept() -> None:
-    """부른 쪽이 답한 시점으로 맞춰 남긴 지표 조건이 있으면 그것을 쓴다"""
+def test_measure_conditions_left_in_parsed_do_not_win() -> None:
+    """넘겨받은 parsed 의 지표 조건(앞 턴 상태)은 새로 계산한 조건을 덮지 않는다. 새로 남길
+    것이 없으면 앞 턴 조건도 지운다"""
     spec = {"name": "1인 가구 수"}
     ok = [_measure("출생아 수", 1, None), _measure("1인 가구 수", 2, spec)]
-    given = {"1인 가구 수": {**ok[1][1]["parsed"], "year": 2021}}
-    res = multi_indicator._side_by_side("q", {**BASE, "measure_conditions": given}, ok, [], {})
+    old = {"1인 가구 수": {**BASE, "indicator": "1인 가구 수", "dynamic_spec": None, "year": 2015}}
+    res = multi_indicator._side_by_side("q", {**BASE, "measure_conditions": old}, ok, [], {})
     measures = res["parsed"]["measure_conditions"]
-    assert measures["1인 가구 수"]["year"] == 2021 and measures["출생아 수"]["year"] == 2020
+    fresh = measures["1인 가구 수"]
+    assert fresh["dynamic_spec"] == spec and fresh["year"] == 2020
+    plain = [_measure("출생아 수", 1, None), _measure("사망자 수", 2, None)]
+    res = multi_indicator._side_by_side("q", {**BASE, "measure_conditions": old}, plain, [], {})
+    assert "measure_conditions" not in res["parsed"]
 
 
 def test_single_indicator_target_uses_the_understood_dictionary_indicator(monkeypatch) -> None:

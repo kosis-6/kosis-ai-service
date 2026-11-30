@@ -415,6 +415,10 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
 
     if changed and "type" not in changes:
         _retype(c, changed)
+    if c.get("type") not in qa.PAIR_KINDS or "view" in changed:
+        # 순위 · 추이로 바꿨거나 지역 단위 · 범위를 바꿨다('시도별로는?'): 묶음은 지역 몇 곳의
+        # 값 질문 조건이다
+        c.pop("pairs", None)
     if changed and (measures := c.get("measure_conditions")):
         c["measure_conditions"] = {
             name: apply_changes(measure, changes)[0] for name, measure in measures.items()
@@ -511,6 +515,7 @@ def with_recent(conditions: dict, changed: set[str], n: int) -> tuple[dict, set[
     c = copy.deepcopy(conditions)
     c["asked"] = {**(c.get("asked") or {}), "recent": n}
     c.pop("time_refs", None)
+    c.pop("pairs", None)  # 묶음마다 연도가 달랐다: 최근 N년이면 한 기간으로
     _clear_dated_months(c)
     c["start_year"] = c["end_year"] = None
     if c.get("type") in ("value", "compare"):
@@ -707,9 +712,15 @@ def inherit(
         kind = p.get("type")
         if prev_sources.get("period") in ("user", "inherited"):
             s["period"] = "inherited"
-    if prev.get("pairs") and s.get("regions") == "default" and s.get("period") == "default":
+    if (
+        prev.get("pairs")
+        and kind in qa.PAIR_KINDS
+        and s.get("regions") == "default"
+        and s.get("period") == "default"
+    ):
         # 묶음마다 지역과 연도가 달랐다 (2020년 서울 · 2025년 부산): 지역 · 기간을 따로 이어받으면
-        # 한 기간의 지역 비교가 된다. 지역도 기간도 말하지 않았으면 묶음째 이어받는다
+        # 한 기간의 지역 비교가 된다. 지역도 기간도 말하지 않은 값 질문이면 묶음째 이어받는다.
+        # 순위 · 추이를 물었으면 묶음은 맞지 않는다
         p["pairs"] = copy.deepcopy(prev["pairs"])
         p["regions"] = [r for r, _ in prev["pairs"]]
         p["year"], p["start_year"], p["end_year"] = prev.get("year"), None, None
@@ -1201,6 +1212,16 @@ def ratio_followup(question: str, state: dict) -> str | None:
 
 
 PEOPLE_WORDS = re.compile(r"사람|인구|주민")
+
+
+def asks_new_view(question: str, changes: dict) -> bool:
+    """지표 이름과 보는 방식('순위' · '추이' · '비교' …)을 함께 말한 이어 묻는 말인데 변경
+    추출이 유형을 정하지 않았다"""
+    return (
+        "type" not in (changes or {})
+        and bool(VIEW_ASK.search(question))
+        and bool(indicators.find_in_text(question))
+    )
 
 
 def asks_other_people(question: str, conditions: dict) -> bool:
@@ -2267,11 +2288,14 @@ async def _separate_measures(question, measures, state, user_id):
 
     res, sources = primary
     parsed = {**res["parsed"], "grounded": True}
-    if len(measure_conditions) > 1:
-        parsed["measure_conditions"] = measure_conditions
     combined = multi_indicator.side_by_side(
         question, parsed, answers, res.get("trace") or {}, allow_partial=True
     )
+    # 지표마다 따로 물어 답한 조건(답한 시점으로 맞춘 것)을 남긴다: 이어 묻는 말이 지표마다 그
+    # 조건으로 다시 계산한다
+    names = combined["parsed"].get("indicators") or []
+    if len(kept := {n: measure_conditions[n] for n in names if n in measure_conditions}) > 1:
+        combined["parsed"]["measure_conditions"] = kept
     combined.update(question=question, request_type=NEW, chart=charts.build(combined["result"]))
     return combined, sources, None
 
@@ -2694,6 +2718,12 @@ async def _turn(
                 and "indicator" not in delta["changes"]
                 and await asyncio.to_thread(asks_other_people, question, state["conditions"])
             ):
+                delta["request_type"] = NEW
+            if delta["request_type"] == CHANGE and asks_new_view(question, delta["changes"]):
+                # '시도별 출생아 수 순위는?': 지표와 보는 방식(순위 · 추이 …)을 함께 말했는데 변경
+                # 추출이 유형을 놓쳤다. 앞 조건에 지표만 바꿔 넣으면 앞 질문의 모양(값 · 묶음)으로
+                # 답한다: 새 질문으로 읽고 지역 · 기간만 이어받는다
+                flow.add("후속 질문", NEW, "지표와 보는 방식을 함께 말함 → 새 질문")
                 delta["request_type"] = NEW
         recent = None
         if delta["request_type"] != NEW and not names_indicator(question, {}):

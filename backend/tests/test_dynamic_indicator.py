@@ -2702,6 +2702,42 @@ def test_word_in_several_leaf_cells_sums_them(pet_table, question, cells, name) 
     assert spec["name"] == name and spec["parts_op"]["word"] == name.split()[0]
 
 
+def test_everyday_condition_word_is_checked_in_table_words(pet_table) -> None:
+    """조건 뽑기가 일상어('강아지')를 조건으로 남겨도 표의 말('개')로 고른 칸에 들어 있으면
+    반영한 조건이다 ('질문의 조건 '강아지'을 표의 칸에 반영할 수 없음'으로 거절하지 않는다)"""
+    question = "2020년 서울 강아지 키우는 집"
+    parsed = {**BASE, "indicator": question, "regions": [], "year": None}
+    slots = {"conditions": {"items": ["강아지"]}}
+    spec, why = d.build(pet_table, question, parsed, slots=slots)
+    assert spec is not None, why
+    assert spec["parts_op"]["codes"] == DOG_CELLS
+
+
+def test_summed_answer_keeps_its_cells_to_spot_the_same_cells(pet_table, monkeypatch) -> None:
+    """칸 여럿을 더한 값도 계산에 쓴 칸을 남긴다: 두 지표가 같은 칸들을 더했으면 같은 값을 두
+    지표의 답으로 내지 않는다 (칸 하나 값과 같은 검사)"""
+    from app.services import multi_indicator
+
+    def value(spec, region, year, sex="계", ages=None):
+        code = spec["sources"][0]["item_id"]
+        cell = {"table": pet_table, "region_code": "00", "filters": {"item_id": [code]}}
+        base = {"status": "ok", "unit": "가구", "region": "전국", "source": "출처", "basis": "기준"}
+        return {**base, "value": 10, "tbl_id": pet_table, "url": "u", "source_cell": cell}
+
+    monkeypatch.setattr(lookup, "value", value)
+    p = {**BASE, "regions": [], "year": 2020}
+    spec, why = _pet(pet_table, "강아지 키우는 가구 수")
+    assert spec is not None, why
+    dog = d.parts_answer(p, spec, "강아지 키우는 가구 수")
+    cells = dog["result"]["source_cell"]["cells"]
+    assert [c["filters"]["item_id"] for c in cells] == [[c] for c in DOG_CELLS]
+    same = d.parts_answer(p, spec, "개 키우는 가구 수")
+    ok = [({"span": "강아지 키우는 집"}, dog), ({"span": "개 키우는 집"}, same)]
+    kept, failed = multi_indicator._distinct_cells(ok, [])
+    assert [t["span"] for t, _ in kept] == ["강아지 키우는 집"]
+    assert failed[0]["span"] == "개 키우는 집"
+
+
 def test_counting_word_is_not_a_category(pet_table) -> None:
     spec, _ = _pet(pet_table, "가구 몇 개야")
     assert spec["sources"][0]["item_id"] == "T00" and "parts_op" not in spec
@@ -2758,6 +2794,12 @@ def test_numbers_are_not_split_to_match_a_cell() -> None:
     years = d.Dim(2, "동거기간별", {"00": "계", "03": "3년", "50": "20년 이상"})
     assert d._text_hits("2023년 황혼이혼 건수", [years], set()) == {}
     assert d._text_hits("동거 3년 이혼 건수", [years], set()) == {2: ["03"]}
+    # 연도 뒤에 띄어 쓴 수로 시작하는 칸도 찾는다 ('2024 1인 가구')
+    one = d.Dim(1, "가구원수별", {"0": "계", "1": "1인가구"})
+    assert d._text_hits("2024 1인 가구 수", [one], set()) == {1: ["1"]}
+    ages = d.Dim(1, "연령별", {"0": "계", "65": "65세이상"})
+    assert d._text_hits("서울 2024 65세 이상 인구", [ages], set()) == {1: ["65"]}
+    assert d._text_hits("2024165세 이상 인구", [ages], set()) == {}
 
 
 def divorce_table(fake_table: dict) -> None:
@@ -2787,6 +2829,37 @@ def test_band_answer_names_the_band_and_lists_every_cell(fake_table: dict) -> No
     spec = build("2024년 3kg 이상 출생아 수", indicator="출생아 수")
     assert spec["name"] == "출생시 체중 3kg 이상 출생아 수"
     assert "출생시 체중별 3.0 - 3.4㎏ (3kg 이상)" in spec["formula"]
+
+
+@pytest.mark.parametrize(
+    ("question", "classes", "cells"),
+    [
+        ("2024년 3kg 이상 출생아 수", ["체중"], "3kg 이상"),
+        # 표는 그 축을 '동거기간별'로 부른다: 분류 이름 바로 뒤의 구간이 그 축을 좁혔다
+        ("2024년 혼인 지속기간 5년 미만 이혼 건수", ["혼인 지속기간"], "5년 미만"),
+    ],
+)
+def test_class_narrowed_by_a_band_is_not_a_split_view(
+    fake_table: dict, question: str, classes: list, cells: str
+) -> None:
+    """질문 이해가 구간을 말한 분류('체중')를 나눠 볼 분류로 읽어도, 구간이 그 분류를 좁혔으니
+    '나눠 보기'로 거절하지 않고 구간의 칸을 더한다"""
+    if "kg" in question:
+        weight_table(fake_table)
+        fake_table["units"]["DT_1PL1502"] = ("명", True)
+        over = {"indicator": "출생아 수"}
+    else:
+        divorce_table(fake_table)
+        # 실제 표(DT_1B85008)처럼 항목 칸이 질문의 말과 맞지 않는다: 항목 칸으로는 좁히지 못한다
+        dims, region_dim, level = fake_table["tables"]["DT_1PL1502"]
+        items = d.Dim(0, "항목", {"T0": "계", "T1": "남편", "T2": "아내"})
+        fake_table["tables"]["DT_1PL1502"] = ([items, *dims[1:]], region_dim, level)
+        over = {"indicator": "이혼 건수"}
+    slots = {"conditions": {"classes": classes}}
+    spec, why = d.build("DT_1PL1502", question, {**BASE, **over}, slots=slots)
+    assert spec is not None, why
+    assert f"({cells})" in spec["formula"]
+    assert not spec.get("parts_op") or spec["parts_op"]["op"] != "compare"
 
 
 def test_definition_word_needs_its_cells(fake_table: dict, monkeypatch) -> None:

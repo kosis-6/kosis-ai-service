@@ -3504,6 +3504,25 @@ def _report_spy(monkeypatch: pytest.MonkeyPatch) -> list:
     return called
 
 
+def test_follow_up_naming_indicator_and_view_is_a_new_question(talk: Talk) -> None:
+    """'시도별 출생아 수 순위는?': 변경 추출이 지표만 바꾸고 유형을 놓쳐도 앞 질문의 모양(값)으로
+    답하지 않는다. 새 질문으로 읽고(질문 이해가 순위로 읽음) 지역 · 기간만 이어받는다"""
+    talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None, "year": 2025}
+    talk.say("2025년 부산 인구")
+    asked = len(talk.asked)
+    talk.parsed = {**BASE, "type": "rank", "level": "시도", "regions": [], "year": None}
+    res = talk.say(
+        "시도별 출생아 수 순위는?", request_type="change", changes={"indicator": "출생아 수"}
+    )
+    assert talk.asked[asked:] == ["시도별 출생아 수 순위는?"]
+    assert res["request_type"] == s.NEW
+    # 유형을 함께 정했으면 전처럼 바꾼 조건으로 다시 계산한다
+    asked = len(talk.asked)
+    changes = {"indicator": "사망자 수", "type": "rank", "level": "시도"}
+    res = talk.say("시도별 사망자 수 순위는?", request_type="change", changes=changes)
+    assert talk.asked[asked:] == [] and res["request_type"] == s.CHANGE
+
+
 def test_report_pick_with_an_indicator_is_a_new_question(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3616,6 +3635,10 @@ def test_also_asked_table_measure_is_asked_again_on_follow_up(
     assert sorted(talk.asked[asked:]) == ["2020년 부산 개 키우는 가구 수", "2020년 부산 출생아 수"]
     names = [p.get("indicator") for p in res["result"]["split"]]
     assert names == ["출생아 수", "개 보유 가구"]
+    # 나눠 물은 답의 지표 조건이 대화에 남는다: 다음 이어 묻기도 지표마다 다시 묻는다
+    measures = talk.store[talk.sid][0]["conditions"]["measure_conditions"]
+    assert list(measures) == ["출생아 수", "개 키우는 가구 수"]
+    assert measures["개 키우는 가구 수"]["dynamic_spec"] == spec
 
 
 def test_lost_measures_are_table_measures_compute_cannot_redo() -> None:
@@ -3777,6 +3800,31 @@ def test_pairs_keep_through_follow_ups_that_do_not_change_region_or_period() -> 
     p, src = s.inherit(new, plain, pairs, USER)
     assert p["pairs"] == pairs["pairs"] and p["type"] == "value"
     assert src["regions"] == src["period"] == "inherited"
+
+
+@pytest.mark.parametrize("kind", ["rank", "trend"])
+def test_rank_or_trend_follow_up_does_not_take_the_pairs(kind: str) -> None:
+    """묶음은 값 질문의 조건이다: '시도별 출생아 수 순위는?' · '출생아 수 추이는?'에 두 값을
+    다시 내지 않는다"""
+    pairs = {
+        **BASE,
+        "type": "value",
+        "start_year": None,
+        "end_year": None,
+        "year": 2025,
+        "regions": ["서울", "부산"],
+        "pairs": [["서울", 2020], ["부산", 2025]],
+    }
+    asked = {"type": kind, "indicator": "출생아 수", "regions": [], "year": None, "pairs": None}
+    plain = {"indicator": "user", "regions": "default", "period": "default", "sex": "default"}
+    p, _ = s.inherit(asked, plain, pairs, USER)
+    assert p["type"] == kind and not p.get("pairs")
+    changed, _ = s.apply_changes(pairs, {"type": kind})
+    assert changed["type"] == kind and "pairs" not in changed
+    assert "pairs" not in s.with_recent(pairs, set(), 5)[0]
+    # 바꾸는 말이 유형 없이 지역 단위만 바꿔도('시도별 출생아 수') 묶음은 맞지 않는다
+    changed, _ = s.apply_changes(pairs, {"indicator": "출생아 수", "level": "시군구"})
+    assert "pairs" not in changed
 
 
 def test_age_change_drops_the_birth_year() -> None:

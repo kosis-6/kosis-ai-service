@@ -245,17 +245,23 @@ def test_one_indicator_runs_no_indicator_search(world) -> None:
     assert all("checks" in c for c in found["whole"])
 
 
-def test_indicators_landing_on_the_same_table_are_one_indicator(world) -> None:
+def test_indicators_landing_on_the_same_table_are_one_indicator_only_to_compute(world) -> None:
+    """1위 표가 같은 지표는 한 표에서 함께 계산하는 질문(차이 · 비율)일 때만 합친다. 값을 나란히
+    놓는 질문은 지표마다 값이 있어야 해서 합치지 않는다 (합치면 값 하나만 남는다)"""
     question = "시도별 혼인 건수와 시도별 혼인 추이"
-    world.plans[question] = {
-        "indicators": [
-            {"span": "시도별 혼인 건수", "search": "시도별 혼인", "scope": "in"},
-            {"span": "시도별 혼인 추이", "search": "시도별 혼인", "scope": "in"},
-        ]
-    }
+    indicators = [
+        {"span": "시도별 혼인 건수", "search": "시도별 혼인", "scope": "in"},
+        {"span": "시도별 혼인 추이", "search": "시도별 혼인", "scope": "in"},
+    ]
+    world.plans[question] = {"indicators": indicators, "combine": {"op": "diff"}}
     found = asyncio.run(multi.handle(question, "S"))["multi"]
     assert (found["mode"], found["n_planned"], found["n_indicators"]) == ("single", 2, 1)
     assert found["merged"] == [["시도별 혼인 건수", "시도별 혼인 추이"]]
+    side = "시도별 혼인 건수와 시도별 혼인 추이 같이"
+    world.plans[side] = {"indicators": indicators}
+    found = asyncio.run(multi.handle(side, "S2"))["multi"]
+    assert (found["mode"], found["n_indicators"], found["merged"]) == ("multi", 2, [])
+    assert [i["span"] for i in found["indicators"]] == ["시도별 혼인 건수", "시도별 혼인 추이"]
 
 
 def test_failed_plan_still_answers(world) -> None:

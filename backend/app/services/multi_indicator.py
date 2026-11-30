@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+from collections import Counter
 
 from starlette.concurrency import run_in_threadpool
 
@@ -93,7 +94,21 @@ async def _one(question: str, parsed: dict, found: dict, target: dict, kind: str
 
 
 async def _all(question, parsed, found, targets, kind=None):
+    targets = _told_apart(question, targets)
     return await asyncio.gather(*(_one(question, parsed, found, t, kind) for t in targets))
+
+
+def _told_apart(question: str, targets: list[dict]) -> list[dict]:
+    """계획이 지표 여럿을 같은 검색 문장으로 바꿔 쓰면('서울 반려동물 양육 가구 현황' 둘) 그
+    문장으로는 지표를 가르지 못해 같은 칸을 계산한다. 그 지표들은 질문에서 그 지표를 말한 부분
+    ('강아지 키우는 집')으로 계산한다"""
+    said = Counter(t.get("question") for t in targets)
+    return [
+        {**t, "question": qa.measure_question(question, t["span"])}
+        if t.get("span") and said[t.get("question")] > 1
+        else t
+        for t in targets
+    ]
 
 
 def _span(target: dict) -> str:
@@ -170,17 +185,18 @@ def _side_by_side(question, parsed, ok, failed, trace, notes=()):
     if len(parts) == 1:
         result = parts[0]
     notes = [*notes, *(_missed_note(t) for t in failed)]
+    # 지표마다의 조건은 이번에 계산한 답에서만 남긴다: 넘겨받은 parsed 에 남은 것은 앞 턴의
+    # 조건일 수 있어 새로 계산한 표 조건을 덮는다
+    parsed = {k: v for k, v in parsed.items() if k != "measure_conditions"}
     if len(parts) > 1:
         # 비교 한 줄("A가 B보다 N명 많습니다") · 기준 차이 안내를 결과에도 남긴다: 답 판정은 결과만
         # 보므로 답 글에만 있으면 "비교해야 함"으로 막는다
         result["notes"] = [n for n in notes if n]
         # 지표마다 계산한 조건(표 · 칸)을 남긴다: 이어 묻는 말('서울은?')이 지표마다 다시 계산한다.
-        # 표에서 계산한 지표가 하나라도 섞이면 남긴다 (표 지표는 이름만으로 다시 찾지 못한다).
-        # 부른 쪽이 남긴 지표 조건(답한 시점으로 맞춘 것)이 있으면 그것을 쓴다
-        given = parsed.get("measure_conditions") or {}
-        measures = {_span(t): m for t, r in ok if (m := given.get(_span(t)) or r.get("parsed"))}
+        # 표에서 계산한 지표가 하나라도 섞이면 남긴다 (표 지표는 이름만으로 다시 찾지 못한다)
+        measures = {_span(t): r["parsed"] for t, r in ok if r.get("parsed")}
         if any(m.get("dynamic_spec") for m in measures.values()):
-            parsed = {**parsed, "measure_conditions": measures}
+            parsed["measure_conditions"] = measures
     return _response(question, parsed, result, trace, notes, [_span(t) for t, _ in ok])
 
 

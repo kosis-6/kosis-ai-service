@@ -828,6 +828,15 @@ def test_unsupported_condition_goes_to_table_search(monkeypatch: pytest.MonkeyPa
         ("2015~2024년 출생아 수", None),  # 연도 범위는 기간
         ("최근 5년 출생아 수", None),
         ("65세 이상 인구", None),
+        # 기간을 말한 '년' 구간: 대상 없이 말한 두 해 사이 · 때를 말하는 말 뒤 · 변화를 묻는 말 앞
+        ("23~24년 출생아 수", None),
+        ("서울 23~24년 출생아 수", None),
+        ("최근 5년 넘게 출생아 수가 줄어든 시도", None),
+        ("5년 넘게 인구가 줄어든 시군구", None),
+        # 그 길이를 가진 대상을 앞에 말했으면 조건
+        ("결혼 5년 미만 이혼 건수", "5년 미만"),
+        ("혼인 지속기간 20~24년 이혼 건수", "20~24년"),
+        ("10년 이상 거주한 외국인 수", "10년 이상"),
     ],
 )
 def test_unsplit_condition(question: str, condition) -> None:
@@ -848,6 +857,15 @@ def test_unsplit_condition(question: str, condition) -> None:
         ("주민등록인구", None),
         ("강남 인구 알려줘", None),
         ("수원 인구는?", None),
+        # 숫자로 시작하는 꾸미는 말과 숫자에 붙은 단위
+        ("2024년 3인가구 인구", "3인가구"),
+        ("2세대가구 인구", "2세대가구"),
+        ("3세대 인구", "3세대"),
+        ("2자녀가구 인구", "2자녀가구"),
+        ("2025년인구", None),
+        ("30대 인구", None),
+        ("1990년생 인구", None),
+        ("100만 인구 도시", None),
     ],
 )
 def test_population_modifier(monkeypatch, question: str, word) -> None:
@@ -2074,6 +2092,9 @@ def test_pairs_are_computed_one_by_one_side_by_side() -> None:
         ("부산광역시", 2025),
     ]
     assert "2020년 서울특별시가" in qa.summary(r)
+    # 순위로 물으면 묶음은 쓰지 않는다 (값 질문의 조건)
+    ranked = qa.compute({**q, "type": "rank", "level": "시도", "regions": []})
+    assert ranked.get("split_by") != "pair"
 
 
 def test_region_founded_later_starts_at_its_founding(monkeypatch) -> None:

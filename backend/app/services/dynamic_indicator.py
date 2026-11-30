@@ -298,10 +298,14 @@ COUNTED_UNITS = ("가구", "인구", "세대")
 def table_words(question: str) -> str:
     if MOVE_CONTEXT.search(question):
         question = SCHOOL_GOING.sub("통학", question)
-    q = _norm(agegroup.count_digits(question))
+    return _table_said(_norm(agegroup.count_digits(question)))
+
+
+def _table_said(text: str) -> str:
+    """일상어를 표의 말로 ('강아지' → '개' · '출퇴근' → '통근')"""
     for word, same in SAME_WORDS.items():
-        q = q.replace(word, same)
-    return q
+        text = text.replace(word, same)
+    return text
 
 
 def _is_place_cell(name: str) -> bool:
@@ -1104,7 +1108,7 @@ def uncovered(
         c
         for c in cond.get("classes") or []
         if _norm(c) not in skip
-        and not _class_narrowed(c, plan, dims, said)
+        and not _class_narrowed(c, plan, dims, said, question)
         and not (_norm(c) == "미성년자녀유무" and asked_counts == {(0, 0)})
         and _norm(c) != _norm(table_subject(tbl_nm))  # 표가 세는 대상('가구')은 나눌 분류가 아니다
     ]
@@ -1114,22 +1118,33 @@ def uncovered(
     return None
 
 
-def _class_narrowed(cls: str, plan: Plan, dims: list[Dim], said: dict[int, list[str]]) -> bool:
+def _class_narrowed(
+    cls: str, plan: Plan, dims: list[Dim], said: dict[int, list[str]], question: str = ""
+) -> bool:
+    """질문이 그 분류를 이미 좁혔나: 칸 하나를 말했거나('남자') 구간으로 칸들을 묶었다('2.5kg
+    미만' → 체중별 칸 셋). 질문 이해가 그 분류를 '나눠 볼 분류'로 읽어도 나눠 보기가 아니다"""
     word = _norm(cls)
     if len(word) < 2:
         return False
     in_item = not any(word in _norm(d.name) for d in dims)
-    return any(
-        d.no in plan.matched
-        and plan.matched[d.no] != d.total()
-        and plan.matched[d.no] in (said.get(d.no) or [])
-        and (
-            word in _norm(d.name)
-            or word in _norm(d.codes[plan.matched[d.no]])
-            or (in_item and d.no == 0)
-        )
-        for d in dims
-    )
+    bands = {u.dim_no: u for u in _band_unions(plan)}
+    for d in dims:
+        if d.no in bands:
+            cell = ""
+        elif (
+            d.no in plan.matched
+            and plan.matched[d.no] != d.total()
+            and plan.matched[d.no] in (said.get(d.no) or [])
+        ):
+            cell = d.codes[plan.matched[d.no]]
+        else:
+            continue
+        if word in _norm(d.name) or (cell and word in _norm(cell)) or (in_item and d.no == 0):
+            return True
+    # '혼인 지속기간 5년 미만': 분류 이름 바로 뒤에 구간을 말했으면 그 구간이 좁힌 분류다
+    # (표는 그 축을 다른 이름으로 부른다: '동거기간별')
+    said_text = _norm(question)
+    return any(word + _norm(u.label) in said_text for u in bands.values() if not u.defined)
 
 
 def _chosen_places(plan: Plan, dims: list[Dim], region_dim: int | None) -> list[tuple[Dim, str]]:
@@ -1255,7 +1270,9 @@ def _item_left(
     word = _norm(item)
     if not word:
         return False
-    if any(word in n or n in word for n in names if len(n) >= 2):
+    # 칸 이름과는 표의 말로도 견준다 ('강아지' 조건 → '단일-개' 칸)
+    said = {word, _table_said(word)}
+    if any(w in n or n in w for w in said for n in names if len(n) >= 2):
         return False
     counts = [w for w in agegroup.count_words(item, question) if re.search(r"\d", w)]
     if counts and all(any(w in n for n in names) for w in counts):
@@ -3504,6 +3521,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     y0, y1 = parsed.get("start_year"), parsed.get("end_year")
     years = list(range(y0, y1 + 1)) if op["op"] == "sum" and y0 and y1 and y0 < y1 else [year]
     rows, first = [], None
+    cells = []  # 계산에 쓴 칸 (lookup 의 source_cell): 지표끼리 같은 칸으로 계산했는지 견준다
     for code, label in zip(op["codes"], op["labels"], strict=True):
         total_of_code = 0
         for y in years:
@@ -3514,6 +3532,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
             if r.get("status") != "ok":
                 return {"status": r.get("status"), "answer": r.get("reason") or "", "result": r}
             first = first or r
+            cells.append(r.get("source_cell"))
             if r.get("value") is None:
                 total_of_code = None
                 break
@@ -3585,6 +3604,10 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         "categories": rows,
         **{k: first.get(k) for k in ("source", "basis", "tbl_id", "url", "is_projection")},
     }
+    if cells and all(cells):
+        # 칸 여럿으로 계산한 값의 칸: 칸 하나 값(lookup)처럼 남겨 두 지표가 같은 칸들을 더했으면
+        # 같은 값을 두 지표의 답으로 내지 않게 한다 (multi_indicator._distinct_cells)
+        result["source_cell"] = {"op": op["op"], "cells": cells}
     notes = [spec.get("note")] if spec.get("note") else []
     tail = [f"※ {n}" for n in notes]
     tail += [f"출처: {result['source']} ({result['basis']})", f"통계표: {result['url']}"]
