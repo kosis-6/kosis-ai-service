@@ -595,13 +595,14 @@ def _components(codes, y0, y1, sex, band=None, area=False, ind=None):
             "region_code": code,
             "band": population_latest.band(m, lo, hi),
             "as_of": f"{m['year']}년 {m['month']}월 말",
+            "month": m["month"],
         }
     if area:
         _attach_area(out, codes, y1)
     if ind.get("sexes"):
-        _attach_sexes(out, codes, y0, y1, ind)
+        _attach_sexes(out, codes, y0, y1)
     if ind.get("median"):
-        _attach_median(out, codes, y0, y1, sex, ind)
+        _attach_median(out, codes, y0, y1, sex)
     if ind.get("households"):
         _attach_households(out, codes, y0, y1)
     if ind.get("foreigners"):
@@ -622,7 +623,7 @@ def _median_age(ages):
     return None
 
 
-def _attach_sexes(comps, codes, y0, y1, ind=None):
+def _attach_sexes(comps, codes, y0, y1):
     marks = ", ".join("?" for _ in codes)
     rows = _rows(
         f"""
@@ -634,11 +635,7 @@ def _attach_sexes(comps, codes, y0, y1, ind=None):
         [y0, y1, *codes],
     )
     got = {(r["year"], r["region_code"], r["sex"]): r["total"] for r in rows}
-    monthly = (
-        {s: _month_comps(codes, s, y0, y1, ind) for s in ("남", "여")}
-        if any(c.get("as_of") for c in comps.values())
-        else {}
-    )
+    monthly = {s: _matching_months(comps, s) for s in ("남", "여")}
     for (year, code), comp in comps.items():
         for s, key in (("남", "male"), ("여", "female")):
             comp[key] = (
@@ -648,7 +645,7 @@ def _attach_sexes(comps, codes, y0, y1, ind=None):
             )
 
 
-def _attach_median(comps, codes, y0, y1, sex, ind=None):
+def _attach_median(comps, codes, y0, y1, sex):
     marks = ", ".join("?" for _ in codes)
     rows = _rows(
         f"""
@@ -661,9 +658,7 @@ def _attach_median(comps, codes, y0, y1, sex, ind=None):
     ages = {}
     for r in rows:
         ages.setdefault((r["year"], r["region_code"]), {})[r["age"]] = r["n"]
-    monthly = (
-        _month_comps(codes, sex, y0, y1, ind) if any(c.get("as_of") for c in comps.values()) else {}
-    )
+    monthly = _matching_months(comps, sex)
     for key, comp in comps.items():
         counts = (monthly.get(key) or {}).get("ages") if comp.get("as_of") else ages.get(key)
         comp["median_age"] = _median_age(counts or {})
@@ -768,24 +763,48 @@ def _month_comps(codes, sex, y0, y1, ind=None):
     if month := _asked_month(ind):
         out = {}
         for year in range(y0, y1 + 1):
-            got = population_latest.components_many(list(codes), sex, f"{year}{month:02d}")
-            out |= {
-                (year, c): m for c, m in got.items() if (m["year"], m["month"]) == (year, month)
-            }
+            out.update({(year, c): m for c, m in _exact_month(codes, sex, year, month).items()})
         return out
     if y1 > _data_years()[1]:
         return {(y1, c): m for c, m in _month_values(list(codes), sex, y1).items()}
     return {}
 
 
+def _exact_month(codes, sex, year, month):
+    if not codes:
+        return {}
+    got = population_latest.components_many(list(codes), sex, f"{year}{month:02d}")
+    return {c: m for c, m in got.items() if (m["year"], m["month"]) == (year, month)}
+
+
+def _matching_months(comps, sex):
+    periods = {}
+    for (year, code), comp in comps.items():
+        if month := comp.get("month"):
+            periods.setdefault((year, month), []).append(code)
+    return {
+        (year, code): m
+        for (year, month), codes in periods.items()
+        for code, m in _exact_month(codes, sex, year, month).items()
+    }
+
+
 def _month_values(codes, sex, year):
     latest = population_latest.components_many(codes, sex)
-    out = {c: m for c, m in latest.items() if m["year"] == year}
-    later = [c for c, m in latest.items() if m["year"] > year]
-    if later:
-        december = population_latest.components_many(later, sex, f"{year}12")
-        out |= {c: m for c, m in december.items() if m["year"] == year}
-    return out
+    if any(m["year"] > year for m in latest.values()):
+        months = [12]
+    else:
+        months = sorted({m["month"] for m in latest.values() if m["year"] == year}, reverse=True)
+    # 같은 달 자료가 가장 많은 시점을 고르고, 자료 수가 같으면 최신 달을 쓴다.
+    best = {}
+    for month in months:
+        same = {c: m for c, m in latest.items() if (m["year"], m["month"]) == (year, month)}
+        aligned = same | _exact_month([c for c in codes if c not in same], sex, year, month)
+        if len(aligned) > len(best):
+            best = aligned
+        if len(best) == len(codes):
+            break
+    return best
 
 
 def _monthly(code, sex, year, ind=None):
@@ -1291,7 +1310,7 @@ def compare(indicator, regions, year, sex="계", ages=None):
         notes=_region_notes(regs) + _optional(_area_note(comps, year)),
     )
     as_of = next((c["as_of"] for c in comps.values() if c.get("as_of")), None)
-    if as_of and _asked_month(ind) and len(valid) < len(values):
+    if as_of and len(valid) < len(values):
         missing = ", ".join(x["region"] for x in values if x["value"] is None)
         out["notes"].append(
             f"{as_of} 자료를 확인하지 못한 지역은 비교에서 제외했습니다 ({missing})."

@@ -744,6 +744,59 @@ def test_annual_population_composition_is_not_labeled_as_monthly(monkeypatch) ->
     assert "2025년 연간 값으로 답했습니다" in result["notes"][0]
 
 
+@pytest.fixture
+def population_regions(monkeypatch):
+    indicators = qa.indicators
+    regs = [
+        {"region_code": code, "display": name, "region_name": name, "kind": "시도"}
+        for code, name in [("11", "서울"), ("26", "부산"), ("27", "대구")]
+    ]
+    monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
+    monkeypatch.setattr(indicators, "kosis_url", lambda *args: None)
+    monkeypatch.setattr(indicators, "_rows", lambda sql, *_: regs if "from regions" in sql else [])
+    monkeypatch.setattr(
+        indicators,
+        "_prepare",
+        lambda name, regions, *_: (
+            name,
+            indicators.INDICATORS[name],
+            [r for r in regs if r["display"] in regions],
+            None,
+        ),
+    )
+    return indicators
+
+
+def month_population(year, month, total):
+    return {"year": year, "month": month, "total": total, "young": 1, "working": 3, "old": 5}
+
+
+@pytest.mark.parametrize("matched_month", [None, 7, 8])
+def test_latest_population_comparison_fetches_one_month(
+    monkeypatch, population_regions, matched_month
+):
+    indicators = population_regions
+
+    def data(codes, sex, period=None):
+        if period == "202608" and matched_month == 8 and "26" in codes:
+            return {"26": month_population(2026, 8, 12)}
+        if period == "202607" and matched_month == 7 and "11" in codes:
+            return {"11": month_population(2026, 7, 20)}
+        if period is None:
+            batch = {"11": month_population(2026, 8, 10), "26": month_population(2026, 7, 15)}
+            return {c: batch[c] for c in codes if c in batch}
+        return {}
+
+    monkeypatch.setattr(indicators.population_latest, "components_many", data)
+    out = indicators.compare("총인구", ["서울", "부산"], 2026)
+    assert out["as_of"] == f"2026년 {matched_month or 8}월 말"
+    assert {v["region"]: v["value"] for v in out["values"]} == {
+        "서울": 20 if matched_month == 7 else 10,
+        "부산": {7: 15, 8: 12}.get(matched_month),
+    }
+    assert out["gap"] == {7: 5, 8: 2}.get(matched_month)
+
+
 def test_scope_pairs_keeps_different_months_of_the_same_year(monkeypatch) -> None:
     def places(text):
         return [region for region in ("서울", "부산") if region in text]
