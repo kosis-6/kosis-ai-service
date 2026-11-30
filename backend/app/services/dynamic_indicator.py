@@ -3307,7 +3307,9 @@ async def _try_once(
     if res["status"] == "ok" and not has_values(res.get("result") or {}):
         step["skip"] = "값이 없음 (비공개·결측)"
         step["skip_kind"] = SKIP_MISSING
-        if "X" in flags:
+        # 값 없는 칸이 모두 비공개일 때만 (lookup._empty_marks: 없는 행 · 표시 없는 빈 칸은 None).
+        # X 칸과 그냥 빈 칸이 섞이면 비공개 안내를 내지 않는다 (qa._suppressed 와 같은 규칙)
+        if flags and all(f == "X" for f in flags):
             step["flag"] = "X"
         return None, None
     if res["status"] in ("ok", "out_of_range", "band_mismatch"):

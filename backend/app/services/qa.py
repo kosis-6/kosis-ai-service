@@ -4925,11 +4925,15 @@ SUPPRESSED_GUIDE = (
 
 
 def _suppressed(result: dict, flags: list | None) -> dict:
-    """값을 낸 답인데 값이 모두 비었고 빈 칸 표시에 비공개(X)가 있으면 비밀보호 안내
-    (dynamic_indicator.suppressed_answer 와 같은 말). X가 없거나 값이 하나라도 있으면 그대로"""
+    """값을 낸 답인데 값이 모두 비었고 값이 없는 칸이 모두 비공개(X)면 비밀보호 안내
+    (dynamic_indicator.suppressed_answer 와 같은 말). flags 는 lookup._empty_marks 가 값 없는 칸마다
+    남긴 표시(없는 행 · 표시 없는 빈 칸은 None). 하나라도 X 가 아니거나 값이 있으면 그대로 둔다:
+    X 칸과 그냥 빈 칸이 섞인 답을 통째로 비공개라 하지 않게 (11/30 #291 리뷰)"""
     from app.services.dynamic_indicator import has_values
 
-    if not flags or "X" not in flags or result.get("status") != "ok" or has_values(result):
+    if not flags or any(f != "X" for f in flags) or result.get("status") != "ok":
+        return result
+    if has_values(result):
         return result
     if "value" in result and result["value"] is None and result.get("region"):
         head = _value_text(result).replace(

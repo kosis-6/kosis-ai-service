@@ -737,3 +737,15 @@ def test_empty_cell_without_x_is_left_as_is(flags) -> None:
     assert qa._suppressed(empty, flags) is empty
     filled = {**empty, "value": 3}
     assert qa._suppressed(filled, ["X"]) is filled
+
+
+@pytest.mark.parametrize(
+    ("flags", "suppressed"),
+    [(["X"], True), (["X", "X"], True), (["X", None], False), ([None], False), (["X", "-"], False)],
+)
+def test_suppressed_only_when_every_empty_cell_is_x(flags, suppressed) -> None:
+    # 11/30 #291 리뷰: X 칸과 그냥 빈 칸 · 없는 칸이 섞인 답을 통째로 비공개라 하지 않는다
+    empty = asyncio.run(_empty_cell(None)({}, {}))
+    got = qa._suppressed(empty, flags)
+    assert (got["status"] == "missing_data") is suppressed
+    assert got is empty or suppressed

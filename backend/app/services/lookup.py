@@ -343,8 +343,29 @@ def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, month
         return (r["year"], r["rc"], code_of[r["part"]]) if group_dim else (r["year"], r["rc"])
 
     if flags is not None:
-        flags += [r["flag"] for r in rows if not r["n"] and r.get("flag")]
+        flags += _empty_marks(rows, y0, y1, monthly, ("00",) if region_dim is None else codes)
     return {key(r): (r["v"] if r["n"] else None) for r in rows}
+
+
+def _asked_periods(y0, y1, monthly):
+    """_sum 이 물은 시점들. monthly 면 202511 → 202512 → 202601 처럼 달을 센다"""
+    if not monthly:
+        return list(range(y0, y1 + 1))
+    out, (y, m) = [], divmod(y0, 100)
+    while y * 100 + m <= y1:
+        out.append(y * 100 + m)
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def _empty_marks(rows, y0, y1, monthly, codes):
+    """값이 없는 칸마다 그 표시: 빈 행은 flag(X 등, 없으면 None), 물었는데 행이 아예 없는
+    (시점, 지역)은 None. 비공개 안내(qa._suppressed)는 이것이 모두 X 일 때만 낸다: 여러 칸을 나눠
+    계산할 때 X 칸과 그냥 빈 칸 · 없는 칸이 섞여도 전체를 비공개로 보지 않게 (11/30 #291 리뷰)"""
+    present = {(r["year"], str(r["rc"])) for r in rows}
+    marks = [r.get("flag") for r in rows if not r["n"]]
+    asked = [(p, str(c)) for p in _asked_periods(y0, y1, monthly) for c in codes]
+    return marks + [None for k in asked if k not in present]
 
 
 def _fetch(src, codes, y0, y1, age_codes=None, parts=None):
