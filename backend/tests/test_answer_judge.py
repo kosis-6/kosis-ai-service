@@ -364,3 +364,16 @@ def test_describe_says_the_region_that_did_not_exist_that_year() -> None:
     }  # fmt: skip
     text = answer_judge.describe(result, {"type": "compare"})
     assert "자료 없는 지역: 세종특별자치시 — 2012년에 생겨 2010년 값이 없어" in text
+
+
+def test_describe_shows_the_age_band_the_table_path_summed() -> None:
+    """표 경로가 연령 칸을 묶어 더한 답: 계산 줄에 연령이 없어도 요약에 연령 줄을 적는다"""
+    result = {
+        "status": "ok", "indicator": "30대 혼인한 남자 수", "region": "전국", "value": 65458,
+        "year": 1978, "sex": "남", "unit": "건", "formula": "KOSIS 공표 값 (성별 남자)",
+        "age_cells": {"band": [30, 39], "count": 10},
+    }  # fmt: skip
+    text = answer_judge.describe(result, {"type": "value"})
+    assert "연령: 30~39세 (연령 칸 10개를 더함)" in text
+    older = {**result, "age_cells": {"band": [65, None], "count": 4}}
+    assert "연령: 65세 이상 (연령 칸 4개를 더함)" in answer_judge.describe(older, {})

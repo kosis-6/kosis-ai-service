@@ -1720,6 +1720,10 @@ def build(
                 why := part_within_whole(src, src["age_dim"] + "_id", codes, src["age_total"])
             ):
                 return None, why
+            if codes:
+                # 연령 구간은 칸 고르기 뒤 따로 칸 여러 개를 묶어 더한다: 계산 줄(_cells)에
+                # 안 나오므로 판정 요약에 연령 줄을 적게 남긴다 ('30대'를 남자 전체로 읽지 않게)
+                spec["age_cells"] = {"band": list(parsed["ages"][0]), "count": len(codes)}
     spec["fixed"] = {"sex": parsed.get("sex") or "계"} if "by_sex" not in src else {}
     if spec["kind"] == "ratio" and not ignore_ages:
         # 연령 분류가 없는 표라 연령 말을 뺐으면(ignore_ages) 적지 않는다: 질문에 남은 연령과
@@ -3384,6 +3388,9 @@ async def _try_once(
     step["status"] = res["status"]
     if spec.get("settled") and res.get("result"):
         res["result"]["settled"] = spec["settled"]  # 판정 요약 · 후보 칸 다시 계산이 읽는다
+    if spec.get("age_cells") and res.get("result"):
+        for part in [res["result"], *(res["result"].get("split") or [])]:
+            part.setdefault("age_cells", spec["age_cells"])
     if res["status"] == "ok" and not has_values(res.get("result") or {}):
         step["skip"] = "값이 없음 (비공개·결측)"
         step["skip_kind"] = SKIP_MISSING

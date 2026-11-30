@@ -190,6 +190,11 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         one.append(f"성별: {p['sex']}")
     if p.get("ages"):
         one.append(f"연령: {p['ages']}")
+    elif cells := p.get("age_cells"):
+        # 표 경로가 연령 구간 칸을 묶어 더한 답 (dynamic_indicator): 계산 줄에는 안 나온다
+        lo, hi = (cells.get("band") or [None, None])[:2]
+        band = f"{lo}세 이상" if hi is None or hi >= 120 else f"{lo}~{hi}세"
+        one.append(f"연령: {band} (연령 칸 {cells.get('count')}개를 더함)")
     if share := p.get("share"):
         # 'A 중 B 비율' (qa._share_of · _share_in): 값과 함께 그 비율을 냈다
         one.append(f"계산: {share.get('base')} 값으로 나눈 비율 {share.get('value')}%")
