@@ -178,3 +178,25 @@ def test_more_than_becomes_a_positive_difference() -> None:
     steps[2].update(a=1, b=0)
     ps.ground_comparison("사망자 수가 출생아 수보다 적은 시도", steps, ["사망자 수", "출생아 수"])
     assert (steps[2]["a"], steps[2]["b"], steps[3]["cond"]) == (0, 1, {"lt": 0})
+
+
+def test_change_gets_the_measure_without_the_change_word() -> None:
+    """change 가 변화를 구하는 지표는 변화 전 측정을 가져온다 ('인구 증가율' → '인구').
+    한 낱말 안의 말 ('자연증가율')과 change 가 계산하지 않는 말은 그대로 둔다"""
+    steps = [
+        {"op": "get", "indicator": 0, "years": ["2016", "2025"]},
+        {"op": "change", "of": 0, "from": "2016", "to": "2025", "how": "rate"},
+        {"op": "rank", "of": 1, "top": 3},
+    ]
+    q = "2016년 대비 2025년 인구 증가율 상위 3개 시군구"
+    assert ps.change_bases(q, steps, ["인구 증가율"]) == {0: "인구"}
+    assert ps.change_bases("2016년 대비 2025년 인구증가율 상위 3곳", steps, ["인구증가율"]) == {
+        0: "인구"
+    }
+    assert ps.change_bases("자연증가율 상승 상위 3곳", steps, ["자연증가율"]) == {}
+    assert ps.change_bases(q, steps, ["인구"]) == {}
+    steps[1]["how"] = "diff"
+    assert ps.change_bases(q, steps, ["인구 증가율"]) == {}  # 차이는 '증가율'을 구하지 않는다
+    assert ps.change_bases("출생아 수 증가 상위 3곳", steps, ["출생아 수 증가"]) == {0: "출생아 수"}
+    no_change = [steps[0], {"op": "rank", "of": 0, "top": 3}]
+    assert ps.change_bases(q, no_change, ["인구 증가율"]) == {}

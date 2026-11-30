@@ -461,6 +461,17 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         flow.add("복합 계획", "단순", "연산이 하나뿐 → 지금 경로")
         return None
     flow.add("복합 계획", "steps", " → ".join(s["op"] for s in p["steps"]))
+    if bases := plan_steps.change_bases(question, p["steps"], spans):
+        from app.agent.plan import dict_name
+
+        # 변화 말은 change 가 계산한다: 값은 변화 전 측정으로 가져온다 ('인구 증가율' → '인구')
+        spans, targets = list(spans), list(targets)
+        for i, base in bases.items():
+            old, asked = spans[i], targets[i].get("question") or question
+            asked = asked.replace(old, base)
+            spans[i] = base
+            targets[i] = {**targets[i], "span": base, "dict": dict_name(base), "question": asked}
+            record.setdefault("fixed", []).append(f"get 측정 '{old}' → '{base}'")
     getter = Getter(question, parsed, found, targets, trace)
     # 전국과 견주는 거르기('전국보다 높은 시도')는 전국 값이 있어야 한다. 순위 답에는 없다
     getter.with_nation = any(

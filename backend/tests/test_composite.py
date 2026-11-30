@@ -304,3 +304,36 @@ def test_filter_result_is_not_drawn_or_summarized_as_a_ranking() -> None:
     _, points = answer_summary._leaf(r)
     assert not any("위는" in p for p in points)
     assert figure._shape(r)[0] == "compare"
+
+
+def test_change_plan_gets_the_measure_before_the_change(monkeypatch) -> None:
+    """'인구 증가율 상위'를 get → change(rate) → rank 로 세우면 get 은 '인구'를 가져온다.
+    '인구 증가율'로 가져오면 그 말로 다른 칸('자연증가율')을 찾아 두 시점 값을 못 낸다"""
+    q = "2016년 대비 2025년 인구 증가율 상위 1개 시도"
+    target = {"span": "인구 증가율", "question": q, "scope": "in"}
+    found = {"handoff": {"status": "ok", "targets": [target]}}
+    seen = []
+
+    async def fake_plan(question, spans, record):
+        steps = [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["2016", "2025"]},
+            {"op": "change", "of": 0, "from": "2016", "to": "2025", "how": "rate"},
+            {"op": "rank", "of": 1, "top": 1, "why": "상위 1"},
+        ]
+        return {"steps": steps, "answer": {"step": 2, "with": []}}
+
+    class FakeGetter(composite.Getter):
+        async def __call__(self, ind, regions, years, sex=None):
+            seen.append(self.targets[ind])
+            self.calls += 1
+            rows = {"서울": {"2016": 100.0, "2025": 110.0}, "부산": {"2016": 100.0, "2025": 90.0}}
+            return Table(rows, unit="명", label=self._name(ind))
+
+    monkeypatch.setattr(composite, "plan", fake_plan)
+    monkeypatch.setattr(composite, "Getter", FakeGetter)
+    trace = {}
+    out = asyncio.run(composite.answer(q, {"level": "시도"}, found, trace))
+    assert (seen[0]["span"], seen[0]["dict"]) == ("인구", "총인구")
+    assert "증가율" not in seen[0]["question"]
+    assert out["status"] == "ok" and "서울" in out["answer"]
+    assert trace["composite"]["fixed"] == ["get 측정 '인구 증가율' → '인구'"]

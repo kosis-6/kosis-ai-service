@@ -210,6 +210,38 @@ def ground_comparison(question: str, steps: list[dict[str, Any]], spans: list[st
     return [f"'{spans[1 - b]}'이 '{spans[b]}'보다 {'많음' if m[1] else '적음'} → 차이로 거름"]
 
 
+# change.how 마다 그 계산을 이르는 말. 지표 이름 끝에 붙으면 ('인구 증가율') change 가 계산할 몫
+CHANGE_TAIL = {
+    "rate": re.compile(r"\s*(?:증가|감소|증감|변화|변동|성장|상승|하락)\s*[율률]$"),
+    "diff": re.compile(r"\s*(?:증가|감소|증감|변화|변동)\s*(?:량|폭|분)?$"),
+}
+
+
+def change_bases(question: str, steps: list[dict[str, Any]], spans: list[str]) -> dict[int, str]:
+    """change 가 변화를 구하는 지표의 변화 전 측정 → {지표 번호: 측정 이름}.
+    지표 이름에 변화 말이 붙어 있으면 ('인구 증가율') 값을 가져오는 쪽이 그 말로 다른 칸
+    ('자연증가율')을 찾는다. 변화는 change 가 계산하므로 get 은 말을 뗀 측정 ('인구')을
+    가져와야 한다. '자연증가율'처럼 한 낱말 안의 말은 떼지 않는다: 띄어 쓴 말이거나 뗀 나머지가
+    사전 지표일 때만"""
+    from app.agent.plan import dict_name
+
+    out: dict[int, str] = {}
+    for s in steps:
+        tail = CHANGE_TAIL.get(s.get("how", "diff")) if s.get("op") == "change" else None
+        src = s.get("of")
+        if tail is None or not (isinstance(src, int) and 0 <= src < len(steps)):
+            continue
+        i = steps[src].get("indicator")
+        if steps[src].get("op") != "get" or not (isinstance(i, int) and 0 <= i < len(spans)):
+            continue
+        if not (m := tail.search(spans[i] or "")):
+            continue
+        base = spans[i][: m.start()].strip()
+        if base and base in question and (m[0][0].isspace() or dict_name(base)):
+            out[i] = base
+    return out
+
+
 def _combine_how(why: str) -> str:
     """계획기가 combine.how 를 비웠을 때 이유 글로 추정 (비율 · 합 · 큰 쪽 · 차이)"""
     if re.search(r"비율|비중|상쇄율|÷|나누|대비|배", why):
