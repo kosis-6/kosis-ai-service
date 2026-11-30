@@ -2793,6 +2793,41 @@ def test_word_in_several_leaf_cells_sums_them(pet_table, question, cells, name) 
     assert spec["name"] == name and spec["parts_op"]["word"] == name.split()[0]
 
 
+PET_EITHER = ["T31", "T32", "T40", "T41", "T42", "T43"]
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["개나 고양이 기르는 가구 수", "반려견 또는 반려묘 있는 가구는", "고양이나 개 키우는 가구"],
+)
+def test_either_word_sums_both_cells_once(pet_table, question) -> None:
+    """'A나 B': 두 말이 든 끝 칸의 합집합 (둘 다 든 칸은 한 번)"""
+    spec, why = _pet(pet_table, question)
+    assert spec is not None, why
+    assert spec["parts_op"]["op"] == "sum" and spec["parts_op"]["codes"] == PET_EITHER
+    assert "또는" in spec["name"]
+
+
+def test_either_needs_the_joining_word() -> None:
+    assert {"개", "고양이"} & d._or_joined("강아지나 고양이 키우는 집")
+    assert "고양이" in d._or_joined("고양이나 개")
+    assert d._or_joined("개와 고양이 키우는 집") == set()
+    assert "얼마" in d._or_joined("개 키우는 집 얼마나 돼")  # 칸이 없는 말이라 쓰이지 않는다
+
+
+def test_either_items_bind_to_one_cell_group(pet_table) -> None:
+    """칸 잇기: '강아지' · '고양이' 조건을 칸 묶음 하나로 (따로 이어 같은 분류가 갈리지 않게)"""
+    from app.services import binding
+
+    q = "개나 고양이 기르는 가구 수"
+    parsed = {**BASE, "indicator": q, "regions": [], "year": None}
+    slots = {"conditions": {"items": ["강아지", "고양이"], "classes": []}}
+    b = binding.bind(pet_table, q, parsed, slots)
+    assert b.status == binding.BOUND, b.to_dict()
+    group = [x for x in b.bound if x.cond == "item"]
+    assert len(group) == 1 and group[0].codes == PET_EITHER
+
+
 def test_counting_word_is_not_a_category(pet_table) -> None:
     spec, _ = _pet(pet_table, "가구 몇 개야")
     assert spec["sources"][0]["item_id"] == "T00" and "parts_op" not in spec

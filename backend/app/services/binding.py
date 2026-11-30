@@ -223,7 +223,27 @@ def bind(
     hits = di._text_hits(question, dims, skip)
     used: set[tuple[int, str]] = set()
 
+    # 한 분류에서 낱말이 든 칸들의 합 ('개 키우는 가구' · '강아지나 고양이 키우는 집'):
+    # 그 낱말인 조건들을 칸 묶음 하나에 잇는다 (조건마다 따로 이으면 같은 분류에 칸이 둘로 갈린다)
+    summed = di._category_words(question, dims, skip, info.get("tbl_nm") or "")
+    group: Bound | None = None
+    items = []
     for item in cond.get("items") or []:
+        key = search.norm(item)
+        if summed is None or di.SAME_WORDS.get(key, key) not in summed[2]:
+            items.append(item)
+            continue
+        no, codes, words = summed
+        if group is None:
+            names = [by_no[no].codes[c] for c in codes]
+            group = Bound("item", item, "value", no, list(codes), names, note="낱말이 든 칸 합")
+            group.note += f" ({' 또는 '.join(words)})"
+            out.bound.append(group)
+            used |= {(no, c) for c in codes}
+        else:
+            group.value += f" · {item}"
+
+    for item in items:
         if b := _bind_item(item, dims, skip, hits, titles, age, age_dim, out):
             out.bound.append(b)
             used |= {(b.dim, c) for c in b.codes if b.dim is not None}

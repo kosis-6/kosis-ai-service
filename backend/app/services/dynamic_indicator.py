@@ -498,7 +498,11 @@ def _cell_words(question: str, counted: str) -> list[str]:
         before = tokens[i - 1] if i else ""
         if before == "몇" or before in agegroup.NATIVE_COUNT or before.isdigit():
             continue
-        for w in (_norm(token), _norm(JOSA_TAIL.sub("", token))):
+        n = _norm(token)
+        said = [n, _norm(JOSA_TAIL.sub("", token))]
+        if len(n) > 1 and n.endswith(OR_TAIL):
+            said.append(n[:-1])  # '고양이나'는 '고양이' + '나' ('이나'를 떼면 '고양')
+        for w in said:
             w = SAME_WORDS.get(w, w)
             if w and w != counted and not w.isdigit():
                 words.append(w)
@@ -518,22 +522,71 @@ def _points_inside(question: str, d: Dim, totals: set[str], counted: str) -> boo
     return False
 
 
+OR_TAIL = "나"  # '강아지나' · '개나' · '고양이나' (조사 '(이)나')
+OR_WORDS = {"또는", "혹은", "아니면"}
+
+
+def _or_joined(question: str) -> set[str]:
+    """'A나 B' · 'A 또는 B'로 뒤 말과 이어진 낱말 A (일상어는 표의 말로).
+    '얼마나'처럼 조사가 아닌 '나'도 걸리지만, 쓰는 쪽(_category_words)이 칸에 걸린 낱말만 보므로
+    칸이 없는 말은 상관없다"""
+    tokens = question.split()
+    out: set[str] = set()
+    for i, token in enumerate(tokens[:-1]):
+        n = _norm(token)
+        said: set[str] = set()
+        if len(n) > 1 and n.endswith(OR_TAIL):
+            said = {n[:-1]}  # '고양이나'는 '고양이' + '나', '강아지나'도 같다
+            if n.endswith("이" + OR_TAIL) and len(n) > 2:
+                said.add(n[:-2])  # '사람이나' 같은 '이나'
+        elif tokens[i + 1] in OR_WORDS:
+            said = {n, _norm(JOSA_TAIL.sub("", token))}
+        out |= {SAME_WORDS.get(w, w) for w in said if w}
+    return out
+
+
+def _category_words(
+    question: str, dims: list[Dim], skip: set[int], tbl_nm: str = ""
+) -> tuple[int, list[str], list[str]] | None:
+    """질문 낱말을 낱말 그대로 가진 한 분류의 끝 칸들 → (분류, 칸들, 쓴 낱말들).
+    낱말 하나가 칸 여럿에 걸려야 한다 ('개' → 단일-개 · 복합-개+고양이 · …).
+    'A나 B'로 이어진 다른 낱말이 같은 분류의 칸에 걸리면 그 칸도 합친다 (합집합: '강아지나 고양이
+    키우는 집' → 개가 든 칸 + 고양이가 든 칸, 둘 다 든 칸은 한 번)"""
+    words = _cell_words(question, _norm(table_subject(tbl_nm)))
+    either = _or_joined(question)
+    for d in dims:
+        if d.no in skip:
+            continue
+        leaves = _leaf_codes(d)
+
+        def having(w: str, leaves=leaves, d=d) -> list[str]:
+            return [c for c in leaves if w in CELL_TOKEN.findall(d.codes[c])]
+
+        for w in words:
+            codes = having(w)
+            if len(codes) < 2:
+                continue
+            used = [w]
+            others = [o for o in words if o != w and having(o)]
+            if others and either & {w, *others}:
+                used += others
+                union = {c for o in used for c in having(o)}
+                codes = [c for c in leaves if c in union]
+            return d.no, codes, used
+    return None
+
+
 def _category_sum(question: str, dims: list[Dim], skip: set[int], tbl_nm: str = "") -> tuple | None:
     """질문 낱말이 한 분류의 끝 칸 여럿에 낱말 그대로 들어 있으면 그 칸들의 합
     → ((분류, 칸들, "sum"), 그 낱말).
     '개 키우는 가구'의 개 → 단일-개 + 복합-개+고양이 + 복합-개+기타 + 복합-개+고양이+기타:
     여러 마리를 함께 키우는 가구를 따로 나눈 표라, 그 말을 가진 칸을 모두 더해야 그 대상 전체다.
-    끝 칸(합계 · 소계가 아닌 칸)끼리 겹치지 않는지는 _leaves_overlap 이 자료로 확인한다"""
-    words = _cell_words(question, _norm(table_subject(tbl_nm)))
-    for d in dims:
-        if d.no in skip:
-            continue
-        leaves = _leaf_codes(d)
-        for w in words:
-            codes = [c for c in leaves if w in CELL_TOKEN.findall(d.codes[c])]
-            if len(codes) >= 2:
-                return (d.no, codes, "sum"), w
-    return None
+    'A나 B'면 두 말의 칸을 합친다 (_category_words). 끝 칸(합계 · 소계가 아닌 칸)끼리 겹치지
+    않는지는 _leaves_overlap 이 자료로 확인한다"""
+    if (found := _category_words(question, dims, skip, tbl_nm)) is None:
+        return None
+    no, codes, used = found
+    return (no, codes, "sum"), " 또는 ".join(used)
 
 
 def _as_word(word: str, name: str) -> bool:
@@ -1575,8 +1628,11 @@ def build(
         _text_hits(question, dims, {region_dim}, tbl_nm)
     )  # 칸 이름이 글자로 있으면 그 매칭이 맡는다
     category = None
-    if multi is None and (summed := _category_sum(question, dims, {region_dim, *literal}, tbl_nm)):
+    summed = _category_sum(question, dims, {region_dim, *literal}, tbl_nm)
+    if multi is None and summed:
         multi, category = summed
+    elif multi and summed and summed[0][0] == multi[0] and set(summed[0][1]) == set(multi[1]):
+        category = summed[1]  # 칸 잇기가 같은 칸 묶음을 이었다: 답 이름은 그 낱말로
     bands = {
         u.dim_no: (list(u.codes), u.label)
         for u in band.find([question, *items], dims, region_dim)
