@@ -52,7 +52,10 @@ def _retry(monkeypatch: pytest.MonkeyPatch, *outcomes) -> None:
     seq = iter(outcomes)
 
     async def retry(action, res, verdict, state, asked, user_id, done=None):
-        again, how, outcome = next(seq)
+        attempt = next(seq)
+        if isinstance(attempt, Exception):
+            raise attempt
+        again, how, outcome = attempt
         ask_session._retry_outcome.set(outcome)
         return again, how
 
@@ -99,6 +102,31 @@ def test_case2_without_any_failure_code_is_partial_match(monkeypatch: pytest.Mon
     assert res["status"] == "partial_match"
 
 
+def test_retry_exception_does_not_return_the_rejected_value(monkeypatch) -> None:
+    _judge(monkeypatch, RETRY)
+    _actions(monkeypatch, agent_action.RETABLE)
+    _retry(monkeypatch, RuntimeError("조회 실패"))
+
+    res = _run(_first_answer())
+
+    assert res["status"] == "partial_match" and "value" not in res["result"]
+    assert "933만" not in res["answer"]
+    record = res["trace"]["answer_judge"]
+    assert record["attempts"][0]["error"] is True and record["end"]["case"] == "답변 불가"
+
+
+def test_retry_exception_allows_a_later_verified_answer(monkeypatch) -> None:
+    _judge(monkeypatch, RETRY, OK)
+    _actions(monkeypatch, agent_action.RETABLE, agent_action.REPLAN)
+    again = {**_first_answer(), "answer": "검증된 다른 답", "trace": {}}
+    _retry(monkeypatch, RuntimeError("조회 실패"), (again, "재계획", None))
+
+    res = _run(_first_answer())
+
+    assert res["status"] == "ok" and res["answer"] == "검증된 다른 답"
+    assert res["trace"]["answer_judge"]["replaced"]["attempt"] == 2
+
+
 def test_case1_discards_rejected_first_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     _judge(monkeypatch, RETRY, RETRY)  # 처음 판정 · 다시 한 답의 판정
     _actions(monkeypatch, agent_action.RETABLE)
@@ -134,7 +162,10 @@ def test_no_attempt_at_all_discards_rejected_first_answer(monkeypatch: pytest.Mo
     assert res["status"] == "partial_match" and "933만" not in res["answer"]
 
 
-def test_case3_clarification_from_retry_is_passed_through(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("later_failure", [False, True])
+def test_case3_clarification_from_retry_is_passed_through(
+    monkeypatch: pytest.MonkeyPatch, later_failure: bool
+) -> None:
     _judge(monkeypatch, RETRY)
     _actions(monkeypatch, agent_action.RETABLE, agent_action.REPLAN)
     asking = {
@@ -150,7 +181,9 @@ def test_case3_clarification_from_retry_is_passed_through(monkeypatch: pytest.Mo
     _retry(
         monkeypatch,
         (None, "다음 후보 표", {"status": "clarify_question", "clarification": asking}),
-        (None, "재계획", {"status": "partial_match", "clarification": None}),
+        RuntimeError("조회 실패")
+        if later_failure
+        else (None, "재계획", {"status": "partial_match", "clarification": None}),
     )
     res = _run(_first_answer())
     assert res["status"] == "clarify_question"

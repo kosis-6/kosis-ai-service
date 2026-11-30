@@ -4108,8 +4108,7 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
       경우 2  어느 시도도 대신 낼 값을 못 냈다    → 답변 불가 (마지막 실패 사유, 없으면
                                                  partial_match)
       경우 1  값은 냈는데 그 값도 판정에 걸렸다   → 그 값을 버리고 답변 불가
-    판정에서 거부된 수치는 조건 변경 질문의 이전 답도 현재 질문의 답으로 재사용하지 않는다.
-    예외로 끝난 고리는 부르지 않는다."""
+    판정에서 거부된 수치는 조건 변경 질문의 이전 답도 현재 질문의 답으로 재사용하지 않는다."""
     attempts = record.get("attempts") or []
     real = [a for a in attempts if a.get("how") not in (None, "give_up", "timeout")]
     kind = res.get("request_type")
@@ -4424,11 +4423,10 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             return timed_out()
         except Exception:
             logger.exception("답 판정 뒤 다시 계산 실패")
-            attempt["error"] = True
+            attempt.update(how=action.name, computed=False, error=True)
             record.setdefault("retry", {"error": True})
-            if asked_back is not None:
-                _loop_end(res, record, "error", asked_back, asked)
-            return
+            flow.add("다시 계산", "실패", f"{action.name}: 예외 발생 → 다음 행동")
+            continue
         attempt.update(how=how, computed=again is not None)
         if again is not None:  # 버려도 무엇이었는지 · 판정이 무엇을 봤는지 남긴다
             attempt["answer"] = lead(again.get("answer") or "")[:200]
