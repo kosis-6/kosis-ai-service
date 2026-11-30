@@ -688,6 +688,33 @@ def test_sum_of_two_cells_and_all_leaves_means_total() -> None:
 
 
 @pytest.mark.usefixtures("commute")
+def test_list_shows_every_cell_and_drops_empty_same_name() -> None:
+    # 11/30 S-40: '국적별 이혼 통계'는 목록으로 답한다 (가장 큰 칸 vs 가장 작은 칸 비교가 아님).
+    # 이름이 같은 칸 둘 중 빈 쪽은 뺀다 (DT_1B85B21 '몽골' 1928 · 1929)
+    q = "2010년 걸어서나 자전거로 출퇴근 통학한 사람은 몇 명이야?"
+    p = {**BASE, "regions": [], "year": 2010}
+    spec, why = d.build("DT_1PL1502", q, p)
+    assert spec is not None, why
+    VALUES["B2"] = None
+    try:
+        spec["parts_op"] = {
+            **spec["parts_op"],
+            "op": "list",
+            "dim": "교통수단별",
+            "codes": ["W", "B", "B2"],
+            "labels": ["걸어서", "자전거", "자전거"],
+        }
+        res = d.parts_answer(p, spec, "교통수단별 통근 통학 인구")
+    finally:
+        del VALUES["B2"]
+    assert res["answer"].startswith("2010년 전국의 교통수단별 통근 통학 인구는 다음과 같습니다.")
+    assert "- 걸어서: 7명" in res["answer"] and "- 자전거: 1명" in res["answer"]
+    assert "보다" not in res["answer"] and "자료 없음" not in res["answer"]
+    assert res["result"]["parts_op"] == "list" and res["result"]["value"] == 7
+    assert [c["label"] for c in res["result"]["categories"]] == ["걸어서", "자전거"]
+
+
+@pytest.mark.usefixtures("commute")
 def test_compare_two_cells() -> None:
     res = answer_for("2010년 걸어서 통근한 사람과 자전거로 한 사람 차이는?")
     assert "걸어서가 자전거보다 6명 많습니다 (7.0배)" in res["answer"]

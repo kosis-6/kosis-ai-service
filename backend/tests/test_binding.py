@@ -326,6 +326,11 @@ def test_retry_plan_groups(monkeypatch) -> None:
     b = binding.bind("T", "국적별 혼인 상위 3", {"type": "rank"}, _slots(classes=["국적"]))
     plan = binding.retry_plan(b, "국적별 혼인 상위 3", {"type": "rank"})
     assert plan.multi == (1, ["1", "2"], "rank") and plan.forced == {0: "T3"}
+    # 11/30 S-40: 분류를 통째로 물은 말은 목록, 비교 말이 있을 때만 비교
+    b = binding.bind("T", "국적별 혼인 통계", {}, _slots(classes=["국적"]))
+    assert binding.retry_plan(b, "국적별 혼인 통계", {}).multi == (1, ["1", "2", "9"], "list")
+    b = binding.bind("T", "국적별 혼인 차이", {}, _slots(classes=["국적"]))
+    assert binding.retry_plan(b, "국적별 혼인 차이", {}).multi == (1, ["1", "2", "9"], "compare")
     married = Dim(0, "항목", {"T05": "출생자녀 3명", "T06": "출생자녀 4명", "T07": "출생자녀 5명"})
     _table(monkeypatch, [married], name="출생자녀수별 기혼여성인구")
     b = binding.bind("T", "셋 이상 낳은 기혼 여성", {"sex": "여"}, _slots(items=["셋 이상"]))

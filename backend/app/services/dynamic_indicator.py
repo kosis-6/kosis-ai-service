@@ -2131,7 +2131,7 @@ MAX_ATTEMPTS = 5
 MAX_FETCH_AT_ONCE = 3
 MAX_CELL_LLM = 3
 MAX_RECELL = 1
-SPLIT_OPS = ("rank", "compare")
+SPLIT_OPS = ("rank", "compare", "list")
 _cell_llm_budget: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
     "cell_llm_budget", default=None
 )
@@ -3334,7 +3334,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         total_of_code = 0
         for y in years:
             r = lookup.value(_set_code(spec, op["col"], code), region, y, sex)
-            if r.get("status") != "ok" and op["op"] == "rank":
+            if r.get("status") != "ok" and op["op"] in ("rank", "list"):
                 total_of_code = None
                 break
             if r.get("status") != "ok":
@@ -3345,6 +3345,10 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
                 break
             total_of_code += r["value"]
         rows.append({"label": label, "value": total_of_code})
+    # 표에 이름이 같은 칸이 둘 있고 한쪽만 값이 있으면 빈 쪽을 뺀다 (DT_1B85B21 '몽골' 1928 · 1929:
+    # "몽골: 자료 없음"과 "몽골: 54건"이 함께 나갔다, 11/30 S-40)
+    filled = {x["label"] for x in rows if x["value"] is not None}
+    rows = [x for x in rows if x["value"] is not None or x["label"] not in filled]
     if first is None:
         return {"status": "missing_data", "answer": "", "result": {"status": "missing_data"}}
     unit, name = first.get("unit") or "", spec["name"]
@@ -3382,6 +3386,12 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         )
         lines = [f"- {x['label']}: {val(x['value'])}" for x in rows]
         value = diff
+    elif op["op"] == "list":
+        # 분류를 통째로 물은 답 ('국적별 이혼 통계'): 칸마다 값을 표 순서대로 보여 준다. 대표 값은
+        # 순위 답처럼 가장 큰 칸 (보고서 · 대표 수치가 값 없는 답으로 보지 않게)
+        text = f"{where}의 {op['dim']} {qa._josa(name, '은는')} 다음과 같습니다."
+        lines = [f"- {x['label']}: {val(x['value'])}" for x in rows]
+        value = max(x["value"] for x in valid)
     else:
         m = TOP_N.search(question)
         n = int(m[1] or m[2]) if m else (parsed.get("top") or 3)
