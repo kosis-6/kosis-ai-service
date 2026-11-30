@@ -58,11 +58,30 @@ def correct(question: str, p: Plan, today: date | None = None) -> Plan:
 
 YEAR_KEYS = ("year_from", "year_to")
 YEAR_WORDS = re.compile(r"(?:19|20)\d{2}\s*년도?\s*")
+SCALAR_OPERATIONS = {
+    "ratio": re.compile(r"몇\s*(?:배|퍼센트|%)|배율|나눈\s*값|나눠|나누면|÷"),
+    "sum": re.compile(r"합산|합쳐|더한\s*값|더하면|합계(?:는|를|가|\s|[?？]|$)"),
+    "diff": re.compile(r"차이(?:는|를|가|[?？]|$)|빼면|뺀\s*값"),
+}
 
 
 def _bare_span(span: str) -> str:
     """구절에서 연도와 앞의 범위 말(전국 · 시도별 …)을 뗀 측정 구절 ('2016년 인구' → '인구')"""
     return _LEVEL_PREFIX.sub("", YEAR_WORDS.sub("", span or "").strip()).strip()
+
+
+def explicit_operand_years(question: str, spans: list[str], op: str) -> tuple[int, int] | None:
+    """같은 지표의 두 절대 연도를 지정하고 두 값에 적용할 연산을 물었는가."""
+    pattern = SCALAR_OPERATIONS.get(op)
+    if len(spans) != 2 or not pattern or not pattern.search(question):
+        return None
+    names = [search.norm(_bare_span(span)) for span in spans]
+    if not names[0] or names[0] != names[1] or not all(span in question for span in spans):
+        return None
+    left, right = [re.findall(r"((?:19|20)\d{2})\s*년", span) for span in spans]
+    if len(left) == len(right) == 1 and left != right:
+        return int(left[0]), int(right[0])
+    return None
 
 
 def merge_same_measure(question: str, p: Plan) -> list[tuple]:
@@ -71,7 +90,15 @@ def merge_same_measure(question: str, p: Plan) -> list[tuple]:
     읽어 두 시점의 변화나 전국과의 비교를 한 지표 안에서 하지 못한다: 한 지표로 합치고 연도는 그
     범위로 둔다. 연령 · 성별 · 지역은 구절에 남으므로('노인 인구' · '어린이 인구') 구절이 다르면
     합치지 않는다"""
-    if (p.get("combine") or {}).get("op") == "which_larger":
+    op = (p.get("combine") or {}).get("op")
+    if (
+        isinstance(op, str)
+        and (explicit := SCALAR_OPERATIONS.get(op))
+        and explicit.search(question)
+    ):
+        # '두 시점의 몇 배'처럼 별도 값에 적용할 연산을 물으면 두 관측값을 남긴다.
+        return []
+    if op == "which_larger":
         # 큰 쪽 비교는 견줄 것(pair: 성별 · 시점)을 남겨야 해 재계획의 _collapse_split 이 맡는다
         return []
     shared = p.get("shared") or {}

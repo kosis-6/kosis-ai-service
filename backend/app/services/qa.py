@@ -1789,7 +1789,9 @@ def _cross(question, parsed, fix):
     else:
         fix("indicator", found.name, f"두 지표를 나눈 값 ({found.formula})")
         parsed["cross"] = found.as_dict()
-    if parsed.get("type") in (None, "other", "parse_error"):
+    if found.operand_years:
+        fix("type", "value", "명시한 두 연도의 값으로 하는 계산")
+    elif parsed.get("type") in (None, "other", "parse_error"):
         fix("type", "trend" if parsed.get("start_year") else "value", "두 지표를 나눈 값")
     elif parsed.get("type") == "compare" and len(parsed.get("regions") or []) <= 1:
         fix("type", "value", "'대비'는 두 지표를 나눈 것 (비교할 지역이 하나)")

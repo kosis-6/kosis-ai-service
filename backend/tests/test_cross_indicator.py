@@ -132,6 +132,24 @@ def test_value_divides_and_shows_both_tables() -> None:
     assert [e["tbl_id"] for e in res["extra_sources"]] == ["T_세대수"]
 
 
+def test_qa_computes_the_explicit_ratio_of_two_years(no_db, monkeypatch) -> None:
+    question = "2016년 출생아 수는 2025년 출생아 수의 몇 배인가요?"
+    monkeypatch.setitem(VALUES, ("출생아 수", 2016), 91032)
+    inner = fake_run()
+
+    def read(q, spec, kind, regions, year, sex, ages):
+        return inner(q)
+
+    monkeypatch.setattr(qa, "_compute_lookup", read)
+    parsed = qa.correct(question, {"type": "trend", "indicator": "출생아 수", "year": 2025})
+    result = qa.compute(parsed)
+
+    assert parsed["type"] == "value" and parsed["cross"]["operand_years"] == [2016, 2025]
+    assert inner.calls == [("출생아 수", 2016), ("출생아 수", 2025)]
+    assert (result["value"], result["unit"]) == (2, "배")
+    assert [op["label"] for op in result["operands"]] == ["2016년 출생아 수", "2025년 출생아 수"]
+
+
 def test_value_without_year_uses_a_year_both_have() -> None:
     run = fake_run(latest={"출생아 수": 2024, "세대수": 2025})
     res = x.compute(q_of("value"), run)

@@ -181,6 +181,24 @@ def test_ratio_times_is_first_over_second() -> None:
     assert res["result"]["value"] == 4.0 and trace["multi"]["ratio_by"] == "rule"
 
 
+def test_explicit_years_are_read_separately_before_dividing(world) -> None:
+    first, second = "2016년 출생아 수", "2025년 출생아 수"
+    seen = []
+
+    def by_year(parsed):
+        seen.append(parsed["year"])
+        value = {2016: 400, 2025: 200}.get(parsed["year"])
+        return _value("출생아 수", value, "명", year=parsed["year"]) if value else None
+
+    world["values"] = {first: by_year, second: by_year}
+    found = _found([_target(first), _target(second)], "ratio")
+    found["handoff"]["combine"].update(num=first, den=second)
+    res, _ = run(f"{first}는 {second}의 몇 배인가요?", found, {**BASE, "year": 2025})
+    assert seen == [2016, 2025]
+    assert (res["result"]["value"], res["result"]["unit"]) == (2, "배")
+    assert res["result"]["period_label"] == "2016년 · 2025년"
+
+
 @pytest.mark.usefixtures("two_counts")
 def test_rule_wins_over_the_plan() -> None:
     found = _ratio_found(num="통근 인구", den="1인 가구 수")

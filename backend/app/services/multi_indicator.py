@@ -6,6 +6,7 @@ from collections import Counter
 
 from starlette.concurrency import run_in_threadpool
 
+from app.agent import plan
 from app.services import cross_indicator, dynamic_indicator, indicators, qa
 from app.services.josa import josa
 
@@ -46,6 +47,9 @@ def target_parsed(parsed: dict, target: dict, kind: str | None = None) -> dict:
     # 계획의 dict(사전 지표 이름)가 있으면 그것으로. "젊은 사람 대비 노인 부담"처럼 구절로는
     # 사전에 못 잇지만 계획이 search를 '노년부양비'로 쓴 경우
     name = target.get("dict") or indicators.canonical_name(span)
+    operand_year = target.get("operand_year")
+    if not name and operand_year:
+        name = plan.dict_name(plan._bare_span(span))
     if (
         not name
         and not target.get("span")
@@ -76,6 +80,15 @@ def target_parsed(parsed: dict, target: dict, kind: str | None = None) -> dict:
     if k == "compare" and len(parsed.get("regions") or []) <= 1:
         k = "value"
     q["type"] = k if k in KINDS else "value"
+    if operand_year:
+        q.update(
+            year=operand_year,
+            start_year=None,
+            end_year=None,
+            pairs=None,
+            time_refs=None,
+            asked={**(q.get("asked") or {}), "latest": False},
+        )
     return q
 
 
@@ -361,6 +374,12 @@ def _two(op: str, question: str, parsed: dict, ok, trace: dict, combine=None) ->
     a, b = _value(ra), _value(rb)
     if not a or not b:
         return None
+    years = (ta.get("operand_year"), tb.get("operand_year"))
+    different_years = all(years) and years[0] != years[1]
+    if different_years and (a.get("year"), b.get("year")) != years:
+        return None
+    if different_years and a.get("unit") != b.get("unit"):
+        return None
     if op == "diff":
         if a.get("unit") != b.get("unit"):
             return None
@@ -384,7 +403,11 @@ def _two(op: str, question: str, parsed: dict, ok, trace: dict, combine=None) ->
         )
     c.units = {c.num: num.get("unit"), c.den: den.get("unit")}
     result = cross_indicator.combine_value(
-        c, {**num, "indicator": c.num}, {**den, "indicator": c.den}, parsed
+        c,
+        {**num, "indicator": c.num},
+        {**den, "indicator": c.den},
+        parsed,
+        different_years=different_years,
     )
     if result.get("status") != "ok":
         return None
@@ -574,15 +597,21 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         return await _filter_then_lookup(question, parsed, found, targets, trace)
     if op == "intersect" and len(targets) >= 2:
         return await _intersect(question, parsed, found, targets, trace)
+    operand_years = plan.explicit_operand_years(question, [_span(t) for t in targets], op)
+    if operand_years:
+        targets = [{**t, "operand_year": y} for t, y in zip(targets, operand_years, strict=True)]
     if op == "ratio":
         targets = [{**t, "unsaid_age": not says_age(_span(t))} for t in targets]
-        if joint := joint_candidates(h, targets):
+        if not operand_years and (joint := joint_candidates(h, targets)):
             # 분자 · 분모가 한 표에 다 있으면 그 표에서 원래 질문 그대로 분자 ÷ 분모:
             # 지표마다 다시 쓴 문장("시도별 1인 가구")에는 '비율'이 없고, 질문 전체 1위 표는
             # 지표별 후보에 없을 수 있다 ("전체 가구 중 혼자 사는 집 비율")
             if one := await _one_table_ratio(question, parsed, found, joint, trace):
                 return one
-    outcomes = await _all(question, parsed, found, targets)
+    request = parsed
+    if operand_years and not qa.months_asked(question):
+        request = {**parsed, "months": None, "months_each": None, "dated_months": None}
+    outcomes = await _all(question, request, found, targets, "value" if operand_years else None)
     _record(trace, targets, outcomes)
     ok = [(t, r) for t, (r, _) in zip(targets, outcomes, strict=True) if _ok(r)]
     failed = [t for t, (r, _) in zip(targets, outcomes, strict=True) if not _ok(r)]
@@ -609,7 +638,13 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     if op == "sum" and not failed and not gap:
         # 더하기 (재계획): 같은 시점 · 같은 단위의 건수만. 사전 경로의 합계와 같은 모양
         # (members 가 있어 답 판정 요약에 "합계 — A, B를 더한 값"으로 보인다)
-        if total := qa._sum_indicators([r["result"] for _, r in ok], parsed):
+        rows = [r["result"] for _, r in ok]
+        if operand_years and tuple(r.get("year") for r in rows) == operand_years:
+            pairs = [[r.get("region"), y] for r, y in zip(rows, operand_years, strict=True)]
+            total = qa._sum_pairs(pairs, rows, parsed.get("indicator"))
+        else:
+            total = qa._sum_indicators(rows, parsed) if not operand_years else None
+        if total:
             return _response(question, parsed, total, trace, notes, [_span(t) for t, _ in ok])
         notes.append("두 값의 단위나 기준이 달라 더하지 않고 나란히 보여 드립니다")
     verdict = None

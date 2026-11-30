@@ -1,5 +1,7 @@
 from datetime import date
 
+import pytest
+
 from app.agent import plan as pl
 
 TODAY = date(2026, 11, 12)
@@ -219,6 +221,35 @@ def test_same_measure_split_by_year_becomes_one_indicator() -> None:
         2025,
     )
     assert p["combine"]["op"] == "none"
+
+
+@pytest.mark.parametrize(
+    ("op", "phrase"),
+    [
+        ("ratio", "는 {second}의 몇 배인가요?"),
+        ("sum", "와 {second}를 합산해줘"),
+        ("diff", "와 {second}의 차이는?"),
+    ],
+)
+def test_explicit_operation_preserves_two_years_of_the_same_measure(op, phrase) -> None:
+    first, second = "2016년 출생아 수", "2025년 출생아 수"
+    p = {
+        "shared": {},
+        "indicators": [
+            {
+                "span": span,
+                "search": "출생아 수",
+                "scope": "in",
+                "role": "measure",
+                "override": {"year_from": year, "year_to": year},
+            }
+            for span, year in ((first, 2016), (second, 2025))
+        ],
+        "combine": {"op": op, "num": first, "den": second},
+    }
+    corrected = pl.correct(first + phrase.format(second=second), p)
+    assert corrected["combine"] == {"op": op, "num": first, "den": second}
+    assert [i["override"]["year_from"] for i in corrected["indicators"]] == [2016, 2025]
 
 
 def test_different_measures_or_conditions_are_not_merged() -> None:
