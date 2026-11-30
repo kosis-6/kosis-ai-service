@@ -3336,3 +3336,12 @@ def test_unit_from_item_name_when_no_unit_is_loaded(fake_table: dict, monkeypatc
     monkeypatch.setattr(d, "_rows", lambda sql, params: [{"whole": True}])
     assert d._item_unit("DT_1PL1502", "T6") == ("명", True)
     assert d._item_unit("DT_1PL1502", "T0") is None  # '세'는 세는 단위가 아니다
+
+
+def test_population_ratio_keeps_the_denominator_name_for_age_cells() -> None:
+    """모집단을 연령으로 좁힌 비율: 분모가 연령 칸 목록이어도 모집단 이름이 분모 이름이다"""
+    whole = {"T1": "총인구", "65": "65-69세"}
+    assert d._whole_name("65세 이상", whole, ["65", "70", "75"]) == "65세 이상"
+    assert d._whole_name(None, whole, ["65", "70"]) == ""
+    assert d._whole_name(None, whole, "T1") == "총인구"
+    assert d._whole_name("65세 이상", whole, "T1") == "65세 이상"

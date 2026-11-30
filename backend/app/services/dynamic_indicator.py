@@ -2287,7 +2287,7 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
     if population_sex and not qa.GENDER_WORDS[sex].search(name):
         name = f"{'남성' if sex == '남' else '여성'} {name}"
     whole_label = population_label if age_dim and col == age_dim.col and population_label else None
-    whole_name = whole_label or _label_name(whole.get(den, "")) if isinstance(den, str) else ""
+    whole_name = _whole_name(whole_label, whole, den)
     # '계산: A ÷ B' 줄의 이름 · 단위 (없으면 칸 코드 · '명'이 나온다: 'T2 49,404명 ÷ T1 88,130명')
     num_src.setdefault("num_label", _label_name(part))
     if whole_name:
@@ -2305,6 +2305,14 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
     if population_ages or (age_dim is not None and col == age_dim.col):
         out["ages_in_filters"] = True
     return out, None
+
+
+def _whole_name(whole_label: str | None, whole: dict, den: str | list[str]) -> str:
+    """비율 분모의 이름 ('계산: A ÷ B' 줄 · 답 이름). 모집단을 연령으로 좁힌 비율('65세 이상 인구 중
+    80세 이상')은 분모가 연령 칸 목록이라 칸 이름이 없다: 그때는 모집단 이름(whole_label)을 쓴다.
+    괄호 없이 `whole_label or 칸이름 if 칸 하나 else ""` 로 쓰면 `(whole_label or 칸이름) if …` 로
+    읽혀, 분모가 목록이면 whole_label 이 있어도 ""이 되어 계산 줄 분모가 칸 코드로 나왔다 (12/01)"""
+    return whole_label or (_label_name(whole.get(den, "")) if isinstance(den, str) else "")
 
 
 def _ratio_name(name: str, part: str, whole: str = "") -> str:
