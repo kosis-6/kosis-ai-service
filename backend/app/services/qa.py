@@ -1030,7 +1030,7 @@ def _apply_time(question, parsed, fix, today):
     refs = timeref.find(question)
     if not refs:
         parsed.pop("time_refs", None)
-        touched = _year_vs_now(question, parsed, fix)
+        touched = _year_vs_now(question, parsed, fix, today)
         _drop_unsaid_years(question, parsed, fix, touched)
         return
     end = None
@@ -1089,28 +1089,27 @@ YEAR_VS_NOW = re.compile(
 )
 
 
-def _year_vs_now(question, parsed, fix) -> set[str]:
-    """'2000년과 최근 서울 인구 비교': 숫자 연도 하나와 지금을 견준다. 끝은 자료 마지막 해
-    ('최근 N년'과 같게 indicators._data_years). 이것이 없으면 끝이 '질문에 없는 연도'로 지워져
-    한 지역 비교가 그 한 해 값으로 답했다 (11/30 S-21). 고친 칸 이름을 돌려준다"""
+def _year_vs_now(question, parsed, fix, today) -> set[str]:
+    """'2000년과 최근 서울 인구 비교': 숫자 연도 하나와 지금을 견준다. '2000년부터 지금까지'
+    (timeref until_now)와 같게 시작은 그 해, 끝은 비워 가장 최근 자료까지 본다. 그래야 올해 월별
+    최신 달(2026년 10월 말)까지 들고, '2025년과 최근'처럼 연간 자료 마지막 해를 물어도 두 번째
+    시점이 남는다. 끝이 없으면 '질문에 없는 연도'로 지워져 그 한 해 값으로 답했다 (11/30 S-21,
+    #291 리뷰). 고친 칸 이름을 돌려준다"""
     said = sorted({int(y) for y in YEAR.findall(question)})
     if len(said) != 1 or not (m := YEAR_VS_NOW.search(question)):
         return set()
-    if parsed.get("type") not in ("compare", "value", "trend", None):
-        return set()
-    end = indicators._data_years()[1]
-    if said[0] >= end:
+    if parsed.get("type") not in ("compare", "value", "trend", None) or said[0] >= today.year:
         return set()
     now = re.search(NOW_WORD, m[0])[0]
-    why = f"'{said[0]}년과 {now}' = {said[0]}년과 가장 최근 자료({end}년)"
-    for key, value in (("start_year", said[0]), ("end_year", end)):
-        if parsed.get(key) != value:
-            fix(key, value, why)
-    if parsed.get("year") is not None:
-        fix("year", None, why)
-    if parsed.get("type") in ("value", None):
-        fix("type", "compare", "두 시점을 견줌")
-    parsed["time_refs"] = [{"expr": now, "kind": "vs_now", "year": end}]
+    why = f"'{said[0]}년과 {now}' = {said[0]}년부터 가장 최근 자료까지"
+    if parsed.get("start_year") != said[0]:
+        fix("start_year", said[0], why)
+    for key in ("end_year", "year"):
+        if parsed.get(key) is not None:
+            fix(key, None, why)
+    if parsed.get("type") != "trend":
+        fix("type", "trend", "그 해와 최근 두 시점을 견줌 (그 사이 추이)")
+    parsed["time_refs"] = [{"expr": now, "kind": "vs_now"}]
     return {"start_year", "end_year", "year"}
 
 

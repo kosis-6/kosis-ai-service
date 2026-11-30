@@ -2038,16 +2038,19 @@ def test_region_founded_later_starts_at_its_founding(monkeypatch) -> None:
         ),
         ("2010년이랑 지금 부산 인구 비교", {"year": 2010}),
         ("요즘이랑 2015년 대구 인구 비교", {"year": 2015}),
+        # 연간 자료 마지막 해(2025)를 물어도 두 번째 시점(올해 월별 최신 달)이 남는다 (#291)
+        ("2025년과 최근 서울 인구 비교", {"year": 2025, "start_year": 2025, "end_year": 2025}),
     ],
 )
-def test_year_vs_now_keeps_the_latest_end(monkeypatch, question, given) -> None:
-    # 11/30 S-21: '2000년과 최근'의 끝(최근)이 '질문에 없는 연도'로 지워져 2000년 값 하나로 답했다
-    monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
+def test_year_vs_now_runs_to_the_latest_data(question, given) -> None:
+    # 11/30 S-21: '2000년과 최근'의 끝(최근)이 '질문에 없는 연도'로 지워져 2000년 값 하나로
+    # 답했다. '그 해부터 지금까지'처럼 끝을 비워 월별 최신 달까지 본다. DB 를 읽지 않는다
+    # (빈 DB TypeError)
     p = qa.correct(question, parsed(type="compare", indicator="총인구", **given), TODAY)
     start = int(qa.YEAR.findall(question)[0])
-    assert (p["start_year"], p["end_year"]) == (start, 2025)
-    assert p["type"] in ("compare", "trend")
-    assert p["time_refs"][0]["kind"] == "vs_now" and p["time_refs"][0]["year"] == 2025
+    assert (p["start_year"], p.get("end_year"), p.get("year")) == (start, None, None)
+    assert p["type"] == "trend"
+    assert p["time_refs"] == [{"expr": qa.re.search(qa.NOW_WORD, question)[0], "kind": "vs_now"}]
 
 
 @pytest.mark.parametrize(

@@ -749,3 +749,28 @@ def test_suppressed_only_when_every_empty_cell_is_x(flags, suppressed) -> None:
     got = qa._suppressed(empty, flags)
     assert (got["status"] == "missing_data") is suppressed
     assert got is empty or suppressed
+
+
+@pytest.mark.parametrize(("y0", "suggested"), [(2010, True), (2000, False)])
+def test_projection_offered_only_when_just_the_end_is_in_the_future(
+    monkeypatch, y0, suggested
+) -> None:
+    # 11/30 #291 S-21: '2000년과 최근'(2000 ~ 올해)이 수록 기간(2008~2025) 앞이라 넘었는데
+    # 끝(올해)도 넘는다고 2026년 장래추계를 대안으로 붙였다. 시작이 앞서면 대안 없이 다른
+    # 통계표를 찾게 둔다
+    from app.services import indicators
+
+    monkeypatch.setattr(indicators, "_not_yet", lambda *a: None)
+    monkeypatch.setattr(indicators, "_years_of", lambda ind: (2008, 2025, False))
+    monkeypatch.setattr(indicators, "_out_of_range_reason", lambda lo, hi, ind: "범위 밖")
+    monkeypatch.setattr(indicators, "projection", lambda name, code, year: {"status": "ok"})
+    monkeypatch.setattr(indicators, "_base", lambda name, ind, status, **kw: {"status": status})
+    reg = {
+        "kind": "시도",
+        "region_code": "11",
+        "region_name": "서울특별시",
+        "display": "서울특별시",
+    }
+    out = indicators._check("총인구", {"projection_c3": "x"}, reg, y0, 2026)
+    assert out["status"] == "out_of_range"
+    assert ("suggestion" in out) is suggested

@@ -837,7 +837,10 @@ def _check(name, ind, reg, y0, y1):
             reason=_out_of_range_reason(lo, hi, ind),
             available_years=[lo, hi],
         )
-        if y1 > hi and reg["kind"] in ("전국", "시도") and "projection_c3" in ind:
+        # 장래추계 대안은 끝만 미래로 넘을 때만: 시작이 수록 기간보다 앞서면('2000년부터 지금까지')
+        # 미래 값이 물은 것이 아니라 그 앞 해가 없는 것이다. 그때는 대안을 붙이지 않아 앞 해가 있는
+        # 통계표를 찾게 둔다 (11/30 #291 S-21: '2000년과 최근'이 2026년 장래추계로 답했다)
+        if y1 > hi and y0 >= lo and reg["kind"] in ("전국", "시도") and "projection_c3" in ind:
             proj = projection(name, reg["region_code"], y1)
             if proj["status"] == "ok":
                 out["suggestion"] = proj
