@@ -377,3 +377,18 @@ def test_fill_keeps_the_answer_when_every_indicator_would_be_dropped(monkeypatch
     placed = _fill(monkeypatch, res, [], {}, extra=["사망자 수", "혼인 건수"])
     assert placed == []
     assert [p["indicator"] for p in res["result"]["split"]] == ["사망자 수", "혼인 건수"]
+
+
+def test_fill_leaves_an_ungrounded_dictionary_answer_to_the_table_path(monkeypatch):
+    """사전 답의 지표를 확인하지 못했으면(grounded False) 채우지 않는다: 통계표로 질문 전체를 다시
+    계산하는 길(_dynamic_instead)이 먼저다"""
+    from app.services import ask_session
+
+    async def gap(question, parsed, result):
+        raise AssertionError("확인 안 된 사전 답은 보지 않는다")
+
+    monkeypatch.setattr(asked, "gap", gap)
+    res = _res()
+    res["parsed"]["grounded"] = False
+    assert ask_session.ungrounded(res)
+    assert not asyncio.run(ask_session._fill_asked(res, None, "q", None))
