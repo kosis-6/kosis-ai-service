@@ -2,7 +2,18 @@
 
 import asyncio
 
-from app.services import asked, dict_binding
+import pytest
+
+from app.services import asked, dict_binding, indicators
+
+
+@pytest.fixture(autouse=True)
+def region_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """사전 이름이 없는 대상은 구절에서 지역 말을 떼어 보는데, 지역 목록은 DB(region_aliases)에
+    있다. CI는 빈 DB로 돌아서 테스트에 나오는 지역만 둔다"""
+    names = ["서울특별시", "부산광역시", "서울", "부산"]
+    monkeypatch.setattr(indicators, "_region_names", lambda: names)
+
 
 PLAN = {
     "shared": {"region": "서울", "year": 2020},
