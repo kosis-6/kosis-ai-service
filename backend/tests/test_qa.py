@@ -818,6 +818,27 @@ def test_month_after_annual_coverage_uses_regions_with_values(monkeypatch, popul
     assert ranking["as_of"] == result["as_of"] == "2026년 3월 말"
 
 
+def test_pair_sum_with_a_missing_observation_explains_the_failed_sum(monkeypatch) -> None:
+    def compute(q):
+        if q["year"] == 2025:
+            return {"status": "missing_data", "reason": "부산 자료 없음"}
+        return {"status": "ok", "region": "서울", "year": 2024, "unit": "명", "value": 100}
+
+    monkeypatch.setattr(qa, "_compute", compute)
+    monkeypatch.setattr(qa.get_settings(), "alternative_answer", False)
+    result = qa.compute(
+        {
+            "type": "value",
+            "indicator": "출생아 수",
+            "aggregate": "sum",
+            "pairs": [["서울", 2024], ["부산", 2025]],
+        }
+    )
+    message = qa.summary(result)
+    assert result["status"] == "missing_data" and "value" not in result
+    assert "2025년 부산" in message and "요청한 합계를 계산할 수 없습니다" in message
+
+
 def test_scope_pairs_keeps_different_months_of_the_same_year(monkeypatch) -> None:
     def places(text):
         return [region for region in ("서울", "부산") if region in text]

@@ -3164,8 +3164,8 @@ def compute(q):
         asked = {k: v for k, v in (q.get("asked") or {}).items() if k != "latest"}
         base = {**q, "pairs": None, "type": "value", "start_year": None, "end_year": None}
         parts = [compute(_pair_question(base, pair, asked)) for pair in pairs]
-        if q.get("aggregate") == "sum" and (total := _sum_pairs(parts)):
-            return total  # '2020년 서울 출생아 수와 2025년 부산 출생아 수를 합산해줘'
+        if q.get("aggregate") == "sum":
+            return _sum_pairs(pairs, parts, q.get("indicator"))
         return _pairs_answered(pairs, parts)
     if q.get("months_each"):
         return _with_months(q)
@@ -4275,15 +4275,32 @@ def _pairs_answered(pairs, parts):
     return ok[0] if len(ok) == 1 else _combine(ok, "pair")
 
 
-def _sum_pairs(parts):
-    """묶음마다 지역 · 연도가 다른 값을 더한다 (건수 · 같은 단위만). 못 더하면 None"""
-    rows = [p for p in parts if p.get("status") == "ok" and not p.get("split")]
-    if len(rows) != len(parts) or any(r.get("value") is None for r in rows):
-        return None
-    if len({r.get("unit") for r in rows}) > 1:
-        return None
-    if any(r.get("kind", "count") != "count" and r.get("unit") not in ("명", "건") for r in rows):
-        return None
+def _sum_pairs(pairs, rows, indicator):
+    """요청한 모든 묶음에 같은 단위의 건수 값이 있을 때만 더한다."""
+    missing = [
+        pair
+        for pair, r in zip(pairs, rows, strict=True)
+        if r.get("status") != "ok" or r.get("value") is None or r.get("changed_condition")
+    ]
+    if missing:
+        labels = ", ".join(
+            f"{year}년" + (f" {_month_label(*period[0])}" if period else "") + f" {region}"
+            for region, year, *period in missing
+        )
+        return {
+            "status": "missing_data",
+            "indicator": indicator,
+            "reason": f"{labels} 자료가 없어 요청한 합계를 계산할 수 없습니다.",
+        }
+    if len({r.get("unit") for r in rows}) > 1 or any(
+        r.get("split") or (r.get("kind", "count") != "count" and r.get("unit") not in ("명", "건"))
+        for r in rows
+    ):
+        return {
+            "status": "partial_match",
+            "indicator": indicator,
+            "reason": "같은 단위의 건수로 확인할 수 없어 요청한 합계를 계산할 수 없습니다.",
+        }
     labels = [f"{_when(r)} {r.get('region') or ''}".strip() for r in rows]
     first = rows[0]
     return {
@@ -4292,6 +4309,7 @@ def _sum_pairs(parts):
         "kind": "count",
         "indicator": first.get("indicator"),
         "region": "합계",
+        "pairs": pairs,
         "period_label": "와 ".join(labels) if len(labels) == 2 else ", ".join(labels),
         "value": sum(r["value"] for r in rows),
         "members": [

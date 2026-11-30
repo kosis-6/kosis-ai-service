@@ -3888,6 +3888,28 @@ def test_rate_limit_during_table_calculation_is_returned_if_still_unanswered(
     assert raised.value.is_rate_limit and raised.value.retry_after == 12.0
 
 
+def test_table_search_cannot_replace_a_pair_sum_failure_with_a_single_value(monkeypatch) -> None:
+    pairs = [["서울", 2024], ["부산", 2025]]
+    res = {
+        "status": "missing_data",
+        "request_type": s.NEW,
+        "answer": "2025년 부산 자료가 없어 요청한 합계를 계산할 수 없습니다.",
+        "parsed": {"pairs": pairs, "aggregate": "sum"},
+        "result": {"status": "missing_data"},
+    }
+
+    async def find(*args):
+        return {"status": "ok", "recommendations": [{"tbl_id": "TEST"}]}
+
+    async def partial(*args):
+        return {"status": "ok", "result": {"year": 2024, "region": "서울", "value": 100}}
+
+    monkeypatch.setattr(table_guide, "find_tables", find)
+    monkeypatch.setattr(dynamic_indicator, "compute_from_handoff", partial)
+    assert asyncio.run(s._search_after(res, None, "서울과 부산의 합계", None))
+    assert res["status"] == "missing_data" and "합계를 계산할 수 없습니다" in res["answer"]
+
+
 def test_follow_up_naming_an_indicator_keeps_the_month(talk: Talk) -> None:
     """'서울 인구' 뒤 '출생아 수 3월은?': 지표는 변경 추출이 바꾸고, 변경 추출 칸에 없는 달은
     코드가 읽어 넣는다 (지표를 말했다고 달을 버리지 않는다)"""

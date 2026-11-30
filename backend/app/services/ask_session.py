@@ -3351,6 +3351,14 @@ async def _search_after(
         computed = await dynamic_indicator.compute_from_handoff(
             searched or asked, parsed, found, trace
         )
+        pairs = parsed.get("pairs") or []
+        if (
+            parsed.get("aggregate") == "sum"
+            and len(pairs) > 1
+            and (computed or {}).get("status") == "ok"
+            and (computed.get("result") or {}).get("pairs") != pairs
+        ):
+            computed = None
     except Exception:
         logger.exception("사전에 자료가 없는 지표의 통계표 찾기 · 계산 실패")
         return False
