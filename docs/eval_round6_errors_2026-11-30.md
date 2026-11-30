@@ -1,7 +1,7 @@
 # 6차 평가 오답 분석 — 오답 유형별 (2026-11-30)
 
 - 대상: 변형셋 v1 · v2, 개발셋 v3.1, 개발셋 지표 여럿 18문항, 보고서 에이전트 v0.4. 테스트셋 · 멀티턴은 평가셋이라 오답 유형 집계만 맨 뒤에 둔다 (질문 · 챗봇 답을 보지 않음)
-- 평가 코드: ade8ce8 = develop a962ed9 + fix/merged-pr-review e61ce25 + feature/question-plan fa85dbd + recell 변경, 플래그 기본값. 리뷰 반영 전 코드이고 여러 브랜치를 합친 코드라 PR별 효과로 읽지 않는다
+- 평가 코드: ade8ce8 = develop a962ed9 + fix/merged-pr-review e61ce25 + feature/question-plan fa85dbd + recell 변경, 플래그 기본값. 리뷰 반영 전 코드다 (평가 뒤 커밋: #287 fe52130 · 4761e5c · c7165c6, #288 ea91aa0, #286 78591f5는 들어가지 않음). 여러 브랜치를 합친 코드라 PR별 효과로 읽지 않는다
 - 자동 채점 오답 112문항 중 사람이 다시 채점해 정답이 된 5문항(P2-077 · V3-006 · P2-162 · P2-001 · V3-024, [round6_regrade_manual.csv](../backend/eval/results/round6_regrade_manual.csv))은 뺐다. 남은 오답 107문항
 - 오답 유형은 채점이 처음 어긋났다고 본 단계다. 챗봇 답은 첫 부분만 적었다 (계산식 · 출처 줄은 뺌)
 
