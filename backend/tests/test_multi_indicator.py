@@ -161,6 +161,133 @@ def test_ratio_distinguishes_same_cell_from_equal_counts(world, same_cell) -> No
         assert res["result"]["unit"] == "%"
 
 
+def test_ratio_asked_as_rate_word_is_percent(world) -> None:
+    """'-률/-율'로 물은 비율은 % ('외국인 여성과 결혼한 사람들 중의 이혼률'이 0.391배로 나왔다)"""
+    den, num = "외국인 여성과 결혼한 사람들", "외국인 여성과 결혼한 사람들 중의 이혼률"
+    world["values"] = {den: _value(den, 14677, "건"), num: _value(num, 5743, "건")}
+    tables = {
+        num: "시도/시군구/외국인 아내의 국적별 이혼",
+        den: "시도/시군구/외국인 아내의 국적별 혼인",
+    }
+    targets = [
+        {
+            **_target(span),
+            # 계획의 검색어는 LLM 말이라 값보다 셀 수 있다: 표 이름이 먼저다
+            "search": f"시도별 외국인 아내 혼인자 중 {span} 수",
+            "candidates": [{"tbl_id": f"T_{span}", "tbl_nm": tables[span], "checks": {}}],
+        }
+        for span in (num, den)
+    ]
+    found = _found(targets, "ratio")
+    found["handoff"]["combine"].update(num=num, den=den)
+    res, trace = run("2015년 외국인 여성과 결혼한 사람들 중의 이혼률", found)
+    assert res["result"]["unit"] == "%" and res["result"]["value"] == 39.13
+    # 구절이 꼬여('… 사람들 중 … 사람들 중의 이혼률 비율') 값을 읽은 표 이름으로 바꾼다
+    assert trace["multi"]["ratio_names"] == ["외국인 아내의 이혼 건수", "외국인 아내의 혼인 건수"]
+    # 제목은 물은 말에서 끝말만 '비율'로, 무엇을 나눴는지는 값 뒤 괄호에
+    assert res["answer"].startswith(
+        "2020년 서울특별시의 외국인 여성과 결혼한 사람들 중의 이혼 비율은 39.13%"
+        "(외국인 아내의 이혼 건수 ÷ 외국인 아내의 혼인 건수 × 100)입니다."
+    )
+    assert (
+        "- 계산: 외국인 아내의 이혼 건수 5,743건 ÷ 외국인 아내의 혼인 건수 14,677건"
+        in (res["answer"])
+    )
+
+    # 다른 사건의 건수끼리 나눈 비율: 정의 주석
+    assert (
+        "※ 같은 해 외국인 아내의 이혼 건수를 같은 해 외국인 아내의 혼인 건수로 나눈 값으로, "
+        "혼인한 사람 중 이혼한 비율과는 다릅니다"
+    ) in res["answer"]
+
+
+@pytest.mark.parametrize(
+    ("num_name", "den_name", "units", "note"),
+    [
+        (
+            "외국인 아내의 이혼 건수",
+            "외국인 아내의 혼인 건수",
+            ("건", "건"),
+            "같은 해 외국인 아내의 이혼 건수를 같은 해 외국인 아내의 혼인 건수로 나눈 값으로, "
+            "혼인한 사람 중 이혼한 비율과는 다릅니다",
+        ),
+        (
+            "사망 건수",
+            "출생 건수",
+            ("건", "건"),
+            "같은 해 사망 건수를 같은 해 출생 건수로 나눈 값으로, "
+            "같은 대상을 따라가며 센 비율과는 다릅니다",
+        ),
+        ("미혼 취업자 수", "미혼 인구 수", ("명", "명"), None),  # 사건 건수가 아니면 없음
+    ],
+)
+def test_event_ratio_note(num_name, den_name, units, note) -> None:
+    num, den = {"unit": units[0]}, {"unit": units[1]}
+    assert multi_indicator.event_ratio_note(num_name, den_name, num, den) == note
+
+
+def _named(span, search=None, tbl_nm=None):
+    cands = [{"tbl_id": f"T_{span}", "tbl_nm": tbl_nm, "checks": {}}] if tbl_nm else []
+    return {**_target(span), "search": search, "candidates": cands}
+
+
+@pytest.mark.parametrize(
+    ("tn", "td", "names"),
+    [
+        # 보통은 질문 구절 그대로 (분자가 분모를 품는 '중 … 비율'은 정상)
+        (_named("노인 1인 가구"), _named("1인 가구"), ("노인 1인 가구", "1인 가구", False)),
+        (_named("통근 인구"), _named("1인 가구 수"), ("통근 인구", "1인 가구 수", False)),
+        # 분자 구절이 '분모 + 중'을 품으면: 표 이름이 없으면 검색어로
+        (
+            _named("미혼 남성 중 취업자", "시도별 취업자 수"),
+            _named("미혼 남성", "시도별 미혼 남성 인구"),
+            ("취업자 수", "미혼 남성 인구", True),
+        ),
+        # 표 이름이 있으면 표 이름이 먼저
+        (
+            _named("미혼 남성 중 취업자", "시도별 취업자 수", "시도/성별 미혼 취업자"),
+            _named("미혼 남성", "시도별 미혼 남성 인구", "시도/성별 미혼 인구"),
+            ("미혼 취업자 수", "미혼 인구 수", True),
+        ),
+    ],
+)
+def test_ratio_names_keep_spans_unless_tangled(tn, td, names) -> None:
+    num, den = _value(_span_of(tn), 1)["result"], _value(_span_of(td), 2)["result"]
+    assert multi_indicator.ratio_names(tn, td, num, den) == names
+
+
+def _span_of(target):
+    return target["span"]
+
+
+@pytest.mark.parametrize(
+    ("span", "title"),
+    [
+        ("외국인 여성과 결혼한 사람들 중의 이혼률", "외국인 여성과 결혼한 사람들 중의 이혼 비율"),
+        ("외국인 아내 이혼율", "외국인 아내 이혼 비율"),
+        ("1인 가구 중 노인 비율", "1인 가구 중 노인 비율"),
+        ("미혼 남성 중 취업자", "미혼 남성 중 취업자 비율"),
+    ],
+)
+def test_rate_title_changes_only_the_last_word(span, title) -> None:
+    assert multi_indicator.rate_title(span) == title
+
+
+@pytest.mark.parametrize(
+    ("question", "rate"),
+    [
+        ("2015년 외국인 여성과 결혼한 사람들 중의 이혼률", True),
+        ("외국인 아내 이혼율은 얼마야", True),
+        ("1인 가구 중 노인 1인 가구 비율", True),
+        ("출생아 수는 사망자 수의 몇 배야", False),
+        ("출생률은 사망률의 몇 배야", False),  # 몇 배를 물으면 배
+        ("통근 인구에 비해 1인 가구 수는 얼마나 되나", False),
+    ],
+)
+def test_asks_rate(question, rate) -> None:
+    assert multi_indicator.asks_rate(question) is rate
+
+
 def _ratio_found(num=None, den=None):
     found = _found([_target("1인 가구 수"), _target("통근 인구")], "ratio")
     found["handoff"]["combine"].update(num=num, den=den)

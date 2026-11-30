@@ -4223,6 +4223,9 @@ def _value_text(r):
         return f"{_when(r)} {r['region']}의 {_josa(name, '은는')} 자료가 없습니다."
     meaning = _meaning(r["indicator"], r["value"])
     value = _val(r["value"], unit, full=not meaning)
+    if inline := r.get("formula_inline"):
+        # 물은 말로 이름 붙인 비율: 무엇을 나눴는지 값 바로 뒤에 (multi_indicator._two)
+        value = f"{value}({inline})"
     text = f"{_when(r)} {r['region']}의 {_josa(name, '은는')} {value}입니다." + meaning
     negative = NEGATIVE_MEANING.get(r["indicator"])
     if negative and r["value"] < 0:
