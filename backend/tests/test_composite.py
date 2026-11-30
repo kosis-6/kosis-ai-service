@@ -2,8 +2,10 @@
 
 import asyncio
 
+import pytest
+
 from app.services import composite, qa
-from app.services.plan_exec import Table
+from app.services.plan_exec import Table, filter_
 
 
 def test_gate_reads_the_llm_verdict_and_fails_closed(monkeypatch) -> None:
@@ -54,6 +56,66 @@ def test_plan_retries_years_not_in_question(monkeypatch) -> None:
     out = asyncio.run(composite.plan("최근 5년간 얼마나 변했어?", ["출생아 수"], {}))
     assert out["steps"][0]["years"] == ["latest-4", "latest"]
     assert "질문에 없는 연도: 2019, 2024" in prompts[1]
+
+
+@pytest.mark.parametrize(
+    ("spans", "qualifier", "threshold"),
+    [
+        (["출생아 수", "사망자 수"], "100명 더 많은", 100),
+        (["청년 비율", "노인 비율"], "10%p 더 높은", 10),
+    ],
+)
+def test_plan_preserves_the_operation_and_threshold_of_a_quantified_comparison(
+    monkeypatch, spans, qualifier, threshold
+) -> None:
+    async def plan(_):
+        return {
+            "steps": [
+                {"op": "get", "indicator": 0, "years": ["latest"]},
+                {"op": "get", "indicator": 1, "years": ["latest"]},
+                {"op": "combine", "a": 0, "b": 1, "how": "diff"},
+                {"op": "filter", "of": 2, "cond": {"ge": threshold}},
+            ],
+            "answer": {"step": 3, "with": []},
+        }
+
+    monkeypatch.setattr(composite, "_plan", plan)
+    question = f"{spans[0]}가 {spans[1]}보다 {qualifier} 시도는?"
+    steps = asyncio.run(composite.plan(question, spans, {}))["steps"]
+    assert steps[2]["how"] == "diff"
+    assert steps[3]["cond"] == {"ge": threshold}
+    gaps = Table({"서울": {"2025": threshold / 2}, "부산": {"2025": threshold}})
+    assert filter_(gaps, steps[3]["cond"]).regions() == ["부산"]
+
+
+@pytest.mark.parametrize(("rank_value", "lookup_value"), [(None, 0), (0, None), (None, None)])
+def test_getter_keeps_zero_and_omits_a_missing_national_value(
+    monkeypatch, rank_value, lookup_value
+) -> None:
+    getter = composite.Getter("질문", {}, {}, [{"span": "지표"}], {})
+    getter.with_nation = True
+    calls = []
+
+    async def rank(ind, year, sex):
+        return {
+            "year": year,
+            "national": rank_value,
+            "ranking": [{"region": "서울", "value": 1}, {"region": "부산", "value": 0}],
+        }
+
+    async def nation(ind, year, sex):
+        calls.append((ind, year, sex))
+        return lookup_value
+
+    monkeypatch.setattr(getter, "_rank", rank)
+    monkeypatch.setattr(getter, "_nation", nation)
+    table = asyncio.run(getter(0, "all", ["2025"], "여"))
+    assert calls == ([(0, 2025, "여")] if rank_value is None else [])
+    if rank_value is None and lookup_value is None:
+        assert "전국" not in table.rows
+    else:
+        assert table.single("전국") == 0
+        assert filter_(table, {"above": "전국"}).regions() == ["서울"]
 
 
 def test_result_shapes_render_with_the_existing_summary() -> None:

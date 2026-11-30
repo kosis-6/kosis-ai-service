@@ -165,10 +165,13 @@ def ground_combine(question: str, steps: list[dict[str, Any]]) -> list[str]:
     """combine 이 하나이고 질문이 연산을 직접 말했으면 그 연산으로 맞춘다 → 고친 내용.
     계획기가 how 를 비우면 계획기가 쓴 이유 글로 연산을 추정하는데, 그 글이 질문과 다를 수
     있다 ('출생아 수와 사망자 수 차이 순위'에 '…대비 사망자 수 비율')"""
-    combines = [s for s in steps if s.get("op") == "combine"]
+    combines = [(i, s) for i, s in enumerate(steps) if s.get("op") == "combine"]
     if len(combines) != 1 or not (how := stated_how(question)):
         return []
-    step = combines[0]
+    index, step = combines[0]
+    if "보다" in question and any(s.get("op") == "filter" and s.get("of") == index for s in steps):
+        # 비교 연산과 기준값은 한 조건이다. '10%p 더 높은'에서 연산만 비율로 바꾸면 단위가 틀린다.
+        return []
     if step.get("how") == how:
         return []
     fixed = [f"combine.how {step.get('how')} → {how} (질문이 말한 연산)"]
@@ -209,13 +212,14 @@ def ground_change(question: str, steps: list[dict[str, Any]], spans: list[str]) 
     return fixed
 
 
-MORE_THAN = re.compile(r"보다\s*(?:\S{1,8}\s+)?(?:더\s*)?(?:(많|높|크)|(적|낮|작))")
+MORE_THAN = re.compile(r"보다\s*(?:값이\s+)?(?:더\s*)?(?:(많|높|크)|(적|낮|작))")
 
 
 def ground_comparison(question: str, steps: list[dict[str, Any]], spans: list[str]) -> list[str]:
     """'A가 B보다 많은 지역'은 A − B > 0 인 지역이다. 계획이 두 값을 합쳐(combine) 거르면(filter)
     그 계산을 이 관계로 맞춘다 → 고친 내용. 계획기는 비율(%)을 만들고 '1 초과'로 거르는 식으로
-    단위가 맞지 않는 조건을 쓰기도 한다. B 는 질문에서 '보다' 바로 앞의 지표다"""
+    단위가 맞지 않는 조건을 쓰기도 한다. B 는 질문에서 '보다' 바로 앞의 지표다. 질문에서
+    '100명 더 많은'처럼 차이의 크기를 말하면 0과 비교하는 조건으로 바꾸지 않는다"""
     m = MORE_THAN.search(question)
     combines = [i for i, s in enumerate(steps) if s.get("op") == "combine"]
     if not m or len(combines) != 1 or len(spans) != 2:
