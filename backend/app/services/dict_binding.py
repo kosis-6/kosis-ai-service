@@ -204,17 +204,25 @@ def unreflected_words(question: str, tbl_id: str, words: list[str], vocab: set[s
     지역 · 연령 · 성별 · 숫자 · 합계 · 지표 이름의 말은 다른 검사가 맡는다"""
     from app.services import agegroup, qa, search
     from app.services import dynamic_indicator as di
+    from app.services.qa import measures
 
     cells = {_norm(n) for d in di.schema(tbl_id)[0] for n in d.codes.values()}
     sexes = {w for names in di.SEX_NAMES.values() for w in names}
     # 질문에 함께 나온 다른 지표의 말도 지표 이름이다 ('출생아 수랑 1인 가구 수'의 가구)
     named = [*words, *(_norm(n) for *_, n in indicators.find_in_text(question) or [])]
     out: list[str] = []
-    for token in question.split():
+    # (실험 12/01) 전국을 가리키는 말 · 더하라는 말은 조건이 아니다: 질문 이해가 지역 · 계산으로
+    # 이미 읽었다 ('한국 인구 중' · '전부 몇'). 다른 표에 '한국'(국적) · '전부' 칸이 있어 걸리던 것
+    asked = qa.SUM_WORDS.sub(" ", qa.NATIONWIDE.sub(" ", question))
+    for token in asked.split():
         if indicators.find_regions(token) or agegroup.span(token) or re.search(r"\d", token):
             continue
         if qa.PCT_ASK.search(token) or qa.CHANGE_ASK.search(token):
             continue  # 값의 종류(비율) · 변화를 묻는 말은 조건이 아니다
+        if measures.MEASURE_RELATION.search(token) or token.startswith(tuple(qa.REGION_GROUPS)):
+            # (실험 12/01) 두 값의 관계를 묻는 말('차이' · '비교' · '몇 배')은 계산이고, 권역 이름
+            # ('수도권')은 지역이다. '연령차이' 같은 칸 이름의 낱말로 걸려 맞는 사전 답을 넘기던 것
+            continue
         for said in search.variants(search.norm(token)):
             v = di.SAME_WORDS.get(said, said)  # 일상어 → 표의 말 ('강아지' → '개')
             generic = v in di.TOTAL_NAMES or v in di.GENERIC_WORDS or v in sexes
