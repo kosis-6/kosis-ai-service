@@ -42,6 +42,8 @@ describe("지난 대화 다시 그리기", () => {
     const saved = { status: "ok", answer: "답", sources: [], reportable: true, turn_id: 7 };
     expect(pickable([replayed(turn(saved), "A_1")])).toMatchObject([{ turnId: 7 }]);
     expect(pickable([replayed(turn({ status: "ok", answer: "답", sources: [] }), "A_1")])).toEqual([]);
+    // 지표 둘을 함께 물은 답은 수치 두 개로 센다
+    expect(pickable([replayed(turn({ ...saved, figures: [{}, {}] }), "A_1")])).toMatchObject([{ turnId: 7, size: 2 }]);
   });
 });
 

@@ -5011,7 +5011,13 @@ async def answer(parsed, trace=None, question=""):
         if (gate or settings.binding_dict_shadow) and result.get("status") == "ok" and question:
             from app.services import dict_binding
 
-            if (rec := await dict_binding.shadow(question, parsed, result)) is not None:
+            # 지표 여럿을 지표마다 계산한 답은 물은 대상마다 그 지표의 표에 견준다
+            check = (
+                dict_binding.shadow_each
+                if result.get("split_by") == "indicator"
+                else dict_binding.shadow
+            )
+            if (rec := await check(question, parsed, result)) is not None:
                 trace["dict_binding"] = rec
                 if gate and rec.get("decision") == dict_binding.HAND_OFF:
                     parsed["grounded"] = False

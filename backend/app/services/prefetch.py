@@ -19,6 +19,7 @@ from typing import Any
 
 SLOTS = "slots"
 COMPOSITE_GATE = "composite_gate"
+PLAN = "plan"  # 질문 분해 (services/asked.py): 무엇을 몇 개 물었나
 
 _tasks: ContextVar[dict[tuple[str, str], asyncio.Task] | None] = ContextVar(
     "prefetch_tasks", default=None

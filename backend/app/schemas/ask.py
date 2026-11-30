@@ -206,7 +206,12 @@ class AskResponse(BaseModel):
     figure: Figure | None = Field(
         default=None,
         description="답의 대표 수치 (result의 여러 모양을 한 형식으로). 수치로 답하지 못했거나"
-        " 여러 지표를 묶은 답이면 null",
+        " 여러 지표를 묶은 답이면 null (figures 를 본다)",
+    )
+    figures: list[Figure] | None = Field(
+        default=None,
+        description="여러 지표를 함께 물은 묶음 답의 대표 수치 (지표마다 하나)."
+        " 이때 figure 는 null",
     )
     turn_id: int | None = Field(
         default=None, description="이 답의 기록 id (로그인한 사용자만). 보고서에 담을 때 쓴다"

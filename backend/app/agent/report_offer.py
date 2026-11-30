@@ -9,7 +9,7 @@
 
 import re
 
-from app.services import report_compare
+from app.services import figure, report_compare
 
 MIN_SAME = 3
 # 주제를 볼 때 떼는 것: 괄호 안 (집계 대상), 연령 · 성별 수식어
@@ -28,16 +28,18 @@ def _topic(fig: dict) -> str:
 
 def update(state: dict | None, res: dict, after: dict, user_id: int | None) -> None:
     """after["report_agent"] 에 본 지표를 쌓고, 조건이 맞으면 res["report_offer"] 를 붙인다"""
-    if user_id is None or not res.get("reportable") or not res.get("figure"):
+    figs = figure.figures(res)
+    if user_id is None or not res.get("reportable") or not figs:
         return
     before = (state or {}).get("report_agent") or {}
     mine = {**before, **(after.get("report_agent") or {})}
-    fig = res["figure"]
     seen = [
         *(mine.get("seen") or []),
-        {"topic": _topic(fig), "region": (fig.get("conditions") or {}).get("region")},
+        *({"topic": _topic(f), "region": (f.get("conditions") or {}).get("region")} for f in figs),
     ]
     mine["seen"] = seen[-20:]
+    # 지표 여럿을 함께 물은 답은 그중 가장 많이 본 주제로 센다
+    fig = max(figs, key=lambda f: sum(s["topic"] == _topic(f) for s in seen))
     same = [s for s in seen if s["topic"] == _topic(fig)]
     if len(same) >= MIN_SAME and not mine.get("offered") and not mine.get("declined"):
         regions = {s["region"] for s in same}

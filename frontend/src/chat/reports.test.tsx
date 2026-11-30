@@ -20,8 +20,13 @@ describe("대화창 [보고서]: 이 대화의 답 고르기", () => {
       answer({ turn_id: 5, status: "missing_data", reportable: false }),
       answer({ turn_id: null }),
     ])).toEqual([
-      { turnId: 1, question: "2024년 부산 출생아 수", answer: "2024년 부산광역시의 출생아 수는 13,063명입니다." },
+      { turnId: 1, question: "2024년 부산 출생아 수", answer: "2024년 부산광역시의 출생아 수는 13,063명입니다.", size: 1 },
     ]);
+  });
+
+  it("지표 여럿을 함께 물은 답은 지표 수만큼 센다 (한도는 수치 수, 서버 reports._add와 같다)", () => {
+    const two = answer({ figures: [{}, {}] });
+    expect(pickable([two, answer({ turn_id: 2 })]).map((p) => p.size)).toEqual([2, 1]);
   });
 
   it("고르기 창에는 고를 수 있는 답만 보여 준다 (고를 수 없는 답을 꺼 둔 채 보여 주지 않는다)", () => {
@@ -36,7 +41,7 @@ describe("대화창 [보고서]: 이 대화의 답 고르기", () => {
     expect(html).not.toContain("요약해줘");
     expect(html).toContain("요약은 보고서가 고른 답으로 직접 만들어요");
     expect(html).toContain(`0/${MAX_ITEMS} 선택`);
-    expect(html).toContain(`1개부터 ${MAX_ITEMS}개까지`);
+    expect(html).toContain(`수치 ${MAX_ITEMS}개까지`);
     // 아직 고르지 않아 누를 수 없는 [보고서 만들기]만 꺼져 있다
     expect(html.match(/disabled=""/g)).toHaveLength(1);
   });

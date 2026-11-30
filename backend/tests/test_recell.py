@@ -163,3 +163,66 @@ def test_class_split_made_by_binding_is_not_a_single_value_refusal() -> None:
     plain = {"conditions": {"classes": ["국적"]}}
     why = di.uncovered(plain, plan, FOREIGNER, {"type": "value"}, None, "국적 1, 2, 3위")
     assert why == "나눠 보기(국적별)는 값 하나로 답할 수 없음"
+
+
+PET = [
+    Dim(
+        0,
+        "항목",
+        {
+            "T20": "반려동물보유가구-계",
+            "T31": "단일-개",
+            "T32": "단일-고양이",
+            "T40": "복합-개+고양이",
+        },
+    ),
+    Dim(1, "행정구역별", {"00": "전국"}),
+]
+
+
+@pytest.mark.parametrize("topic_first", [False, True])
+def test_topic_cell_clashing_with_item_cells_is_dropped(topic_first: bool) -> None:
+    """'강아지나 고양이 키우는 집': item 둘이 같은 분류에서 칸을 정하면, 같이 온 topic 칸
+    ('반려동물보유가구-계')은 버리고 item 칸으로 잇는다 (전에는 topic 이 부딪혀 다 버려졌다)"""
+    conds = [
+        Unbound("item", "강아지", "맞는 칸 없음"),
+        Unbound("item", "고양이", "맞는 칸 없음"),
+        Unbound("topic", "반려동물 양육 가구 수", "질문의 말과 맞는 칸이 없음"),
+    ]
+    b = Binding("DT_X", unbound=list(conds))
+    picks = [
+        _pick(1, prompt.CELLS, 0, ["T31", "T40"]),
+        _pick(2, prompt.CELLS, 0, ["T32", "T40"]),
+        _pick(3, prompt.CELLS, 0, ["T20"]),
+    ]
+    if topic_first:
+        picks = picks[::-1]
+    fix = recell.apply(b, conds, {"picks": picks}, PET, 1)
+    assert fix is not None and fix.binding.status == binding.BOUND
+    assert sorted(fix.binding.picks()[0]) == ["T31", "T32", "T40"]
+
+
+def test_topic_yields_to_item_cells_bound_by_their_words() -> None:
+    """item(강아지 · 고양이)이 글자로 이미 칸을 정했고 topic 만 뜻으로 이으려 하면, topic 칸
+    ('반려동물보유가구-계')은 버리고 item 칸 그대로 잇는다 (전에는 recell 이 이은 item 만 봐서
+    부딪혀 다 버려졌다)"""
+    topic = Unbound("topic", "반려동물 양육 가구 수", "질문의 말과 맞는 칸이 없음")
+    words = [
+        Bound("item", "강아지", "value", 0, ["T31", "T40"], ["단일-개", "복합-개+고양이"]),
+        Bound("item", "고양이", "value", 0, ["T32", "T40"], ["단일-고양이", "복합-개+고양이"]),
+    ]
+    b = Binding("DT_X", bound=list(words), unbound=[topic])
+    fix = recell.apply(b, [topic], {"picks": [_pick(1, prompt.CELLS, 0, ["T20"])]}, PET, 1)
+    assert fix is not None and fix.binding.status == binding.BOUND
+    assert [x.codes for x in fix.binding.bound] == [["T31", "T40"], ["T32", "T40"]]
+
+
+def test_topic_yields_when_one_item_is_bound_by_words_and_one_by_meaning() -> None:
+    topic = Unbound("topic", "반려동물 양육 가구 수", "질문의 말과 맞는 칸이 없음")
+    cat = Unbound("item", "고양이", "맞는 칸 없음")
+    dog = Bound("item", "강아지", "value", 0, ["T31"], ["단일-개"])
+    b = Binding("DT_X", bound=[dog], unbound=[cat, topic])
+    picks = [_pick(2, prompt.CELLS, 0, ["T20"]), _pick(1, prompt.CELLS, 0, ["T32", "T40"])]
+    fix = recell.apply(b, [cat, topic], {"picks": picks}, PET, 1)
+    assert fix is not None and fix.binding.status == binding.BOUND
+    assert sorted(fix.binding.picks()[0]) == ["T31", "T32", "T40"]
