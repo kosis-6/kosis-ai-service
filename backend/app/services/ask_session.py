@@ -1883,8 +1883,12 @@ def _nothing_to_summarize() -> dict:
     }
 
 
-async def _answer(conditions: dict, trace: dict | None = None) -> dict:
-    res = await qa.answer(conditions, trace if trace is not None else {})
+async def _answer(conditions: dict, trace: dict | None = None, question: str = "") -> dict:
+    """question 을 주면 사전 답에 사전 게이트를 돌린다 (qa.answer)"""
+    trace = trace if trace is not None else {}
+    res = await (
+        qa.answer(conditions, trace, question) if question else qa.answer(conditions, trace)
+    )
     res["chart"] = charts.build(res.get("result"))
     return res
 
@@ -2644,7 +2648,24 @@ async def _turn(
                 if "regions" in changed and (state.get("last") or {}).get("status") == TABLES:
                     res = await _household_age_ratio(inherited_question(conditions))
                 if res is None:
-                    res = await _answer(conditions, trace)
+                    gated = _dict_swap(delta.get("changes") or {}, conditions)
+                    if gated:
+                        # 앞 지표(표 경로)의 게이트 사유 · 근거 없음 · 표 계산 명세를 물려받으면
+                        # 게이트가 돌지 않거나 앞 사유로 넘긴다: 바뀐 사전 지표로 새로 본다
+                        conditions = {k: v for k, v in conditions.items() if k not in PREV_ROUTE}
+                    res = await _answer(conditions, trace, question if gated else "")
+                    if gated and (res.get("parsed") or {}).get("gate_reasons"):
+                        # 변경 추출이 사전 지표로 바꿔 넣었는데 사용자의 말에 그 지표가 담지 못한
+                        # 조건이 있다 ('전체 이혼 수 중 외국인 아내와 이혼한 수의 비율' →
+                        # '혼인 대비 이혼 건수 비율'). 새 질문과 같은 게이트로 걸러 말 그대로 새
+                        # 질문 경로로 보낸다 (11/30 D안)
+                        why = " · ".join(res["parsed"]["gate_reasons"])
+                        flow.add(
+                            "이어 묻기 지표",
+                            "사전 지표 버림",
+                            f"{conditions['indicator']}: {why}"[:200],
+                        )
+                        return await _new(question, state)
                 res["request_type"] = CHANGE
                 # 판정 대상 고르기(judgeable)에 쓴다. apply_changes 가 따라 바꾼 것
                 # (지역이 늘어 값 → 비교)은 changed 에 안 남아 앞 · 뒤 조건을 견준다
@@ -2695,6 +2716,15 @@ async def _turn(
         flow.add("다른 지표 후속 질문", "직전 지역 · 기간을 붙임", asked)
         return await _new(asked, state, said_alone=question)
     return await _new(question, state)
+
+
+PREV_ROUTE = ("grounded", "ungrounded_by", "gate_reasons", "dynamic_spec")
+
+
+def _dict_swap(changes: dict, conditions: dict) -> bool:
+    """변경 추출이 지표를 사전 지표로 바꿨나: 사전 게이트로 사용자의 말을 다시 볼 대상"""
+    name = str(changes.get("indicator") or "").strip()
+    return bool(name) and indicators.spec(conditions.get("indicator") or "") is not None
 
 
 def with_asked_shape(res: dict, question: str, read: str | None) -> str | None:
