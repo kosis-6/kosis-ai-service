@@ -2892,3 +2892,44 @@ def test_ratio_name_drops_every_word_of_a_multiword_part() -> None:
     name = d._ratio_name("가구원 모두 65세이상", "가구원 모두 65세이상", "일반가구")
     assert name == "일반가구 중 가구원 모두 65세이상 비율"
     assert d._ratio_name("서울 1인가구 수", "1인가구", "일반가구") == "서울 중 1인가구 비율"
+
+
+def test_longer_overlap_points_at_one_cell_not_a_sum() -> None:
+    """'외국인 아내와의 이혼'의 '외국인'은 두 칸에 있지만 질문은 '외국인 아내'까지 겹치는 칸 하나를
+    가리킨다: 두 칸을 더하지 않는다. 겹침이 낱말뿐이면(고양이) 지금처럼 더한다"""
+    names = ["외국인 아내의 이혼", "외국인 남편의 이혼"]
+    assert d._points_fewer("외국인 아내와의 이혼 건수", "외국인", names)
+    assert not d._points_fewer("외국인과의 이혼 건수", "외국인", names)
+    cats = ["단일-고양이", "복합-개+고양이", "복합-고양이+기타"]
+    assert not d._points_fewer("고양이 키우는 가구 수", "고양이", cats)
+    items = {"T10": "외국인 아내의 이혼", "T20": "외국인 남편의 이혼"}
+    dims = [d.Dim(0, "항목", items), d.Dim(1, "이혼종류별", {"00": "계", "10": "협의이혼"})]
+    q = "외국인 아내와의 이혼 건수"
+    assert d._category_words(q, dims, set(), "이혼종류별 외국인과의 이혼") is None
+
+
+def _name(dims: list, matched: dict, tbl_nm: str, parsed: dict | None = None) -> str:
+    plan = d.Plan(pick=dict(matched), matched=dict(matched))
+    return d._plain_name(parsed or {}, dims, dims, plan, True, False, "건", "", False, tbl_nm)[0]
+
+
+def test_grand_total_cell_is_not_a_name() -> None:
+    """항목 분류가 연령인 표의 '아내의 연령-총계'는 그 분류 전체다: 이름에 넣지 않는다"""
+    dims = [
+        d.Dim(0, "항목", {"T01": "아내의 연령-총계", "T02": "15세 미만"}),
+        d.Dim(1, "외국인 아내의 국적별", {"0000": "계", "1151": "베트남"}),
+    ]
+    tbl = "연령(5세)/외국인 아내의 국적별 이혼"
+    assert "연령" not in _name(dims, {0: "T01", 1: "0000"}, tbl)
+    assert _name(dims, {0: "T01", 1: "0000"}, tbl, {"indicator": "이혼 건수"}) == "이혼 건수"
+
+
+def test_count_name_does_not_repeat_the_event() -> None:
+    """칸 이름이 이미 그 일('외국인 아내의 이혼')로 끝나면 표 대상('외국인과의 이혼')을 또 붙이지
+    않는다"""
+    dims = [
+        d.Dim(0, "항목", {"T10": "외국인 아내의 이혼", "T20": "외국인 남편의 이혼"}),
+        d.Dim(1, "이혼종류별", {"00": "계", "10": "협의이혼"}),
+    ]
+    name = _name(dims, {0: "T10", 1: "00"}, "이혼종류별 외국인과의 이혼")
+    assert name == "외국인 아내의 이혼 건수"

@@ -6,6 +6,7 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from functools import lru_cache
 
 from starlette.concurrency import run_in_threadpool
@@ -566,6 +567,8 @@ def _category_words(
             codes = having(w)
             if len(codes) < 2:
                 continue
+            if _points_fewer(question, w, [d.codes[c] for c in codes]):
+                continue
             used = [w]
             others = [o for o in words if o != w and having(o)]
             if others and either & {w, *others}:
@@ -574,6 +577,26 @@ def _category_words(
                 codes = [c for c in leaves if c in union]
             return d.no, codes, used
     return None
+
+
+def _points_fewer(question: str, word: str, names: list[str]) -> bool:
+    """질문 글이 낱말보다 길게 겹치는 칸이 그 낱말의 칸 중 일부뿐인가.
+    '외국인 아내와의 이혼'의 '외국인'은 '외국인 아내의 이혼' · '외국인 남편의 이혼' 두 칸에 있지만
+    질문은 '외국인 아내'(5자)까지 겹치는 앞 칸만 가리킨다: 두 칸을 더하면 안 된다 (11/30 세진).
+    '강아지나 고양이'의 '고양이'처럼 겹침이 낱말뿐이면 그 칸들을 모두 가리킨다"""
+    text = _norm(question)
+
+    def overlap(name: str) -> int:
+        cell = _norm(name)
+        return (
+            SequenceMatcher(None, text, cell, autojunk=False)
+            .find_longest_match(0, len(text), 0, len(cell))
+            .size
+        )
+
+    sizes = [overlap(n) for n in names]
+    best = max(sizes)
+    return best > len(_norm(word)) and sizes.count(best) < len(sizes)
 
 
 def _category_sum(question: str, dims: list[Dim], skip: set[int], tbl_nm: str = "") -> tuple | None:
@@ -619,6 +642,7 @@ RANK_PARTS = re.compile(
 )
 REGION_RANK = re.compile(r"시도|시군구|지역|곳|어디|구별|도시|광역시")
 TOTAL_TAIL = re.compile(r"(?:[\s\-·_:]+계|(?<=[주인타])계|[\s\-·_:]*(?:합계|소계|총계))$")
+GRAND_TOTAL = re.compile(r"(?:총계|합계)$")
 TERM_TOTAL = re.compile(r"[_\-:]\s*(?:계|합계|소계)(?=\s|$)")
 
 
@@ -1468,8 +1492,17 @@ def _plain_name(
     # '출생지 유형-계'처럼 '-계' 앞말이 분류 이름이면 그 분류의 합계다 (이름에 넣지 않는다).
     # '통학-계'(통학 전체)처럼 앞말이 분류 이름이 아니면 뜻이 있는 칸이다
     whole = {_norm(re.sub(r"별$", "", d.name)) for d in named}
-    informative = [w for w in words if w not in TOTAL_NAMES and _norm(w) not in whole]
-    words = informative or words
+    # '아내의 연령-총계'처럼 총계 · 합계로 끝나는 칸은 그 분류 전체다: 앞말이 분류 이름이 아니어도
+    # (항목 분류가 연령인 표) 이름에 넣지 않는다 (11/30 세진: '아내의 연령 이혼 건수')
+    grand = {
+        _label_name(d.codes[plan.matched[d.no]])
+        for d in named
+        if GRAND_TOTAL.search(d.codes[plan.matched[d.no]].strip())
+    }
+    informative = [
+        w for w in words if w not in TOTAL_NAMES and _norm(w) not in whole and w not in grand
+    ]
+    words = informative or [w for w in words if w not in grand] or words
     for source in ("term", "indicator"):
         term = parsed.get(source)
         if not term or re.search(r"\d{4}", str(term)):
@@ -1484,7 +1517,11 @@ def _plain_name(
         # 글자를 분류로 읽다 오류가 나 첫 계산이 버려졌다 (11/30)
         term_name = _term_name(str(term))
         about = _norm(_label_name(target)) if target else ""
-        needed = informative if source == "term" else words
+        needed = (
+            informative
+            if source == "term"
+            else [w for w in words if w not in grand and w not in TOTAL_NAMES]
+        )
         fits_target = bool(informative) or not about or about in _norm(term_name)
         if fits_target and all(_norm(w) in _norm(term_name) for w in needed):
             return (_without_age_words(term_name) if strip_age else term_name), False
@@ -1505,6 +1542,10 @@ def _plain_name(
         # 여자 한 명): '30대 남자 혼인 건수' → '혼인한 30대 남자 수'
         return f"{event}한 {name} 수", joined
     if unit == "건" and subject and _norm(subject) not in _norm(name):
+        if (last := name.split()[-1]) and _norm(subject).endswith(_norm(last)):
+            # 칸 이름이 이미 그 일('외국인 아내의 이혼')로 끝나면 표 대상('외국인과의 이혼')을 또
+            # 붙이지 않는다 (11/30)
+            return f"{name} 건수", joined
         return f"{name} {subject} 건수", joined  # '30대 남자 수 … 건' → '30대 남자 혼인 건수'
     if unit in ("명", "천명") and subject.endswith("인구") and _norm(subject) not in _norm(name):
         return f"{name} {subject}", joined  # '내국인-이혼 수' → '내국인-이혼 인구'
