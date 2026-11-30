@@ -722,6 +722,17 @@ def test_excluding_a_defined_band_selects_the_complement(fake_table, monkeypatch
     assert "저체중아 제외(2.5kg 이상)" in spec["name"]
 
 
+def test_excluding_a_defined_band_also_enforces_an_explicit_bound(fake_table, monkeypatch) -> None:
+    weight_table(fake_table)
+    dims, _, _ = fake_table["tables"]["DT_1PL1502"]
+    dims[-1].codes["4"] = "3.5㎏이상"
+    fake_table["units"]["DT_1PL1502"] = ("명", True)
+    monkeypatch.setattr(lookup, "_table", lambda _: {"tbl_nm": "시도별 출생시 체중별 출생"})
+    spec = build("2024년 저체중아를 제외한 3.5kg 이상 출생아 수", indicator="출생아 수")
+    assert spec["sources"][0]["filters"]["c3_id"] == ["4"]
+    assert spec["sources"][0]["complete_dims"] == [3]
+
+
 @pytest.mark.parametrize("missing", ["2", "3", "4"])
 def test_excluded_band_requires_cells_covering_the_whole_range(fake_table, monkeypatch, missing):
     weight_table(fake_table)

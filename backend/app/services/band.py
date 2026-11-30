@@ -270,6 +270,17 @@ def _excluded_band(ask: Band) -> tuple[Band, str] | None:
     return None
 
 
+def _intersection(a: Band, b: Band) -> Band | None:
+    lower = [v for v in (a.lo, b.lo) if v is not None]
+    upper = [v for v in (a.hi, b.hi) if v is not None]
+    lo, hi = max(lower, default=None), min(upper, default=None)
+    open_lo = any(v.lo == lo and v.open_lo for v in (a, b))
+    open_hi = any(v.hi == hi and v.open_hi for v in (a, b))
+    if lo is not None and hi is not None and (lo > hi or (lo == hi and (open_lo or open_hi))):
+        return None
+    return Band(lo, hi, a.unit, open_hi=open_hi, open_lo=open_lo)
+
+
 def defined_axes(texts: list[str]) -> list[str]:
     """글에 나온 정의어가 가리키는 축 이름 ('고령산모' → '모의 연령', '황혼이혼' → '결혼생활기간' ·
     '동거기간'): 그 조건으로 나뉜 표를 찾는 말"""
@@ -320,9 +331,18 @@ def find(texts: list[str], dims: list[Dim], region_dim: int | None, title: str =
             age = ask.unit == "세"
             if age and not (dim_word and d.is_age()):
                 continue  # 사람 연령은 lookup._age_codes 가 맡는다. 정의어가 가리킨 연령 축만
-            codes = union_codes(d, ask, age=age, complement=(ask, shown, dim_word) in excluded_asks)
+            excluded = (ask, shown, dim_word) in excluded_asks
+            narrowed, label = ask, shown
+            if excluded:
+                for bound, literal, _ in explicit:
+                    if bound.unit == ask.unit:
+                        narrowed = _intersection(narrowed, bound)
+                        if narrowed is None:
+                            break
+                        label = f"{label} · {literal}"
+            codes = union_codes(d, narrowed, age=age, complement=excluded) if narrowed else None
             if codes:
-                out.append(Union(d.no, tuple(codes), shown, defined=dim_word is not None))
+                out.append(Union(d.no, tuple(codes), label, defined=dim_word is not None))
                 seen.add(d.no)
                 break
     return out
