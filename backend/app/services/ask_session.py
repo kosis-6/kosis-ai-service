@@ -3531,8 +3531,6 @@ _retry_outcome: ContextVar[dict | None] = ContextVar("ask_retry_outcome", defaul
 # 다시 계산이 새로 찾은 꾸러미 (replan 의 새 계획으로 찾은 것). 그 답을 다음 회차에 고칠 때
 # _now_fixing 이 이 턴의 꾸러미로 삼는다 (repick 이 옛 꾸러미의 1위 표로 가지 않게)
 _retry_found: ContextVar[dict | None] = ContextVar("ask_retry_found", default=None)
-# 고리 끝 경우 1 (값은 냈는데 판정이 거절, 처음 답 유지)에 붙이는 한 줄
-CAUTION = "※ 이 답은 질문의 조건과 다를 수 있습니다."
 NO_VALUE_ENTRY = "값 없음"  # 판정 고리에 값 없는 실패로 들어온 답 (record["entry"])
 
 
@@ -4253,8 +4251,9 @@ def _failure_missing(res: dict) -> str:
 
 
 async def _judged(res: dict, state: dict | None, question: str, user_id: int | None) -> None:
-    """답 판정 (ANSWER_JUDGE=true): 맞지 않는 답은 다시 계산하고, 대체 답이 검증되지 않으면 내지 않는다.
-    답할 수 없다는 판정은 숫자 답변을 제거하고 답변 불가 안내로 바꾼다. 판정 내용은 trace에 기록한다."""
+    """답 판정 (ANSWER_JUDGE=true): 맞지 않는 답은 다시 계산하고, 대체 답이 검증되지 않으면
+    내지 않는다. 답할 수 없다는 판정은 숫자 답변을 제거하고 답변 불가 안내로 바꾼다.
+    판정 내용은 trace에 기록한다."""
     judging = answer_judge.enabled()
     failure = None
     if not (judging and judgeable(res)):

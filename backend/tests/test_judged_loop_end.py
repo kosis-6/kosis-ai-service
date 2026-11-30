@@ -178,7 +178,6 @@ def test_success_after_clarification_wins_over_it(monkeypatch: pytest.MonkeyPatc
     )
     res = _run(_first_answer())
     assert res["status"] == "ok" and "940만" in res["answer"]
-    assert ask_session.CAUTION not in res["answer"]
 
 
 def test_ok_verdict_leaves_the_answer_alone(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -337,7 +336,7 @@ def test_refuse_on_recomputed_answer_does_not_end_the_loop(monkeypatch: pytest.M
 
 def test_time_limit_also_stops_work_already_started(monkeypatch) -> None:
     """상한은 다시 계산을 시작하기 전만이 아니라 그 안의 일(후보 칸마다 계산 · 판정)에도 걸린다:
-    오래 걸리는 다시 계산을 상한에서 끊고 처음 답을 낸다"""
+    오래 걸리는 다시 계산을 상한에서 끊는다. 검증된 대체 답이 없어 거부된 처음 답은 내지 않는다"""
     _actions(monkeypatch, agent_action.REPICK)
     _judge(monkeypatch, RETRY)
     monkeypatch.setattr(agent_action, "MAX_SECONDS", 0.2)
@@ -349,7 +348,7 @@ def test_time_limit_also_stops_work_already_started(monkeypatch) -> None:
     monkeypatch.setattr(ask_session, "_retry", slow)
     started = time.monotonic()
     res = _run(_first_answer())
-    assert res["answer"].startswith("2025년 서울 인구는 933만 명입니다.")
+    assert res["status"] == "partial_match" and "933만" not in res["answer"]
     record = res["trace"]["answer_judge"]
     assert record["end"]["how"] == "timeout" and record["attempts"][0]["how"] == "timeout"
     assert time.monotonic() - started < 2
@@ -373,4 +372,4 @@ def test_time_limit_covers_judging_the_new_answer(monkeypatch) -> None:
     res = _run(_first_answer())
     record = res["trace"]["answer_judge"]
     assert record["end"]["how"] == "timeout" and record["attempts"][0].get("timed_out")
-    assert res["answer"].startswith("2025년 서울 인구는 933만 명입니다.")
+    assert res["status"] == "partial_match" and "933만" not in res["answer"]

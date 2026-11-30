@@ -2411,7 +2411,8 @@ def test_cached_plan_on_age_limited_table_checks_question_scope(
     trace: dict = {}
     res = asyncio.run(d.cached_answer(question, {**BASE, "type": kind}, trace))
     if fits:
-        assert res["status"] == "ok" and built == ["DT_LIMITED"] and used == [1]
+        # 쓴 항목 표시(plan_cache.used)는 답 판정을 통과한 뒤 (finish_plan_cache)
+        assert res["status"] == "ok" and built == ["DT_LIMITED"] and used == []
         assert trace["plan_cache"] == {"hit": 1, "tbl_id": "DT_LIMITED"}
     else:
         assert res is None and built == [] and used == []
@@ -2468,7 +2469,8 @@ def test_cached_answer_keeps_suppression_for_matching_table(monkeypatch, flag: s
         assert res["trace"]["plan_cache"] == {"hit": 1, "tbl_id": primary}
     else:
         assert res["status"] == "ok" and res["result"]["value"] == 100
-        assert built == [primary, fallback] and used == [2]
+        assert built == [primary, fallback] and used == []
+        assert res["trace"]["plan_cache"] == {"hit": 2, "tbl_id": fallback}
 
 
 def test_cell_name_unit_wins_over_count_unit() -> None:
