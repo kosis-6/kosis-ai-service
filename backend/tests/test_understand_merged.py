@@ -107,8 +107,8 @@ def merged_on(monkeypatch: pytest.MonkeyPatch) -> dict:
     monkeypatch.setattr(search_llm, "is_gemma", lambda: True)
     monkeypatch.setattr(search_llm, "falling_back", lambda: False)
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
-    monkeypatch.setattr(qa, "_indicator_list", lambda: "총인구(명)")
-    monkeypatch.setattr(qa, "correct", lambda question, parsed: parsed)
+    monkeypatch.setattr(qa.understanding, "_indicator_list", lambda: "총인구(명)")
+    monkeypatch.setattr(qa.correction, "correct", lambda question, parsed: parsed)
 
     async def gemma(self, model, messages, **options):
         assert options["responseFormat"] == {"type": "json_object"}
@@ -123,7 +123,7 @@ def merged_on(monkeypatch: pytest.MonkeyPatch) -> dict:
         return '{"type": "value", "indicator": "총인구", "regions": ["목포"], "year": 2020}'
 
     monkeypatch.setattr(search_llm.GemmaClient, "chat", gemma)
-    monkeypatch.setattr(qa, "_chat", hcx)
+    monkeypatch.setattr(qa.understanding, "_chat", hcx)
     return state
 
 

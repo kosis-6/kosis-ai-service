@@ -356,8 +356,8 @@ class Talk:
         self.found: dict = {"status": "ok", "answer": "인구총조사에서 확인할 수 있습니다."}
         self.at = s.now()
         self.sid: str | None = None
-        monkeypatch.setattr(qa, "ask", self._ask)
-        monkeypatch.setattr(qa, "answer", self._answer)
+        monkeypatch.setattr(qa.service, "ask", self._ask)
+        monkeypatch.setattr(qa.service, "answer", self._answer)
         monkeypatch.setattr(s, "extract", self._extract)
         monkeypatch.setattr(s, "load", self._load)
         monkeypatch.setattr(s, "save", self._save)
@@ -893,8 +893,8 @@ def test_storage_failure_still_answers(talk: Talk, monkeypatch: pytest.MonkeyPat
 
 
 def test_api_returns_session_fields(talk: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa, "log_request", lambda *a, **k: None)
-    monkeypatch.setattr(qa, "log_missing", lambda *a, **k: None)
+    monkeypatch.setattr(qa.request_log, "log_request", lambda *a, **k: None)
+    monkeypatch.setattr(qa.request_log, "log_missing", lambda *a, **k: None)
     client = TestClient(main.app)
     first = client.post("/ask", json={"question": "부산 출생아 최근 5년 보여 줘"}).json()
     assert first["request_type"] == "new" and first["applied"][1]["value"] == "부산"
@@ -1674,7 +1674,7 @@ def test_invalid_region_chart_has_notice_and_keeps_numeric_answer(talk: Talk, mo
             },
         }
 
-    monkeypatch.setattr(qa, "ask", answer)
+    monkeypatch.setattr(qa.service, "ask", answer)
     res = talk.say("지역별 인구 추이")
     assert res["chart"] is None
     assert res["answer"] == "서울·부산의 계산 결과입니다."
@@ -2497,7 +2497,7 @@ def test_follow_up_retries_search_when_saved_definition_cannot_read_region(
         fresh = {**stale, "sources": [{"table": "T", "level": "시도"}]}
         return talk._result({**parsed, "dynamic_spec": fresh})
 
-    monkeypatch.setattr(qa, "answer", regional_lookup)
+    monkeypatch.setattr(qa.service, "answer", regional_lookup)
     monkeypatch.setattr(dynamic_indicator, "compute_from_handoff", compute)
     talk.searched.clear()
     res = talk.say("부산은?")

@@ -282,7 +282,7 @@ def test_answer_tries_ranked_tables_that_meet_all_conditions(monkeypatch) -> Non
         return {"status": "ok", "result": {"status": "ok", "value": 1390701}, "parsed": q}
 
     monkeypatch.setattr(d, "_build", fake_build)
-    monkeypatch.setattr(qa, "answer", fake_answer)
+    monkeypatch.setattr(qa.service, "answer", fake_answer)
     recs = [
         {"tbl_id": "A", "checks": {"year": True}},
         {"tbl_id": "B", "checks": {"year": True, "sex": False}},
@@ -355,7 +355,7 @@ def test_answer_without_values_falls_back(monkeypatch) -> None:
         return {"status": "ok", "result": {"status": "ok", "value": None}, "parsed": q}
 
     monkeypatch.setattr(d, "_build", fake_build)
-    monkeypatch.setattr(qa, "answer", fake_answer)
+    monkeypatch.setattr(qa.service, "answer", fake_answer)
     trace: dict = {}
     found = {"status": "ok", "recommendations": [{"tbl_id": "A"}]}
     assert asyncio.run(d.answer("2020년 서울 1인 가구 수", BASE, found, trace)) is None
@@ -390,7 +390,7 @@ def test_answer_choice_recomputes_with_picked_cell(fake_table: dict, monkeypatch
         return {"status": "ok", "result": {"status": "ok", "value": 3}, "parsed": q}
 
     monkeypatch.setattr(d, "_build", fake_build)
-    monkeypatch.setattr(qa, "answer", fake_answer)
+    monkeypatch.setattr(qa.service, "answer", fake_answer)
     context = {"tbl_id": "DT_1PL1502", "dim_no": 3, "parsed": BASE, "forced": {}}
     res = asyncio.run(d.answer_choice("서울 1인 가구 수", context, "2", {}))
     assert res["status"] == "ok" and seen["filters"]["c3_id"] == "2"
@@ -604,7 +604,7 @@ def test_partial_match_with_only_age_failures_is_computed(monkeypatch) -> None:
         return {"status": "band_mismatch", "result": {"status": "band_mismatch"}, "parsed": q}
 
     monkeypatch.setattr(d, "_build", fake_build)
-    monkeypatch.setattr(qa, "answer", fake_answer)
+    monkeypatch.setattr(qa.service, "answer", fake_answer)
     age_only = {"year": True, "class:연령": True, "item:62살 이상": False}
     found = {"status": "partial_match", "recommendations": [{"tbl_id": "T", "checks": age_only}]}
     res = asyncio.run(
@@ -809,7 +809,7 @@ def computed(monkeypatch):
     from app.services import alternative
 
     monkeypatch.setattr(d, "_build", fake_build)
-    monkeypatch.setattr(qa, "answer", fake_answer)
+    monkeypatch.setattr(qa.service, "answer", fake_answer)
     monkeypatch.setattr(alternative, "judge", no_offer)
     return state
 
@@ -2230,7 +2230,7 @@ def nation(computed, fake_table, monkeypatch):
         return {"status": "ok", "result": result, "parsed": q}
 
     monkeypatch.setattr(d, "_build", build_nat)
-    monkeypatch.setattr(qa, "answer", answer)
+    monkeypatch.setattr(qa.service, "answer", answer)
     spec = {"method": "lookup", "sources": [{"table": "NAT"}]}
     monkeypatch.setattr(indicators, "spec", lambda n: spec)
     q = {**BASE, "regions": ["전국"], "year": 2024, "indicator": None}
@@ -2296,7 +2296,7 @@ def test_same_table_unit_not_count_is_its_own_status(nation, monkeypatch) -> Non
         result = {"status": "ok", "value": 12.5, "unit": "%", "year": 2024}
         return {"status": "ok", "result": result, "parsed": q}
 
-    monkeypatch.setattr(qa, "answer", percent)
+    monkeypatch.setattr(qa.service, "answer", percent)
     got, rec = nation("베트남 사람")
     assert got is None
     assert rec["status"] == "not_count" and rec["status"] in ask_session.SAME_TABLE_STATUSES
@@ -2409,7 +2409,7 @@ def test_cached_plan_on_age_limited_table_checks_question_scope(
     monkeypatch.setattr(d.plan_cache, "used", mark_used)
     monkeypatch.setattr(lookup, "_table", lambda t: {"tbl_nm": table})
     monkeypatch.setattr(d, "_build", build_)
-    monkeypatch.setattr(qa, "answer", answer_)
+    monkeypatch.setattr(qa.service, "answer", answer_)
     trace: dict = {}
     res = asyncio.run(d.cached_answer(question, {**BASE, "type": kind}, trace))
     if fits:
@@ -2459,7 +2459,7 @@ def test_cached_answer_keeps_suppression_for_matching_table(monkeypatch, flag: s
     )
     monkeypatch.setattr(indicators, "kosis_url", lambda tbl_id: f"https://kosis.kr/{tbl_id}")
     monkeypatch.setattr(d, "_build", build_)
-    monkeypatch.setattr(qa, "answer", answer_)
+    monkeypatch.setattr(qa.service, "answer", answer_)
 
     trace: dict = {}
     res = asyncio.run(d.cached_answer("2020년 서울 1인 가구 수", BASE, trace))

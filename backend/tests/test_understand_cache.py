@@ -14,9 +14,9 @@ def hcx(monkeypatch):
         calls.append(prompt)
         return '{"type": "value", "indicator": "총인구", "regions": ["서울"], "year": null}'
 
-    monkeypatch.setattr(qa, "_chat", chat)
+    monkeypatch.setattr(qa.understanding, "_chat", chat)
     monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
-    monkeypatch.setattr(qa, "correct", lambda question, parsed: dict(parsed))
+    monkeypatch.setattr(qa.correction, "correct", lambda question, parsed: dict(parsed))
     monkeypatch.setattr(get_settings(), "question_cache", True)
     qa.UNDERSTAND_CACHE.clear()
     yield calls
@@ -56,7 +56,7 @@ def test_parse_error_is_not_cached(hcx, monkeypatch) -> None:
         hcx.append(prompt)
         return "JSON 아님"
 
-    monkeypatch.setattr(qa, "_chat", broken)
+    monkeypatch.setattr(qa.understanding, "_chat", broken)
     asyncio.run(qa.understand("이상한 말"))
     asyncio.run(qa.understand("이상한 말"))
     assert len(hcx) == 2

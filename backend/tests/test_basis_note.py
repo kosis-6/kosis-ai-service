@@ -83,7 +83,7 @@ def test_how_many_babies_explains_tfr(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake(q):
         return {"status": "ok", "indicator": q["indicator"], "value": 1, "year": 2025}
 
-    monkeypatch.setattr(qa, "compute", fake)
+    monkeypatch.setattr(qa.computing, "compute", fake)
     q = {
         "type": "value",
         "indicators": ["합계출산율", "출생아 수"],
@@ -95,7 +95,7 @@ def test_how_many_babies_explains_tfr(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_per_woman_question_explains_tfr(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa, "_compute", lambda q: {"status": "ok", "value": 0.799, "notes": []})
+    monkeypatch.setattr(qa.computing, "_compute", lambda q: {"status": "ok", "value": 0.799, "notes": []})
     p = qa.correct(
         "여자 한 명이 애를 몇 명 낳아?",
         {"type": "value", "indicator": None, "regions": [], "sex": "계"},

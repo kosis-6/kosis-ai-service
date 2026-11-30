@@ -118,7 +118,7 @@ def test_compute_raises_missing_table_for_fetch(monkeypatch) -> None:
     def missing(*a, **k):
         raise StatsTableMissing("적재 안 됨", "DT_1IN8003")
 
-    monkeypatch.setattr(qa, "_compute_lookup", missing)
+    monkeypatch.setattr(qa.figures, "_compute_lookup", missing)
     monkeypatch.setattr(qa.lookup, "refresh_if_reloaded", lambda: False)
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     q = {"type": "trend", "indicator": "미혼 비율", "regions": ["전국"], "year": 2025}
@@ -130,7 +130,7 @@ def test_compute_still_reports_missing_schema_as_error(monkeypatch) -> None:
     def missing(*a, **k):
         raise StatsTableMissing("통계 테이블이 없습니다")
 
-    monkeypatch.setattr(qa, "_compute_lookup", missing)
+    monkeypatch.setattr(qa.figures, "_compute_lookup", missing)
     monkeypatch.setattr(qa.lookup, "refresh_if_reloaded", lambda: False)
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     q = {"type": "trend", "indicator": "미혼 비율", "regions": ["전국"], "year": 2025}
@@ -139,7 +139,7 @@ def test_compute_still_reports_missing_schema_as_error(monkeypatch) -> None:
 
 def test_one_region_two_years_compare_is_trend(monkeypatch) -> None:
     seen = []
-    monkeypatch.setattr(qa, "_lookup_trend", lambda *a: seen.append("trend") or {"status": "ok"})
+    monkeypatch.setattr(qa.figures, "_lookup_trend", lambda *a: seen.append("trend") or {"status": "ok"})
     monkeypatch.setattr(qa.lookup, "value", lambda *a: seen.append("value") or {"status": "ok"})
     sp = indicators.specs()["미혼 비율"]
     q = {"start_year": 1980, "end_year": 2025}

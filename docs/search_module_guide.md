@@ -234,5 +234,5 @@
 | 답변 문장, 주석 안내 | `app/services/search_answer.py`, `app/services/notices.py` |
 | LLM 고르기 (Gemma / HCX) | `app/services/search_llm.py` |
 | 수치 경로 앞단의 되묻기 | `app/services/question_clarify.py` |
-| 연도 · 지역 이름 보정 | `app/services/qa.py`, `app/services/timeref.py`, `app/services/agegroup.py` |
+| 연도 · 지역 이름 보정 | `app/services/qa/correction.py`, `app/services/qa/grounding.py`, `app/services/timeref.py`, `app/services/agegroup.py` |
 | 일상어 사전 | `config/synonyms.json`, `app/services/synonyms.py` |

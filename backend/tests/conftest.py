@@ -81,8 +81,8 @@ def no_recell_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def request_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(qa, "REQUEST_LOG", tmp_path / "requests.jsonl")
-    monkeypatch.setattr(qa, "MISSING_LOG", tmp_path / "missing.jsonl")
+    monkeypatch.setattr(qa.request_log, "REQUEST_LOG", tmp_path / "requests.jsonl")
+    monkeypatch.setattr(qa.request_log, "MISSING_LOG", tmp_path / "missing.jsonl")
     return tmp_path
 
 

@@ -5,12 +5,12 @@ from app.services import ask_session, indicators, qa
 
 @pytest.fixture(autouse=True)
 def no_statistics_db(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa, "_full_region_names", lambda *a: None)
-    monkeypatch.setattr(qa, "_ground_regions", lambda *a: None)
+    monkeypatch.setattr(qa.grounding, "_full_region_names", lambda *a: None)
+    monkeypatch.setattr(qa.grounding, "_ground_regions", lambda *a: None)
     monkeypatch.setattr(indicators, "find_regions", lambda *a: [])
     monkeypatch.setattr(indicators, "_data_years", lambda: (1990, 2025))
     monkeypatch.setattr(qa.lookup, "refresh_if_reloaded", lambda: None)
-    monkeypatch.setattr(qa, "_lookup_span", lambda *a: (1990, 2025))
+    monkeypatch.setattr(qa.figures, "_lookup_span", lambda *a: (1990, 2025))
     monkeypatch.setattr(
         indicators,
         "_survey_of",
@@ -191,8 +191,8 @@ def test_historical_population_uses_the_original_census_edition(question, uses_c
     )
     monkeypatch.setattr(indicators, "resolve_region", lambda *a, **k: {"status": "unknown_region"})
     missing = {"status": "out_of_range", "available_years": [2008, 2025]}
-    monkeypatch.setattr(qa, "_compute", lambda q: missing)
-    monkeypatch.setattr(qa, "_substituted", lambda q, r: r)
+    monkeypatch.setattr(qa.computing, "_compute", lambda q: missing)
+    monkeypatch.setattr(qa.computing, "_substituted", lambda q, r: r)
 
     def value(spec, region, year, sex, ages):
         assert uses_census
@@ -229,7 +229,7 @@ def test_default_value_shown_next_to_alt(monkeypatch: pytest.MonkeyPatch) -> Non
         assert q["year"] == 2025
         return {"status": "ok", "value": 56.8, "unit": "세", "year": 2025}
 
-    monkeypatch.setattr(qa, "_compute", fake)
+    monkeypatch.setattr(qa.computing, "_compute", fake)
     r = qa.compute({"type": "value", "indicator": "중위연령", "asked": {"survey": "인구총조사"}})
     assert r["notes"] == [
         "2025년 주민등록인구 기준으로는 56.8세입니다",
@@ -281,7 +281,7 @@ def test_inherited_indicator_gets_survey() -> None:
 
 def test_unavailable_level_names_the_survey(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        qa,
+        qa.computing,
         "_compute",
         lambda q: {
             "status": "missing_data",
@@ -308,9 +308,9 @@ def test_survey_missing(question: str, indicator: str, missing: str | None) -> N
 
 
 def test_survey_missing_leads_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa, "_compute", lambda q: {"status": "ok", "value": 0.632, "notes": []})
+    monkeypatch.setattr(qa.computing, "_compute", lambda q: {"status": "ok", "value": 0.632, "notes": []})
     monkeypatch.setattr(qa.indicators, "source_surveys", lambda sp: ["인구동향조사"])
-    monkeypatch.setattr(qa, "_summary", lambda r: "2025년 서울특별시의 합계출산율은 0.632명입니다.")
+    monkeypatch.setattr(qa.wording, "_summary", lambda r: "2025년 서울특별시의 합계출산율은 0.632명입니다.")
     r = qa.compute(
         {"type": "value", "indicator": "합계출산율", "asked": {"survey_missing": "인구총조사"}}
     )

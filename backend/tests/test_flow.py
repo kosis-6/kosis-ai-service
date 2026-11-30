@@ -64,9 +64,9 @@ def hcx(monkeypatch):
     def correct(question, parsed):
         return {**parsed, "corrections": ["year: 2023 → 2024 ('작년')"]}
 
-    monkeypatch.setattr(qa, "_chat", chat)
+    monkeypatch.setattr(qa.understanding, "_chat", chat)
     monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
-    monkeypatch.setattr(qa, "correct", correct)
+    monkeypatch.setattr(qa.correction, "correct", correct)
     monkeypatch.setattr(get_settings(), "question_cache", True)
     qa.UNDERSTAND_CACHE.clear()
     yield
