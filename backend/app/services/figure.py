@@ -119,7 +119,7 @@ SEX_SAID = re.compile(r"남자|여자|남성|여성|남녀|남아|여아")
 AGE_SAID = re.compile(r"\d+\s*세|세\s*이상|세\s*미만|고령|노인|청년|유소년|아동|청소년")
 
 
-def _label(
+def name_of(
     period: str | None, region: str | None, sex: str | None, ages: str | None, indicator: str
 ) -> str:
     """'2020년 서울특별시 여성 1인 가구 수': 성별 · 연령도 이름에 넣는다. 이름이 같으면 보고서
@@ -217,7 +217,7 @@ def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
         "population": None,  # 단계 2: 표의 집계 대상
     }
     indicator = str(r.get("subject") or r.get("indicator") or "")
-    label = _label(period, conditions["region"], conditions["sex"], conditions["ages"], indicator)
+    label = name_of(period, conditions["region"], conditions["sex"], conditions["ages"], indicator)
     tbl_ids = [r["tbl_id"]] if r.get("tbl_id") else []
     tbl_ids += [s["tbl_id"] for s in r.get("extra_sources") or [] if s.get("tbl_id")]
     return {

@@ -151,6 +151,9 @@ def test_more_than_becomes_a_positive_difference() -> None:
         ("출생아 수가 사망자 수의 세 곱절보다 많은 시도는?", {"gt": 3.0}),
         ("출생아 수가 사망자 수의 곱절보다 많은 시도는?", {"gt": 2.0}),
         ("출생아 수가 사망자 수의 여섯배보다 많은 시도는?", {"gt": 6.0}),
+        ("출생아 수가 사망자 수의 스무 배보다 많은 시도는?", {"gt": 20.0}),
+        ("출생아 수가 사망자 수의 스물다섯 배보다 많은 시도는?", {"gt": 25.0}),
+        ("출생아 수가 사망자 수의 열 배보다 많은 시도는?", {"gt": 10.0}),
     ],
 )
 def test_a_multiple_before_more_than_is_a_ratio_against_that_multiple(question, cond) -> None:
@@ -166,6 +169,22 @@ def test_a_multiple_before_more_than_is_a_ratio_against_that_multiple(question, 
     assert ps.ground_comparison(question, steps, spans)
     assert steps[2] == {"op": "combine", "a": 0, "b": 1, "how": "ratio"}
     assert steps[3]["cond"] == cond
+
+
+def test_an_unread_multiple_keeps_the_planner_condition() -> None:
+    """배수를 말했는데 코드가 그 수를 읽지 못하면 ('몇 배보다') 배수가 없다고 보고 '차이 > 0'
+    으로 덮지 않는다: 계획기가 읽은 비율 조건이 남는다"""
+    steps = [
+        {"op": "get", "indicator": 0},
+        {"op": "get", "indicator": 1},
+        {"op": "combine", "a": 0, "b": 1, "how": "ratio"},
+        {"op": "filter", "of": 2, "cond": {"gt": 20}},
+    ]
+    spans = ["출생아 수", "사망자 수"]
+    assert (
+        ps.ground_comparison("출생아 수가 사망자 수의 몇 배보다 많은 시도는?", steps, spans) == []
+    )
+    assert steps[2]["how"] == "ratio" and steps[3]["cond"] == {"gt": 20}
 
 
 def test_changing_the_operation_moves_the_neutral_threshold(monkeypatch) -> None:

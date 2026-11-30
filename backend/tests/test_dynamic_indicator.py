@@ -2898,6 +2898,15 @@ def test_definition_word_needs_its_cells(fake_table: dict, monkeypatch) -> None:
     assert ratio["kind"] == "ratio" and "÷ 출생아수(명)" in ratio["formula"]
 
 
+def test_defined_word_already_in_the_name_gets_its_range_in_place() -> None:
+    """이름에 정의어가 이미 있으면 그 자리에 범위를 붙인다 (앞에 한 번 더 붙이지 않는다)"""
+    plan = d.Plan(pick={}, matched={})
+    plan.bands = {1: (("A",), "저체중아(2.5kg 미만)")}
+    dims = [d.Dim(0, "항목", {"T1": "출생아수"}), d.Dim(1, "체중별", {"A": "2.5kg 미만"})]
+    assert d._with_bands("저체중아 출생아 수", plan, dims) == "저체중아(2.5kg 미만) 출생아 수"
+    assert d._with_bands("출생아 수", plan, dims) == "저체중아(2.5kg 미만) 출생아 수"
+
+
 def test_ratio_whole_is_the_one_item_holding_the_band(fake_table: dict, monkeypatch) -> None:
     """물은 측정의 이름이 항목 칸 이름과 달라도('고령산모 비율') 구간 칸을 모두 품는 칸이 하나뿐이면
     그 칸이 분모다 (값으로 확인). 구간 칸을 품지 못하는 칸('평균 출산연령')은 분모가 아니다"""

@@ -146,3 +146,9 @@ def test_open_end_does_not_hold_the_boundary_cell() -> None:
                                  "13": "3년", "14": "4년", "15": "5년"})  # fmt: skip
     ask = band.parse_ask("5년 미만")[0][0]
     assert band.union_codes(years, ask) == ["10", "11", "12", "13", "14"]
+
+
+def test_defined_words_point_to_their_axes() -> None:
+    assert band.defined_axes(["2024년 서울 고령산모 비율"]) == ["모의 연령"]
+    assert band.defined_axes(["황혼이혼 건수"]) == ["결혼생활기간", "동거기간"]
+    assert band.defined_axes(["2024년 서울 고령인구 비율"]) == []

@@ -207,7 +207,8 @@ def test_years_in_labels_are_allowed():
 def test_not_comparable_pair_sentence_dropped():
     its = items(fig("a", 1, population="전체"), fig("b", 2, population="20세 이상"))
     cmp = rc.compare(its)
-    out = {"summary": [s("{r1.value}입니다.", ["r1"]), s("{r1.value}와 {r2.value}입니다.", [])]}
+    both = "{r1.subject}는 {r1.value}, {r2.subject}는 {r2.value}입니다."
+    out = {"summary": [s("{r1.value}입니다.", ["r1"]), s(both, [])]}
     kept, problems, dropped = w.check(out, its, cmp, w._allowed_numbers("t", None, its, cmp))
     assert only_sentences(problems) == [] and len(kept["summary"]) == 1
     assert dropped[0]["why"].startswith("비교할 수 없는")
@@ -620,7 +621,11 @@ def test_series_sentence_with_a_gap_keeps_the_usual_checks():
     kept, _, _ = w.check(
         {"summary": [s(text, ["r1", "r2", gap])]}, its, cmp, w._allowed_numbers("t", None, its, cmp)
     )
-    assert kept["summary"][0]["text"] == text
+    # 차이 문장은 코드가 쓴다 (어느 쪽이 큰지를 LLM이 글로 묶지 않게)
+    assert kept["summary"][0]["text"] == (
+        f"2017년 인구는 서울특별시가 부산광역시보다 {{{gap}.value}} 많습니다 "
+        "(서울특별시 {r1.value}, 부산광역시 {r2.value})."
+    )
 
 
 # ---- 숫자 검증 우회 막기 (11/29 PR 검토 #256) ----------------------------------------------
@@ -651,8 +656,10 @@ def test_title_numbers_other_than_years_are_not_allowed() -> None:
 def test_multiples_in_words_are_rejected(text) -> None:
     its, cmp = two_regions()
     allowed = w._allowed_numbers("t", None, its, cmp)
-    _, problems, _ = w.check({"summary": [s(text, ["r1", "r2", "c1"])]}, its, cmp, allowed)
+    _, problems, _ = w.check({"summary": [s(text, ["r1", "r2"])]}, its, cmp, allowed)
     assert any("배수" in p or "숫자를 직접" in p for p in problems)
+    kept, _, _ = w.check({"summary": [s(text, ["r1", "r2", "c1"])]}, its, cmp, allowed)
+    assert "배" not in kept["summary"][0]["text"]  # 차이를 단 문장은 코드가 쓴 차이 문장
 
 
 @pytest.mark.parametrize(
@@ -675,80 +682,53 @@ def test_placeholder_sentence_must_match_its_result(text, ok) -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "refs", "ok"),
+    ("text", "why"),
     [
-        (
-            "2020년 서울특별시 1인가구는 {r1.value}, 부산광역시는 {r2.value}였습니다.",
-            ["r1", "r2"],
-            True,
-        ),
-        (
-            "2020년 서울특별시 1인가구는 {r2.value}, 부산광역시는 {r1.value}였습니다.",
-            ["r1", "r2"],
-            False,
-        ),
-        # '부산광역시보다'는 견주는 기준이라 뒤 값의 지역이 아니다
-        (
-            "부산광역시보다 서울특별시가 {r1.value}로 {c1.value} 많았습니다.",
-            ["r1", "r2", "c1"],
-            True,
-        ),
-        (
-            "부산광역시보다 서울특별시가 {r2.value}로 {c1.value} 많았습니다.",
-            ["r1", "r2", "c1"],
-            False,
-        ),
-        # 값 바로 뒤 괄호에 쓴 지역은 그 값의 지역이다 (다음 값의 앞 지역이 아니다)
-        (
-            "2020년 1인가구는 {r1.value}(서울특별시), {r2.value}(부산광역시)였습니다.",
-            ["r1", "r2"],
-            True,
-        ),
-        (
-            "2020년 1인가구는 {r1.value}(부산광역시), {r2.value}(서울특별시)였습니다.",
-            ["r1", "r2"],
-            False,
-        ),
-        # 괄호 없이 값 뒤에 쓴 지역도 그 절의 값의 지역이다
-        (
-            "2020년 1인가구는 {r1.value}로 서울특별시였고 {r2.value}로 부산광역시였습니다.",
-            ["r1", "r2"],
-            True,
-        ),
-        (
-            "2020년 1인가구는 {r1.value}로 부산광역시였고 {r2.value}로 서울특별시였습니다.",
-            ["r1", "r2"],
-            False,
-        ),
-        (
-            "서울특별시 1인가구는 {r1.value}였고 부산광역시는 {r2.value}였습니다.",
-            ["r1", "r2"],
-            True,
-        ),
-        (
-            "서울특별시 1인가구는 {r2.value}였고 부산광역시는 {r1.value}였습니다.",
-            ["r1", "r2"],
-            False,
-        ),
-        # 값 뒤의 지역이 주어가 아니면 그 값의 지역이 아니다
-        (
-            "서울특별시 1인가구는 {r1.value}로 부산광역시 다음이었고 부산광역시는 {r2.value}였다.",
-            ["r1", "r2"],
-            True,
-        ),
+        ("{r1.subject}는 {r1.value}, {r2.subject}는 {r2.value}입니다.", None),
+        ("{r1.subject}는 {r2.value}, {r2.subject}는 {r1.value}입니다.", "{r2.subject}"),
+        ("{r1.value}로 {r1.subject}가 많고 {r2.subject}는 {r2.value}입니다.", "{r1.subject}"),
+        # 결과가 둘인 문장에 글로 쓴 지역 · 연도는 어느 값의 것인지 코드가 알 수 없다
+        ("2020년 서울특별시 1인가구는 {r1.value}, 부산광역시는 {r2.value}였습니다.", "글로"),
+        ("2020년 1인가구는 {r1.value}(서울특별시), {r2.value}(부산광역시)였습니다.", "글로"),
+        ("{r1.value}로 서울특별시였고 {r2.value}로 부산광역시였습니다.", "글로"),
     ],
 )
-def test_each_value_sits_next_to_its_own_region(text, refs, ok) -> None:
-    """문장의 지역이 모두 근거 안에 있어도 값마다 앞에 쓴 지역이 그 결과의 것이어야 한다"""
+def test_values_of_two_results_are_bound_by_subject_placeholders(text, why) -> None:
+    """결과가 둘 이상 걸린 문장은 값마다 같은 번호의 주어 자리표시자 뒤에 쓴다:
+    지역 · 연도와 값을 코드가 묶는다 ('{r1.value}(부산), {r2.value}(서울)'처럼 바꿔 붙일 수 없다)"""
     its, cmp = two_regions()
     allowed = w._allowed_numbers("t", None, its, cmp)
-    kept, problems, _ = w.check({"summary": [s(text, refs)]}, its, cmp, allowed)
-    assert bool(kept["summary"]) is ok, problems
-    if not ok:
-        assert any("그 결과가 아닌 지역" in p for p in problems)
+    kept, problems, _ = w.check({"summary": [s(text, ["r1", "r2"])]}, its, cmp, allowed)
+    assert bool(kept["summary"]) is (why is None), problems
+    if why:
+        assert any(why in p for p in problems), problems
 
 
-def test_each_value_sits_next_to_its_own_year() -> None:
+def test_subject_placeholder_is_filled_with_its_result_and_josa() -> None:
+    its, cmp = two_regions()
+    subjects = {it["id"]: w.subject_of(it) for it in its}
+    assert subjects == {"r1": "2020년 서울특별시 1인가구", "r2": "2020년 부산광역시 1인가구"}
+    text = "{r1.subject}는 {r1.value}, {r2.subject}가 {r2.value}입니다."
+    assert w.fill(text, {"r1": "100가구", "r2": "80가구"}, None, subjects) == (
+        "2020년 서울특별시 1인가구는 100가구, 2020년 부산광역시 1인가구가 80가구입니다."
+    )
+    ratio = {"r1": "2024년 서울특별시 고령인구 비율"}
+    assert w.fill("{r1.subject}는", {}, None, ratio) == "2024년 서울특별시 고령인구 비율은"
+
+
+def test_gap_sentence_is_written_by_code() -> None:
+    """지역 차이는 어느 쪽이 큰지를 LLM이 글로 쓰면 바꿔 쓸 수 있다: 코드가 쓴 문장으로 바꾼다"""
+    its, cmp = two_regions()
+    allowed = w._allowed_numbers("t", None, its, cmp)
+    wrong = s("{r2.subject}가 {r1.subject}보다 {c1.value} 많습니다.", ["c1"])
+    kept, problems, _ = w.check({"summary": [wrong]}, its, cmp, allowed)
+    assert kept["summary"][0]["text"] == (
+        "2020년 1인가구는 서울특별시가 부산광역시보다 {c1.value} 많습니다 "
+        "(서울특별시 {r1.value}, 부산광역시 {r2.value})."
+    )
+
+
+def test_two_years_in_words_are_not_bound_to_values() -> None:
     its = items(
         fig("2020년 서울특별시 1인가구", 100, period="2020년"),
         fig("2025년 부산광역시 1인가구", 80, region="부산광역시", period="2025년"),
@@ -757,25 +737,23 @@ def test_each_value_sits_next_to_its_own_year() -> None:
     allowed = w._allowed_numbers("t", None, its, cmp)
     text = "1인가구는 2025년 {r1.value}, 2020년 {r2.value}였습니다."
     _, problems, _ = w.check({"summary": [s(text, ["r1", "r2"])]}, its, cmp, allowed)
-    assert any("그 결과가 아닌 연도" in p for p in problems), problems
+    assert any("글로 썼습니다" in p for p in problems), problems
 
 
-def test_a_base_year_is_not_the_year_of_the_value() -> None:
-    """'2020년보다'는 견주는 기준이다: 그 뒤 값의 연도는 앞에 쓴 2025년"""
-    by_id = {
-        it["id"]: it
-        for it in items(
-            fig("2020년 서울특별시 인구", 120, period="2020년"),
-            fig("2025년 서울특별시 인구", 100, period="2025년"),
-        )
-    }
-    assert (
-        w._misbound("2025년 서울특별시 인구는 2020년보다 줄어든 {r2.value}입니다.", by_id) is None
+def test_a_base_year_sentence_is_the_code_change_statement() -> None:
+    """'2025년 서울특별시 인구는 2020년보다 줄어든 {r2.value}': 두 결과를 근거로 달면 코드가 쓴
+    변화 문장이 되고, 한 결과만 달면 근거에 없는 연도로 걸린다 (값을 다른 해에 붙일 수 없다)"""
+    its = items(
+        fig("2020년 서울특별시 인구", 120, "명", ind="인구", period="2020년"),
+        fig("2025년 서울특별시 인구", 100, "명", ind="인구", period="2025년"),
     )
-    wrong = w._misbound("2025년 서울특별시 인구는 2020년보다 줄어든 {r1.value}입니다.", by_id)
-    assert wrong and "그 결과가 아닌 연도(2025년)" in wrong
-    compared = "2025년 서울특별시 인구는 2020년과 비교해 줄어든 {r2.value}입니다."
-    assert w._misbound(compared, by_id) is None
+    cmp = rc.compare(its)
+    allowed = w._allowed_numbers("t", None, its, cmp)
+    text = "2025년 서울특별시 인구는 2020년보다 줄어든 {r2.value}입니다."
+    kept, _, _ = w.check({"summary": [s(text, ["r1", "r2"])]}, its, cmp, allowed)
+    assert kept["summary"][0]["text"].startswith("서울특별시 인구는 2020년({r1.value})에서")
+    _, problems, _ = w.check({"summary": [s(text, ["r2"])]}, its, cmp, allowed)
+    assert any("근거 결과에 없는 연도(2020)" in p for p in problems), problems
 
 
 def test_a_series_and_a_single_year_are_not_a_change_between_two_points() -> None:

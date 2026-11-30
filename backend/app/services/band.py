@@ -215,6 +215,12 @@ def asked_words(texts: list[str]) -> list[Word]:
     return [w for w in words() if _norm(w.word) in norm]
 
 
+def defined_axes(texts: list[str]) -> list[str]:
+    """글에 나온 정의어가 가리키는 축 이름 ('고령산모' → '모의 연령', '황혼이혼' → '결혼생활기간' ·
+    '동거기간'): 그 조건으로 나뉜 표를 찾는 말"""
+    return list(dict.fromkeys(a for w in asked_words(texts) for a in w.dim.split("|")))
+
+
 def _axis_of(d: Dim, dim_word: str, title: str) -> bool:
     """정의어가 가리킨 축인가. dim 은 '|'로 이름 여럿 ('결혼생활기간|동거기간': 같은 축을 표마다
     다르게 부른다). 항목(0번) 칸이 그 축의 구간이면 축 이름이 '항목'이라 표 이름으로 본다

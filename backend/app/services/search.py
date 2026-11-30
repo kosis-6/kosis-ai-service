@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services import agegroup, search_llm, synonyms, timeref, vector_search
+from app.services import agegroup, band, search_llm, synonyms, timeref, vector_search
 from app.services import slots as slot_parser
 from app.services import slots as slots_mod
 
@@ -366,7 +366,11 @@ async def dense_scores(question: str) -> list[float] | None:
 def keyword_query(slots: dict[str, Any]) -> str:
     question = slots.get("question") or slots["topic"]
     question = timeref.RECENT_N_YEARS.sub(" ", question)
-    return synonyms.keyword_text(question, exclude=slots.get("exclude") or None)
+    # 정의어('고령산모' = 모의 연령 35세 이상)는 한 낱말이고 그 축으로 나뉜 표에서 찾는다:
+    # 안의 말('고령')을 동의어로 펼치지 않고 축 이름을 더한다 (그러지 않으면 고령인구 표가 앞선다)
+    defined = [w.word for w in band.asked_words([question])]
+    text = synonyms.keyword_text(question, exclude=slots.get("exclude") or None, whole=defined)
+    return " ".join([text, *band.defined_axes([question])])
 
 
 def query_tokens(slots: dict[str, Any], text: str | None = None) -> list[dict[str, Any]]:
@@ -649,6 +653,10 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
             ok = stem(key) in t.get("words", ())
         if not ok and (y := YEAR_ITEM.match(key)):
             ok = has_year_value(t, y[1])
+        if not ok and (axes := band.defined_axes([item])):
+            # 정의어 조건('고령 산모')은 그 축('모의 연령')이 있는 표에서 칸으로 만든다
+            # (칸으로 실제 만들 수 있는지는 동적 계산이 표 칸으로 다시 본다)
+            ok = any(norm(a) in n for a in axes for n in (t["name_n"], *t["class_n"]))
         if not ok and (a := agegroup.span(item)) and t["age_cov"] is not None:
             lo, hi = t["age_cov"]
             rest = norm(item.replace(a.expr, " "))

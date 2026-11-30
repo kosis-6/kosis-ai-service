@@ -1411,6 +1411,13 @@ def _with_bands(name: str, plan: Plan, dims: list[Dim], tbl_nm: str = "") -> str
     for no, (_, label) in plan.bands.items():
         if _norm(label) in _norm(name):
             continue
+        word = label.split("(")[0].strip()
+        if "(" in label and word and _norm(word) in _norm(name):
+            # 이름에 정의어가 이미 있으면 그 자리에 범위를 붙인다 ('저체중아 출생아 수' →
+            # '저체중아(2.5kg 미만) 출생아 수', 앞에 한 번 더 붙이지 않는다)
+            spaced = r"\s*".join(map(re.escape, word.replace(" ", "")))
+            name = re.sub(spaced, label.replace("\\", "\\\\"), name, count=1)
+            continue
         axis = _axis_name(next(d for d in dims if d.no == no), tbl_nm, dims)
         bare = "(" in label or not axis or _norm(axis) in _norm(name)
         name = f"{label} {name}" if bare else f"{axis} {label} {name}"

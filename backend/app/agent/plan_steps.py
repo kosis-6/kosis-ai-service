@@ -234,8 +234,10 @@ def ground_change(question: str, steps: list[dict[str, Any]], spans: list[str]) 
 
 
 MORE_THAN = re.compile(r"보다\s*(?:값이\s+)?(?:더\s*)?(?:(많|높|크)|(적|낮|작))")
-# 수 말: 아라비아 숫자와 고유어 수 ('2' · '두' · '다섯', agegroup.NATIVE_COUNT)
-NUMBER_WORD = "|".join([r"\d+(?:\.\d+)?", *sorted(agegroup.NATIVE_COUNT, key=len, reverse=True)])
+# 수 말: 아라비아 숫자와 고유어 수 ('2' · '두' · '스무' · '스물다섯', agegroup 의 고유어 수)
+TENS = "|".join(sorted(agegroup.NATIVE_TENS, key=len, reverse=True))
+UNITS = "|".join(sorted(agegroup.NATIVE_UNITS, key=len, reverse=True))
+NUMBER_WORD = rf"\d+(?:\.\d+)?|(?:{TENS})\s*(?:{UNITS})?|(?:{UNITS})"
 # '보다' 바로 앞의 배수 · 비율 ('사망자 수의 2배보다' · '세 곱절보다' · '절반보다' · '120%보다')
 TIMES_BEFORE = re.compile(
     rf"(?:(?:{NUMBER_WORD})\s*(?:배|곱절|곱)|곱절|\d+(?:\.\d+)?\s*(?:%|퍼센트)|절반|반)\s*$"
@@ -251,8 +253,13 @@ def ground_comparison(question: str, steps: list[dict[str, Any]], spans: list[st
     combines = [i for i, s in enumerate(steps) if s.get("op") == "combine"]
     if not m or len(combines) != 1 or len(spans) != 2:
         return []
-    times = TIMES_BEFORE.search(question[: m.start()])
-    if times and (multiple := _multiple(times[0])) is None:
+    said = question[: m.start()]
+    times = TIMES_BEFORE.search(said)
+    if (times or MULTIPLE_MARK.search(said)) and (
+        times is None or (multiple := _multiple(times[0])) is None
+    ):
+        # 질문이 배수를 말했는데 그 수를 읽지 못하면 ('몇 배보다') 배수가 없다고 보고 '차이 > 0'
+        # 으로 덮지 않는다: 계획기가 읽은 조건을 그대로 둔다
         return []
     c = combines[0]
     filters = [s for s in steps if s.get("op") == "filter" and s.get("of") == c]
@@ -280,11 +287,26 @@ def ground_comparison(question: str, steps: list[dict[str, Any]], spans: list[st
     return [f"'{spans[1 - b]}'이 '{spans[b]}'보다 {'많음' if m[1] else '적음'} → 차이로 거름"]
 
 
+def _number(word: str) -> float | None:
+    """'2.5' · '스물다섯' · '두' → 수"""
+    if re.fullmatch(r"\d+(?:\.\d+)?", word):
+        return float(word)
+    m = re.fullmatch(rf"({TENS})?\s*({UNITS})?", word.strip())
+    if not m:
+        return None
+    n = agegroup.NATIVE_TENS.get(m[1] or "", 0) + agegroup.NATIVE_UNITS.get(m[2] or "", 0)
+    return float(n) or None
+
+
+# '보다' 바로 앞의 배수 표지: 앞의 수를 읽지 못해도 배수를 말한 것은 안다
+MULTIPLE_MARK = re.compile(r"(?:배|곱절|곱|%|퍼센트|절반)\s*$")
+
+
 def _multiple(said: str) -> float | None:
     """'2배' · '두 배' · '세 곱절' · '곱절' · '절반' · '120%' → 비율의 기준값"""
     said = said.strip()
     if m := re.match(rf"({NUMBER_WORD})\s*(?:배|곱절|곱)", said):
-        return float(agegroup.NATIVE_COUNT.get(m[1]) or m[1])
+        return _number(m[1])
     if m := re.match(r"(\d+(?:\.\d+)?)\s*(?:%|퍼센트)", said):
         return float(m[1]) / 100
     return {"곱절": 2.0, "절반": 0.5, "반": 0.5}.get(said)
