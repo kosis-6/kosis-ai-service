@@ -66,6 +66,15 @@ def run(coro):
         ("보고서 말고 요약만 해줘", None, False),
         ("리포트 대신 글로 정리해줘", None, False),
         ("기존 보고서 말고 새 보고서로 만들어줘", None, True),
+        # 동사 뒤의 부정도 보고서가 아니다. 거기서 끝나는 거절은 에이전트가 받는다
+        ("보고서 만들지 말고 요약해줘", None, False),
+        ("보고서는 만들지 말고 글로 정리해줘", None, False),
+        ("보고서 작성하지 말고 요약만", None, False),
+        ("보고서 안 만들고 요약만 해줘", None, False),
+        ("리포트로 만들 필요 없이 요약해줘", None, False),
+        ("PDF 뽑지 말고 정리해줘", None, False),
+        ("보고서 만들지 마", None, True),
+        ("보고서 만들지 말고 기존 보고서에 서울 담아줘", None, True),
     ],
 )
 def test_router(q, state, expected):
