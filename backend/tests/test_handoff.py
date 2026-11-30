@@ -132,3 +132,36 @@ def test_plan_conditions_use_understanding_shape() -> None:
     }
     one_year = table_guide._plan_conditions({"year_from": 2023, "year_to": 2023}, whole)
     assert (one_year["year"], one_year["year_end"]) == (2023, None)
+
+
+def _outside_case(scopes: list[str], match: str | None, pick: str = "T1") -> tuple:
+    plan = {
+        "indicators": [{"span": f"지표{i}", "scope": s} for i, s in enumerate(scopes)],
+        "out_of_scope": [f"지표{i}" for i, s in enumerate(scopes) if s == "out"],
+    }
+    result = {"table": {"tbl_id": "T1"}}
+    if match:
+        result["llm_pick"] = {"raw": {"match": match}, "pick": pick}
+    return plan, result
+
+
+def test_review_that_found_the_topic_overrules_an_all_out_plan() -> None:
+    # 계획기는 모두 범위 밖으로 봤지만 표 찾기 검토가 주제를 다루는 표를 골랐다
+    plan, result = _outside_case(["out", "out"], "partial")
+    assert table_guide.plan_outside(plan, result, "ok") == ([], ["지표0", "지표1"])
+    plan, result = _outside_case(["out"], "exact")
+    assert table_guide.plan_outside(plan, result, "partial_match") == ([], ["지표0"])
+
+
+def test_plan_outside_is_kept_without_a_confirming_review() -> None:
+    keep = (["지표0"], [])
+    # 범위 안 지표가 섞였으면 검토가 고른 표는 그 지표의 표일 수 있다
+    plan, result = _outside_case(["in", "out"], "exact")
+    assert table_guide.plan_outside(plan, result, "ok") == (["지표1"], [])
+    # 검토가 없거나 (실패) · 주제를 다루지 않는다고 봤거나 · 다른 표를 골랐으면 계획대로
+    for match, pick in ((None, "T1"), ("none", "T1"), ("exact", "T2")):
+        plan, result = _outside_case(["out"], match, pick)
+        assert table_guide.plan_outside(plan, result, "ok") == keep
+    # 표 찾기가 계산할 수 없는 상태면 계획대로
+    plan, result = _outside_case(["out"], "exact")
+    assert table_guide.plan_outside(plan, result, "clarify") == keep

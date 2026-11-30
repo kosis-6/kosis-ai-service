@@ -1518,6 +1518,27 @@ def test_no_year_question_skips_old_tables(computed, monkeypatch) -> None:
     assert "1980년까지인 표" in trace["dynamic"][0]["skip"]
 
 
+def test_only_old_tables_answer_with_their_last_year_disclosed(computed, monkeypatch) -> None:
+    # 최근 표가 계산하지 못하고 옛 표만 남았다: 옛 표의 마지막 해로 답하고 첫 문장에 밝힌다
+    monkeypatch.setattr(d, "_recent_floor", lambda: 2020)
+    u = _understanding()
+    u["conditions"]["year"] = None
+    cands = [
+        _cand("OLD", 1, picked=True, checks={"region_level": True}, years=(1970, 1980)),
+        _cand("NEW", 2, checks={"region_level": False}, years=(1990, 2025)),
+    ]
+    trace: dict = {}
+    parsed = {k: v for k, v in BASE.items() if k != "year"}
+    res = asyncio.run(
+        d.compute_from_handoff("지금 서울 1인 가구 수", parsed, _found(cands, u), trace)
+    )
+    assert res["status"] == "ok" and trace["handoff"]["used"]["tbl_id"] == "OLD"
+    cc = res["result"]["changed_condition"]
+    assert (cc["name"], cc["from"], cc["to"]) == ("연도", "지금", "1980년")
+    assert res["answer"].startswith("'") and "1980년 값으로 답합니다" in res["answer"]
+    assert trace["dynamic"][0][d.OLD_SKIP] is True
+
+
 def test_word_inside_cell_name() -> None:
     names = {"T": "통근·통학 인구(12세 이상)", "A": "시내·좌석·마을 버스", "B": "전철 지하철",
              "C": "고속 시외 버스", "D": "통근·통학버스"}  # fmt: skip

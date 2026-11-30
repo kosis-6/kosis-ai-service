@@ -2308,6 +2308,7 @@ PAIRS_ASKED = re.compile(r"(쌍둥이|쌍태아)\S*\s*(\S+\s*){0,2}몇\s*쌍")
 NOW_ASKED = re.compile(r"지금|현재|요즘|최근")
 NOW_YEARS = 1
 RECENT_YEARS = 5
+OLD_SKIP = "old_table"  # 계산 기록: 최근 자료가 아니라서만 건너뛴 표 (_latest_old_table)
 
 
 def _recent_floor() -> int | None:
@@ -2808,7 +2809,13 @@ async def _compute_target(
             said = "지금을 물었는데" if now_asked else "연도를 말하지 않았는데"
             why = f"{said} {entry['end_year']}년까지인 표"
             sub["dynamic"].append(
-                {"tbl_id": tbl_id, "kind": entry["kind"], "skip": why, "skip_kind": SKIP_TABLE}
+                {
+                    "tbl_id": tbl_id,
+                    "kind": entry["kind"],
+                    "skip": why,
+                    "skip_kind": SKIP_TABLE,
+                    OLD_SKIP: True,
+                }
             )
             return None, None, sub
         if u.get("projection"):
@@ -3000,6 +3007,29 @@ async def _compute_target(
                 return res
         return None
 
+    # 최근 자료가 아니라서만 건너뛴 표: 다른 표로 답하지 못했으면 그 표의 마지막 해로 답하고
+    # 첫 문장에 밝힌다 (반려동물처럼 한 해만 조사한 통계를 '지금' 물은 경우). 최근 표가 있으면
+    # 그 표가 먼저 답했으니 여기까지 오지 않는다
+    old = [
+        i
+        for i, (res, ask, sub) in enumerate(outcomes)
+        if res is None and ask is None and any(s.get(OLD_SKIP) for s in sub["dynamic"])
+    ]
+    if old:
+        recent = None  # attempt 가 보는 최근 기준을 푼다
+        for i, out in zip(old, await run_round(old, False), strict=True):
+            res, _, sub = out
+            for step in sub["dynamic"]:
+                step["retry"] = "최근 표로 답하지 못해 가장 최근 조사로 다시 계산"
+            merge(sub)
+            outcomes[i] = out
+            if is_ok(res):
+                entry = entries[i]
+                trace["handoff"]["used"] = {"tbl_id": entry["tbl_id"], "kind": entry["kind"]}
+                swap = _latest_old_table(entry, now_asked)
+                flow.add("대안 답변", "ok", f"{entry['tbl_id']} 연도 {swap.before} → {swap.after}")
+                return substitute.mark_response(res, swap)
+
     async def run(entry: dict, q_alt: dict) -> dict | None:
         sub: dict = {"dynamic": []}
         res, _ = await compute(entry, q_alt, sub)
@@ -3054,6 +3084,15 @@ def _age_bands(tbl_id: str) -> list[tuple[int, int | None]]:
                 {b for n in d.codes.values() if (b := lookup.parse_age(n))}, key=lambda b: b[0]
             )
     return []
+
+
+def _latest_old_table(entry: dict, now_asked: bool) -> "substitute.Swap":
+    """최근 자료가 없는 통계를 가장 최근 조사 해로 답한 대안 (연도 하나를 바꿈)"""
+    end = entry["end_year"]
+    name = entry.get("tbl_nm") or "이 통계"
+    asked = "지금" if now_asked else "최신"
+    lead = f"'{name}' 통계는 {end}년 자료까지만 있어 가장 최근인 {end}년 값으로 답합니다."
+    return substitute.Swap("연도", asked, f"{end}년", {"year": end}, lead, because="old_table")
 
 
 async def _substituted(

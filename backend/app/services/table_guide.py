@@ -339,6 +339,32 @@ SEX_SAID = {
     "여": re.compile(r"여(자|성)|남녀|(?<![구특])성별"),
 }
 YEAR_SAID = re.compile(r"(?:19|20)\d{2}(?!\d|\s*세대)")
+REVIEW_COVERS = ("exact", "partial")
+
+
+def plan_outside(
+    plan: dict[str, Any], result: dict[str, Any], status: str | None
+) -> tuple[list[str], list[str]]:
+    """계획기가 범위 밖으로 본 지표 (남길 것, 버린 것).
+
+    계획기는 카탈로그 설명만 보고 범위를 정하고, 표 찾기 검토(llm_pick)는 찾은 표를 보고 정한다.
+    계획이 지표를 모두 범위 밖으로 봤는데 검토가 질문 주제를 다루는 표를 골랐으면(match exact ·
+    partial) 두 판단이 맞선다: 표를 실제로 본 검토를 따르고 계획의 범위 밖은 버린다
+    ('개 키우는 가구'를 다른 부처 조사로 봤지만 인구총조사 표가 있는 경우).
+    범위 안 지표가 하나라도 있으면 검토가 고른 표는 그 지표의 표일 수 있어 계획을 그대로 둔다."""
+    outside = [str(o) for o in plan.get("out_of_scope") or []]
+    inds = plan.get("indicators") or []
+    if not outside or status not in COMPUTABLE:
+        return outside, []
+    if not inds or any(i.get("scope") != "out" for i in inds):
+        return outside, []
+    pick = result.get("llm_pick") or {}
+    picked = (result.get("table") or {}).get("tbl_id")
+    if not picked or pick.get("pick") != picked:
+        return outside, []
+    if (pick.get("raw") or {}).get("match") not in REVIEW_COVERS:
+        return outside, []
+    return [], outside
 
 
 def build_handoff(
@@ -372,6 +398,7 @@ def build_handoff(
 
     combine = plan.get("combine") or {}
     pick = result.get("llm_pick") or {}
+    outside, overruled = plan_outside(plan, result, status)
     return {
         "version": HANDOFF_VERSION,
         "question": question,
@@ -386,7 +413,9 @@ def build_handoff(
             "note": combine.get("note"),
             "num": combine.get("num") or None,
             "den": combine.get("den") or None,
-            "out_of_scope": list(plan.get("out_of_scope") or []),
+            "out_of_scope": outside,
+            # 계획은 범위 밖으로 봤지만 표 찾기 검토가 맞는 표를 골라 버린 것 (plan_outside)
+            **({"scope_overruled": overruled} if overruled else {}),
             # 재계획(agent/replan.py)이 내는 칸: which_larger의 pair, sum의 over, rank의 within·axis
             **{
                 k: combine.get(k)
