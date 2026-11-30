@@ -2,7 +2,7 @@
 
 import asyncio
 
-from app.services import asked, dict_binding
+from app.services import asked, dict_binding, indicators, qa
 
 PLAN = {
     "shared": {"region": "서울", "year": 2020},
@@ -53,6 +53,10 @@ def test_gate_checks_each_indicator_against_its_own_table(monkeypatch):
 
     monkeypatch.setattr(asked, "plan", fake_plan)
     monkeypatch.setattr(dict_binding, "shadow", fake_shadow)
+    # 대상의 말에 공통 조건을 붙이는 qa.measure_question 이 지역 이름을 통계 DB(region_aliases)에서
+    # 찾는다. 통계 테이블이 없는 CI 에서 실패했다: 다른 테스트처럼 지역 찾기를 바꿔 둔다
+    monkeypatch.setattr(indicators, "find_regions", lambda t: ["서울"] if "서울" in t else [])
+    monkeypatch.setattr(qa, "_resolve_short_region", lambda word: None)
     result = {
         "status": "ok",
         "split_by": "indicator",
