@@ -34,6 +34,7 @@ from app.services import (
     timeref,
     understand_merged,
 )
+from app.services import band as unit_band
 from app.services.hcx_client import HcxClient, HcxError
 from app.services.josa import josa, ro
 from app.services.memory_cache import MISSING, MemoryCache
@@ -519,6 +520,32 @@ UNSUPPORTED_MEASURE = re.compile(
     r"\d+\s*년\s*반|\d+\s*개월|(?:결혼|혼인|동거|거주|근속|재직)\s*기간|체중|몸무게|키가|"
     r"임신\s*(?:기간|주수|\d+\s*주)|\d+\s*주\s*(?:차|에서|부터|\s*~|\s*사이|\s*만에|\s*미만|\s*이상)"
 )
+
+
+def unsplit_condition(question):
+    """사전 지표가 나눠 두지 않은 조건 (체중 · 임신 주수 · 혼인 기간 · '5년 미만' 같은 단위 구간,
+    '고령산모' · '저체중아' 같은 구간 정의어). 사전으로는 그 값을 낼 수 없어 그 조건으로 나뉜
+    통계표를 찾는다. 연도 범위('2015~2024년')는 기간이라 뺀다"""
+    if words := unit_band.asked_words([question]):
+        return words[0].word
+    if m := UNSUPPORTED_MEASURE.search(question):
+        return m[0].strip()
+    for b, shown in unit_band.parse_ask(question):
+        if not (b.unit == "년" and any(v is not None and v >= 1900 for v in (b.lo, b.hi))):
+            return shown
+    return None
+
+
+def _unsplit(indicator, cond):
+    """사전으로 답하지 않고 그 조건으로 나뉜 통계표를 찾는다 (unknown_indicator → 통계표 찾기)"""
+    return {
+        "status": "unknown_indicator",
+        "indicator": indicator,
+        "reason": f"{indicator} 자료는 '{cond}' 조건으로 나뉘어 있지 않아 "
+        "그 조건으로 나뉜 통계표를 찾아야 합니다.",
+    }
+
+
 WILL_CHANGE = r"(오를|내릴|늘|줄|늘어날|줄어들|증가할|감소할|떨어질|올라갈|내려갈|회복할|반등할)"
 PREDICT = re.compile(rf"앞으로|향후|미래에?|전망|예측|예상(?!보다)|{WILL_CHANGE}\s*(까|지)")
 GUESS_TAIL = re.compile(r"(?:것|거)\s*같|(?:될|할)\s*(?:거|것)\s*래")
@@ -2596,8 +2623,8 @@ def _read_question(question, parsed, fix):
     if CAUSAL.search(question) and kind not in ("causal", "composition", "other"):
         fix("type", "causal", "원인·효과를 묻는 질문")
         kind = "causal"
-    if (m := UNSUPPORTED_MEASURE.search(question)) and kind not in ("other", "parse_error"):
-        parsed["unsupported_condition"] = m[0].strip()
+    if kind not in ("other", "parse_error") and (cond := unsplit_condition(question)):
+        parsed["unsupported_condition"] = cond
     guess = asks_guess(question)
     if guess:
         parsed["guess"] = True
@@ -3314,11 +3341,7 @@ def _compute(q):
         return _mean_of_regions(q)
     if q.get("cross"):
         if cond := q.get("unsupported_condition"):
-            return {
-                "status": "band_mismatch",
-                "indicator": ind,
-                "reason": f"'{cond}' 조건으로 나뉜 자료가 없어 그 값을 낼 수 없습니다.",
-            }
+            return _unsplit(ind, cond)
         if q["cross"].get("dynamic"):
             return {
                 "status": CROSS_DYNAMIC,
@@ -3394,14 +3417,7 @@ def _compute(q):
         }
 
     if (cond := q.get("unsupported_condition")) and not q.get("dynamic_spec"):
-        where = " ".join(regions) if regions else "전국"
-        return {
-            "status": "band_mismatch",
-            "indicator": sp["name"],
-            "reason": f"{sp['name']} 자료는 '{cond}' 조건으로 나뉘어 있지 않아 "
-            "그 값을 낼 수 없습니다.",
-            "alternative": f"대신 조건 없는 {where} {sp['name']}는 확인할 수 있습니다",
-        }
+        return _unsplit(sp["name"], cond)
 
     survey = (q.get("asked") or {}).get("survey")
     if survey and not dyn and (alt := indicators.alt_spec(sp, survey, year=q.get("year"))):

@@ -195,44 +195,57 @@ class Union:
     dim_no: int
     codes: tuple[str, ...]
     label: str  # 답에 쓰는 말 ("저체중아(2.5kg 미만)")
+    defined: bool = False  # 정의어에서 온 구간 ('고령산모'): 질문이 그 조건을 이름으로 말했다
 
 
-def find(texts: list[str], dims: list[Dim], region_dim: int | None) -> list[Union]:
+def asked_words(texts: list[str]) -> list[Word]:
+    """질문 글에 나온 정의어 ('고령산모' · '저체중아')"""
+    norm = _norm(" ".join(t for t in texts if t))
+    return [w for w in words() if _norm(w.word) in norm]
+
+
+def _axis_of(d: Dim, dim_word: str, title: str) -> bool:
+    """정의어가 가리킨 축인가. dim 은 '|'로 이름 여럿 ('결혼생활기간|동거기간': 같은 축을 표마다
+    다르게 부른다). 항목(0번) 칸이 그 축의 구간이면 축 이름이 '항목'이라 표 이름으로 본다
+    ('모의 연령별(5세간격) 출생' 표의 항목 '35-39세(명)')"""
+    names = [d.name, title] if d.no == 0 and title else [d.name]
+    return any(_norm(w) in _norm(n) for w in dim_word.split("|") for n in names)
+
+
+def find(texts: list[str], dims: list[Dim], region_dim: int | None, title: str = "") -> list[Union]:
     """질문 글(또는 조건 말)에서 단위 있는 범위 · 정의어를 찾아 각 축의 구간 합으로 잇는다"""
     out: list[Union] = []
     seen: set[int] = set()
     joined = " ".join(t for t in texts if t)
-    norm = _norm(joined)
     asks: list[tuple[Band, str, str | None]] = [(b, shown, None) for b, shown in parse_ask(joined)]
-    for w in words():
-        if _norm(w.word) in norm:
-            for b, shown in parse_ask(w.range):
-                asks.append((b, f"{w.word}({shown})", w.dim))
-            if w.range.endswith(("세 이상", "세 미만", "세 이하")) or "세" in w.range:
-                if parsed := lookup.parse_age(w.range):
-                    asks.append(
-                        (
-                            Band(
-                                float(parsed[0]),
-                                None if parsed[1] is None else float(parsed[1]),
-                                "세",
-                            ),
-                            f"{w.word}({w.range})",
-                            w.dim,
-                        )
+    for w in asked_words(texts):
+        for b, shown in parse_ask(w.range):
+            asks.append((b, f"{w.word}({shown})", w.dim))
+        if w.range.endswith(("세 이상", "세 미만", "세 이하")) or "세" in w.range:
+            if parsed := lookup.parse_age(w.range):
+                asks.append(
+                    (
+                        Band(
+                            float(parsed[0]),
+                            None if parsed[1] is None else float(parsed[1]),
+                            "세",
+                        ),
+                        f"{w.word}({w.range})",
+                        w.dim,
                     )
+                )
     for ask, shown, dim_word in asks:
         for d in dims:
             if d.no == region_dim or d.no in seen:
                 continue
-            if dim_word and _norm(dim_word) not in _norm(d.name):
+            if dim_word and not _axis_of(d, dim_word, title):
                 continue
             age = ask.unit == "세"
             if age and not (dim_word and d.is_age()):
                 continue  # 사람 연령은 lookup._age_codes 가 맡는다. 정의어가 가리킨 연령 축만
             codes = union_codes(d, ask, age=age)
             if codes:
-                out.append(Union(d.no, tuple(codes), shown))
+                out.append(Union(d.no, tuple(codes), shown, defined=dim_word is not None))
                 seen.add(d.no)
                 break
     return out

@@ -2747,3 +2747,81 @@ def test_settle_without_total_answers_first_candidate() -> None:
     assert why is None and plan.pick[1] == "1"
     assert plan.settled[1] == [("1", "10~15년"), ("2", "15~20년"), ("3", "20년 이상")]
     assert "첫 후보" in plan.defaults[-1] and "10~15년" in plan.defaults[-1]
+
+
+def test_numbers_are_not_split_to_match_a_cell() -> None:
+    """'2024년'을 '20∼24년' 칸('20' · '4년')으로, '2023년'의 끝을 '3년' 칸으로 읽지 않는다"""
+    cohabit = d.Dim(2, "동거기간별", {"00": "계", "10": "0∼4년", "60": "20∼24년"})
+    assert d._word_hits("2024년 혼인 지속기간 5년 미만 이혼 건수", cohabit) == []
+    years = d.Dim(2, "동거기간별", {"00": "계", "03": "3년", "50": "20년 이상"})
+    assert d._text_hits("2023년 황혼이혼 건수", [years], set()) == {}
+    assert d._text_hits("동거 3년 이혼 건수", [years], set()) == {2: ["03"]}
+
+
+def divorce_table(fake_table: dict) -> None:
+    items = d.Dim(0, "항목", {"T4": "이혼"})
+    cohabit = d.Dim(
+        2,
+        "동거기간별",
+        {"00": "계", "10": "0∼4년", "20": "5∼9년", "50": "20년이상", "60": "20∼24년",
+         "80": "30년이상"},
+    )  # fmt: skip
+    fake_table["tables"]["DT_1PL1502"] = ([items, ONE_PERSON[1], cohabit], 1, "시도")
+    fake_table["units"]["DT_1PL1502"] = ("건", True)
+
+
+def test_band_answer_names_the_band_and_lists_every_cell(fake_table: dict) -> None:
+    """구간 합은 이름에 구간을, 계산식에 더한 칸을 모두 적는다. 칸 이름과 글자가 같은 구간
+    ('20년 이상' → '20년이상')도 구간으로 둔다 (칸 이름만으로는 '20년이상 수'가 된다)"""
+    divorce_table(fake_table)
+    spec = build("2024년 혼인 지속기간 5년 미만 이혼 건수", indicator="이혼 건수")
+    assert spec["sources"][0]["filters"]["c2_id"] == ["10"]
+    assert spec["name"] == "동거기간 5년 미만 이혼 건수"
+    assert "동거기간별 0∼4년 (5년 미만)" in spec["formula"]
+    spec = build("2023년 동거기간 20년 이상 이혼 건수", indicator="이혼 건수")
+    assert spec["name"] == "동거기간 20년 이상 이혼 건수"
+    weight_table(fake_table)
+    fake_table["units"]["DT_1PL1502"] = ("명", True)
+    spec = build("2024년 3kg 이상 출생아 수", indicator="출생아 수")
+    assert spec["name"] == "출생시 체중 3kg 이상 출생아 수"
+    assert "출생시 체중별 3.0 - 3.4㎏ (3kg 이상)" in spec["formula"]
+
+
+def test_definition_word_needs_its_cells(fake_table: dict, monkeypatch) -> None:
+    """정의어('고령산모' = 모의 연령 35세 이상)를 칸으로 만들지 못하는 표는 조건을 버린 전체 값을
+    내지 않는다. 항목 축에 연령 칸이 있는 표는 표 이름의 축 이름으로 잇는다"""
+    items = d.Dim(0, "항목", {"T1": "출생아수(명)"})
+    fake_table["tables"]["DT_1PL1502"] = ([items, ONE_PERSON[1]], 1, "시도")
+    fake_table["units"]["DT_1PL1502"] = ("명", True)
+    spec, why = d.build(
+        "DT_1PL1502", "2024년 고령산모 출생아 수", {**BASE, "indicator": "출생아 수"}
+    )
+    assert spec is None and "'고령산모'" in why
+    ages = {"T1": "출생아수(명)", "T5": "30-34세(명)", "T6": "35-39세(명)", "T7": "40-44세(명)"}
+    fake_table["tables"]["DT_1PL1502"] = ([d.Dim(0, "항목", ages), ONE_PERSON[1]], 1, "시도")
+    title = "시군구/ 모의 평균 출산연령, 모의 연령별(5세간격) 출생"
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": title})
+    spec = build("2024년 고령산모 출생아 수", indicator="출생아 수")
+    assert spec["name"] == "고령산모(35세 이상) 출생아 수"
+    assert "항목 35-39세(명) + 40-44세(명)" in spec["formula"]
+
+
+def test_scope_notice_keeps_only_what_was_not_answered() -> None:
+    """계획이 지표를 모두 범위 밖으로 봤는데 표로 계산하면 '답하지 못했다'고 적지 않는다"""
+    h = {
+        "combine": {"out_of_scope": ["저체중아 비율"]},
+        "plan": {"indicators": [{"span": "저체중아 비율", "scope": "out"}]},
+    }
+    assert d.answered_scope(h)["out_of_scope"] == []
+    h["plan"]["indicators"].append({"span": "출생아 수", "scope": "in"})
+    assert d.answered_scope(h)["out_of_scope"] == ["저체중아 비율"]
+
+
+def test_unit_from_item_name_when_no_unit_is_loaded(fake_table: dict, monkeypatch) -> None:
+    items = d.Dim(0, "항목", {"T6": "35-39세(명)", "T0": "모의 평균 출산 연령(세)"})
+    fake_table["tables"]["DT_1PL1502"] = ([items], None, "전국")
+    monkeypatch.setattr(lookup, "_in", lambda col, tbl_id, n, codes: ("true", []))
+    monkeypatch.setattr(lookup, "_tbl_key", lambda tbl_id: 1)
+    monkeypatch.setattr(d, "_rows", lambda sql, params: [{"whole": True}])
+    assert d._item_unit("DT_1PL1502", "T6") == ("명", True)
+    assert d._item_unit("DT_1PL1502", "T0") is None  # '세'는 세는 단위가 아니다

@@ -97,10 +97,38 @@ def test_mother_age_definition_word(monkeypatch) -> None:
         ),
     )
     found = band.find(["고령산모 비중"], [MOTHER, WEIGHT], None)
-    assert found == [band.Union(3, ("40", "45", "50", "56"), "고령산모(35세 이상)")]
+    assert found == [band.Union(3, ("40", "45", "50", "56"), "고령산모(35세 이상)", defined=True)]
     found = band.find(["저체중아 출산 비중"], [MOTHER, WEIGHT], None)
-    assert found == [band.Union(4, ("10", "20", "30"), "저체중아(2.5kg 미만)")]
+    assert found == [band.Union(4, ("10", "20", "30"), "저체중아(2.5kg 미만)", defined=True)]
     # 사람 연령(35세 이상 인구)은 여기서 잇지 않는다 (lookup._age_codes 의 몫)
     assert band.find(["35세 이상 인구"], [MOTHER, WEIGHT], None) == []
     # 정의어가 없는 표에서는 아무것도 잇지 않는다
     assert band.find(["고령산모 비중"], [WEIGHT], None) == []
+
+
+def test_definition_word_axis_by_title_or_other_names(monkeypatch) -> None:
+    """정의어의 축은 표마다 이름이 달라 '|'로 여럿 둔다 ('결혼생활기간|동거기간'). 항목 축에 연령
+    칸이 있는 표('35-39세(명)')는 축 이름이 '항목'이라 표 이름으로 본다"""
+    monkeypatch.setattr(
+        band,
+        "words",
+        lambda: (
+            band.Word("고령산모", "모의 연령", "35세 이상"),
+            band.Word("황혼이혼", "결혼생활기간|동거기간", "20년 이상"),
+        ),
+    )
+    found = band.find(["황혼이혼 건수"], [COHABIT], None)
+    assert found == [band.Union(2, ("05",), "황혼이혼(20년 이상)", defined=True)]
+    items = Dim(
+        0,
+        "항목",
+        {"T1": "출생아수(명)", "T5": "30-34세(명)", "T6": "35-39세(명)", "T7": "40-44세(명)",
+         "T8": "45-49세(명)"},
+    )  # fmt: skip
+    title = "시군구/ 모의 평균 출산연령, 모의 연령별(5세간격) 출생"
+    assert band.find(["고령산모 출생아 수"], [items], None) == []
+    assert band.find(["고령산모 출생아 수"], [items], None, title) == [
+        band.Union(0, ("T6", "T7", "T8"), "고령산모(35세 이상)", defined=True)
+    ]
+    # 숫자 범위는 정의어가 아니다
+    assert band.find(["동거 20년 이상 이혼"], [COHABIT], None)[0].defined is False

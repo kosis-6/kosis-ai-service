@@ -2110,6 +2110,17 @@ def test_region_not_in_year_is_not_turned_into_table_guide() -> None:
     assert s._year_found_elsewhere({**res, "status": "out_of_range"}, found)
 
 
+def test_year_in_a_table_of_another_survey_is_not_offered(monkeypatch) -> None:
+    """그해 값이 있는 표라도 집계 대상이 다른 조사면 (외국인주민 수 ↔ 인구총조사 외국인)
+    '그해 자료는 아래 통계표에 있다'고 하지 않는다"""
+    res = {"status": "out_of_range", "result": {}}
+    found = {"status": "ok", "handoff": _handoff("exact", True)}
+    monkeypatch.setattr(dynamic_indicator, "other_population", lambda q, tbl_id: "다른 조사")
+    assert s._year_found_elsewhere(res, found, "2025년 외국인주민 수") is None
+    monkeypatch.setattr(dynamic_indicator, "other_population", lambda q, tbl_id: None)
+    assert s._year_found_elsewhere(res, found, "2025년 외국인주민 수")
+
+
 def test_projection_suggestion_and_follow_ups_are_not_searched(talk: Talk, monkeypatch) -> None:
     talk.fail_when = lambda parsed: True
     talk.dynamic = _computed(42)

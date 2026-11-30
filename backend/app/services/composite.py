@@ -142,6 +142,7 @@ async def plan(question: str, spans: list[str], record: dict) -> dict | None:
         if steps is not None:
             fixed = plan_steps.ground_comparison(question, steps, spans)
             fixed = fixed or plan_steps.ground_combine(question, steps)
+            fixed = [*fixed, *plan_steps.ground_change(question, steps, spans)]
             if fixed:
                 record.setdefault("fixed", []).extend(fixed)
         if steps is not None:

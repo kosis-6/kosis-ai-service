@@ -808,13 +808,30 @@ def test_unsupported_condition(question: str, condition) -> None:
     assert p.get("unsupported_condition") == condition
 
 
-def test_unsupported_condition_is_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unsupported_condition_goes_to_table_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """사전 지표가 나눠 두지 않은 조건은 버리지도 거절하지도 않고 통계표 찾기로 넘긴다
+    (unknown_indicator): 출생 통계에는 체중 · 임신 주수별 표가 있다"""
     monkeypatch.setattr(qa.lookup, "refresh_if_reloaded", lambda: False)
     monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
     q = parsed(indicator="출생아 수", regions=[], year=2025, unsupported_condition="3.2kg")
     r = qa.compute(q)
-    assert r["status"] == "band_mismatch" and "'3.2kg' 조건" in r["reason"]
-    assert "조건 없는 전국 출생아 수는 확인할 수 있습니다" in r["alternative"]
+    assert r["status"] == "unknown_indicator" and "'3.2kg' 조건" in r["reason"]
+
+
+@pytest.mark.parametrize(
+    ("question", "condition"),
+    [
+        ("2024년 혼인 지속기간 5년 미만 이혼 건수", "5년 미만"),
+        ("2024년 고령산모 출생아 수", "고령산모"),
+        ("2024년 저체중아 수", "저체중아"),
+        ("2.5kg 미만 출생아 수", "2.5kg"),
+        ("2015~2024년 출생아 수", None),  # 연도 범위는 기간
+        ("최근 5년 출생아 수", None),
+        ("65세 이상 인구", None),
+    ],
+)
+def test_unsplit_condition(question: str, condition) -> None:
+    assert qa.unsplit_condition(question) == condition
 
 
 @pytest.mark.parametrize(

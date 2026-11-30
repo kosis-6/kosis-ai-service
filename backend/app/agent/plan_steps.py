@@ -178,6 +178,37 @@ def ground_combine(question: str, steps: list[dict[str, Any]]) -> list[str]:
     return fixed
 
 
+# 두 시점의 변화를 무엇으로 물었나: 율 · 률이면 비율(rate), 폭 · 양 · 몇 명이면 차이(diff)
+CHANGE_SAID = {
+    "rate": re.compile(r"(?:증가|감소|증감|변화|변동|성장|상승|하락)\s*[율률]"),
+    "diff": re.compile(
+        r"(?:증가|감소|증감|변화|변동|상승|하락)\s*(?:폭|량|분)|몇\s*(?:명|건|가구)\s*(?:늘|줄)"
+    ),
+}
+
+
+def ground_change(question: str, steps: list[dict[str, Any]], spans: list[str]) -> list[str]:
+    """질문이 변화를 율('인구 증가율')로 물었으면 change 를 rate, 폭 · 양으로 물었으면 diff 로
+    맞춘다 → 고친 내용. 계획기가 '증가율'을 묻는 질문에 차이를 세워 명 단위 순위를 내기도 한다.
+    지표 구절 속의 말('자연증가율')은 지표 이름이라 빼고 읽는다. 구절이 변화 말까지 품었으면
+    ('인구 증가율') 측정('인구')만 뺀다"""
+    text = question
+    for span in sorted((s for s in spans if s), key=len, reverse=True):
+        measure = next(
+            (m for t in CHANGE_TAIL.values() if (m := _measure_of(span, t, question))), span
+        )
+        text = text.replace(measure, " ")
+    said = [how for how, pat in CHANGE_SAID.items() if pat.search(text)]
+    if len(said) != 1:
+        return []
+    fixed = []
+    for step in steps:
+        if step.get("op") == "change" and step.get("how", "diff") != said[0]:
+            fixed.append(f"change.how {step.get('how')} → {said[0]} (질문이 말한 변화)")
+            step["how"] = said[0]
+    return fixed
+
+
 MORE_THAN = re.compile(r"보다\s*(?:\S{1,8}\s+)?(?:더\s*)?(?:(많|높|크)|(적|낮|작))")
 
 
@@ -222,8 +253,6 @@ def change_bases(question: str, steps: list[dict[str, Any]], spans: list[str]) -
     ('자연증가율')을 찾는다. 변화는 change 가 계산하므로 get 은 말을 뗀 측정 ('인구')을
     가져와야 한다. '자연증가율'처럼 한 낱말 안의 말은 떼지 않는다: 띄어 쓴 말이거나 뗀 나머지가
     사전 지표일 때만"""
-    from app.agent.plan import dict_name
-
     out: dict[int, str] = {}
     for s in steps:
         tail = CHANGE_TAIL.get(s.get("how", "diff")) if s.get("op") == "change" else None
@@ -233,12 +262,21 @@ def change_bases(question: str, steps: list[dict[str, Any]], spans: list[str]) -
         i = steps[src].get("indicator")
         if steps[src].get("op") != "get" or not (isinstance(i, int) and 0 <= i < len(spans)):
             continue
-        if not (m := tail.search(spans[i] or "")):
-            continue
-        base = spans[i][: m.start()].strip()
-        if base and base in question and (m[0][0].isspace() or dict_name(base)):
+        if base := _measure_of(spans[i], tail, question):
             out[i] = base
     return out
+
+
+def _measure_of(span: str, tail: re.Pattern, question: str) -> str | None:
+    """지표 구절에서 변화 말을 뗀 측정 ('인구 증가율' → '인구'). 뗄 수 없으면 None"""
+    from app.agent.plan import dict_name
+
+    if not (m := tail.search(span or "")):
+        return None
+    base = span[: m.start()].strip()
+    if base and base in question and (m[0][0].isspace() or dict_name(base)):
+        return base
+    return None
 
 
 def _combine_how(why: str) -> str:

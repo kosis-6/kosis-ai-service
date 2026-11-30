@@ -3189,7 +3189,7 @@ def searchable_after(res: dict) -> bool:
     )
 
 
-def _year_found_elsewhere(res: dict, found: dict) -> str | None:
+def _year_found_elsewhere(res: dict, found: dict, asked: str = "") -> str | None:
     result = res.get("result") or {}
     if res.get("status") != "out_of_range" or found.get("status") not in ("ok", "partial_match"):
         return None
@@ -3205,6 +3205,10 @@ def _year_found_elsewhere(res: dict, found: dict) -> str | None:
         None,
     )
     if not picked or (picked.get("checks") or {}).get("year") is not True:
+        return None
+    if asked and dynamic_indicator.other_population(asked, picked.get("tbl_id") or ""):
+        # 그해가 있어도 집계 대상이 다른 조사의 표다 (외국인주민 수 ↔ 인구총조사 외국인):
+        # '그해 자료는 아래 표에 있다'고 하지 않고 기간 밖 안내를 둔다
         return None
     name = (res.get("parsed") or {}).get("indicator") or result.get("indicator")
     span = result.get("available_years") or []
@@ -3237,7 +3241,7 @@ async def _search_after(
     }
     if computed is None or (computed.get("status") != "ok" and not computed.get("clarification")):
         recs = found.get("recommendations") or []
-        if (head := _year_found_elsewhere(res, found)) is not None:
+        if (head := _year_found_elsewhere(res, found, searched or asked)) is not None:
             trace["replaced"] = {
                 "indicator": parsed.get("indicator"),
                 "answer": lead(res.get("answer") or ""),

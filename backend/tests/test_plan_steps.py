@@ -160,3 +160,27 @@ def test_change_gets_the_measure_without_the_change_word() -> None:
     assert ps.change_bases("출생아 수 증가 상위 3곳", steps, ["출생아 수 증가"]) == {0: "출생아 수"}
     no_change = [steps[0], {"op": "rank", "of": 0, "top": 3}]
     assert ps.change_bases(q, no_change, ["인구 증가율"]) == {}
+
+
+def test_change_follows_the_rate_or_amount_the_question_states() -> None:
+    """'인구 증가율'을 물었는데 계획이 차이(diff)를 세우면 명 단위 순위가 된다: 율이면 rate,
+    폭 · 양이면 diff 로 맞춘다. 지표 이름 속의 율('자연증가율')은 변화를 말한 것이 아니다"""
+
+    def steps(how):
+        return [
+            {"op": "get", "indicator": 0, "years": ["2016", "2025"]},
+            {"op": "change", "of": 0, "from": "2016", "to": "2025", "how": how},
+            {"op": "rank", "of": 1, "top": 3},
+        ]
+
+    q = "2016년 대비 2025년 인구 증가율 상위 3개 시군구"
+    for spans in (["인구"], ["인구 증가율"]):
+        plan = steps("diff")
+        assert ps.ground_change(q, plan, spans) == ["change.how diff → rate (질문이 말한 변화)"]
+        assert plan[1]["how"] == "rate"
+    plan = steps("rate")
+    assert ps.ground_change("합계출산율 증가폭 상위 3개 시도", plan, ["합계출산율"])
+    assert plan[1]["how"] == "diff"
+    plan = steps("diff")
+    assert ps.ground_change("자연증가율이 가장 많이 오른 시도", plan, ["자연증가율"]) == []
+    assert plan[1]["how"] == "diff"
