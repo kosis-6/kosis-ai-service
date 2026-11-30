@@ -1581,11 +1581,12 @@ def _movement_route(question):
 
 
 def _one_region_years(parsed, fix):
-    """한 지역의 두 연도 비교를 추이로 해석해 화면에도 기간을 표시한다."""
+    """두 연도 비교를 추이로 해석해 화면에도 기간을 표시한다. 지역이 여럿이면 지역별 추이로
+    (끝 해 하나만 견주면 물은 시작 해가 말없이 빠진다)"""
     y0, y1 = parsed.get("start_year"), parsed.get("end_year")
     if (
         parsed.get("type") == "compare"
-        and len(parsed.get("regions") or []) == 1
+        and len(parsed.get("regions") or []) >= 1
         and y0
         and y1
         and y0 != y1
@@ -1593,7 +1594,8 @@ def _one_region_years(parsed, fix):
         and not parsed.get("indicators")
         and not parsed.get("group")
     ):
-        fix("type", "trend", "한 지역의 두 연도 비교는 그 기간의 추이")
+        one = len(parsed["regions"]) == 1
+        fix("type", "trend", f"{'한 지역' if one else '지역마다'}의 두 연도 비교는 그 기간의 추이")
 
 
 def _change_rank(question, parsed, fix):
@@ -3440,14 +3442,30 @@ def _compute(q):
         if kind not in ("value", "trend", "compare", "rank"):
             kind = "value"
 
-    def calc(rs):
+    def calc(rs, at=None):
+        at = at or q
         if sp["method"] == "lookup":
-            return _compute_lookup(q, sp, kind, rs, year, sex, ages)
-        return _compute_population(q, sp["name"], kind, rs, year, sex, ages, hi)
+            return _compute_lookup(at, sp, kind, rs, year, sex, ages)
+        return _compute_population(at, sp["name"], kind, rs, year, sex, ages, hi)
+
+    def calc_since(r):
+        """지역마다 추이: 시작 해에 아직 없던 지역(세종 등)은 생긴 해부터 보고 그렇게 밝힌다.
+        한 지역 때문에 다른 지역의 답까지 거절하지 않는다"""
+        part = calc([r])
+        born = part.get("available_from") or indicators.FOUNDED.get(part.get("region"))
+        end = q.get("end_year") or year
+        if part.get("status") != "region_not_in_year" or not born or born > end:
+            return part
+        again = calc([r], {**q, "start_year": born})
+        if again.get("status") == "ok":
+            where = part.get("region") or r
+            note = f"{josa(where, '은는')} {born}년에 생겨 {born}년부터 봤습니다"
+            again["notes"] = [note, *(again.get("notes") or [])]
+        return again
 
     try:
         if kind == "trend" and len(regions) > 1 and q.get("aggregate") != "sum":
-            result = _combine([calc([r]) for r in regions[:MAX_TREND_REGIONS]], by="region")
+            result = _combine([calc_since(r) for r in regions[:MAX_TREND_REGIONS]], by="region")
             if result.get("status") == "ok" and len(regions) > MAX_TREND_REGIONS:
                 result["split"][0].setdefault("notes", []).append(
                     f"지역이 많아 앞의 {MAX_TREND_REGIONS}곳만 연도별로 봤습니다"
@@ -3533,6 +3551,13 @@ def _rank_by_change(q, hi):
         for r in now.get("ranking") or []
         if r.get("value") is not None and prev.get(r["region"]) is not None
     ]
+    # 두 해 중 한 해 값이 없는 지역은 순위에서 빼되 말없이 빼지 않는다 (세종의 2010년 등)
+    kept = {r["region"] for r in rows}
+    left = [
+        name
+        for name in dict.fromkeys([r["region"] for r in now.get("ranking") or []] + list(prev))
+        if name not in kept
+    ]
     decrease = q["rank_by"] == "decrease"
     rows.sort(key=lambda r: r["value"], reverse=not decrease)
     # 두 해를 직접 물은 지역별 비교('2020년과 2024년 … 시군별')는 모든 지역
@@ -3551,10 +3576,24 @@ def _rank_by_change(q, hi):
         # 변화량의 단위는 지표의 차이 단위 (비율이면 %p). 두 해의 값은 원래 단위로 보인다
         unit=_change_unit(q, now),
         value_unit=now.get("unit", ""),
-        notes=[f"{start}년 → {year}년 변화량으로 순위를 매겼습니다", *(now.get("notes") or [])],
+        notes=[
+            f"{start}년 → {year}년 변화량으로 순위를 매겼습니다",
+            *[_left_out_note(name, start, year) for name in left],
+            *(now.get("notes") or []),
+        ],
         kind="value",
     )
     return out
+
+
+def _left_out_note(name, start, year):
+    """변화량 순위에서 뺀 지역의 안내: 생긴 해를 알면 그 까닭까지"""
+    born = indicators.FOUNDED.get(name)
+    if born and start < born <= year:
+        why = f"{born}년에 생겨 {start}년 값이 없어"
+    else:
+        why = f"{start}년이나 {year}년 값이 없어"
+    return f"{josa(name, '은는')} {why} 순위에서 뺐습니다"
 
 
 def _decimals(v):

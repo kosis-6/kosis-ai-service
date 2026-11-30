@@ -3676,3 +3676,11 @@ def test_pairs_keep_through_follow_ups_that_do_not_change_region_or_period() -> 
     p, src = s.inherit(new, plain, pairs, USER)
     assert p["pairs"] == pairs["pairs"] and p["type"] == "value"
     assert src["regions"] == src["period"] == "inherited"
+
+
+def test_age_change_drops_the_birth_year() -> None:
+    """'1990년생 서울 인구' → '20대는?': 출생 연도가 남아 33세로 다시 계산했다 (11/29 #250)"""
+    born = {"expr": "1990년생", "spans": [[1990, 1990]]}
+    base = {"type": "value", "indicator": "총인구", "ages": [[33, 33]], "born": born}
+    out, changed = s.apply_changes(base, {"ages": [[20, 29]]})
+    assert out["ages"] == [[20, 29]] and "born" not in out and "ages" in changed

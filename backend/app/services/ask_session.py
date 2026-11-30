@@ -377,8 +377,10 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
     if (bands := changes.get("ages")) and isinstance(bands, list):
         # 새 질문 경로의 이어받기(inherit)와 같게: 연령 구간을 바꾸고 지표 이름을 기준 말로
         c["ages"] = [list(band) for band in bands]
-        c.pop("age_group", None)
-        c.pop("age_note", None)
+        # 출생 연도(born)도 지운다: 남으면 계산이 출생 연도로 연령을 다시 정해 바꾼 연령을 버린다
+        # (11/29 PR 검토 #250: '1990년생 서울 인구' → '20대는?'이 다시 33세 값)
+        for key in ("age_group", "age_note", "born"):
+            c.pop(key, None)
         if c.get("indicator"):
             c["term"] = c["indicator"]
         changed.add("ages")
