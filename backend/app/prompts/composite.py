@@ -1,4 +1,4 @@
-"""복합 질문의 계산 계획(steps) 프롬프트 (A_20 ④). 11/26 세진 확인. aggregate · 구간 years · every · 기준 from_step (11/30 세진 확인). 기준 없는 말 = 3곳 · assumed (규칙 9, 11/30 세진 확인 대기). sex(성별 나누기) · 조건 filter 분리(규칙 7 · 넷째 예시) 문구 11/26 세진 확인."""
+"""복합 질문의 계산 계획(steps) 프롬프트 (A_20 ④). 11/26 세진 확인. aggregate · 구간 years · every · 기준 from_step (11/30 세진 확인). 기준 없는 말 = 3곳 · assumed (규칙 9, 11/30 세진 확인). sex(성별 나누기) · 조건 filter 분리(규칙 7 · 넷째 예시) 문구 11/26 세진 확인."""
 
 from app.agent import plan_steps
 from app.services import plan_exec
