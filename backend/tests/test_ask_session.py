@@ -3147,7 +3147,7 @@ def test_scoped_talk_summary_lists_only_the_named_answers(
 def test_scoped_talk_report_holds_only_the_named_answers(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """로그인한 대화의 범위 정리는 그 범위의 답만 담은 보고서로 만든다"""
+    """로그인한 대화의 범위 보고서는 그 범위의 답만 담은 보고서로 만든다"""
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.say("서울은?")
     talk.store[talk.sid][0]["answered"] = ANSWERED
@@ -3164,8 +3164,25 @@ def test_scoped_talk_report_holds_only_the_named_answers(
 
     monkeypatch.setattr(s.reports, "create", create)
     monkeypatch.setattr(s.reports, "generate", generate)
-    res = talk.say(SCOPED_ASK, request_type="new")
+    # 보고서 에이전트가 받지 않은 보고서 말 (에이전트 길은 따로 시험한다)
+    monkeypatch.setattr(s.report_router, "wants", lambda *a, **k: False)
+    res = talk.say("지금까지 물어본 서울 사망자 수 보고서로 정리해줘", request_type="new")
     assert res["request_type"] == s.REPORT and made["turn_ids"] == [32]
+
+
+def test_logged_in_talk_summary_is_text_not_report(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """'정리 · 요약'은 로그인해도 보고서를 만들지 않고 차트 없는 글로 답한다 (11/30 기능 정의:
+    보고서는 차트 포함 PDF, 요약은 차트 없이 텍스트)"""
+    talk.say("부산 출생아 최근 5년 보여 줘")
+    talk.say("서울은?")
+    talk.store[talk.sid][0]["answered"] = ANSWERED
+    made: list = []
+    monkeypatch.setattr(s.reports, "create", lambda *a, **k: made.append(1))
+    res = talk.say(SCOPED_ASK, request_type="new")
+    assert res["request_type"] == s.SUMMARY and res["answer"] == "2025년 서울 사망자 수"
+    assert res.get("chart") is None and not res.get("report_ref") and made == []
 
 
 def test_report_turn_logged_in_makes_and_writes_report(monkeypatch) -> None:
@@ -3215,7 +3232,7 @@ def test_report_turn_shows_report_error(monkeypatch) -> None:
 
 
 def test_report_choice_from_change_extraction_goes_to_report(monkeypatch) -> None:
-    # 끔(변경 추출)에서 LLM이 report 를 고르면 대화 보고서로 간다
+    # 끔(변경 추출)에서 LLM이 report 를 고르고 '보고서'를 말했으면 대화 보고서로 간다
     state = {
         **REPORT_STATE,
         "last": {"status": "ok", "answer": "…"},
@@ -3229,12 +3246,34 @@ def test_report_choice_from_change_extraction_goes_to_report(monkeypatch) -> Non
         return {"status": "ok", "answer": "보고서", "request_type": s.REPORT}, {}, None
 
     monkeypatch.setattr(s, "_report_turn", report_turn)
+    res, _, _ = asyncio.run(s._turn(state, "앞에서 본 결과들 묶어서 보고서로 만들어줘", None, 7))
+    assert called["q"] == "앞에서 본 결과들 묶어서 보고서로 만들어줘"
+    assert res["request_type"] == s.REPORT
+
+
+def test_report_choice_without_report_word_is_text_summary(monkeypatch) -> None:
+    # LLM 이 report 를 골라도 '보고서'를 말하지 않은 '묶어서 정리해줘'는 차트 없는 글 요약
+    state = {
+        **REPORT_STATE,
+        "last": {"status": "ok", "answer": "2025년 서울 출생아 수는 1명입니다."},
+        "history": ["2025년 서울 출생아 수는 1명입니다.", "2025년 부산 출생아 수는 2명입니다."],
+        "recent": ["2025년 서울 출생아 수"],
+    }
+    monkeypatch.setattr(s, "_chat", lambda prompt, system: _async('{"request_type": "report"}'))
+    called: list = []
+
+    async def report_turn(st, q, uid):
+        called.append(q)
+        return {"status": "ok", "answer": "보고서", "request_type": s.REPORT}, {}, None
+
+    monkeypatch.setattr(s, "_report_turn", report_turn)
     res, _, _ = asyncio.run(s._turn(state, "앞에서 본 결과들 묶어서 정리해줘", None, 7))
-    assert called["q"] == "앞에서 본 결과들 묶어서 정리해줘" and res["request_type"] == s.REPORT
+    assert called == [] and res["request_type"] == s.SUMMARY and res["chart"] is None
+    assert "지금까지 본 내용 2가지" in res["answer"]
 
 
 def test_whole_talk_summary_falls_back_to_text_when_report_has_no_turns(monkeypatch) -> None:
-    # 로그인 사용자의 '지금까지 정리해줘': 보고서에 담을 답이 없으면 대화 전체 요약 글 (11/27)
+    # 로그인 사용자의 '지금까지 보고서로 정리해줘': 담을 답이 없으면 대화 전체 요약 글 (11/27)
     state = {
         **REPORT_STATE,
         "last": {"status": "ok", "answer": "2025년 서울 출생아 수는 1명입니다."},
@@ -3245,7 +3284,7 @@ def test_whole_talk_summary_falls_back_to_text_when_report_has_no_turns(monkeypa
         return {"status": "ok", "answer": s.REPORT_NO_TURNS, "request_type": s.REPORT}, {}, None
 
     monkeypatch.setattr(s, "_report_turn", report_turn)
-    res, _, _ = asyncio.run(s._turn(state, "지금까지 요약해줘", None, 7))
+    res, _, _ = asyncio.run(s._turn(state, "지금까지 보고서로 정리해줘", None, 7))
     assert res["request_type"] == s.SUMMARY and "지금까지 본 내용 2가지" in res["answer"]
 
 
@@ -3497,8 +3536,9 @@ def test_report_pick_without_indicator_or_year_still_makes_the_report(
 ) -> None:
     called = _report_spy(monkeypatch)
     talk.say("부산 출생아 최근 5년 보여 줘")
-    talk.say("지금까지 본 서울 자료 묶어줘", request_type="report")
-    assert called == ["지금까지 본 서울 자료 묶어줘"]
+    monkeypatch.setattr(s.report_router, "wants", lambda *a, **k: False)
+    talk.say("지금까지 본 서울 자료 보고서로 묶어줘", request_type="report")
+    assert called == ["지금까지 본 서울 자료 보고서로 묶어줘"]
 
 
 def test_split_table_answer_follow_up_asks_each_measure() -> None:

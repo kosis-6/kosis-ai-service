@@ -1362,13 +1362,22 @@ async def split_talk(question: str, trace: dict) -> list[dict] | None:
     return reqs
 
 
+def wants_report(question: str) -> bool:
+    """여러 답을 묶어 달라는 말 가운데 보고서를 만들라는 말인가. '보고서 · 리포트'를 말했을 때만
+    보고서(차트를 담은 PDF)이고, '요약 · 정리 · 묶어'는 차트 없는 글 요약이다 (11/30 기능 정의:
+    보고서는 차트 포함 PDF, 요약은 차트 없이 텍스트)"""
+    return bool(report_router.REPORT_WORD.search(question))
+
+
 async def _talk_summary(state: dict, question: str, user_id: int | None):
-    """대화 정리: 로그인 사용자는 대화 보고서(_report_turn), 담을 답이 없거나 로그인하지 않았으면
-    대화 전체 요약 글"""
-    if user_id is not None:
+    """대화 정리. '보고서'를 말했으면 대화 보고서(_report_turn: 로그인하지 않았으면 요약 모음과
+    로그인 안내), 그 밖('요약 · 정리' · 보고서에 담을 답이 없음)은 차트 없는 대화 전체 요약 글"""
+    if wants_report(question):
         res, sources, notice = await _report_turn(state, question, user_id)
         if res.get("answer") != REPORT_NO_TURNS:
             return res, sources, notice
+    if not state.get("last"):
+        return _nothing_to_summarize(), state.get("sources") or {}, None
     said = state.get("history") or [answer_line(state["last"])]
     if any((scope := talk_scope(question)).values()):
         # 범위를 말한 정리 ('지금까지 물어본 서울 인구'): 그 범위의 답만
@@ -1759,7 +1768,7 @@ async def _restated(
         return None
     if outcome == REPORT:
         flow.add("이어 묻기 판단", REPORT, r.get("why") or "지금까지의 답을 묶어 달라는 말")
-        return await _report_turn(state, question, user_id)
+        return await _talk_summary(state, question, user_id)
     if outcome == "unclear":
         r = {**r, "relation": "unclear"}
     relation, restored, note = verify_restate(r, state["conditions"], question)
@@ -2607,7 +2616,7 @@ async def _turn(
                 delta["request_type"] = NEW
             if delta["request_type"] == REPORT and has_last:
                 flow.add("후속 질문", REPORT, "지금까지의 답을 묶어 달라는 말")
-                return await _report_turn(state, question, user_id)
+                return await _talk_summary(state, question, user_id)
             if (
                 delta["request_type"] == CHANGE
                 and "indicator" not in delta["changes"]
