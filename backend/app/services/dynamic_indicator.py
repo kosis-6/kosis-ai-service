@@ -3322,6 +3322,32 @@ def _decimals(v) -> int:
     )
 
 
+SPOUSE_WORD = re.compile(r"배우자")
+SPOUSE_SIDE = re.compile(r"(?:외국인\s*)?(아내|남편)")
+
+
+def _spouse_side(question: str, dim_name: str) -> dict | None:
+    """'배우자'를 물었는데 표가 아내 · 남편 한쪽 기준일 때 (DT_1B85B21 외국인 아내의 국적별 이혼):
+    그 쪽으로 답했다는 바꾼 조건. 질문이 아내 · 남편을 직접 말했거나 한쪽 표가 아니면 None"""
+    if not SPOUSE_WORD.search(question) or SPOUSE_SIDE.search(question):
+        return None
+    if not (m := SPOUSE_SIDE.search(dim_name)):
+        return None
+    side = m[0].replace(" ", "")
+    side = side.replace("외국인", "외국인 ") if side.startswith("외국인") else side
+    other = side.replace(m[1], "남편" if m[1] == "아내" else "아내")
+    return {
+        "name": "배우자",
+        "from": "배우자 (아내 · 남편)",
+        "to": side,
+        "others": [],
+        "applied": {},
+        "because": "one_side_table",
+        "lead": f"이 통계표는 {side} 기준이라 {dim_name}로 답합니다. "
+        f"{other} 기준은 따로 물어 주세요.",
+    }
+
+
 def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     op = spec["parts_op"]
     region = (parsed.get("regions") or ["전국"])[0]
@@ -3408,6 +3434,11 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         value = top[0]["value"]
     if spec.get("answer_note"):
         text += " " + spec["answer_note"]
+    spouse = _spouse_side(question, op.get("dim") or "")
+    if spouse:
+        # 11/30 S-40: '외국인 배우자'를 물었는데 아내 표 하나로 답했다. 첫 줄에 밝히고 바꾼 조건으로
+        # 남겨, 판정이 "남편 국적 누락"으로 걸어도 다시 계산하지 않고 밝힌 대안으로 본다
+        text = f"{spouse.pop('lead')}\n{text}"
     result = {
         "status": "ok",
         "method": "dynamic",
@@ -3421,6 +3452,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         # 이것 없이 '구분별 값'으로만 적어, 이미 더한 답을 "합산해야 함"으로 막았다 (11/30 S-16)
         "parts_op": op["op"],
         **{k: first.get(k) for k in ("source", "basis", "tbl_id", "url", "is_projection")},
+        **({"changed_condition": spouse} if spouse else {}),
     }
     notes = [spec.get("note")] if spec.get("note") else []
     tail = [f"※ {n}" for n in notes]

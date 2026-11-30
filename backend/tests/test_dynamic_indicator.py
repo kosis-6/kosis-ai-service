@@ -714,6 +714,26 @@ def test_list_shows_every_cell_and_drops_empty_same_name() -> None:
     assert [c["label"] for c in res["result"]["categories"]] == ["걸어서", "자전거"]
 
 
+def test_spouse_question_on_one_side_table_says_which_side() -> None:
+    # 11/30 S-40: '외국인 배우자'를 물었는데 아내 표로만 답했다 → 첫 줄에 밝히고 바꾼 조건으로
+    from app.services import answer_judge, ask_session
+
+    s = d._spouse_side("외국인 배우자 국적별 이혼 통계", "외국인 아내의 국적별")
+    assert s is not None and s["name"] == "배우자" and s["to"] == "외국인 아내"
+    assert s["lead"] == (
+        "이 통계표는 외국인 아내 기준이라 외국인 아내의 국적별로 답합니다. "
+        "외국인 남편 기준은 따로 물어 주세요."
+    )
+    assert d._spouse_side("외국인 아내 국적별 이혼", "외국인 아내의 국적별") is None
+    assert d._spouse_side("국적별 이혼 통계", "외국인 아내의 국적별") is None
+    assert d._spouse_side("배우자 국적별 이혼", "국적별") is None
+    s.pop("lead")
+    res = {"result": {"status": "ok", "indicator": "이혼", "changed_condition": s}}
+    assert "바꾼 조건: 배우자" in answer_judge.describe(res["result"])
+    assert ask_session._disclosed_change(res, {"reason": "조건이 빠짐"})
+    assert not ask_session._disclosed_change(res, {"reason": "계산이 빠짐"})
+
+
 @pytest.mark.usefixtures("commute")
 def test_compare_two_cells() -> None:
     res = answer_for("2010년 걸어서 통근한 사람과 자전거로 한 사람 차이는?")
