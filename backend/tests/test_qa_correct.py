@@ -2057,3 +2057,22 @@ def test_year_vs_now_leaves_other_questions(monkeypatch, question) -> None:
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     p = qa.correct(question, parsed(indicator="총인구", regions=["서울"]), TODAY)
     assert not any(r.get("kind") == "vs_now" for r in p.get("time_refs") or [])
+
+
+def test_two_year_compare_marks_two_points(monkeypatch) -> None:
+    # 11/30 S-50: 두 연도 비교를 추이로 답했다는 것을 판정 요약이 알 수 있게 두 시점을 남긴다
+    monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
+    p = qa.correct(
+        "2010년과 2025년 서울 인구수 비교해줘",
+        parsed(
+            type="compare", indicator="총인구", regions=["서울"], start_year=2010, end_year=2025
+        ),
+        TODAY,
+    )
+    assert p["type"] == "trend" and p["two_points"] == [2010, 2025]
+    p = qa.correct(
+        "2015~2025년 대구 인구 추이",
+        parsed(type="trend", indicator="총인구", regions=["대구"], start_year=2015, end_year=2025),
+        TODAY,
+    )
+    assert "two_points" not in p

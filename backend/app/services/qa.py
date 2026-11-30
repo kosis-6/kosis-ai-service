@@ -1599,6 +1599,9 @@ def _one_region_years(parsed, fix):
     ):
         one = len(parsed["regions"]) == 1
         fix("type", "trend", f"{'한 지역' if one else '지역마다'}의 두 연도 비교는 그 기간의 추이")
+        # 판정 요약(answer_judge.describe)이 두 시점을 물어 추이로 답했다고 적는다: 없으면
+        # "두 시점을 물었는데 16개 연도로 답함"(기간이 다름)으로 막았다 (11/30 S-50 · S-21)
+        parsed["two_points"] = [y0, y1]
 
 
 def _change_rank(question, parsed, fix):

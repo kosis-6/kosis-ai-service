@@ -328,3 +328,13 @@ def test_describe_does_not_call_a_measured_value_a_projection() -> None:
         {**base, "year": 2040, "value": 8000000, "scenario": "중위", "notes": []}
     )
     assert projected and "장래추계 통계표의 추계값" in projected
+
+
+def test_describe_says_two_year_compare_is_answered_as_trend() -> None:
+    # 11/30 S-50: "2010년과 2025년 비교"를 추이로 답했는데 판정이 "기간이 다름"으로 막았다
+    series = [{"year": y, "value": 10 - (y - 2010)} for y in range(2010, 2026)]
+    res = {"status": "ok", "indicator": "총인구", "region": "서울특별시", "series": series}
+    text = answer_judge.describe(res, {"two_points": [2010, 2025]})
+    assert "2010년과 2025년 두 시점을 견준 질문은 그 사이 연도를 함께 보여 주는 추이로" in text
+    assert "형태 설명" not in answer_judge.describe(res, {})
+    assert "형태 설명" not in answer_judge.describe(res, {"two_points": [2015, 2025]})

@@ -182,6 +182,16 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         lines.insert(0, f"계산 순서(코드가 차례로 계산함): {result['steps_text']}")
         for n in [str(x) for x in result.get("notes") or []][:3]:
             lines.insert(1, f"앞 단계 결과: {n}")
+    ends = {(p["series"][0]["year"], p["series"][-1]["year"]) for p in parts if p.get("series")}
+    if (two := (parsed or {}).get("two_points")) and tuple(two) in ends:
+        # 이어 묻기가 앞 질문의 two_points 를 물려받아도 실제 추이의 처음 · 끝과 같을 때만 적는다
+        # 두 연도 비교 → 그 기간의 추이 (qa._one_region_years): 판정이 "두 시점을 물었는데 N개
+        # 연도로 답함"으로 막지 않게, 처음 → 끝 변화량이 두 시점의 비교라는 것을 적는다 (11/30 S-50)
+        lines.append(
+            f"형태 설명: {two[0]}년과 {two[1]}년 두 시점을 견준 질문은 그 사이 연도를 함께 보여 "
+            f"주는 추이로 답한다. 처음({two[0]}년) → 끝({two[1]}년) 변화량 · 증감률이 두 시점의 "
+            "비교다 (기간이 다른 것이 아님)"
+        )
     if cc := substitute.common_change(result):
         # 대안 답변 (substitute): 판정이 바꾼 조건을 틀린 것으로 보지 않게
         lines.append(
