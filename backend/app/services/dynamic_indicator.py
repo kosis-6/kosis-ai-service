@@ -1434,7 +1434,7 @@ def _name_joined(
         named = [d for d in named if not _is_cohort_dim(d)]
         cohort = _cohort_label(dims, plan, table_cohort[1])
     name, joined = _plain_name(
-        parsed, named, dims, plan, counted, strip_age, unit, target, asked_cohort, tbl_nm
+        parsed, named, dims, plan, counted, strip_age, unit, target, asked_cohort, tbl_nm, question
     )
     return _with_cohort(name, cohort), joined
 
@@ -1470,6 +1470,22 @@ def _with_cohort(name: str, cohort: tuple[str, str] | None) -> str:
     return f"{label} {name}" if axis in name else f"{label} {axis} {name}"
 
 
+def _axis_condition(d: Dim, code: str, question: str) -> str:
+    """질문의 말을 이름에 담은 축에서 합계 칸을 골랐으면 그 축이 말하는 대상.
+    '외국인 아내의 국적별' 축의 '계' → '외국인 아내'. 합계 칸 이름('계')은 버려지므로 이걸 넣지
+    않으면 '외국인 아내'가 이름에서 사라져 전체 이혼 건수로 읽힌다 (11/30)"""
+    label = d.codes.get(code, "")
+    if not (code == d.total() or (_norm(_label_name(label)) in TOTAL_NAMES)):
+        return ""
+    axis = re.sub(r"별$", "", d.name.strip())
+    if "의 " not in axis:
+        return ""
+    head = axis.rsplit("의 ", 1)[0].strip()
+    if len(head.split()) < 2 or _norm(head) not in _norm(question):
+        return ""  # '아내의 연령별'의 '아내'처럼 한 낱말이면 부부 한쪽일 뿐 조건이 아니다
+    return head
+
+
 def _plain_name(
     parsed: dict,
     named: list[Dim],
@@ -1481,8 +1497,10 @@ def _plain_name(
     target: str,
     asked_cohort: bool,
     tbl_nm: str = "",
+    question: str = "",
 ) -> tuple[str, bool]:
     named = [d for d in named if len(d.codes) > 1] or named
+    conditions = [c for d in named if (c := _axis_condition(d, plan.matched[d.no], question))]
     words = [d.codes[plan.matched[d.no]] for d in named]
     words = words or ([dims[0].codes[plan.pick[0]]] if not asked_cohort else [])
     if unit:
@@ -1502,6 +1520,10 @@ def _plain_name(
     informative = [
         w for w in words if w not in TOTAL_NAMES and _norm(w) not in whole and w not in grand
     ]
+    # 질문의 말이 든 축의 합계 칸('외국인 아내의 국적별'의 '계')은 그 축이 말하는 대상을 넣는다
+    informative = [
+        c for c in conditions if not any(_norm(c) in _norm(w) for w in informative)
+    ] + informative
     words = informative or [w for w in words if w not in grand] or words
     for source in ("term", "indicator"):
         term = parsed.get(source)
