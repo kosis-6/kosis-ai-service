@@ -377,3 +377,14 @@ def test_describe_shows_the_age_band_the_table_path_summed() -> None:
     assert "연령: 30~39세 (연령 칸 10개를 더함)" in text
     older = {**result, "age_cells": {"band": [65, None], "count": 4}}
     assert "연령: 65세 이상 (연령 칸 4개를 더함)" in answer_judge.describe(older, {})
+
+
+def test_describe_shows_the_threshold_the_plan_chose() -> None:
+    """'많은 편': 기준이 없어 3곳으로 정한 답은 판정이 조건 누락 · 임의 해석으로 걸지 않게"""
+    result = {
+        "status": "ok", "indicator": "출생아 수", "region": "경기도", "value": 76309,
+        "year": 2025, "unit": "명",
+        "assumed": ["질문에 정해진 기준이 없어 17곳 중 값이 많은 3곳으로 보았습니다"],
+    }  # fmt: skip
+    text = answer_judge.describe(result, {"type": "rank"})
+    assert "정한 기준: 질문에 정해진 기준이 없어 17곳 중 값이 많은 3곳" in text

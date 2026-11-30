@@ -93,6 +93,8 @@ def simple_plan(steps: list[dict]) -> bool:
     ind = {i: s.get("indicator") for i, s in enumerate(steps) if s.get("op") == "get"}
 
     def own(s: dict) -> bool:
+        if s.get("op") == "rank" and (s.get("top_pct") is not None or s.get("assumed")):
+            return False  # 상위 N% 는 지금 경로가 못 하고, '많은 편'(3곳)은 정한 기준을 밝혀야 한다
         if s.get("op") in ("rank", "change"):
             return True
         if s.get("op") == "aggregate" and s.get("how") == "sum":
@@ -374,6 +376,19 @@ def _cond_text(cond: dict, unit: str | None, base: tuple | None = None, every: b
     return f"매년 {text}" if every else text
 
 
+def _assumed(steps: list[dict], tables: list[Table]) -> list[str]:
+    """'많은 편 · 적은 축'처럼 기준 숫자가 없어 계획이 정한 기준을 밝히는 문장"""
+    out = []
+    for step, t in zip(steps, tables, strict=False):
+        if step.get("op") != "rank" or not step.get("assumed"):
+            continue
+        side = "적은" if step.get("ascending") else "많은"
+        total = t.meta.get("total_regions")
+        among = f"{total}곳 중 " if total else ""
+        out.append(f"질문에 정해진 기준이 없어 {among}값이 {side} {len(t.rows)}곳으로 보았습니다")
+    return out
+
+
 def _years(years) -> list[str]:
     """계획의 years (구간 "2016~2020" 은 그 사이 해로). 틀린 구간은 검증이 따로 잡는다"""
     try:
@@ -586,7 +601,10 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         leads.append(
             "지역별 전 → 후: " + ", ".join(f"{r} {_cell(out, r)}" for r in out.regions()[:10])
         )
+    if assumed := _assumed(p["steps"], all_):
+        result["assumed"] = assumed
     result["notes"] = [
+        *assumed,
         *result["notes"],
         *leads,
         *getter.time_notes,

@@ -315,3 +315,19 @@ def test_single_target_without_span_uses_the_dictionary_indicator(monkeypatch) -
     assert seen["spans"] == ["총인구"]
     asyncio.run(composite.answer(q, {"indicator": "없는 지표"}, found, {}))
     assert seen["spans"] == [q]
+
+
+def test_vague_threshold_is_disclosed_and_kept_on_the_plan_path() -> None:
+    """'많은 편'처럼 기준 숫자가 없는 말: 3곳으로 정한 계획은 지금 경로로 돌려보내지 않고,
+    정한 기준(몇 곳 중 몇 곳)을 답에 밝힌다"""
+    steps = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+        {"op": "rank", "of": 0, "top": 3, "ascending": True, "assumed": True},
+    ]
+    assert composite.simple_plan(steps) is False  # 정한 기준을 밝혀야 해서 계획 경로로
+    ranked = Table({"가": {"2025": 1.0}, "나": {"2025": 2.0}}, None, "건", "x")
+    ranked.meta["total_regions"] = 7
+    notes = composite._assumed(steps, [Table({}, None, None, None), ranked])
+    assert notes == ["질문에 정해진 기준이 없어 7곳 중 값이 적은 2곳으로 보았습니다"]
+    # 질문에 개수가 있으면(assumed 없음) 밝히지 않는다
+    assert composite._assumed([steps[0], {**steps[1], "assumed": None}], [ranked, ranked]) == []

@@ -59,6 +59,8 @@ STEP_SCHEMA: dict[str, Any] = {
         "top": NULL_OR({"type": "integer"}),
         "top_pct": NULL_OR({"type": "number"}),
         "ascending": NULL_OR({"type": "boolean"}),
+        # rank: 질문에 기준 숫자가 없어('많은 편') 계획이 3곳으로 정했으면 true (답에 밝힌다)
+        "assumed": NULL_OR({"type": "boolean"}),
         # filter: 조건 하나만. 값은 숫자(ge · gt · le · lt · top_pct · bottom_pct) 또는
         # 비교 기준(above · below): 지역 이름(보통 "전국") 또는 {"from_step": k}(앞 step 의 값 하나)
         "cond": NULL_OR(
@@ -111,7 +113,7 @@ _KEYS = {
     "get": ("indicator", "regions", "years", "sex"),
     "change": ("of", "from", "to", "how"),
     "combine": ("a", "b", "how", "scale"),
-    "rank": ("of", "top", "top_pct", "ascending"),
+    "rank": ("of", "top", "top_pct", "ascending", "assumed"),
     "filter": ("of", "cond", "every"),
     "pick": ("of", "regions"),
     "aggregate": ("of", "how", "over"),
@@ -139,6 +141,8 @@ def _clean(step: dict[str, Any]) -> dict[str, Any]:
         out["over"] = "regions"
     if op == "filter" and out.get("every") is False:
         out.pop("every")
+    if op == "rank" and not out.get("assumed"):
+        out.pop("assumed", None)
     if op == "combine" and "how" not in out:
         out["how"] = _combine_how(str(step.get("why") or ""))
     return out

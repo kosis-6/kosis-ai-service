@@ -240,6 +240,11 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         lines.insert(0, f"계산 순서(코드가 차례로 계산함): {result['steps_text']}")
         for n in [str(x) for x in result.get("notes") or []][:3]:
             lines.insert(1, f"앞 단계 결과: {n}")
+    for a in result.get("assumed") or []:
+        # '많은 편 · 높은 지역들': 기준 숫자가 없는 말을 3곳으로 정하고 답에 밝혔다
+        lines.insert(
+            0, f"정한 기준: {a} (질문에 숫자 기준이 없음 · 답에 밝힘, 조건 누락 · 임의 해석 아님)"
+        )
     if cc := substitute.common_change(result):
         # 대안 답변 (substitute): 판정이 바꾼 조건을 틀린 것으로 보지 않게
         lines.append(
