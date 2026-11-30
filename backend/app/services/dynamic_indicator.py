@@ -1427,12 +1427,14 @@ def _plain_name(
             # 사전 지표와 고른 칸의 값 종류가 다르면(비율 지표인데 사람 수 칸) 사전 이름을 쓰지
             # 않는다: 다른 표에서 외국인 수를 꺼내고 '등록외국인 비율'로 답하던 것 (11/30)
             continue
-        named = _term_name(str(term))
+        # 'named'(고른 분류 목록)를 덮어쓰지 않게 다른 이름으로: 덮어쓰면 아래 부부 표 이름 규칙이
+        # 글자를 분류로 읽다 오류가 나 첫 계산이 버려졌다 (11/30)
+        term_name = _term_name(str(term))
         about = _norm(_label_name(target)) if target else ""
         needed = informative if source == "term" else words
-        fits_target = bool(informative) or not about or about in _norm(named)
-        if fits_target and all(_norm(w) in _norm(named) for w in needed):
-            return (_without_age_words(named) if strip_age else named), False
+        fits_target = bool(informative) or not about or about in _norm(term_name)
+        if fits_target and all(_norm(w) in _norm(term_name) for w in needed):
+            return (_without_age_words(term_name) if strip_age else term_name), False
     if not informative and target:
         words = [_label_name(target)]
     name = " ".join(words)

@@ -2164,6 +2164,9 @@ def test_couple_table_sex_cell_named_as_people() -> None:
     plan, _ = d.choose("부산 혼인한 남자", {"sex": "남"}, [items, region, sex], 1, couple=True)
     dims = [items, region, sex]
     assert d._name({}, dims, plan, True, unit="건", tbl_nm=title) == "혼인한 남자 수"
+    # 질문 이해가 지표 이름을 냈어도(사전 이름 후보를 보다 분류 목록을 덮어써 오류 나던 것)
+    said = {"indicator": "혼인 건수"}
+    assert d._name(said, dims, plan, True, unit="건", tbl_nm=title) == "혼인한 남자 수"
     # 성별을 묻지 않아 기본으로 남편 칸을 쓴 건수는 그대로 건수
     plan, _ = d.choose("부산 혼인 건수", {"sex": "계"}, [items, region, sex], 1, couple=True)
     assert d._name({}, dims, plan, True, unit="건", tbl_nm=title) != "혼인한 남자 수"
