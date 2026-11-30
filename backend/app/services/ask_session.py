@@ -3470,6 +3470,13 @@ def _disclosed_change(res: dict, verdict: dict) -> bool:
     cc = substitute.common_change(res.get("result")) or {}
     if verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set()):
         return True
+    # 물은 기간의 끝이 연간 자료 뒤라 올해 월별 합 · 장래추계로 따로 채우고 첫 문장에 밝혔다
+    # (qa._period_tail): 판정이 "실적 기간과 다르다"고 거는 것은 밝힌 대안이다
+    filled = any(
+        p.get("this_year") or p.get("projection") for p in qa._leaves(res.get("result") or {})
+    )
+    if filled and verdict.get("reason") in CHANGE_REASONS["연도"]:
+        return True
     # 그 해에 아직 없던 지역(2010년 세종)을 빼고 있는 지역만 답하고 밝혔다: 판정이 그 지역이
     # 빠졌다 · 비교가 빠졌다고 거는 것은 밝힌 대안이다 (판정 이유에 그 지역이 나올 때만)
     said = f"{verdict.get('missing') or ''} {verdict.get('reason') or ''}"

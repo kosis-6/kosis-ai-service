@@ -3906,8 +3906,10 @@ def _lookup_trend(q, sp, region, year, sex, ages):
         notes.append(f"{sp['name']} 자료가 {lo}년부터 있어 {lo}년부터 봤습니다")
         start = lo
     said_end = q.get("end_year") or q.get("year")
-    if said_end and said_end > hi and not asked.get("recent"):
-        notes.append(f"{sp['name']} 자료가 {hi}년까지 있어 {hi}년까지 봤습니다")
+    past_end = bool(said_end and said_end > hi and not asked.get("recent"))
+    # 물은 기간이 자료 끝 해 뒤로 넘는다: 남은 해를 올해 월별 값 · 장래추계로 채우거나 잘라 내고
+    # 밝힌다 (_period_tail). 출생 연도 묶음 · 여러 해 합계는 전처럼 자료 끝 해까지만 본다
+    tail = past_end and not q.get("born") and q.get("aggregate") != "sum"
     if q.get("born"):
         result = _cohort_trend(
             q, sp["name"], start, end, lambda y, a: lookup.value(sp, region, y, sex, a)
@@ -3915,10 +3917,126 @@ def _lookup_trend(q, sp, region, year, sex, ages):
     else:
         result = lookup.trend(sp, region, start, end, sex, ages)
     if result.get("status") == "ok":
+        tail = tail and bool(result.get("series"))
+        if past_end and not tail:
+            notes.append(f"{sp['name']} 자료가 {hi}년까지 있어 {hi}년까지 봤습니다")
         result["notes"] = result["notes"] + notes
         if q.get("aggregate") == "sum" and result.get("kind") == "count":
             return _sum_years(result)
+        if tail:
+            _period_tail(result, sp, region, start, said_end, sex, ages)
     return result
+
+
+def _years_text(years):
+    """[2026, 2027] → '2026~2027년', [2024, 2026] → '2024 · 2026년'"""
+    years = sorted(years)
+    if len(years) == 1:
+        return f"{years[0]}년"
+    if years == list(range(years[0], years[-1] + 1)):
+        return f"{years[0]}~{years[-1]}년"
+    return " · ".join(str(y) for y in years) + "년"
+
+
+def _period_tail(result, sp, region, start, said_end, sex, ages):
+    """물은 기간의 끝(said_end)이 연간 자료 끝 해보다 뒤인 추이 (11/30). 남은 해를 셋으로 나눈다
+      올해 전의 해 → 다른 통계표에 있을 수 있다: 잘라 낸 대안으로 답하되 통계표를 먼저 찾는다
+      올해        → 건수 지표면 월별 자료의 1월~최신 달 합을 따로 한 줄로 (전년 같은 기간과 견줌)
+      올해 뒤     → 실적은 어디에도 없다. 장래추계 출처가 있으면 추계값을 실적이 아니라고 밝혀
+                    따로 적고, 없으면 표를 찾지 않고 바로 잘라 낸 대안으로 답한다
+    전체 변화 · 전년 대비는 연간 실적만으로 계산한다 (올해 몇 달 합 · 추계와 섞지 않는다)"""
+    name = sp["name"]
+    hi = result["series"][-1]["year"]
+    this = date.today().year
+    leads, missing = [], list(range(hi + 1, min(said_end, this - 1) + 1))
+    covered = hi
+    if hi < this <= said_end:
+        ytd = lookup.year_to_date(sp, region, this, sex, ages)
+        if ytd is None:
+            missing.append(this)
+        else:
+            result["this_year"] = ytd
+            covered = this
+            m = ytd["months"][1]
+            leads.append(f"{this}년은 {m}월까지의 월별 값")
+            result["notes"].append(
+                f"{this}년은 연간 자료가 아직 없어 월별 자료의 최신 달({m}월)까지 합한 값입니다"
+                + (f" ({this - 1}년 같은 기간과 견줌)" if "diff" in ytd else "")
+            )
+            _add_extra_source(result, ytd)
+    future = list(range(max(hi, this) + 1, said_end + 1))
+    proj = None
+    if future and sex in (None, "계") and not ages:
+        proj = lookup.projection_values(sp, region, hi, said_end)
+    shown = {y: v for y, v in ((proj or {}).get("values") or {}).items() if y in future}
+    missing += [y for y in future if y not in shown]
+    if shown:
+        years = sorted(shown)
+        covered = max(covered, years[-1])
+        result["projection"] = {
+            "series": [{"year": y, "value": shown[y]} for y in years],
+            "scenario": proj["scenario"],
+            "basis": proj.get("basis"),
+        }
+        leads.append(f"{_years_text(years)}은 아직 실적이 없어 장래인구추계({proj['scenario']}) 값")
+        note = (
+            f"{_years_text(years)} 값은 {proj.get('basis') or '장래인구추계'}의 "
+            f"{proj['scenario']} 값으로 실적이 아닙니다. 다음 추계 때 바뀔 수 있습니다"
+        )
+        if proj.get("rounded"):
+            note += f". 추계표는 {proj['rounded']} 단위로 공표됩니다"
+        same = (proj.get("values") or {}).get(hi)
+        actual = result["series"][-1]["value"]
+        if same is not None and actual is not None and same != actual:
+            unit = result.get("unit", "")
+            note += (
+                f". 같은 추계의 {hi}년 값은 {same:,}{unit}으로 실적({actual:,}{unit})과 달라 "
+                "실적과 추계를 바로 이어 견주기 어렵습니다"
+            )
+        result["notes"].append(note)
+        _add_extra_source(result, proj)
+    lead = ""
+    if missing:
+        why = "아직 오지 않은 해라 " if min(missing) > this else "아직 "
+        lead = (
+            f"{_years_text(missing)} {josa(name, '은는')} {why}자료가 없어 "
+            f"{start}~{covered}년으로 답합니다."
+        )
+        result["changed_condition"] = {
+            "name": "연도",
+            "from": f"{start}~{said_end}년",
+            "to": f"{start}~{covered}년",
+            "others": [],
+            "applied": {"end_year": covered},
+            "because": "out_of_range",
+        }
+        if min(missing) <= this:
+            # 지난해 · 올해 값은 다른 통계표에 있을 수 있다: 대안을 내기 전에 표를 먼저 찾는다
+            # (ask_session._table_for_asked_year). 미래 해는 어느 표에도 실적이 없어 빼고 찾는다
+            result["changed_condition"]["tables_first"] = True
+            result["changed_condition"]["asked"] = {"end_year": min(said_end, this)}
+    else:
+        result["notes"].append(f"{name} 연간 자료는 {hi}년까지 있습니다")
+    if leads:
+        lead = f"{lead} {', '.join(leads)}으로 따로 적었습니다.".strip()
+    if lead:
+        result["lead"] = f"{lead} {result['lead']}" if result.get("lead") else lead
+    monthly = "있음" if "this_year" in result else "없음"
+    flow.add(
+        "기간 끝",
+        "대안" if missing else "채움",
+        f"물은 끝 {said_end}년 · 연간 자료 끝 {hi}년 · 올해 월별 {monthly}"
+        f" · 추계 {_years_text(sorted(shown)) if shown else '없음'}"
+        + (f" · 없음 {_years_text(missing)}" if missing else ""),
+    )
+
+
+def _add_extra_source(result, src):
+    if not src.get("tbl_id") or src["tbl_id"] == result.get("tbl_id"):
+        return
+    extra = result.setdefault("extra_sources", [])
+    if all(e.get("tbl_id") != src["tbl_id"] for e in extra):
+        extra.append({k: src.get(k) for k in ("source", "basis", "tbl_id", "url")})
 
 
 def _cohort_trend(q, indicator, start, end, value):
@@ -4680,6 +4798,7 @@ def _body(r):
                 line += f" ({base} 대비 {ch})"
             lines.append(line)
             prev_year = s["year"]
+        lines += _tail_lines(r, unit)
         c = r["change"]
         total = _signed(c["diff"], c["diff_unit"])
         if "rate" in c:
@@ -4738,6 +4857,24 @@ def _body(r):
             f"{b['label']} {b['value']:,}{b['unit']}{times} = {_num(r['value'], unit)}"
         ]
     return []
+
+
+def _tail_lines(r, unit):
+    """연간 실적 뒤에 따로 적는 올해 월별 합 · 장래추계 줄 (_period_tail). 연간 실적 줄과 섞지
+    않아 전년 대비 · 전체 변화는 실적만으로 남는다"""
+    lines = []
+    if ytd := r.get("this_year"):
+        line = f"- {ytd['label']}: {_num(ytd['value'], unit)}"
+        if "diff" in ytd:
+            line += (
+                f" ({ytd['year'] - 1}년 같은 기간 대비 {_signed(ytd['diff'], unit)}, "
+                f"{_signed(ytd['rate'], '%')}, 월별 자료)"
+            )
+        lines.append(line)
+    if proj := r.get("projection"):
+        tag = f"장래인구추계 {proj['scenario']}, 실적 아님"
+        lines += [f"- {p['year']}년: 약 {_num(p['value'], unit)} ({tag})" for p in proj["series"]]
+    return lines
 
 
 def _source_result(result):

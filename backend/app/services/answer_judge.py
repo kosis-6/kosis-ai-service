@@ -179,6 +179,22 @@ def _part(p: dict[str, Any], top: int | None) -> str:
     if p.get("region"):
         one.append(f"지역: {p['region']}")
     one += _shape(p, top)
+    # 물은 기간이 연간 자료 끝 뒤로 넘는 추이 (qa._period_tail): 그 뒤 해를 무엇으로 채웠는지
+    # 적는다. 없으면 '기간: …~(연간 끝)년'만 보여 판정이 "물은 기간보다 짧음"으로 막는다
+    if ytd := p.get("this_year"):
+        line = (
+            f"올해 값: {ytd.get('label')} 합계 {ytd.get('value')} "
+            "(월별 자료, 연간 값이 아니라 따로 적음"
+        )
+        line += ", 전년 같은 기간과 견줌)" if "diff" in ytd else ")"
+        one.append(line)
+    if proj := p.get("projection"):
+        years = [x["year"] for x in proj.get("series") or []]
+        if years:
+            one.append(
+                f"추계: {years[0]}~{years[-1]}년은 실적이 없어 장래인구추계 "
+                f"{proj.get('scenario')} 값을 따로 적음 (실적 아님을 답 첫 문장에 밝힘)"
+            )
     if (
         not p.get("series")
         and p.get("year")
