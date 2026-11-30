@@ -182,17 +182,17 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
             f"바꾼 조건: {cc.get('name')} {cc.get('from')} → {cc.get('to')} "
             "(물은 조건의 자료가 없어 바꾸고 답 첫 문장에 밝힘)"
         )
-    if left := result.get("left_out"):
-        # 질문 분해 2단계: 범위 밖 지표는 계산하지 않고 답 끝에 밝혔다. 빠졌다고 보지 않게
-        names = ", ".join(f"'{s}'" for s in left)
-        lines.append(
-            f"함께 물었지만 뺀 지표: {names} (인구 통계 제공 범위 밖이라 빼고 답 끝에 밝힘)"
-        )
     for st in result.get("settled") or []:
         # 칸을 정하지 못해 합계 · 첫 후보로 답한 분류: 판정이 어느 칸이어야 하는지 짚을 수 있게
         names = " · ".join(name for _, name in st.get("options") or [])
         lines.append(
             f"정하지 못한 칸: {st.get('dim_name')} — {names} 중 하나 (합계나 첫 후보로 답함)"
+        )
+    if left := result.get("left_out"):
+        # 질문 분해 2단계: 범위 밖 지표는 계산하지 않고 답 끝에 밝혔다. 빠졌다고 보지 않게
+        names = ", ".join(f"'{s}'" for s in left)
+        lines.append(
+            f"함께 물었지만 뺀 지표: {names} (인구 통계 제공 범위 밖이라 빼고 답 끝에 밝힘)"
         )
     if len(parts) > 1:
         if len({p.get("sex") for p in parts}) > 1:
