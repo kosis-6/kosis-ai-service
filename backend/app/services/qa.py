@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import time
+from contextvars import ContextVar
 from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -67,6 +68,10 @@ async def _chat(prompt, system, temperature=0.1, trace=None):
 
 
 UNDERSTAND_CACHE = MemoryCache("understand", maxsize=1024, ttl=3600)
+_UNDERSTAND_CACHE_CANDIDATE: ContextVar[dict | None] = ContextVar(
+    "understand_cache_candidate", default=None
+)
+_UNDERSTAND_CACHE_HIT: ContextVar[bool] = ContextVar("understand_cache_hit", default=False)
 
 
 CACHE_TAIL = re.compile(r"[\s?？!！.。~]+$")
@@ -83,6 +88,7 @@ async def understand(question, trace=None):
     use_cache = get_settings().question_cache
     key = _cache_key(question, hi)
     if use_cache and (hit := UNDERSTAND_CACHE.get(key)) is not MISSING:
+        _UNDERSTAND_CACHE_HIT.set(True)
         if trace is not None:
             trace["hcx_raw"], trace["understand_cached"] = hit["raw"], True
         flow.add("질문 이해", "캐시", _understood(hit["parsed"]))
@@ -113,17 +119,24 @@ async def understand(question, trace=None):
         # 질문 해석만 성공해도 정답인 것은 아니다. 최종 답 판정이 통과한 요청에서만
         # finish_understand_cache()가 저장하도록 후보로 보류한다.
         if trace is not None:
-            trace["understand_candidate"] = {
+            candidate = {
                 "key": key,
                 "value": {"raw": text, "parsed": copy.deepcopy(result)},
             }
+            trace["understand_candidate"] = candidate
+            # 표 계산으로 res/trace 객체가 교체돼도 최종 판정까지 후보를 보존한다.
+            # ContextVar 는 동시에 처리되는 요청마다 분리된다.
+            _UNDERSTAND_CACHE_CANDIDATE.set(candidate)
     return result
 
 
 def finish_understand_cache(res: dict, accepted: bool) -> None:
     """최종 답 판정을 통과한 질문 해석만 캐시에 저장한다. 미검증 후보는 요청 종료 때 버린다."""
-    trace = res.get("trace") or {}
-    candidate = trace.pop("understand_candidate", None)
+    trace = res.setdefault("trace", {})
+    if _UNDERSTAND_CACHE_HIT.get():
+        trace["understand_cached"] = True
+    candidate = trace.pop("understand_candidate", None) or _UNDERSTAND_CACHE_CANDIDATE.get()
+    _UNDERSTAND_CACHE_CANDIDATE.set(None)
     if not accepted or not candidate or not get_settings().question_cache:
         return
     UNDERSTAND_CACHE.set(candidate["key"], candidate["value"])
@@ -4932,6 +4945,8 @@ async def _loading_result(error):
 
 async def ask(question, adjust=None):
     question = _localized_question(question)
+    _UNDERSTAND_CACHE_CANDIDATE.set(None)
+    _UNDERSTAND_CACHE_HIT.set(False)
     trace = {}
     start = time.perf_counter()
     parsed = await understand(question, trace)

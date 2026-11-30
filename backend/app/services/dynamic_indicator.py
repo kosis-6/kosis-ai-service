@@ -3432,7 +3432,9 @@ async def _try_once(
         spec["note"] = f"{spec['note'].rstrip(' .')}. {notice}"
     if spec.get("parts_op"):
         res = await run_in_threadpool(parts_answer, parsed, spec, question)
-        res.setdefault("trace", trace)
+        # parts_answer 는 독립 실행도 되도록 빈 trace 를 돌려준다. 요청 처리 중에는 빈 trace 로
+        # 덮지 말고, 질문 해석 · 캐시 후보 · LLM 기록이 담긴 현재 요청 trace 를 연결한다.
+        res["trace"] = trace
         step["status"] = res["status"]
         if res["status"] == "ok":
             return res, None
@@ -3523,7 +3525,9 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         if op.get("word"):
             # 한 낱말을 가진 칸들의 합 ('고양이 보유 가구'): 이름이 그 대상이라 칸 이름은 목록에만
             text = f"{where}의 {qa._josa(name, '은는')} {val(total)}입니다."
-        lines = [f"- {x['label']}: {val(x['value'])}" for x in rows] + [f"- 합계: {val(total)}"]
+        lines = ["합계에 포함된 구분:"]
+        lines += [f"- {x['label']}: {val(x['value'])}" for x in rows]
+        lines.append(f"- 합계: {val(total)}")
         value = total
     elif op["op"] == "compare":
         hi, lo = (

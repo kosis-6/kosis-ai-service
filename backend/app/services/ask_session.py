@@ -4040,14 +4040,12 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
       경우 3  다시 계산이 되묻기를 냈다           → 그 되묻기를 전달
       경우 2  어느 시도도 대신 낼 값을 못 냈다    → 답변 불가 (마지막 실패 사유, 없으면
                                                  partial_match)
-      경우 1  값은 냈는데 그 값도 판정에 걸렸다   → 처음 답 그대로 + 주의 한 줄 (판정이 맞는
-                                                 답을 걸 수도 있어 지우지 않는다)
-    시도가 하나도 없었으면(첫 행동이 give_up) 경우 1처럼 둔다. 예외로 끝난 고리는 부르지 않는다."""
+      경우 1  값은 냈는데 그 값도 판정에 걸렸다   → 그 값을 버리고 답변 불가
+    판정에서 거부된 수치는 조건 변경 질문의 이전 답도 현재 질문의 답으로 재사용하지 않는다.
+    예외로 끝난 고리는 부르지 않는다."""
     attempts = record.get("attempts") or []
     real = [a for a in attempts if a.get("how") not in (None, "give_up", "timeout")]
     kind = res.get("request_type")
-    if record.get("keep_first"):
-        asked_back, real = None, []  # 되묻기 · 답변 불가로 바꾸지 않고 아래 '처음 답 + 주의'로
     if record.get("entry") == NO_VALUE_ENTRY and asked_back is None:
         # 값 없는 실패로 들어왔다: 처음 답(통계표 안내 · 사유)을 그대로 낸다. 주의 문구 · 다른
         # 답변 불가로 바꾸지 않는다
@@ -4077,11 +4075,19 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
         res["request_type"], res["question"] = kind, asked
         res["trace"]["answer_judge"] = record
         return
-    record["end"] = {"how": how, "case": "처음 답 + 주의"}
-    flow.add("고리 끝", "처음 답 + 주의", f"{how}: 다시 한 답이 판정을 통과하지 못함")
-    answer = res.get("answer") or ""
-    if CAUTION not in answer:
-        res["answer"] = f"{answer}\n\n{CAUTION}".strip()
+    code = "partial_match"
+    record["end"] = {"how": how, "case": "답변 불가", "code": code}
+    flow.add(
+        "고리 끝",
+        "답변 불가",
+        f"{how}: 질문에 맞는 것으로 판정된 대체 값이 없어 거부된 수치를 답에서 제외",
+    )
+    why = f"답 판정에서 거부된 값을 대체할 검증된 답이 없음 ({how})"
+    again = _refusal_answer(res, code, why)
+    res.clear()
+    res.update(again)
+    res["request_type"], res["question"] = kind, asked
+    res["trace"]["answer_judge"] = record
 
 
 def _refusal_answer(res: dict, code: str, why: str) -> dict:
@@ -4223,10 +4229,8 @@ def _failure_missing(res: dict) -> str:
 
 
 async def _judged(res: dict, state: dict | None, question: str, user_id: int | None) -> None:
-    """답 판정 (ANSWER_JUDGE=true): 이 답이 질문에 맞는지 Gemma 가 보고, 틀렸다고 보면 한 번 다시
-    계산한다. 다시 한 답이 판정을 통과할 때만 바꾸고, 아니면 처음 답을 그대로 낸다 (판정이 맞는
-    답을 잘못 막을 수 있어 잃는 것을 줄인다). '답할 수 없는 질문' 판정은 기록만
-    한다 (답변 불가는 따로 구현한다). 판정 내용은 trace["answer_judge"]"""
+    """답 판정 (ANSWER_JUDGE=true): 맞지 않는 답은 다시 계산하고, 대체 답이 검증되지 않으면 내지 않는다.
+    답할 수 없다는 판정은 숫자 답변을 제거하고 답변 불가 안내로 바꾼다. 판정 내용은 trace에 기록한다."""
     judging = answer_judge.enabled()
     failure = None
     if not (judging and judgeable(res)):
@@ -4237,6 +4241,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             return
     shown, asked = judge_question(res, state, question)
     original = res.get("question") or question  # 응답의 question 은 사용자 말 그대로
+    kind = res.get("request_type")
     if failure is None:
         progress.now(progress.CHECK)
         first = await answer_judge.verdict(shown, res.get("parsed"), res.get("result"))
@@ -4252,8 +4257,9 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         record = {"first": first, "entry": NO_VALUE_ENTRY}
         flow.add("값 없는 실패", failure, first["missing"] or "-")
     if res.get("request_type") == CHANGE:
-        # 이어 묻기: 판정이 걸어도 처음 답을 버리지 않는다 (고친 값이 판정을 통과할 때만 바꾼다)
-        record["keep_first"] = True
+        # 이어 묻기에서 재계산 하나의 '답할 수 없음' 판정은 고리 종료 사유가 아니다.
+        # 다른 행동으로 검증된 대체 답을 찾되, 고리가 끝나면 아래에서 거부된 원래 값을 제거한다.
+        record["continue_after_refusal"] = True
     record["shown"] = shown  # 후보 칸 다시가 후보마다 같은 질문 글로 판정한다
     res.setdefault("trace", {})["answer_judge"] = record
     qa.finish_understand_cache(res, first["verdict"] == "ok")
@@ -4263,6 +4269,16 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         # 아니라 밝힌 대안이다
         flow.add("답 판정", "대안 답변", f"판정 이유 '{first['reason']}'는 밝히고 바꾼 조건")
         record["disclosed_change"] = True
+        return
+    if first["verdict"] == "refuse":
+        code = "out_of_scope"
+        why = f"답 판정: {first.get('reason')} · {first.get('missing') or '-'}"
+        flow.add("답변 불가 사유", code, why)
+        refused = _refusal_answer(res, code, why)
+        res.clear()
+        res.update(refused)
+        res["request_type"], res["question"] = kind, original
+        res.setdefault("trace", {})["answer_judge"] = record
         return
     if first["verdict"] != "retry":
         return
@@ -4363,7 +4379,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             attempt["fail_status"] = again.get("status")
             continue
         if again.get("status") in REFUSAL_ENDS:
-            if no_value or record.get("keep_first"):
+            if no_value or record.get("continue_after_refusal"):
                 # 값 없는 실패를 다른 답변 불가로 바꾸지 않는다 (처음 답이 이미 표 안내 · 사유)
                 flow.add(
                     "다시 계산", "실패", f"{how}: 답변 불가 사유 {again['status']} → 다음 행동"

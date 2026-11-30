@@ -1,5 +1,5 @@
-"""답 판정 고리의 끝 처리 (ask_session._loop_end, 11/25): 고리가 답을 바꾸지 못하고 끝났을 때
-경우 1 값은 냈는데 판정이 거절 → 처음 답 + 주의 한 줄
+"""답 판정 고리의 끝 처리 (ask_session._loop_end): 고리가 답을 바꾸지 못하고 끝났을 때
+경우 1 값은 냈는데 판정이 거절 → 거부된 값을 버리고 답변 불가
 경우 2 어느 시도도 값을 못 냄  → 답변 불가 (마지막 실패 사유, 없으면 partial_match)
 경우 3 다시 계산이 되묻기를 냄 → 그 되묻기를 전달
 """
@@ -99,21 +99,21 @@ def test_case2_without_any_failure_code_is_partial_match(monkeypatch: pytest.Mon
     assert res["status"] == "partial_match"
 
 
-def test_case1_keeps_first_answer_with_caution(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_case1_discards_rejected_first_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     _judge(monkeypatch, RETRY, RETRY)  # 처음 판정 · 다시 한 답의 판정
     _actions(monkeypatch, agent_action.RETABLE)
     again = {**_first_answer(), "answer": "2025년 서울 인구는 100만 명입니다.", "trace": {}}
     _retry(monkeypatch, (again, "다음 후보 표", None))
     res = _run(_first_answer())
-    assert res["status"] == "ok"
-    assert res["answer"].startswith("2025년 서울 인구는 933만 명입니다.")
-    assert res["answer"].endswith(ask_session.CAUTION)
-    assert res["answer"].count(ask_session.CAUTION) == 1
-    assert res["trace"]["answer_judge"]["end"]["case"] == "처음 답 + 주의"
+    assert res["status"] == "partial_match"
+    assert "933만" not in res["answer"]
+    assert res["trace"]["answer_judge"]["end"]["case"] == "답변 불가"
 
 
-def test_case1_mixed_value_and_failure_keeps_first_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """한 시도는 값을 냈고(거절) 다른 시도는 못 냈으면 — 값을 낸 적이 있으니 경우 1"""
+def test_case1_mixed_value_and_failure_discards_first_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """한 시도는 값을 냈어도(거절) 검증된 대체 값이 없으면 거부된 처음 답을 내지 않는다"""
     _judge(monkeypatch, RETRY, RETRY)
     _actions(monkeypatch, agent_action.RETABLE, agent_action.REPLAN)
     again = {**_first_answer(), "answer": "다른 값", "trace": {}}
@@ -123,17 +123,15 @@ def test_case1_mixed_value_and_failure_keeps_first_answer(monkeypatch: pytest.Mo
         (None, "재계획", {"status": "partial_match", "clarification": None}),
     )
     res = _run(_first_answer())
-    assert res["status"] == "ok" and "933만" in res["answer"]
-    assert res["answer"].endswith(ask_session.CAUTION)
+    assert res["status"] == "partial_match" and "933만" not in res["answer"]
 
 
-def test_no_attempt_at_all_keeps_first_answer_with_caution(monkeypatch: pytest.MonkeyPatch) -> None:
-    """첫 행동이 give_up 이면 값을 못 낸 것이 아니라 시도하지 않은 것 → 답변 불가로 바꾸지 않는다"""
+def test_no_attempt_at_all_discards_rejected_first_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """첫 행동이 give_up 이면 검증된 대체 값이 없으므로 거부된 처음 답을 내지 않는다"""
     _judge(monkeypatch, RETRY)
     _actions(monkeypatch)
     res = _run(_first_answer())
-    assert res["status"] == "ok" and "933만" in res["answer"]
-    assert res["answer"].endswith(ask_session.CAUTION)
+    assert res["status"] == "partial_match" and "933만" not in res["answer"]
 
 
 def test_case3_clarification_from_retry_is_passed_through(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -259,20 +257,22 @@ def _run_follow(res: dict) -> dict:
     return res
 
 
-def test_follow_up_keeps_first_answer_instead_of_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    """이어 묻기는 다시 계산이 값을 못 내도 답변 불가로 바꾸지 않는다 (처음 답 + 주의)"""
+def test_follow_up_does_not_return_rejected_previous_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """조건 변경 뒤에는 이전 답을 현재 조건의 답처럼 반환하지 않는다"""
     _judge(monkeypatch, RETRY)
     _actions(monkeypatch, agent_action.RETABLE)
     _retry(
         monkeypatch, (None, "다음 후보 표", {"status": "no_region_level", "clarification": None})
     )
     res = _run_follow(_follow_answer(["type"]))
-    assert res["status"] == "ok" and "325만" in res["answer"]
-    assert res["answer"].endswith(ask_session.CAUTION)
-    assert res["trace"]["answer_judge"]["end"]["case"] == "처음 답 + 주의"
+    assert res["status"] == "no_region_level"
+    assert "325만" not in res["answer"]
+    assert res["trace"]["answer_judge"]["end"]["case"] == "답변 불가"
 
 
-def test_follow_up_keeps_first_answer_instead_of_clarification(
+def test_follow_up_passes_through_clarification_when_recompute_needs_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ask = {"status": "clarify_question", "clarification": {"question": "어느 것을 볼까요?"}}
@@ -282,7 +282,8 @@ def test_follow_up_keeps_first_answer_instead_of_clarification(
         monkeypatch, (None, "다음 후보 표", {"status": "clarify_question", "clarification": ask})
     )
     res = _run_follow(_follow_answer(["type"]))
-    assert res["status"] == "ok" and "325만" in res["answer"]
+    assert res["status"] == "clarify_question"
+    assert res["clarification"] == ask["clarification"]
     assert res["request_type"] == ask_session.CHANGE and res["question"] == "부산은?"
 
 
