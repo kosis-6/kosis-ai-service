@@ -35,6 +35,9 @@ def follow_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "follow_restate", False)
     monkeypatch.setattr(settings, "follow_sure_rules", False)
     monkeypatch.setattr(settings, "follow_llm", "hcx")
+    # .env 에 GEMMA_BASE_URL 이 있으면 답 판정(Gemma)이 실제로 불려 답을 버리기도 한다.
+    # 대화 단위 테스트는 판정 없이 돈다 (판정 경로는 test_answer_judge · test_judged_* 몫)
+    monkeypatch.setattr(settings, "answer_judge", False)
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +58,9 @@ def names(monkeypatch: pytest.MonkeyPatch) -> None:
         return {"status": "unknown_region", "region": name}
 
     monkeypatch.setattr(stats_db, "_engine", no_db)
+    # '최근 5년'의 끝 연도는 통계 DB 에서 읽는다. no_db 의 pytest.fail 은 except Exception 에
+    # 잡히지 않아 대체값(작년)으로 넘어가지 못하므로 자료 연도를 고정한다
+    monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(indicators, "resolve_region", resolve_region)
     monkeypatch.setattr(lookup, "_table", lambda table: {})
     known = {"출생아 수", "사망자 수", "합계출산율", "고령인구 비율"}
@@ -3270,6 +3276,19 @@ def test_report_choice_without_report_word_is_text_summary(monkeypatch) -> None:
     res, _, _ = asyncio.run(s._turn(state, "앞에서 본 결과들 묶어서 정리해줘", None, 7))
     assert called == [] and res["request_type"] == s.SUMMARY and res["chart"] is None
     assert "지금까지 본 내용 2가지" in res["answer"]
+
+
+@pytest.mark.parametrize(
+    ("q", "expected"),
+    [
+        ("앞에서 본 결과들 레포트로 만들어줘", True),
+        ("지금까지 본 거 PDF로 뽑아줘", True),
+        ("보고서 말고 요약만 해줘", False),
+        ("지금까지 물어본 거 정리해줘", False),
+    ],
+)
+def test_wants_report_words(q: str, expected: bool) -> None:
+    assert s.wants_report(q) is expected
 
 
 def test_whole_talk_summary_falls_back_to_text_when_report_has_no_turns(monkeypatch) -> None:
