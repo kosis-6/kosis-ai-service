@@ -315,6 +315,9 @@ def test_redraw_shows_a_drawable_view(kind, view, shown, text) -> None:
 def test_chart_view_and_summary() -> None:
     chart, said = s.redraw(None, "bar", "ok")
     assert chart is None and said.startswith("직전 답은 값이 하나라 그래프로 그릴 수 없습니다.")
+    # 지표마다 나눈 답에 차트가 없으면 단위나 모양이 다른 지표다. 표를 달라면 표로 말한다
+    _, said = s.redraw(None, "table", "ok", "indicator")
+    assert "단위나 모양" in said and "한 표로" in said
     assert s.redraw(None, "chart", "tables") == (None, "직전 답에는 그래프로 그릴 수치가 없습니다.")
     assert s.summary_request("요약해줘") and s.summary_request("한 줄로 정리해 줘")
     for said in (
@@ -980,12 +983,11 @@ def test_chart_request_after_a_table_path_answer(talk: Talk, said: str, view: st
     assert res["chart"] == expected_chart
 
 
-def test_chart_request_after_an_indicator_split_says_why_there_is_no_chart(talk: Talk) -> None:
-    """지표별로 나눈 답 뒤 '차트로'에는 값이 여럿이라 한 그래프로 그리지 않는다고 안내한다"""
+def _two_measures(talk: Talk, units: tuple[str, str]) -> None:
     talk.parsed = {**BASE, "type": "value", "indicator": "반려동물 수"}
     parts = [
-        {"status": "ok", "indicator": "개 보유 가구", "value": 2423417, "unit": "가구"},
-        {"status": "ok", "indicator": "고양이 보유 가구", "value": 717221, "unit": "가구"},
+        {"status": "ok", "indicator": "개 보유 가구", "value": 2423417, "unit": units[0]},
+        {"status": "ok", "indicator": "고양이 보유 가구", "value": 717221, "unit": units[1]},
     ]
     talk.dynamic = {
         "status": "ok",
@@ -996,9 +998,25 @@ def test_chart_request_after_an_indicator_split_says_why_there_is_no_chart(talk:
         "trace": {},
     }
     talk.say("강아지나 고양이 키우는 집이 얼마나 돼?")
+
+
+def test_chart_or_table_after_an_indicator_split_shows_the_values(talk: Talk) -> None:
+    """'강아지나 고양이 키우는 집이 얼마나 돼?' 뒤 '차트로 내놔' · '표로 줘': 지표마다 나눈 답도
+    단위가 같으면 지표별 막대로 그리고 표로도 바꿔 보여 준다"""
+    _two_measures(talk, ("가구", "가구"))
+    res = talk.say("차트로 내놔")
+    assert res["request_type"] == s.CHART and res["chart"]["type"] == "bar"
+    assert [r["label"] for r in res["chart"]["rows"]] == ["개 보유 가구", "고양이 보유 가구"]
+    res = talk.say("표로 줘", request_type="chart", chart="table")
+    assert res["chart"]["view"] == "table" and res["answer"] == "표로 바꿨습니다."
+
+
+def test_chart_request_after_indicators_of_other_units_says_why(talk: Talk) -> None:
+    """단위가 다른 지표는 한 그래프로 그리지 않고 그 이유를 말한다 ('값이 하나라'가 아니다)"""
+    _two_measures(talk, ("가구", "%"))
     res = talk.say("차트로 내놔")
     assert res["request_type"] == s.CHART and res["chart"] is None
-    assert "지표마다 따로 계산한 값" in res["answer"] and "값이 하나라" not in res["answer"]
+    assert "단위나 모양" in res["answer"] and "값이 하나라" not in res["answer"]
 
 
 def test_cached_plan_answers_without_table_search(talk: Talk) -> None:

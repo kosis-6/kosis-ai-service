@@ -238,11 +238,64 @@ def _pairs(result: dict) -> dict | None:
     }
 
 
+def _indicators(result: dict) -> dict | None:
+    """지표마다 나눠 답한 값을 한 그래프로 ('개 보유 가구' · '고양이 보유 가구'). 단위가 같은
+    지표만 한 축에 놓는다 (명과 %를 한 그래프에 섞지 않는다). 값 하나씩이면 지표별 막대, 모두
+    추이면 지표별 꺾은선"""
+    parts = result["split"]
+    units = {p.get("unit") for p in parts}
+    if len(parts) < 2 or len(units) != 1 or None in units or any(p.get("split") for p in parts):
+        return None
+    unit = units.pop()
+    names = [p.get("indicator") or "" for p in parts]
+    regions = {p.get("region") for p in parts}
+    where = parts[0].get("region") if len(regions) == 1 else None
+    if all(p.get("series") for p in parts):
+        by_year = [
+            {s["year"]: s["value"] if _number(s.get("value")) else None for s in p["series"]}
+            for p in parts
+        ]
+        years = sorted({y for values in by_year for y in values})
+        rows = [
+            {"label": f"{y}", "value": None, "values": [values.get(y) for values in by_year]}
+            for y in years
+        ]
+        if len(rows) < 2 or len(regions) != 1:
+            return None
+        return {
+            "type": "line",
+            "title": _title(where, f"{rows[0]['label']}~{rows[-1]['label']}년"),
+            "category": "연도",
+            "rows": rows,
+            "series": names,
+            "unit": unit,
+            "crowded": len(names) > MAX_LINES,
+        }
+    if any(p.get("series") for p in parts) or not all(_number(p.get("value")) for p in parts):
+        return None
+    years = {p.get("year") for p in parts}
+
+    def label(p: dict) -> str:
+        when = f"{p['year']}년" if len(years) > 1 and p.get("year") else None
+        return _title(when, p.get("region") if len(regions) > 1 else None, p.get("indicator"))
+
+    return {
+        "type": "bar",
+        "title": _title(_when(parts[0]) if len(years) == 1 else None, where, _sex(parts[0])),
+        "category": "지표",
+        "rows": [{"label": label(p), "value": p["value"]} for p in parts],
+        "note": None,
+        "unit": unit,
+    }
+
+
 def build(result: dict | None) -> dict | None:
     if not result or result.get("status") != "ok":
         return None
     if result.get("split") and result.get("split_by") == "pair":
         chart = _pairs(result)
+    elif result.get("split") and result.get("split_by") == "indicator":
+        chart = _indicators(result)
     elif result.get("split"):
         chart = _lines(result) if result.get("split_by") == "region" else None
     elif result.get("series"):

@@ -1491,11 +1491,13 @@ def redraw(
     if not chart:
         prefix = f"{CHART_CANNOT[view]}. " if view in ("scatter", "pie") else ""
         if status == "ok" and split_by == "indicator":
-            # 지표마다 나눠 답한 값은 여럿이다 ('값이 하나라'가 아니다)
+            # 지표마다 나눠 답한 값은 여럿이다 ('값이 하나라'가 아니다). 단위가 같은 지표는
+            # 차트가 있다(charts._indicators): 여기는 단위나 모양(값 · 추이)이 다른 지표다
+            shape = "표" if view == "table" else "그래프"
             return None, (
-                f"{prefix}직전 답은 지표마다 따로 계산한 값이라 한 그래프로 그리지 않습니다. "
-                "지표 하나를 '최근 5년 추이로'처럼 기간을 넓히거나 '서울도 같이'처럼 지역을 더하면 "
-                "그래프로 보여 드립니다."
+                f"{prefix}직전 답은 단위나 모양(값 · 추이)이 다른 지표들이라 한 {shape}로 "
+                "보여 드리지 않습니다. 지표 하나를 '최근 5년 추이로'처럼 기간을 넓히거나 "
+                "'서울도 같이'처럼 지역을 더하면 그래프로 보여 드립니다."
             )
         if status == "ok":
             return None, (
