@@ -112,16 +112,16 @@ def test_followup_decade_reply_is_a_year() -> None:
 
 
 @pytest.mark.parametrize(
-    ("question", "ref", "span"),
+    ("question", "ref", "bands"),
     [
-        ("1990년생", 2025, (35, 35)),
-        ("90년대생", 2025, (26, 35)),
-        ("2020년대생", 2025, (0, 5)),
-        ("2030년생", 2025, None),
+        ("1990년생", 2025, [(35, 35)]),
+        ("90년대생", 2025, [(26, 35)]),
+        ("2020년대생", 2025, [(0, 5)]),
+        ("2030년생", 2025, []),
     ],
 )
-def test_birth_age(question: str, ref: int, span: tuple | None) -> None:
-    assert sl.birth_age(sl.birth_spans(question), ref) == span
+def test_birth_ages(question: str, ref: int, bands: list) -> None:
+    assert sl.birth_ages(sl.birth_spans(question), ref) == bands
 
 
 @pytest.mark.parametrize(
@@ -169,7 +169,6 @@ def test_single_age_label() -> None:
 def test_separate_cohorts_do_not_include_intermediate_birth_years():
     spans = sl.birth_spans("1990년생과 2000년생 인구")
     assert sl.birth_ages(spans, 2025) == [(25, 25), (35, 35)]
-    assert sl.birth_age(spans, 2025) is None
     assert sl.birth_ages([(1990, 1999), (1995, 2004)], 2025) == [(21, 35)]
     assert sl.birth_ages([], 2025) == []
 

@@ -152,7 +152,6 @@ INDICATORS = {
     },
 }
 DIFF_UNIT = {"count": "명", "ratio": "%p", "index": "포인트"}
-SEXES = ("계", "남", "여")
 NOTES_PATH = Path(__file__).resolve().parents[2] / "config" / "catalog_notes.toml"
 AMBIGUOUS_NAMES = {
     "충청도": ["충청북도", "충청남도"],

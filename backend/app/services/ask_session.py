@@ -127,7 +127,6 @@ SUMMARY_REQUEST = re.compile(
 SEX_WORDS = re.compile(r"남자|여자|남성|여성|남녀|(?<![구특])성별")
 
 LABELS = {"indicator": "지표", "regions": "지역", "period": "기간", "sex": "성별"}
-SOURCE_WORDS = {"inherited": "이어받음", "default": "기본값"}
 
 _locks: dict[str, asyncio.Lock] = {}
 
@@ -766,17 +765,6 @@ def sido_of(regions: list[str]) -> str | None:
         return None
     found = indicators.resolve_region(regions[0])
     return regions[0] if found.get("status") == "ok" and found.get("kind") == "시도" else None
-
-
-def without_inherited_period(
-    parsed: dict, original: dict, sources: dict
-) -> tuple[dict, dict] | None:
-    if sources.get("period") != "inherited":
-        return None
-    p = copy.deepcopy(parsed)
-    for key in ("year", "start_year", "end_year"):
-        p[key] = original.get(key)
-    return p, {**sources, "period": "default"}
 
 
 def without_inherited(parsed: dict, original: dict, sources: dict):
@@ -1432,10 +1420,6 @@ def talk_scope_missing(scope: dict[str, set]) -> str:
 
 # 정리 + 질문으로 나눈 뒤 질문 부분을 다시 _turn 에 넣을 때 또 나누지 않게
 _talk_split_inner: ContextVar[bool] = ContextVar("ask_talk_split_inner", default=False)
-
-
-def whole_talk_text(state: dict) -> str:
-    return talk_lines(state.get("history") or [answer_line(state["last"])])
 
 
 def talk_lines(said: list[str]) -> str:
@@ -3344,7 +3328,6 @@ async def _dynamic_side(
 
 SAME_TABLE_FILLER = {"사람", "수", "명", "출신", "국적", "국적자", "온"}
 SAME_TABLE_OPTIONS_MAX = 50
-SAME_TABLE_STATUSES = ("ok", "uncovered", "no_cell", "not_count")
 
 
 def _leftover_words(phrase: str) -> list[str]:

@@ -394,8 +394,6 @@ def test_other_user_sees_nothing(db):
     assert run(r.listing(db.b))["total"] == 0
     with pytest.raises(ReportError):
         run(r.add_item(db.b, rep["id"], db.t["other"]))
-    assert run(r.delete(db.b, rep["id"])) is False
-    assert run(r.delete(db.a, rep["id"])) is True
 
 
 def test_title_masks_secrets():
@@ -431,11 +429,8 @@ def client(monkeypatch):
 
         monkeypatch.setattr(r, name, f)
 
-    for name in ("create", "add_item", "add_to_draft", "remove_item", "update"):
-        fake(name)
+    fake("create")
     fake("detail", None)
-    fake("delete", False)
-    fake("listing", {"total": 0, "reports": []})
 
     async def no_db():
         yield None
@@ -450,12 +445,20 @@ def client(monkeypatch):
 
 def test_api_routes_pass_user(client):
     assert client.post("/reports", json={"title": "x", "turn_ids": [1, 2]}).status_code == 201
-    assert client.post("/reports/draft/items", json={"turn_id": 9}).status_code == 200
-    assert client.put("/reports/5/items/9").status_code == 200
-    assert client.delete("/reports/5/items/9").status_code == 200
-    assert client.patch("/reports/5", json={"order": [9]}).status_code == 200
-    assert client.get("/reports").json() == {"total": 0, "reports": []}
+    client.fake("detail")
+    assert client.get("/reports/5").status_code == 200
     assert all(args[0] == 3 for _, args in client.calls)
+
+
+def test_basket_routes_are_gone(client):
+    """보고서는 대화창에서 답을 골라 바로 만든다: 초안 담기 · 빼기 · 순서 · 목록 · 지우기 API는
+    없다"""
+    assert client.post("/reports/draft/items", json={"turn_id": 9}).status_code in (404, 405)
+    assert client.put("/reports/5/items/9").status_code in (404, 405)
+    assert client.patch("/reports/5", json={"order": [9]}).status_code in (404, 405)
+    assert client.get("/reports").status_code in (404, 405)
+    assert client.delete("/reports/5").status_code in (404, 405)
+    assert client.post("/reports/5/generate").status_code in (404, 405)
 
 
 @pytest.mark.parametrize(
@@ -469,8 +472,8 @@ def test_api_routes_pass_user(client):
     ],
 )
 def test_api_maps_errors(client, code, status):
-    client.fake("add_item", error=ReportError(code, "이유"))
-    res = client.put("/reports/5/items/9")
+    client.fake("create", error=ReportError(code, "이유"))
+    res = client.post("/reports", json={"turn_ids": [9]})
     assert res.status_code == status and res.json()["detail"] == "이유"
 
 
@@ -491,16 +494,14 @@ def test_api_creates_and_generates_at_once(client):
 
 def test_api_missing_report_is_404(client):
     assert client.get("/reports/5").status_code == 404
-    assert client.delete("/reports/5").status_code == 404
 
 
 def test_api_login_required_and_inputs_checked(client):
     app.dependency_overrides.pop(get_current_user)
-    assert client.get("/reports").status_code == 401
+    assert client.get("/reports/5").status_code == 401
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=3)
-    assert client.put("/reports/0/items/9").status_code == 422
+    assert client.get("/reports/0").status_code == 422
     assert client.post("/reports", json={"turn_ids": list(range(1, 20))}).status_code == 422
-    assert client.patch("/reports/5", json={"title": ""}).status_code == 422
 
 
 # ---- 생성 (문장 쓰기는 흉내) ---------------------------------------------------------
@@ -585,11 +586,12 @@ def test_api_generate_timeout_and_errors(client, monkeypatch):
 
     monkeypatch.setattr(r, "generate", slow)
     monkeypatch.setattr(get_settings(), "report_timeout", 0.01)
-    assert client.post("/reports/5/generate").status_code == 504
+    made = {"turn_ids": [1], "generate": True}
+    assert client.post("/reports", json=made).status_code == 504
     client.fake("generate", error=ReportError("empty", "없음"))
-    assert client.post("/reports/5/generate").status_code == 409
+    assert client.post("/reports", json=made).status_code == 409
     client.fake("generate")
-    assert client.post("/reports/5/generate").status_code == 200
+    assert client.post("/reports", json=made).status_code == 201
 
 
 def test_generate_discards_when_title_changed_meanwhile(db, monkeypatch):

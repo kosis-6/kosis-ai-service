@@ -2290,8 +2290,6 @@ def test_leftover_words_drop_fillers_only() -> None:
 
 
 def test_same_table_unit_not_count_is_its_own_status(nation, monkeypatch) -> None:
-    from app.services import ask_session
-
     async def percent(q, trace, question):
         result = {"status": "ok", "value": 12.5, "unit": "%", "year": 2024}
         return {"status": "ok", "result": result, "parsed": q}
@@ -2299,7 +2297,7 @@ def test_same_table_unit_not_count_is_its_own_status(nation, monkeypatch) -> Non
     monkeypatch.setattr(qa, "answer", percent)
     got, rec = nation("베트남 사람")
     assert got is None
-    assert rec["status"] == "not_count" and rec["status"] in ask_session.SAME_TABLE_STATUSES
+    assert rec["status"] == "not_count"
     assert rec["cells"] == ["베트남"] and rec["leftover"] == [] and rec["unit"] == "%"
     assert rec["why"] == "건수 · 인원이 아닌 값 (%)" and set(rec) == SAME_TABLE_KEYS
 

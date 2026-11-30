@@ -55,46 +55,6 @@ def test_normalize_rejects_made_up_years_and_bad_conditions() -> None:
     )
 
 
-def _plan(op, inds, **combine):
-    return {"indicators": inds, "combine": {"op": op, **combine}}
-
-
-def test_from_combine_ratio_uses_span_references() -> None:
-    inds = [{"span": "결혼이민자", "scope": "in"}, {"span": "등록외국인", "scope": "in"}]
-    steps = ps.from_combine(_plan("ratio", inds, num="결혼이민자", den="등록외국인"), ["2024"])
-    assert steps == [
-        {"op": "get", "indicator": 0, "regions": "all", "years": ["2024"]},
-        {"op": "get", "indicator": 1, "regions": "all", "years": ["2024"]},
-        {"op": "combine", "a": 0, "b": 1, "how": "ratio", "scale": 100},
-    ]
-    assert pe.validate(steps, 2) == []
-
-
-def test_from_combine_filter_then_lookup_and_intersect() -> None:
-    inds = [{"span": "A", "role": "measure"}, {"span": "B", "role": "filter"}]
-    steps = ps.from_combine(_plan("filter_then_lookup", inds))
-    assert steps[0]["indicator"] == 1 and steps[1]["op"] == "rank" and steps[1]["top"] == 1
-    assert steps[2] == {
-        "op": "get",
-        "indicator": 0,
-        "regions": {"from_step": 1},
-        "years": ["latest"],
-    }
-    steps = ps.from_combine(_plan("intersect", inds, top=3))
-    assert [s["op"] for s in steps] == ["get", "rank", "get", "rank", "pick"]
-    assert steps[4] == {"op": "pick", "of": 3, "regions": {"from_step": 1}}
-    assert pe.validate(steps, 2) == []
-
-
-def test_from_combine_skips_out_of_scope_and_unconvertible() -> None:
-    inds = [{"span": "A", "scope": "in"}, {"span": "장애인", "scope": "out"}]
-    assert ps.from_combine(_plan("none", inds)) == [
-        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]}
-    ]
-    assert ps.from_combine(_plan("not_computable", inds)) is None
-    assert ps.from_combine(_plan("none", [{"span": "x", "scope": "out"}])) is None
-
-
 def test_normalize_keeps_sex_only_on_get() -> None:
     """같은 지표를 남 · 여로 따로 가져오는 get (남녀 격차, 11/26)"""
     raw = [

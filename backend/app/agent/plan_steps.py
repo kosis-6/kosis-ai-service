@@ -1,9 +1,8 @@
-"""계산 계획의 steps: JSON 스키마 · 코드 검증 · 지금 combine 과의 호환 변환.
+"""계산 계획의 steps: JSON 스키마 · 코드 검증.
 
 계획기(LLM)가 내는 steps 는 plan_exec 의 연산 6개 순서다. 여기서는 LLM 없이
 - schema(): 계획 스키마에 steps · answer 칸을 더한 것 (복합 질문일 때만 이 스키마로 부른다)
-- normalize(): LLM 출력의 steps 를 정리하고 plan_exec.validate 로 검증 → (steps, 틀린 점)
-- from_combine(): 지금 계획(combine.op 하나)을 같은 뜻의 steps 로 바꾼다 (호환)"""
+- normalize(): LLM 출력의 steps 를 정리하고 plan_exec.validate 로 검증 → (steps, 틀린 점)"""
 
 from __future__ import annotations
 
@@ -291,65 +290,3 @@ def normalize(
             if not (isinstance(w, int) and 0 <= w < len(steps)):
                 problems.append(f"answer.with {w!r} 가 없음")
     return (None, problems) if problems else (steps, [])
-
-
-# ---------------------------------------------------------------- 호환 변환
-def _index(plan: dict[str, Any], ref: Any, live: list[int]) -> int | None:
-    """combine.num · den: 처음 계획은 span(문자열), 재계획은 번호"""
-    inds = plan.get("indicators") or []
-    if isinstance(ref, int):
-        return ref if ref in live else None
-    if isinstance(ref, str):
-        for i in live:
-            if inds[i].get("span") == ref:
-                return i
-    return None
-
-
-def _get(i: int, years: list[str], regions: Any = "all") -> dict[str, Any]:
-    return {"op": "get", "indicator": i, "regions": regions, "years": years}
-
-
-def from_combine(
-    plan: dict[str, Any], years: list[str] | None = None
-) -> list[dict[str, Any]] | None:
-    """지금 계획(combine.op 하나)을 같은 뜻의 steps 로. 못 바꾸는 op(not_computable 등)는 None.
-    years 는 질문의 시점 표현(없으면 ['latest'])"""
-    c = plan.get("combine") or {}
-    op = c.get("op") or "none"
-    inds = plan.get("indicators") or []
-    live = [i for i, ind in enumerate(inds) if ind.get("scope") != "out"]
-    if not live:
-        return None
-    ys = list(years or ["latest"])
-    if op in ("none", "compare"):
-        return [_get(i, ys) for i in live]
-    if op in ("diff", "ratio", "sum", "which_larger") and len(live) >= 2:
-        a = _index(plan, c.get("num"), live)
-        b = _index(plan, c.get("den"), live)
-        if a is None or b is None or a == b:
-            a, b = live[0], live[1]
-        scale = c.get("scale") or (100 if op == "ratio" else 1)
-        steps = [_get(a, ys), _get(b, ys)]
-        steps.append({"op": "combine", "a": 0, "b": 1, "how": op, "scale": scale})
-        return steps
-    if op == "rank" and len(live) == 1:
-        top = c.get("top") if isinstance(c.get("top"), int) else 1
-        return [_get(live[0], ys), {"op": "rank", "of": 0, "top": top, "ascending": False}]
-    if op == "filter_then_lookup" and len(live) >= 2:
-        flt = next((i for i in live if inds[i].get("role") == "filter"), live[0])
-        rest = [i for i in live if i != flt]
-        steps = [_get(flt, ys), {"op": "rank", "of": 0, "top": 1, "ascending": False}]
-        steps += [_get(i, ys, {"from_step": 1}) for i in rest[: pe.MAX_GETS - 1]]
-        return steps
-    if op == "intersect" and len(live) >= 2:
-        top = c.get("top") if isinstance(c.get("top"), int) else 5
-        a, b = live[0], live[1]
-        return [
-            _get(a, ys),
-            {"op": "rank", "of": 0, "top": top, "ascending": False},
-            _get(b, ys),
-            {"op": "rank", "of": 2, "top": top, "ascending": False},
-            {"op": "pick", "of": 3, "regions": {"from_step": 1}},
-        ]
-    return None

@@ -484,11 +484,6 @@ def birth_years(question: str) -> set[int]:
     return {y for lo, hi in birth_spans(question) for y in range(lo, hi + 1)}
 
 
-def birth_age(spans: list[tuple[int, int]], ref_year: int) -> tuple[int, int] | None:
-    bands = birth_ages(spans, ref_year)
-    return bands[0] if len(bands) == 1 else None
-
-
 def birth_ages(spans: list[tuple[int, int]], ref_year: int) -> list[tuple[int, int]]:
     bands = sorted((max(0, ref_year - hi), ref_year - lo) for lo, hi in spans if lo <= ref_year)
     merged = []
