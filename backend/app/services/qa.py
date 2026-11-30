@@ -4545,10 +4545,15 @@ def _compare_text(r):
     )
 
 
+def _cond_adj(cond: str) -> str:
+    """'전국보다 높은'은 그대로, '20% 이상'은 '20% 이상인'으로 (지역 이름 앞에 붙는 말)"""
+    return cond if cond.endswith(("높은", "낮은")) else f"{cond}인"
+
+
 def _filtered_text(r):
     """복합 질문의 조건 걸러내기 결과: 순위가 아니라 조건을 만족하는 지역 목록"""
     f, unit = r["filtered"], r.get("unit", "")
-    head = f"{_when(r)} {_subject(r)}이(가) {f['cond']}인 {r['level']}"
+    head = f"{_when(r)} {josa(_subject(r), '이가')} {_cond_adj(f['cond'])} {r['level']}"
     if not r["ranking"]:
         return f"{head}는 없습니다 (전체 {f['total']}곳 중)."
     listed = ", ".join(f"{x['region']}({_val(x['value'], unit)})" for x in r["ranking"][:25])
@@ -4820,7 +4825,7 @@ def _body(r):
         return lines
     if r.get("filtered"):
         f = r["filtered"]
-        head = f"{_when(r)} {name} {f['cond']}인 {r['level']}"
+        head = f"{_when(r)} {name} {_cond_adj(f['cond'])} {r['level']}"
         lines = [f"{head} ({f['count']}곳, 전체 {f['total']}곳 중)"]
         lines += [f"- {x['region']}: {_num(x['value'], unit)}" for x in r["ranking"]]
         return lines

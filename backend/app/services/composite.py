@@ -87,7 +87,17 @@ def simple_plan(steps: list[dict]) -> bool:
     """get 말고 연산이 하나뿐이고 앞 step 의 지역을 되가리키지 않으면 지금 경로가 하는 일이다"""
     others = [s for s in steps if s.get("op") != "get"]
     back = any(isinstance(s.get("regions"), dict) for s in steps)
-    return len(others) <= 1 and not back
+    # 걸러내기('전국보다 높은 시도') · 서로 다른 두 지표 합치기('주민에 등록외국인까지 더하면')는
+    # 연산이 하나여도 지금 경로가 못 한다
+    # 같은 지표끼리 합치기(부울경 합 · 3년치 합)는 지금 경로가 한다
+    ind = {i: s.get("indicator") for i, s in enumerate(steps) if s.get("op") == "get"}
+
+    def own(s: dict) -> bool:
+        if s.get("op") in ("rank", "change"):
+            return True
+        return s.get("op") == "combine" and ind.get(s.get("a"), -1) == ind.get(s.get("b"), -2)
+
+    return len(others) <= 1 and all(own(s) for s in others) and not back
 
 
 # ---------------------------------------------------------------- 계획 (LLM)
@@ -152,6 +162,8 @@ class Getter:
         self.latest: dict[int, int] = {}
         self.sources: list[dict] = []
         self.calls = 0
+        self.need_nation = False
+        self.pinned: list[str] = []
 
     def _name(self, ind: int) -> str:
         """표 · 답에 쓰는 지표 이름. 꾸러미에 지표 이름(span)이 없으면 질문 전체가 이름이 되므로
@@ -184,6 +196,9 @@ class Getter:
             "end_year": None,
             "level": self._level(),
             "ascending": False,
+            # 질문 전체의 변화량 순위(두 해 차이로 매김)는 change step 이 한다: get 은 그 해의 값만
+            "rank_by": None,
+            "change_from": None,
             "asked": {**(self.parsed.get("asked") or {}), "latest": year is None},
         }
         if sex:
@@ -224,6 +239,67 @@ class Getter:
         self.sources.append({k: r.get(k) for k in ("source", "basis", "tbl_id", "url") if r.get(k)})
         return r
 
+    async def _values(self, ind: int, years: list[str], sex: str | None, name: str) -> Table:
+        """질문이 정한 지역만 값으로 가져온다 (시군구 하나를 시도 순위에서 찾지 않게)"""
+        from app.services import multi_indicator
+
+        target = self.targets[ind]
+        rows: dict[str, dict[str, float | None]] = {}
+        unit = None
+        for expr in years:
+            year = await self._year(ind, expr) if expr != "latest" else None
+            for region in self.pinned:
+                p = {
+                    **self.parsed,
+                    "regions": [region],
+                    "top": None,
+                    "target": None,
+                    "year": year,
+                    "start_year": None,
+                    "end_year": None,
+                    "rank_by": None,
+                    "change_from": None,
+                    "asked": {**(self.parsed.get("asked") or {}), "latest": year is None},
+                    **({"sex": sex, "split_sex": False} if sex else {}),
+                }
+                self.calls += 1
+                res, sub = await multi_indicator._one(_span(target), p, self.found, target, "value")
+                self.trace.setdefault("dynamic", []).extend(sub.get("dynamic") or [])
+                r = (res or {}).get("result") or {}
+                if not multi_indicator._ok(res) or not isinstance(r.get("value"), (int, float)):
+                    why = (res or {}).get("reason") or r.get("reason") or ""
+                    raise PlanError("missing_data", None, f"{_span(target)} {region}: {why}")
+                src = {k: r.get(k) for k in ("source", "basis", "tbl_id", "url") if r.get(k)}
+                self.sources.append(src)
+                unit = unit or r.get("unit")
+                period = str(r.get("year") or expr)
+                rows.setdefault(str(r.get("region") or region), {})[period] = r["value"]
+        return Table(rows, indicator=name, unit=unit, label=name)
+
+    async def _nation(self, ind: int, year: Any, sex: str | None) -> float | None:
+        """'전국보다 높은 시도' 걸러내기의 기준값. 사전 순위 답에는 전국 값이 없어 따로 가져온다"""
+        from app.services import multi_indicator
+
+        target = self.targets[ind]
+        p = {
+            **self.parsed,
+            "regions": ["전국"],
+            "top": None,
+            "target": None,
+            "year": int(year) if str(year or "").isdigit() else None,
+            "start_year": None,
+            "end_year": None,
+            "rank_by": None,
+            "change_from": None,
+            **({"sex": sex, "split_sex": False} if sex else {}),
+        }
+        self.calls += 1
+        res, _ = await multi_indicator._one(_span(target), p, self.found, target, "value")
+        if not multi_indicator._ok(res):
+            return None
+        value = (res.get("result") or {}).get("value")
+        return value if isinstance(value, (int, float)) else None
+
     async def _year(self, ind: int, expr: str) -> int | None:
         if expr == "latest":
             return None
@@ -241,6 +317,8 @@ class Getter:
         unit, name = None, self._name(ind)
         if sex in ("남", "여"):
             name = f"{name} ({sex})"
+        if self.pinned and regions == self.pinned:
+            return await self._values(ind, years, sex, name)
         for expr in years:
             year = await self._year(ind, expr)
             r = await self._rank(ind, year, sex)
@@ -252,6 +330,8 @@ class Getter:
                 rows.setdefault(x["region"], {})[period] = x.get("value")
             if r.get("national") is not None:
                 rows.setdefault(NATION, {})[period] = r["national"]
+            elif self.need_nation and (nation := await self._nation(ind, r.get("year"), sex)):
+                rows.setdefault(NATION, {})[period] = nation
         if isinstance(regions, list):
             rows = {k: v for k, v in rows.items() if k in regions}
         return Table(rows, indicator=name, unit=unit, label=name)
@@ -269,10 +349,12 @@ COND_WORDS = {
 }  # fmt: skip
 
 
-def _cond_text(cond: dict, unit: str | None) -> str:
+def _cond_text(cond: dict, unit: str | None, base: tuple | None = None) -> str:
     key, val = next(iter(cond.items()))
     if key in ("ge", "gt", "le", "lt"):
         val = f"{_num(float(val), unit)}"
+    elif key in ("above", "below") and base and base[1] is not None:
+        val = f"{base[0]}({_num(base[1], unit)})"
     return COND_WORDS.get(key, "{v}").format(v=val)
 
 
@@ -304,7 +386,7 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
         return {
             **base,
             "filtered": {
-                "cond": _cond_text(cond, table.unit),
+                "cond": _cond_text(cond, table.unit, table.meta.get("base")),
                 "count": len(regions),
                 "total": table.meta.get("total_regions") or len(regions),
             },
@@ -385,6 +467,15 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     targets = [t for t in h.get("targets") or [] if (t.get("scope") or "in") == "in"]
     if not targets or h.get("status") not in ("ok", "partial_match"):
         return None
+    if len(targets) == 1 and not targets[0].get("span"):
+        # 지표 하나짜리 꾸러미는 지표 이름(span) 없이 질문 전체가 지표 글이 된다. 그대로 get 하면
+        # '최근 5년 … 상위 3곳'을 지표로 찾아 사전 지표(총인구)를 못 쓰고 엉뚱한 표를 뒤진다.
+        # 질문 이해의 지표가 사전에 있으면 그 이름으로 가져온다
+        from app.services import indicators
+
+        name = str(parsed.get("indicator") or "")
+        if name and indicators.spec(name) is not None:
+            targets = [{**targets[0], "span": name, "dict": name, "question": name}]
     spans = [_span(t) for t in targets]
     record: dict[str, Any] = {"spans": spans}
     trace["composite"] = record
@@ -403,6 +494,21 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         return None
     flow.add("복합 계획", "steps", " → ".join(s["op"] for s in p["steps"]))
     getter = Getter(question, parsed, found, targets, trace)
+    asked_regions = [r for r in parsed.get("regions") or [] if r]
+    if asked_regions and not any(s["op"] in ("rank", "filter", "pick") for s in p["steps"]):
+        # 질문이 지역을 정했고(춘천시) 계획에 지역을 고르는 연산이 없으면, 계획이 get 을
+        # '전체 지역'으로 두어도 그 지역만 가져온다 (시도 순위로 답하지 않게)
+        for s in p["steps"]:
+            if s["op"] == "get" and s.get("regions", "all") == "all":
+                s["regions"] = list(asked_regions)
+        getter.pinned = list(asked_regions)
+    getter.need_nation = any(
+        s.get("op") == "filter"
+        and (cond := s.get("cond") or {})
+        and next(iter(cond)) in ("above", "below")
+        and (not isinstance(cond[next(iter(cond))], str) or cond[next(iter(cond))] == NATION)
+        for s in p["steps"]
+    )
     try:
         out, all_ = await plan_exec.run({"indicators": targets, **p}, getter, trace)
     except PlanError as e:

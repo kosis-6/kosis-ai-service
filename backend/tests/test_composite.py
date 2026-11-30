@@ -28,7 +28,21 @@ def test_simple_plan_goes_back_to_the_usual_path() -> None:
         {"op": "get", "indicator": 1, "regions": "all", "years": ["latest"]},
         {"op": "combine", "a": 0, "b": 1, "how": "sum"},
     ]
-    assert composite.simple_plan(one_sum) is True
+    # 서로 다른 두 지표 합치기는 지금 경로가 못 한다 ('주민에 등록외국인까지 더하면')
+    assert composite.simple_plan(one_sum) is False
+    same = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest-1"]},
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+        {"op": "combine", "a": 0, "b": 1, "how": "sum"},
+    ]
+    assert composite.simple_plan(same) is True  # 같은 지표 합 (3년치 · 부울경 합)
+    ranked = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+        {"op": "rank", "of": 0, "top": 3},
+    ]
+    assert composite.simple_plan(ranked) is True
+    above = [ranked[0], {"op": "filter", "of": 0, "cond": {"above": "전국"}}]
+    assert composite.simple_plan(above) is False  # '전국보다 높은 시도'
     two = one_sum + [{"op": "rank", "of": 2, "top": 3}]
     assert composite.simple_plan(two) is False
     back = [
@@ -236,3 +250,68 @@ def test_filter_result_is_a_condition_list_not_a_ranking() -> None:
     assert r0["as_of"] == "2021년→2025년" and r0["ranking"] == []
     assert "0건 초과인 시도는 없습니다 (전체 16곳 중)" in qa.summary(r0)
     assert "latest" not in qa.summary(r0)
+
+
+def test_filter_above_nation_names_the_base_value() -> None:
+    """'전국보다 높은 시도': 기준인 전국 값을 문장에 밝히고 '높은인'이 되지 않는다"""
+    from app.services import plan_exec
+
+    class G:
+        sources = []
+
+    t = Table({"전남": {"2025": 28.5}, "서울": {"2025": 20.4}, "전국": {"2025": 22.2}}, unit="%")
+    t.label = "고령인구 비율"
+    out = plan_exec.filter_(t, {"above": "전국"})
+    r = composite._result(out, G(), "시도")
+    text = qa.summary(r)
+    assert "고령인구 비율이 전국(22.20%)보다 높은 시도는 전체 2곳 중 1곳입니다" in text
+    assert "전남(28.5%)" in text and "높은인" not in text and "이(가)" not in text
+
+
+def test_getter_fetches_nation_and_asked_regions_without_the_question_change(monkeypatch) -> None:
+    """get 은 그 해 값만: 질문 전체의 변화량 순위(rank_by · change_from)를 물려받지 않는다.
+    걸러내기 기준 전국 값은 따로, 질문이 정한 지역(춘천시)은 지역 값으로 가져온다"""
+    from app.services import multi_indicator
+
+    seen: list[tuple] = []
+
+    async def one(asked, p, found, target, kind=None):
+        seen.append((kind, p.get("regions"), p.get("rank_by"), p.get("change_from")))
+        if kind == "rank":
+            ranking = [{"region": "서울", "value": 20.0}, {"region": "전남", "value": 28.0}]
+            result = {"status": "ok", "year": 2025, "unit": "%", "ranking": ranking}
+        else:
+            region = p["regions"][0]
+            value = 22.0 if region == "전국" else 5637
+            result = {"status": "ok", "year": 2025, "unit": "%", "region": region, "value": value}
+        return {"status": "ok", "result": result}, {"dynamic": []}
+
+    monkeypatch.setattr(multi_indicator, "_one", one)
+    targets = [{"span": "고령인구 비율", "question": "고령인구 비율", "conditions": {}}]
+    parsed = {"rank_by": "increase", "change_from": 2021}
+    getter = composite.Getter("질문", parsed, {}, targets, {})
+    getter.need_nation = True
+    t = asyncio.run(getter(0, "all", ["latest"]))
+    assert t.single("전국") == 22.0 and t.single("전남") == 28.0
+    assert seen == [("rank", [], None, None), ("value", ["전국"], None, None)]
+    seen.clear()
+    getter.pinned = ["춘천시"]
+    t = asyncio.run(getter(0, ["춘천시"], ["latest"]))
+    assert t.regions() == ["춘천시"] and seen == [("value", ["춘천시"], None, None)]
+
+
+def test_single_target_without_span_uses_the_dictionary_indicator(monkeypatch) -> None:
+    """지표 하나짜리 꾸러미(질문 전체가 지표 글)는 질문 이해의 사전 지표 이름으로 가져온다"""
+    seen = {}
+
+    async def fake_plan(question, spans, record):
+        seen["spans"] = spans
+        return None
+
+    monkeypatch.setattr(composite, "plan", fake_plan)
+    q = "최근 5년 인구 증가폭이 가장 큰 시도 상위 3곳"
+    found = {"handoff": {"status": "ok", "targets": [{"question": q}]}}
+    asyncio.run(composite.answer(q, {"indicator": "총인구"}, found, {}))
+    assert seen["spans"] == ["총인구"]
+    asyncio.run(composite.answer(q, {"indicator": "없는 지표"}, found, {}))
+    assert seen["spans"] == [q]
