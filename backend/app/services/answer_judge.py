@@ -102,9 +102,14 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     if (cats := p.get("categories")) and p.get("parts_op") == "sum":
         # 표의 칸 여럿을 더한 답 (dynamic_indicator.parts_answer): '구분별 값'으로만 적으면
         # 판정이 "합산해야 함"으로 막는다 (11/30 S-16 걸어서 · 자전거)
-        names = ", ".join(str(c.get("label")) for c in cats[:6])
-        more = f" 외 {len(cats) - 6}개" if len(cats) > 6 else ""
-        return [f"형태: 합계 — {names}{more}를 더한 값 ({len(cats)}개)"]
+        # 값이 없는 칸은 더하지 않았다: 더한 칸만 적고 빠진 칸을 밝힌다 (#291 리뷰)
+        added = [c for c in cats if isinstance(c.get("value"), (int, float))]
+        names = ", ".join(str(c.get("label")) for c in added[:6])
+        more = f" 외 {len(added) - 6}개" if len(added) > 6 else ""
+        line = f"형태: 합계 — {names}{more}를 더한 값 ({len(added)}개)"
+        if missing := [str(c.get("label")) for c in cats if c not in added]:
+            line += f". {', '.join(missing)}은(는) 자료가 없어 더하지 않음"
+        return [line]
     if cats := p.get("categories"):
         # 값이 큰 순으로 보여 준다: 분류 순위("어느 나라 사람이 제일 많아")의 답은 categories 에
         # 모든 구분이 표 순서대로 들어 있어, 앞 다섯 개만 보이면 판정이 순위를 못 뽑았다고 봤다

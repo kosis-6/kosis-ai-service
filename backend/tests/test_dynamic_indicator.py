@@ -710,7 +710,9 @@ def test_list_shows_every_cell_and_drops_empty_same_name() -> None:
     assert res["answer"].startswith("2010년 전국의 교통수단별 통근 통학 인구는 다음과 같습니다.")
     assert "- 걸어서: 7명" in res["answer"] and "- 자전거: 1명" in res["answer"]
     assert "보다" not in res["answer"] and "자료 없음" not in res["answer"]
-    assert res["result"]["parts_op"] == "list" and res["result"]["value"] == 7
+    # 대표 값은 두지 않는다 (#291 리뷰: 가장 큰 칸이 보고서에 칸 이름 없이 전체 값처럼 들어갔다)
+    assert res["result"]["parts_op"] == "list" and res["result"]["value"] is None
+    assert d.has_values(res["result"])
     assert [c["label"] for c in res["result"]["categories"]] == ["걸어서", "자전거"]
 
 
@@ -732,6 +734,44 @@ def test_spouse_question_on_one_side_table_says_which_side() -> None:
     assert "바꾼 조건: 배우자" in answer_judge.describe(res["result"])
     assert ask_session._disclosed_change(res, {"reason": "조건이 빠짐"})
     assert not ask_session._disclosed_change(res, {"reason": "계산이 빠짐"})
+
+
+@pytest.mark.usefixtures("commute")
+@pytest.mark.parametrize(
+    "over",
+    [{"regions": ["서울특별시", "부산광역시"]}, {"start_year": 2008, "end_year": 2010}],
+)
+def test_list_does_not_answer_for_many_regions_or_years(over) -> None:
+    # #291 리뷰: 2020~2022년 · 서울 · 부산을 물었는데 첫 지역 · 한 해로 말없이 답했다
+    q = "2010년 걸어서나 자전거로 출퇴근 통학한 사람은 몇 명이야?"
+    p = {**BASE, "regions": [], "year": 2010}
+    spec, why = d.build("DT_1PL1502", q, p)
+    assert spec is not None, why
+    spec["parts_op"] = {**spec["parts_op"], "op": "list", "dim": "교통수단별"}
+    res = d.parts_answer({**p, **over}, spec, "교통수단별 통근 통학 인구")
+    assert res["status"] == "unsupported"
+
+
+@pytest.mark.usefixtures("commute")
+def test_sum_says_which_cell_was_not_added() -> None:
+    # #291 리뷰: 한 칸이 비어도 '걸어서·자전거 … 합해서'라고 했다
+    q = "2010년 걸어서나 자전거로 출퇴근 통학한 사람은 몇 명이야?"
+    p = {**BASE, "regions": [], "year": 2010}
+    spec, why = d.build("DT_1PL1502", q, p)
+    assert spec is not None, why
+    VALUES["B2"] = None
+    try:
+        spec["parts_op"] = {
+            **spec["parts_op"],
+            "codes": ["W", "B2"],
+            "labels": ["걸어서", "자전거"],
+        }
+        res = d.parts_answer(p, spec, q)
+    finally:
+        del VALUES["B2"]
+    first = res["answer"].split("\n")[0]
+    assert first.startswith("2010년 전국의 걸어서 통근 통학 인구는 합해서 7명입니다.")
+    assert "자전거는 자료가 없어 더하지 않았습니다" in first
 
 
 @pytest.mark.usefixtures("commute")

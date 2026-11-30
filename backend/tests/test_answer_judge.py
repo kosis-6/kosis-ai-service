@@ -363,3 +363,27 @@ def test_describe_says_two_year_compare_is_answered_as_trend() -> None:
     assert "2010년과 2025년 두 시점을 견준 질문은 그 사이 연도를 함께 보여 주는 추이로" in text
     assert "형태 설명" not in answer_judge.describe(res, {})
     assert "형태 설명" not in answer_judge.describe(res, {"two_points": [2015, 2025]})
+
+
+def test_describe_sum_names_only_the_cells_it_added() -> None:
+    # #291 리뷰: 한 칸이 비어도 '걸어서, 자전거를 더한 값'으로 적었다
+    res = {
+        "status": "ok",
+        "indicator": "통근 통학 인구",
+        "value": 7083654,
+        "parts_op": "sum",
+        "categories": [
+            {"label": "걸어서", "value": 7083654},
+            {"label": "자전거", "value": None},
+        ],
+    }
+    text = answer_judge.describe(res)
+    assert "형태: 합계 — 걸어서를 더한 값 (1개). 자전거은(는) 자료가 없어 더하지 않음" in text
+
+
+def test_two_points_line_needs_both_years_in_the_series() -> None:
+    # #291 리뷰: 첫해(2010)가 비어 실제로는 2011 → 2012 를 계산했는데 2010 → 2012 로 전하면 안 된다.
+    # 추이는 빈 해를 series 에 넣지 않으므로 처음 해가 달라 설명 줄을 붙이지 않는다
+    series = [{"year": 2011, "value": 10}, {"year": 2012, "value": 9}]
+    res = {"status": "ok", "indicator": "총인구", "region": "서울특별시", "series": series}
+    assert "형태 설명" not in answer_judge.describe(res, {"two_points": [2010, 2012]})

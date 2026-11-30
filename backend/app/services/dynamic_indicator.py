@@ -3370,6 +3370,11 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     year = parsed.get("year") or lookup._years(spec["sources"][0])[1]
     sex = parsed.get("sex") or "계"
     y0, y1 = parsed.get("start_year"), parsed.get("end_year")
+    if op["op"] == "list" and (len(parsed.get("regions") or []) > 1 or (y0 and y1 and y0 < y1)):
+        # 분류별 목록은 지역 하나 · 한 해만 센다. 지역 여럿 · 여러 해를 물었는데 첫 지역 · 한 해로
+        # 말없이 답하지 않고 이 경로를 넘긴다 (#291 리뷰: 2020~2022년 서울 · 부산이 서울 2025년으로)
+        why = "분류별 목록은 지역 하나 · 한 해만 계산함"
+        return {"status": "unsupported", "answer": why, "result": {"status": "unsupported"}}
     years = list(range(y0, y1 + 1)) if op["op"] == "sum" and y0 and y1 and y0 < y1 else [year]
     rows, first = [], None
     for code, label in zip(op["codes"], op["labels"], strict=True):
@@ -3406,11 +3411,14 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     lines = []
     if op["op"] == "sum":
         total = sum(x["value"] for x in valid)
-        names = "·".join(x["label"] for x in rows)
+        names = "·".join(x["label"] for x in valid)
         text = f"{where}의 {names} {qa._josa(name, '은는')} 합해서 {val(total)}입니다."
         if op.get("word"):
             # 한 낱말을 가진 칸들의 합 ('고양이 보유 가구'): 이름이 그 대상이라 칸 이름은 목록에만
             text = f"{where}의 {qa._josa(name, '은는')} {val(total)}입니다."
+        if missing := [x["label"] for x in rows if x["value"] is None]:
+            # 값이 없는 칸은 더하지 않았다는 것을 밝힌다 (#291 리뷰: 걸어서만 더하고 '둘을 합해서')
+            text += f" {qa._josa('·'.join(missing), '은는')} 자료가 없어 더하지 않았습니다."
         lines = [f"- {x['label']}: {val(x['value'])}" for x in rows] + [f"- 합계: {val(total)}"]
         value = total
     elif op["op"] == "compare":
@@ -3430,10 +3438,11 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         value = diff
     elif op["op"] == "list":
         # 분류를 통째로 물은 답 ('국적별 이혼 통계'): 칸마다 값을 표 순서대로 보여 준다. 대표 값은
-        # 순위 답처럼 가장 큰 칸 (보고서 · 대표 수치가 값 없는 답으로 보지 않게)
+        # 두지 않는다: 가장 큰 칸을 두면 보고서 대표 수치에 칸 이름 없이 전체 값처럼 들어갔다
+        # (#291 리뷰). 값이 있는지는 categories 로 본다 (has_values)
         text = f"{where}의 {op['dim']} {qa._josa(name, '은는')} 다음과 같습니다."
         lines = [f"- {x['label']}: {val(x['value'])}" for x in rows]
-        value = max(x["value"] for x in valid)
+        value = None
     else:
         m = TOP_N.search(question)
         n = int(m[1] or m[2]) if m else (parsed.get("top") or 3)
@@ -3613,7 +3622,12 @@ def has_values(result: dict) -> bool:
     for r in qa._leaves(result):
         if r.get("value") is not None or r.get("parts"):
             return True
-        rows = [*(r.get("series") or []), *(r.get("values") or []), *(r.get("ranking") or [])]
+        rows = [
+            *(r.get("series") or []),
+            *(r.get("values") or []),
+            *(r.get("ranking") or []),
+            *(r.get("categories") or []),  # 분류별 목록 (parts_answer list: 대표 값 없음)
+        ]
         if any(x.get("value") is not None for x in rows):
             return True
     return False
