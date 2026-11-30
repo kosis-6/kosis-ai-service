@@ -392,3 +392,47 @@ def test_fill_leaves_an_ungrounded_dictionary_answer_to_the_table_path(monkeypat
     res["parsed"]["grounded"] = False
     assert ask_session.ungrounded(res)
     assert not asyncio.run(ask_session._fill_asked(res, None, "q", None))
+
+
+def test_fill_tells_about_targets_over_the_limit(monkeypatch):
+    """빠진 대상이 한도(ASKED_FILL_MAX)보다 많으면 넘친 것은 계산하지 않고 답 끝에 알린다.
+    전에는 앞의 2개만 계산하고 나머지는 말없이 빠졌다"""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "asked_fill_max", 2)
+    answers = {
+        name: _one(name, i, name)
+        for i, name in enumerate(["혼인 건수", "이혼 건수", "사망자 수", "전입자 수"], 1)
+    }
+    res = _res()
+    placed = _fill(monkeypatch, res, ["혼인 건수", "이혼 건수", "사망자 수", "전입자 수"], answers)
+    assert [span for span, _ in placed[0]] == [
+        "출생아 수",
+        "혼인 건수",
+        "이혼 건수",
+    ]  # 앞의 2개만 계산
+    assert res["answer"].endswith(
+        "※ 함께 물은 '사망자 수', '전입자 수'는 이번 답에 넣지 못했습니다 "
+        "(빠진 지표는 한 번에 2개까지 계산합니다). 따로 물어봐 주세요."
+    )
+    assert res["also_missing"] == "사망자 수"
+    assert res["trace"]["asked_over"] == ["사망자 수", "전입자 수"]
+
+
+def test_fill_within_the_limit_adds_no_over_note(monkeypatch):
+    res = _res()
+    _fill(monkeypatch, res, ["B"], {"B": _one("B", 1)})
+    assert "이번 답에 넣지 못했습니다" not in res["answer"]
+    assert "asked_over" not in (res.get("trace") or {})
+
+
+def test_fill_default_covers_three_asked_indicators(monkeypatch):
+    """지표 3개를 물었는데 사전 답이 셋 다 놓쳐도(다른 지표로 답함) 기본 한도로 셋 다 채운다"""
+    from app.core.config import Settings
+
+    assert Settings.model_fields["asked_fill_max"].default == 3
+    names = ["혼인 건수", "이혼 건수", "사망자 수"]
+    res = _res()
+    placed = _fill(monkeypatch, res, names, {n: _one(n, i, n) for i, n in enumerate(names, 1)})
+    assert [span for span, _ in placed[0]][1:] == names
+    assert "이번 답에 넣지 못했습니다" not in res["answer"]
