@@ -145,13 +145,23 @@ def said(term: str | None, spans: list[str]) -> str | None:
     )
 
 
+def _unasked(name: str, want: list[dict[str, Any]]) -> bool:
+    """답의 지표가 물은 대상 어느 것도 아닌 것이 확실한가. 답 지표와 물은 대상이 모두 사전
+    이름이 있고 서로 다를 때만 그렇다고 본다 (사전에 없는 이름은 같은 지표일 수 있어 남긴다)"""
+    from app.agent import plan as planner
+
+    if not planner.dict_name(name) or not all(t["name"] for t in want if t["scope"] != "out"):
+        return False
+    return not any(_same(t["name"], name) or _same(t["span"], name) for t in want)
+
+
 async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | None) -> dict | None:
     """물은 대상 가운데 답에 없는 것. 계획이 없거나 나란히 놓는 결합이 아니면 None (지금 경로).
     missing: 범위 안인데 답에 없는 대상의 구절, out: 범위 밖 대상의 구절,
-    extra: 답에 있지만 물은 대상과 맞지 않은 지표 이름.
+    extra: 답에 있지만 묻지 않은 것이 확실한 지표 이름 (답에서 뺀다).
     답한 지표 수가 아니라 지표가 실제로 같은지로 가른다: 'A · B'를 물었는데 'A · C'로 답했으면
-    B는 빠졌다. 이름이 달라 빠진 줄 안 같은 지표는 채울 때 같은 칸인지로 한 번 더 거른다
-    (ask_session._fill_missing)"""
+    B는 빠졌고 C는 묻지 않았다. 이름이 달라 빠진 줄 안 같은 지표는 채울 때 같은 칸인지로 한 번
+    더 거른다 (ask_session._fill_missing)"""
     p = await plan(question, call=False)
     if not p or not p.get("indicators"):
         return None
@@ -162,9 +172,9 @@ async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | No
     parts = answered(result)
     pairs, left = match(parts, inside)
     extra = [
-        str(part.get("indicator") or part.get("subject") or "")
+        name
         for part, hit in pairs
-        if hit is None and not any(_same(t["span"], part.get("indicator")) for t in want)
+        if hit is None and _unasked(name := str(part.get("indicator") or ""), want)
     ]
     names = [str(x.get("indicator") or x.get("subject") or "") for x in parts]
     out = [

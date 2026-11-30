@@ -4544,7 +4544,7 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
     except Exception:
         logger.exception("질문 분해로 빠진 대상 찾기 실패")
         return False
-    if not need or not (need["missing"] or need["out"]):
+    if not need or not (need["missing"] or need["out"] or need.get("extra")):
         return False
     trace = res.setdefault("trace", {})
     trace["asked_gap"] = need
@@ -4553,8 +4553,10 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
     # 질문 이해가 '함께 물은 지표'로 읽은 낱말이 범위 밖 대상이면 표를 찾지 않는다
     if also and asked_mod.said(also, need["out"]):
         parsed["also_asked"] = None
-    if need["missing"]:
-        await _fill_missing(res, parsed, asked, sid, user_id, trace, need["missing"][:2])
+    if need["missing"] or need.get("extra"):
+        await _fill_missing(
+            res, parsed, asked, sid, user_id, trace, need["missing"][:2], need.get("extra") or []
+        )
     if need["out"]:
         res["answer"] = f"{res.get('answer') or ''}\n※ {asked_mod.out_note(need['out'])}"
         if isinstance(res.get("result"), dict):
@@ -4562,7 +4564,10 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
         res["also_missing"] = res.get("also_missing") or need["out"][0]
         res["reportable"] = False
         res["unreportable"] = figure.ALSO_MISSING
-    flow.add("질문 분해", "채움", f"빠진 대상 {need['missing']} · 범위 밖 {need['out']}"[:200])
+    said = f"빠진 대상 {need['missing']} · 범위 밖 {need['out']}"
+    if need.get("extra"):
+        said += f" · 묻지 않아 뺀 지표 {need['extra']}"
+    flow.add("질문 분해", "채움", said[:200])
     await _attach_cards(res, asked)
     return True
 
@@ -4575,10 +4580,12 @@ async def _fill_missing(
     user_id: int | None,
     trace: dict,
     spans: list[str],
+    drop: list[str] | None = None,
 ) -> None:
     """빠진 대상을 하나씩 계산해, 지금 답의 지표별 값과 함께 한 번에 나란히 놓는다.
     - 지금 답이 이미 지표마다 나눈 답이면 그 값들을 펼쳐 놓는다 (합친 답을 다시 합쳐 답 안에
       답이 들어가지 않게)
+    - 묻지 않은 것이 확실한 지표(drop, asked.gap 의 extra)는 펼친 값에서 뺀다. 다 빠지면 빼지 않는다
     - 계산한 칸이 지금 답의 칸과 같으면 이름만 달랐던 같은 지표다: 다시 놓지 않는다
     - 계산하지 못한 대상은 답 끝에 알리고 보고서에 담지 않는다"""
     base = res.get("result") or {}
@@ -4590,6 +4597,12 @@ async def _fill_missing(
         ]
     else:
         have = [(parsed.get("indicator") or "", dict(res))]
+    drop = drop or []
+    kept = [h for h in have if h[0] not in drop] if base.get("split_by") == "indicator" else have
+    dropped = bool(kept) and len(kept) < len(have)
+    if dropped:
+        trace["asked_dropped"] = [name for name, _ in have if name in drop]
+        have = kept
     cells = {multi_indicator._cell_key(r["result"]) for _, r in have}
     added: list[tuple[str, dict]] = []
     missed: list[tuple[str, dict | None]] = []
@@ -4606,7 +4619,11 @@ async def _fill_missing(
             continue
         cells.add(cell)
         added.append((span, computed))
-    both = multi_indicator.side_by_side(asked, parsed, [*have, *added], trace) if added else None
+    both = (
+        multi_indicator.side_by_side(asked, parsed, [*have, *added], trace, allow_partial=True)
+        if added or dropped
+        else None
+    )
     if both is not None:
         kind = res.get("request_type")
         res.clear()

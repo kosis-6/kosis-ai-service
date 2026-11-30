@@ -251,14 +251,14 @@ def test_fill_leaves_composite_answers_alone(monkeypatch):
     assert not asyncio.run(ask_session._fill_asked(res, None, "q", None))
 
 
-def _fill(monkeypatch, res, missing, answers):
+def _fill(monkeypatch, res, missing, answers, extra=()):
     """빠진 대상을 채우는 길을 돌린다. 나란히 놓는 데 넘긴 (구절, 답)을 돌려준다"""
     from app.services import ask_session, multi_indicator
 
     placed = []
 
     async def gap(question, parsed, result):
-        return {"missing": missing, "out": [], "targets": 3}
+        return {"missing": missing, "out": [], "targets": 3, "extra": list(extra)}
 
     async def also(parsed, asked_q, sid, user_id, trace):
         return answers.get(parsed["also_asked"]), None
@@ -266,7 +266,7 @@ def _fill(monkeypatch, res, missing, answers):
     async def cards(res, asked_q):
         return None
 
-    def side_by_side(question, parsed, pairs, trace):
+    def side_by_side(question, parsed, pairs, trace, **kw):
         placed.append(pairs)
         split = [r["result"] for _, r in pairs]
         return {
@@ -274,6 +274,7 @@ def _fill(monkeypatch, res, missing, answers):
             "answer": "나란히",
             "parsed": parsed,
             "result": {"status": "ok", "split_by": "indicator", "split": split},
+            "trace": trace,
         }
 
     monkeypatch.setattr(asked, "gap", gap)
@@ -337,3 +338,42 @@ def test_fill_says_which_missing_target_it_could_not_compute(monkeypatch):
     placed = _fill(monkeypatch, res, ["혼인 건수"], {})
     assert placed == []
     assert "함께 물은 '혼인 건수'는" in res["answer"] and res["also_missing"] == "혼인 건수"
+
+
+def test_gap_leaves_an_unknown_name_in_the_answer(monkeypatch):
+    """사전에 없는 이름은 물은 지표와 같은 것일 수 있다: 묻지 않은 지표로 빼지 않는다"""
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(BIRTH, HOME)))
+    other = {
+        "status": "ok",
+        "split_by": "indicator",
+        "split": [
+            {"status": "ok", "indicator": "출생아 수"},
+            {"status": "ok", "indicator": "혼자 사는 집 수"},
+        ],
+    }
+    need = asyncio.run(asked.gap("q", {}, other))
+    assert need["missing"] == ["1인 가구 수"] and "extra" not in need
+
+
+def test_fill_drops_the_unasked_indicator_and_adds_the_missing_one(monkeypatch):
+    """'출생아 수 · 1인 가구 수'를 물었는데 '출생아 수 · 사망자 수'로 답했다: 사망자 수는 빼고
+    1인 가구 수를 채운다"""
+    res = _split_res(_one("출생아 수", 1), _one("사망자 수", 2))
+    answers = {"1인 가구 수": _one("1인 가구 수", 3)}
+    placed = _fill(monkeypatch, res, ["1인 가구 수"], answers, extra=["사망자 수"])
+    assert [span for span, _ in placed[0]] == ["출생아 수", "1인 가구 수"]
+    assert res["trace"]["asked_dropped"] == ["사망자 수"]
+
+
+def test_fill_drops_the_unasked_indicator_even_when_nothing_is_missing(monkeypatch):
+    res = _split_res(_one("출생아 수", 1), _one("1인 가구 수", 2), _one("사망자 수", 3))
+    placed = _fill(monkeypatch, res, [], {}, extra=["사망자 수"])
+    assert [span for span, _ in placed[0]] == ["출생아 수", "1인 가구 수"]
+    assert [p["indicator"] for p in res["result"]["split"]] == ["출생아 수", "1인 가구 수"]
+
+
+def test_fill_keeps_the_answer_when_every_indicator_would_be_dropped(monkeypatch):
+    res = _split_res(_one("사망자 수", 1), _one("혼인 건수", 2))
+    placed = _fill(monkeypatch, res, [], {}, extra=["사망자 수", "혼인 건수"])
+    assert placed == []
+    assert [p["indicator"] for p in res["result"]["split"]] == ["사망자 수", "혼인 건수"]
