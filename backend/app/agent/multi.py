@@ -10,7 +10,7 @@ from langgraph.types import Send
 
 from app.agent import graph as base
 from app.agent import plan as planner
-from app.services import search
+from app.services import asked, search
 from app.services import slots as slot_parser
 from app.services.hcx_client import HcxError
 
@@ -57,7 +57,8 @@ async def plan(s: State) -> dict[str, Any]:
         return {"plan": {**s["plan"], "_given": True}}
     start = time.perf_counter()
     try:
-        p = await planner.call(s["question"])
+        # 질문 분해(services/asked.py)가 질문 이해와 함께 미리 시작한 계획이 있으면 그것을 쓴다
+        p = await asked.raw_plan(s["question"]) or await planner.call(s["question"])
     except HcxError as e:
         p = empty_plan(f"{type(e).__name__}: {e}")
     p["_ms"] = round((time.perf_counter() - start) * 1000)

@@ -2356,7 +2356,21 @@ async def compute_from_handoff(
 async def multi_answer(question: str, parsed: dict, found: dict, trace: dict) -> dict | None:
     from app.services import multi_indicator
 
-    return await multi_indicator.answer(question, parsed, found, trace)
+    res = await multi_indicator.answer(question, parsed, found, trace)
+    out = [
+        str(t.get("span") or t.get("search") or "")
+        for t in (found.get("handoff") or {}).get("targets") or []
+        if t.get("scope") == "out"
+    ]
+    if res and res.get("status") == "ok" and (out := [s for s in out if s]):
+        # 계획이 범위 밖으로 둔 대상은 계산하지 않는다. 말없이 빼지 않고 알린다 (질문 분해 2단계)
+        from app.services import asked
+
+        res["answer"] = f"{res.get('answer') or ''}\n※ {asked.out_note(out)}"
+        res["also_missing"] = res.get("also_missing") or out[0]
+        if isinstance(res.get("result"), dict):
+            res["result"]["left_out"] = out
+    return res
 
 
 def _target_understanding(u: dict, target: dict) -> dict:
