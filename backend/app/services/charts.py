@@ -219,10 +219,11 @@ def _parts(result: dict) -> dict | None:
 
 
 def _pairs(result: dict) -> dict | None:
-    """묶음마다 지역 · 연도가 다른 값 ('2020년 서울' · '2025년 부산')을 막대로"""
+    """묶음마다 지역 · 연도가 다른 값 ('2020년 서울' · '2025년 부산')을 막대로. 막대 이름의 시점은
+    그 값의 기준 시점이다 ('2026년 10월 말 부산': 연간 값과 섞여 보이지 않게)"""
     parts = result["split"]
     rows = [
-        {"label": f"{p.get('year')}년 {p.get('region')}", "value": p["value"]}
+        {"label": _title(_when(p), p.get("region")), "value": p["value"]}
         for p in parts
         if _number(p.get("value"))
     ]

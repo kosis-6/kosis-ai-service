@@ -175,6 +175,12 @@ def sources_of(question: str, parsed: dict) -> dict[str, str]:
     }
 
 
+def _pair_when(pair: list) -> str:
+    """묶음 하나의 시점 ('2020년(서울)' · '2020년 3월(서울)')"""
+    month = f" {qa._month_label(*pair[2])}" if len(pair) > 2 else ""
+    return f"{pair[1]}년{month}({pair[0]})"
+
+
 def period_text(c: dict) -> str | None:
     start, end = c.get("start_year"), c.get("end_year")
     if c.get("dated_months") and start and end and (months := c.get("months")):
@@ -184,7 +190,7 @@ def period_text(c: dict) -> str | None:
     if c.get("type") == "rank" and c.get("change_from") and c.get("year"):
         return f"{c['change_from']}년 → {c['year']}년"
     if len(pairs := c.get("pairs") or []) > 1:
-        return " · ".join(f"{y}년({r})" for r, y in pairs)
+        return " · ".join(_pair_when(p) for p in pairs)
     if c.get("year") and len(months := c.get("months_each") or []) == 1:
         m0, m1 = months[0]
         return f"{c['year']}년 {m0}월" if m0 == m1 else f"{c['year']}년 {m0}~{m1}월"
@@ -337,8 +343,11 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         else:
             current = names
         c["regions"] = current
+        pairs = c.get("pairs") or []
         for key in ("group", "aggregate", "sub_area", "ungrounded_region", "pairs"):
             c.pop(key, None)
+        if pairs and op in ("add", "remove"):
+            _keep_pairs(c, pairs, current)
         changed.add("regions")
 
     year, start, end = (_year(changes.get(k)) for k in ("year", "start_year", "end_year"))
@@ -353,6 +362,10 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         c["year"], c["start_year"], c["end_year"] = year, None, None
         changed.add("period")
     if (months := changes.get("months_each")) and isinstance(months, list):
+        if c.get("dated_months") and not (start or end):
+            # '2024년 1월부터 2025년 3월까지' 뒤 '6월은?': 두 해는 연월 범위의 것이라 함께 푼다
+            # (남기면 추이가 된다). 그 달은 끝 연도의 달로 본다
+            c["start_year"] = c["end_year"] = None
         _clear_dated_months(c)
         c["months_each"] = [list(m) for m in months]
         c["months"] = None
@@ -424,6 +437,21 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
             name: apply_changes(measure, changes)[0] for name, measure in measures.items()
         }
     return c, changed
+
+
+def _keep_pairs(c: dict, pairs: list, regions: list[str]) -> None:
+    """묶음(지역마다 다른 해)에서 지역을 빼거나 더했다: 남은 지역은 제 해를 지킨다
+    ('2020년 서울 · 2025년 부산' → '부산 빼고' = 2020년 서울). 더한 지역은 묶음의 가장 최근 해"""
+    latest = max(p[1] for p in pairs)
+    kept = [p for p in pairs if any(_same_region(p[0], x) for x in regions)]
+    added = [[x, latest] for x in regions if not any(_same_region(x, p[0]) for p in kept)]
+    now = kept + added
+    if len(now) > 1 and len({p[1] for p in now}) > 1:
+        c["pairs"] = now
+    elif now:
+        c["year"] = now[0][1]
+        if len(now[0]) > 2:
+            c["months_each"] = [list(now[0][2])]
 
 
 def _retype(c: dict, changed: set[str]) -> None:
@@ -722,7 +750,7 @@ def inherit(
         # 한 기간의 지역 비교가 된다. 지역도 기간도 말하지 않은 값 질문이면 묶음째 이어받는다.
         # 순위 · 추이를 물었으면 묶음은 맞지 않는다
         p["pairs"] = copy.deepcopy(prev["pairs"])
-        p["regions"] = [r for r, _ in prev["pairs"]]
+        p["regions"] = [pair[0] for pair in prev["pairs"]]
         p["year"], p["start_year"], p["end_year"] = prev.get("year"), None, None
         p["type"] = kind = "value"
         s["regions"] = s["period"] = "inherited"
@@ -1265,9 +1293,24 @@ def measure_questions(conditions: dict) -> list[tuple[str, str]]:
             # 자료의 마지막 해를 기준으로 각 표에서 기간을 정한다. 앞 답의 연도는 쓰지 않는다.
             text = inherited_question({**measure, "year": None})
             asks.append((name, f"최근 {recent}년 {text} 추이"))
+        elif measure.get("type") == "rank":
+            asks.append((name, rank_question(measure)))
+        elif measure.get("type") == "composition":
+            asks.append((name, f"{inherited_question(measure)} 구성비"))
         else:
             asks.append((name, inherited_question(measure)))
     return asks
+
+
+def rank_question(m: dict) -> str:
+    """순위로 물은 지표를 그 지표만 다시 묻는 말 ('2024년 시도별 출생아 수 상위 3곳').
+    지역 목록이 아니라 단위 · 범위 · 순서가 질문의 모양이다"""
+    scope = m.get("within") or m.get("sido") or ""
+    order = "하위" if m.get("ascending") else "상위"
+    tail = f"{order} {m['top']}곳" if m.get("top") else "순위"
+    what = _with_demographics(m.get("term") or m.get("indicator") or "", m)
+    level = f"{m.get('level') or '시도'}별"
+    return " ".join(p for p in (period_text(m), scope, level, what, tail) if p)
 
 
 def lost_measures(conditions: dict) -> list[str]:
@@ -2757,6 +2800,9 @@ async def _turn(
             if not (anchor or recent) and (months := qa.months_asked(question)):
                 # 변경 추출 칸에는 달이 없다: 새 질문처럼 코드가 읽은 달을 바꾼다 ('부산 12월은?')
                 delta["changes"] = {**(delta.get("changes") or {}), "months_each": months}
+        elif delta["request_type"] == CHANGE and (months := qa.months_asked(question)):
+            # 지표와 달을 함께 말한 이어 묻기 ('출생아 수 3월은?'): 지표는 변경 추출이, 달은 코드가
+            delta["changes"] = {**(delta.get("changes") or {}), "months_each": months}
         if delta["unclear"]:
             return _unclear(state, delta["unclear"]), state["sources"], None
         if delta["request_type"] == SUMMARY and delta["changes"]:
@@ -4915,6 +4961,9 @@ def _summary(result: dict | None) -> dict | None:
 
 # 계산하지 못한 답: 호출 제한에 걸린 단계가 있었다면 그 때문일 수 있다
 UNCOMPUTED = ("tables", "partial_match", "no_joint_table")
+# 답이 정해진 뒤의 LLM 단계: 이 단계가 호출 제한에 걸려도 값을 못 낸 까닭이 아니다
+# (판정은 답을 그대로 두고, 사유 문장 · 보고서는 답을 바꾸지 않는다)
+AFTER_ANSWER_STAGES = ("answer_judge", "refusal_reason", "report_agent", "report_write")
 
 
 async def handle(
@@ -4960,7 +5009,8 @@ async def handle(
         _found_now.set(None)
         _session_now.set(sid)
         res, sources, notice = await _turn(state, question, selections, user_id)
-        if res.get("status") in UNCOMPUTED and (limited := llm_calls.last_rate_limit(calls)):
+        computing = [c for c in calls or [] if c.get("stage") not in AFTER_ANSWER_STAGES]
+        if res.get("status") in UNCOMPUTED and (limited := llm_calls.last_rate_limit(computing)):
             # 답을 내지 못했는데 그사이 호출 제한에 걸린 단계가 있다: 그 단계가 실패해 못 낸
             # 답일 수 있으니 '계산하지 못했습니다'로 남기지 않고 잠시 뒤 다시 묻게 한다
             raise HcxError(

@@ -261,7 +261,13 @@ class Getter:
         target = {**target, "question": asked, "conditions": {"year": p["year"]}}
         self.calls += 1
         res, _ = await multi_indicator._one(asked, p, self.found, target, "value")
-        value = ((res or {}).get("result") or {}).get("value") if multi_indicator._ok(res) else None
+        r = ((res or {}).get("result") or {}) if multi_indicator._ok(res) else {}
+        if r.get("changed_condition") or (
+            p["year"] is not None and r.get("year") not in (None, p["year"])
+        ):
+            # 다른 해 값으로 바꾼 대안 답변: 그해 지역 값과 견줄 전국 값이 아니다
+            return None
+        value = r.get("value")
         return value if isinstance(value, (int, float)) else None
 
     async def _year(self, ind: int, expr: str) -> int | None:

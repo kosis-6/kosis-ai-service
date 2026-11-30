@@ -2327,6 +2327,9 @@ def test_ratio_name_says_whole_part_and_ratio() -> None:
     )
     assert d._ratio_name("1인가구 여자 수", "여자") == "1인가구 중 여자 비율"
     assert d._ratio_name("1인 가구 중 70세 이상 비율", "70세 이상") == "1인 가구 중 70세 이상 비율"
+    # 이름이 분자를 말하지 않으면 넣는다 (1인 가구 전체의 비율로 읽히지 않게)
+    assert d._ratio_name("1인 가구 비율", "70세 이상") == "1인 가구 중 70세 이상 비율"
+    assert d._ratio_name("저체중아 비율", "저체중아(2.5kg 미만)") == "저체중아 비율"
 
 
 def test_ratio_spec_is_named_as_ratio() -> None:
@@ -2879,6 +2882,48 @@ def test_definition_word_needs_its_cells(fake_table: dict, monkeypatch) -> None:
     spec = build("2024년 고령산모 출생아 수", indicator="출생아 수")
     assert spec["name"] == "고령산모(35세 이상) 출생아 수"
     assert "항목 35-39세(명) + 40-44세(명)" in spec["formula"]
+    # 항목 축 구간은 칸 모두를 더한다 (첫 칸 하나만 세지 않는다)
+    assert spec["sources"][0]["item_id"] == ["T6", "T7"]
+    # 비율의 분모는 물은 측정과 이름이 같은 항목 칸 ('출생아수(명)')
+    ratio = build("2024년 고령산모 출생아 비율", indicator="출생아 수")
+    assert ratio["kind"] == "ratio" and "÷ 출생아수(명)" in ratio["formula"]
+
+
+def test_a_table_that_can_build_the_asked_band_is_worth_trying(fake_table: dict) -> None:
+    """고른 표가 아닌 후보라도 질문의 구간 · 정의어를 칸으로 만들 수 있으면 시도할 표다
+    ('황혼이혼 건수' → 동거기간 칸이 있는 표). 그 칸이 없는 표는 아니다"""
+    divorce_table(fake_table)
+    assert d._band_on_table("DT_1PL1502", "황혼이혼 건수")
+    assert d._band_on_table("DT_1PL1502", "동거기간 20년 이상 이혼 건수")
+    fake_table["tables"]["DT_1PL1502"] = (
+        [d.Dim(0, "항목", {"T4": "이혼"}), ONE_PERSON[1]],
+        1,
+        "시도",
+    )
+    assert not d._band_on_table("DT_1PL1502", "황혼이혼 건수")
+
+
+def test_question_band_beats_its_own_boundary_cell(fake_table: dict, monkeypatch) -> None:
+    """'37주 미만'의 '37주'가 칸 이름과 맞아도 그 칸은 구간 밖이다: 구간의 칸(~23주 … 36주)을
+    더한다. '~23주'(23주까지)도 구간 칸으로 읽는다. 항목 축의 이름은 표 이름에서 ('임신기간')"""
+    weeks = {
+        "T0": "총계",
+        "T1": "~23주",
+        "T2": "24~27주",
+        "T3": "32~35주",
+        "T4": "36주",
+        "T5": "37주",
+    }
+    fake_table["tables"]["DT_1PL1502"] = ([d.Dim(0, "항목", weeks), ONE_PERSON[1]], 1, "시도")
+    fake_table["units"]["DT_1PL1502"] = ("명", True)
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": "시도/임신기간별 출생"})
+    spec = build("2024년 임신 37주 미만 출생아 수", indicator="출생아 수")
+    assert spec["sources"][0]["item_id"] == ["T1", "T2", "T3", "T4"]
+    assert spec["name"] == "임신기간 37주 미만 출생아 수"
+    # 물은 구간 안의 칸 하나와 맞으면 전처럼 그 칸 ('37주' 칸 = 37주 출생)
+    assert (
+        build("2024년 임신 37주 출생아 수", indicator="출생아 수")["sources"][0]["item_id"] == "T5"
+    )
 
 
 def test_scope_notice_keeps_only_what_was_not_answered() -> None:

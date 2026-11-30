@@ -1399,24 +1399,37 @@ def _name(
         # 전체 외국인으로 읽힌다. 칸 이름 대신 '2025년 입국'으로 이름 앞에 붙인다
         named = [d for d in named if not _is_cohort_dim(d)]
         cohort = _cohort_label(dims, plan, table_cohort[1])
-    name = _plain_name(parsed, named, dims, plan, counted, strip_age, unit, target, asked_cohort)
+    name = _plain_name(
+        parsed, named, dims, plan, counted, strip_age, unit, target, asked_cohort, tbl_nm
+    )
     return _with_cohort(name, cohort)
 
 
-def _with_bands(name: str, plan: Plan, dims: list[Dim]) -> str:
+def _with_bands(name: str, plan: Plan, dims: list[Dim], tbl_nm: str = "") -> str:
     """구간 합으로 이은 조건을 이름에 넣는다 ('출생아 수' → '출생시 체중 2.5kg 미만 출생아 수').
     정의어('저체중아(2.5kg 미만)')는 그 말로 충분해 축 이름을 붙이지 않는다"""
     for no, (_, label) in plan.bands.items():
         if _norm(label) in _norm(name):
             continue
-        axis = _axis_name(next(d for d in dims if d.no == no))
-        bare = "(" in label or _norm(axis) in _norm(name)
+        axis = _axis_name(next(d for d in dims if d.no == no), tbl_nm)
+        bare = "(" in label or not axis or _norm(axis) in _norm(name)
         name = f"{label} {name}" if bare else f"{axis} {label} {name}"
     return name
 
 
-def _axis_name(d: Dim) -> str:
-    return re.sub(r"별$", "", d.name.strip())
+TITLE_AXIS = re.compile(r"([가-힣]+)별")
+PLACE_AXES = {"시도", "시군구", "읍면동", "행정구역", "성", "성별"}
+
+
+def _axis_name(d: Dim, tbl_nm: str = "") -> str:
+    """분류 축의 이름 ('동거기간별' → '동거기간'). 항목(0번) 축은 이름이 '항목'뿐이라 표 이름에서
+    그 축을 찾는다 ('시도/임신기간별 출생' → '임신기간'). 못 찾으면 빈 말
+    (이름에 '항목'을 쓰지 않는다)"""
+    name = re.sub(r"별$", "", d.name.strip())
+    if d.no != 0 or name != "항목":
+        return name
+    axes = [a for a in TITLE_AXIS.findall(tbl_nm or "") if a not in PLACE_AXES]
+    return axes[-1] if axes else ""
 
 
 def _is_cohort_dim(d: Dim) -> bool:
@@ -1460,12 +1473,13 @@ def _plain_name(
     unit: str,
     target: str,
     asked_cohort: bool,
+    tbl_nm: str = "",
 ) -> str:
     named = [d for d in named if len(d.codes) > 1] or named
     words = [d.codes[plan.matched[d.no]] for d in named]
     # 구간 칸('20년 이상')은 그 말만으로는 무엇의 구간인지 몰라 축 이름을 붙인다
     ranges = {
-        _label_name(w): f"{_axis_name(d)} {_label_name(w)}"
+        _label_name(w): " ".join(x for x in (_axis_name(d, tbl_nm), _label_name(w)) if x)
         for d, w in zip(named, words, strict=True)
         if band.parse_label(w) is not None
     }
@@ -1474,7 +1488,10 @@ def _plain_name(
         # 구간 합만 이은 칸이면 이름은 지표 이름 ('이혼 건수'): 부부 단위 표 항목의 기본 칸
         # ('남편')을 이름으로 쓰면 '황혼이혼(20년 이상) 남편 수'가 된다
         return base
-    words = words or ([dims[0].codes[plan.pick[0]]] if not asked_cohort else [])
+    # 항목 칸을 이름으로 (항목 축이 구간이면 고른 칸은 구간의 첫 칸일 뿐이라 쓰지 않는다)
+    words = words or (
+        [dims[0].codes[plan.pick[0]]] if not asked_cohort and 0 not in plan.bands else []
+    )
     if unit:
         tail = re.compile(rf"\s*\(\s*{re.escape(unit)}\s*\)\s*$")
         words = [tail.sub("", w) or w for w in words]
@@ -1628,7 +1645,11 @@ def build(
     bands = {
         u.dim_no: (list(u.codes), u.label)
         for u in band.find([question, *items], dims, region_dim, tbl_nm)
-        if u.defined or u.dim_no not in literal or set(literal[u.dim_no]) == set(u.codes)
+        if u.defined
+        or u.dim_no not in literal
+        or set(literal[u.dim_no]) == set(u.codes)
+        # 구간 말의 경계 수만 칸 이름과 맞았다 ('37주 미만'의 '37주' 칸): 구간 밖 칸이다
+        or not set(literal[u.dim_no]) & set(u.codes)
     }
     for w in band.asked_words([question, *items]):
         # 정의어('고령산모' = 모의 연령 35세 이상)는 조건이다: 그 구간을 칸으로 만들지 못하는 표는
@@ -1674,7 +1695,10 @@ def build(
     miss = _band_miss([question], dims, region_dim)
     if miss and not ({miss.dim_no} & (set(plan.matched) | set(plan.bands) | set(plan.settled))):
         return None, miss
-    src = {"table": tbl_id, "level": level, "item_id": plan.pick[0]}
+    item: str | list[str] = plan.pick[0]
+    if 0 in plan.bands and region_dim != 0:
+        item = list(plan.bands[0][0])  # 항목 축의 구간 ('35-39세' · '40-44세'): lookup 이 더한다
+    src = {"table": tbl_id, "level": level, "item_id": item}
     if level == "전국":
         src["national_only"] = True
     filters = _filters(plan, dims, region_dim)
@@ -1755,7 +1779,7 @@ def build(
         spec = made
     else:
         # 비율은 구간이 분자라 이름(전체)에 넣지 않는다 ('출생 중 저체중아(2.5kg 미만) 비율')
-        spec["name"] = _with_bands(spec["name"], plan, dims)
+        spec["name"] = _with_bands(spec["name"], plan, dims, tbl_nm)
         if plan.split_sex:
             src["by_sex"] = {
                 s: {**_sex_override(plan, s), "label": label} for s, label in plan.split_sex.items()
@@ -1854,6 +1878,23 @@ def _leaves_overlap(src: dict, d: Dim, tbl_nm: str) -> str | None:
 def table_subject(tbl_nm: str) -> str:
     """표가 세는 대상 ('거처의종류별/반려동물보유유형별가구-시도' → '가구')"""
     return re.sub(r"\(.*$|-[^-]*$", "", (tbl_nm or "").split("별")[-1]).strip()
+
+
+def _measure_item(d: Dim, plan: Plan, parsed: dict) -> str | None:
+    """항목 축 구간('35-39세' · '40-44세')의 전체: 물은 측정과 이름이 같은 항목 칸
+    ('출생아 수' → '출생아수(명)'). 합계 표시('-계')가 없는 항목 축의 비율 분모"""
+    if d.no != 0 or 0 not in plan.bands:
+        return None
+    said = {_norm(x) for x in (parsed.get("indicator"), parsed.get("term")) if x}
+    inside = set(plan.bands[0][0])
+    return next(
+        (
+            c
+            for c, n in d.codes.items()
+            if c not in inside and _norm(UNIT_TAIL.sub("", _label_name(n))) in said
+        ),
+        None,
+    )
 
 
 def _item_whole(d: Dim, tbl_nm: str) -> str | None:
@@ -1994,7 +2035,7 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
         den = population_codes if population_ages else age_dim.total()
         parts.append((age_dim.col, codes, den, "·".join(map(indicators.age_label, ages))))
     for d in dims:
-        whole = d.total() or _item_whole(d, tbl_nm)
+        whole = d.total() or _item_whole(d, tbl_nm) or _measure_item(d, plan, parsed)
         if d.no in plan.bands and whole:
             codes, label = plan.bands[d.no]
             parts.append((d.col, list(codes), whole, label))
@@ -2057,7 +2098,13 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
 
 def _ratio_name(name: str, part: str, whole: str = "") -> str:
     if re.search(r"비율|비중|%", name):
-        return name
+        # 이름이 분자를 말하지 않으면 넣는다 ('1인 가구 비율' → '1인 가구 중 70세 이상 비율'):
+        # 그대로 두면 1인 가구 전체의 비율로 읽힌다
+        core = _norm(re.sub(r"\(.*?\)", "", part))
+        if not core or core in _norm(name):
+            return name
+        subject = re.sub(r"\s*(?:의\s*)?(?:비율|비중)$", "", name.strip())
+        return f"{subject} 중 {part} 비율" if subject and subject != name.strip() else name
     subject = re.sub(r"\s*수$", "", name)
     # 부분 칸 이름을 빼면 남는 말이 없으면('미성년자녀-없음' 칸 하나를 고름) 합계 칸 이름을 쓴다
     # ('미성년자녀-없음 중 미성년자녀-없음 비율'이 되지 않게)
@@ -2373,6 +2420,16 @@ SKIP_CELLS = "cells"  # 질문 조건을 표 칸에 잇지 못함
 SKIP_MISSING = "missing"  # 칸은 이었는데 값이 비공개 · 결측
 SKIP_TABLE = "table"  # 표가 질문과 맞지 않음 (추계 · 기간 · 여러 표 · 모집단)
 SKIP_PLAN = "plan"  # 계산 계획 문제 (거를 지표가 없음)
+
+
+def _band_on_table(tbl_id: str, question: str) -> bool:
+    """질문의 구간 · 정의어를 이 표의 칸으로 만들 수 있는가"""
+    try:
+        dims, region_dim, _ = schema(tbl_id)
+        title = lookup._table(tbl_id).get("tbl_nm") or ""
+    except Exception:
+        return False
+    return bool(band.find([question], dims, region_dim, title))
 
 
 def skip_reason(
@@ -2863,10 +2920,18 @@ async def _compute_target(
     if recent and now_asked and not any((e.get("end_year") or 0) >= recent for e in entries):
         recent = None
 
+    banded = bool(band.asked_words([question]) or band.parse_ask(question))
+
     async def attempt(entry: dict, exact: bool):
         sub: dict = {"dynamic": []}
         tbl_id = entry["tbl_id"]
-        if why := skip_reason(entry, exact, q, multi):
+        why = skip_reason(entry, exact, q, multi)
+        if why == NO_CHECKS_SKIP and banded:
+            # 질문의 구간 · 정의어('황혼이혼' = 동거기간 20년 이상)를 이 표의 칸으로 만들 수 있으면
+            # 표 구조로 맞는 표다: 고른 표가 그 칸을 못 만들 때 이 표로 답한다 (확인한 조건 대신)
+            if await run_in_threadpool(_band_on_table, tbl_id, question):
+                why = None
+        if why:
             step = {"tbl_id": tbl_id, "kind": entry["kind"], "skip": why}
             if why != EXACT_SKIP:
                 step["skip_kind"] = SKIP_TABLE if why == NO_CHECKS_SKIP else SKIP_CHECKS

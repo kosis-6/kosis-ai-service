@@ -698,6 +698,17 @@ def test_placeholder_sentence_must_match_its_result(text, ok) -> None:
             ["r1", "r2", "c1"],
             False,
         ),
+        # 값 바로 뒤 괄호에 쓴 지역은 그 값의 지역이다 (다음 값의 앞 지역이 아니다)
+        (
+            "2020년 1인가구는 {r1.value}(서울특별시), {r2.value}(부산광역시)였습니다.",
+            ["r1", "r2"],
+            True,
+        ),
+        (
+            "2020년 1인가구는 {r1.value}(부산광역시), {r2.value}(서울특별시)였습니다.",
+            ["r1", "r2"],
+            False,
+        ),
     ],
 )
 def test_each_value_sits_next_to_its_own_region(text, refs, ok) -> None:
@@ -722,6 +733,22 @@ def test_each_value_sits_next_to_its_own_year() -> None:
     assert any("그 결과가 아닌 연도" in p for p in problems), problems
 
 
+def test_a_base_year_is_not_the_year_of_the_value() -> None:
+    """'2020년보다'는 견주는 기준이다: 그 뒤 값의 연도는 앞에 쓴 2025년"""
+    by_id = {
+        it["id"]: it
+        for it in items(
+            fig("2020년 서울특별시 인구", 120, period="2020년"),
+            fig("2025년 서울특별시 인구", 100, period="2025년"),
+        )
+    }
+    assert (
+        w._misbound("2025년 서울특별시 인구는 2020년보다 줄어든 {r2.value}입니다.", by_id) is None
+    )
+    wrong = w._misbound("2025년 서울특별시 인구는 2020년보다 줄어든 {r1.value}입니다.", by_id)
+    assert wrong and "그 결과가 아닌 연도(2025년)" in wrong
+
+
 def test_a_series_and_a_single_year_are_not_a_change_between_two_points() -> None:
     """같은 지표 · 지역의 한 해 값과 추이(2021년~2025년)는 두 시점의 변화가 아니다
     (추이의 마지막 값과 한 해 값을 견주면 '2024년에서 2021년~2025년으로 증가'가 된다)"""
@@ -735,6 +762,22 @@ def test_a_series_and_a_single_year_are_not_a_change_between_two_points() -> Non
     )  # fmt: skip
     cmp = rc.compare(its)
     assert not [d for d in cmp["derived"] if d["kind"] == "change" and set(d["of"]) == {"r1", "r2"}]
+
+
+def test_same_month_spans_of_two_years_are_a_change() -> None:
+    """'2024년 1~3월'과 '2025년 1~3월'은 같은 모양의 두 시점이다: 변화를 계산한다.
+    달 범위가 다르면('1~3월' · '1~6월') 견주지 않는다"""
+
+    def two(second: str) -> list:
+        return items(
+            fig("2024년 1~3월 서울 출생아 수", 100, "명", ind="출생아 수", period="2024년 1~3월"),
+            fig("서울 출생아 수", 120, "명", ind="출생아 수", period=second),
+        )
+
+    changes = [d for d in rc.compare(two("2025년 1~3월"))["derived"] if d["kind"] == "change"]
+    assert changes and changes[0]["value"] == 20 and changes[0]["direction"] == "증가"
+    other = rc.compare(two("2025년 1~6월"))["derived"]
+    assert not [d for d in other if d["kind"] == "change"]
 
 
 def test_answer_with_two_indicators_is_two_results_without_repeating_its_headline():

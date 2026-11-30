@@ -84,9 +84,18 @@ def _fmt(v: float | None, unit: str) -> str:
     return qa._val(v, unit)
 
 
-def _period_key(period: str | None) -> tuple[int, int] | None:
-    if match := POINT_PERIOD.fullmatch((period or "").strip()):
-        return int(match[1]), int(match[2] or 0)
+# 한 해 안의 달 범위 ('2024년 1~3월')
+MONTH_SPAN_PERIOD = re.compile(r"(\d{4})\s*년\s*(1[0-2]|0?[1-9])\s*[~∼-]\s*(1[0-2]|0?[1-9])\s*월")
+
+
+def _period_key(period: str | None) -> tuple[tuple[int, int], str] | None:
+    """기간 → (순서, 모양). 모양이 같아야 두 시점의 변화다: 시점 하나('2024년' · '2025년 3월')
+    끼리, 같은 달 범위('2024년 1~3월' · '2025년 1~3월')끼리. 추이('2021년~2025년')는 None"""
+    text = (period or "").strip()
+    if match := POINT_PERIOD.fullmatch(text):
+        return (int(match[1]), int(match[2] or 0)), "point"
+    if match := MONTH_SPAN_PERIOD.fullmatch(text):
+        return (int(match[1]), int(match[2])), f"{int(match[2])}~{int(match[3])}월"
     return None
 
 
@@ -101,11 +110,11 @@ def _derive(a: dict, b: dict) -> dict | None:
     pa, pb = _cond(a, "period"), _cond(b, "period")
     if _same_series(a, b) and pa and pb and pa != pb:
         ka, kb = _period_key(pa), _period_key(pb)
-        if ka is None or kb is None:
-            # 한쪽이 기간(추이 '2021년~2025년')이면 두 시점의 변화가 아니다: 추이의 마지막 값과
-            # 한 해 값을 견주게 된다. 추이 안의 변화는 추이 결과의 문장이 말한다
+        if ka is None or kb is None or ka[1] != kb[1]:
+            # 한쪽이 추이('2021년~2025년')이거나 기간의 모양이 다르면 두 시점의 변화가 아니다:
+            # 추이의 마지막 값과 한 해 값을 견주게 된다. 추이 안의 변화는 추이 결과의 문장이 말한다
             return None
-        if ka > kb:
+        if ka[0] > kb[0]:
             a, b, va, vb, pa, pb = b, a, vb, va, pb, pa
         diff = vb - va
         out = {

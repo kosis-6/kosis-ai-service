@@ -338,10 +338,17 @@ def _last_region(segment: str, stems: set[str]) -> str | None:
     return max(found)[2] if found else None
 
 
+# 값 바로 뒤 괄호에 쓴 말 ('{r1.value}(부산광역시)' · '{r1.value}명(2020년)'): 그 값의 지역 · 연도
+AFTER_VALUE = re.compile(r"^\s*[가-힣%]{0,3}\s*\(([^()]*)\)")
+# 비교 기준으로 쓴 연도 ('2020년보다' · '2020년 대비' · '2020년에서'): 값의 연도가 아니다
+BASE_YEAR = re.compile(r"\s*(?:보다|대비|에\s*비해|에서|부터)")
+
+
 def _misbound(text: str, by_id: dict) -> str | None:
-    """값마다 바로 앞(앞 자리표시자 뒤부터)에 쓴 지역 · 연도가 그 결과의 것인가. 문장 전체의
-    지역 · 연도가 근거 안에 있어도 두 결과의 값을 바꿔 붙이면('서울 {r2.value}, 부산 {r1.value}')
-    틀린 문장"""
+    """값마다 그 값에 붙여 쓴 지역 · 연도가 그 결과의 것인가. 값 바로 뒤 괄호에 쓴 것
+    ('{r1.value}(부산광역시)')이 먼저, 없으면 바로 앞(앞 값과 그 괄호 뒤부터)에 쓴 것을 본다.
+    문장 전체의 지역 · 연도가 근거 안에 있어도 두 결과의 값을 바꿔 붙이면
+    ('서울 {r2.value}, 부산 {r1.value}' · '{r1.value}(부산), {r2.value}(서울)') 틀린 문장"""
     stems = {
         i: _region_stem((it["figure"].get("conditions") or {}).get("region"))
         for i, it in by_id.items()
@@ -349,15 +356,26 @@ def _misbound(text: str, by_id: dict) -> str | None:
     known = {s for s in stems.values() if len(s) >= 2}
     start = 0
     for m in PLACEHOLDER.finditer(text):
-        segment, start, rid = text[start : m.start()], m.end(), m.group(1)
+        segment, rid = text[start : m.start()], m.group(1)
+        after = AFTER_VALUE.match(text[m.end() :])
+        start = m.end() + (after.end() if after else 0)
         if rid not in by_id:  # 비교 값(cN)은 두 결과에 걸친다
             continue
-        if (said := _last_region(segment, known)) and said != stems[rid]:
-            return f"{{{rid}.value}} 앞에 그 결과가 아닌 지역({said})을 썼습니다"
-        years = YEAR_WORD.findall(segment)
+        own = after[1] if after else ""
+        where = "뒤에" if after and _last_region(own, known) else "앞에"
+        if (said := _last_region(own, known) or _last_region(segment, known)) and said != stems[
+            rid
+        ]:
+            return f"{{{rid}.value}} {where} 그 결과가 아닌 지역({said})을 썼습니다"
+        years = _value_years(own) or _value_years(segment)
         if years and years[-1] not in _figure_years(by_id[rid]["figure"]):
             return f"{{{rid}.value}} 앞에 그 결과가 아닌 연도({years[-1]}년)를 썼습니다"
     return None
+
+
+def _value_years(segment: str) -> list[str]:
+    """구간에서 값의 연도로 쓴 것. 비교 기준('2020년보다')은 빼고"""
+    return [m[1] for m in YEAR_WORD.finditer(segment) if not BASE_YEAR.match(segment[m.end() :])]
 
 
 def _wrong_direction(text: str, refs: set[str], cmp: dict) -> str | None:

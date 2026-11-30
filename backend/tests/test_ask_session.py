@@ -3731,6 +3731,26 @@ def test_measure_question_does_not_inherit_the_previous_indicator() -> None:
     assert p["regions"] == ["부산"]
 
 
+def test_measure_questions_keep_the_rank_shape() -> None:
+    """지표마다 나눠 다시 묻는 말에도 순위의 모양(단위 · 순서 · 개수)을 넣는다. 넣지 않으면
+    '2024년 서울 강아지 키우는 집' 같은 값 질문으로 다시 계산한다"""
+    spec = {"name": "개 보유 가구", "dynamic": True}
+    rank = {**BASE, "type": "rank", "year": 2024, "start_year": None, "end_year": None,
+            "level": "시도", "top": 3, "ascending": False, "dynamic_spec": spec}  # fmt: skip
+    conditions = {
+        **rank,
+        "indicators": ["강아지 키우는 집", "고양이 키우는 집"],
+        "measure_conditions": {"강아지 키우는 집": rank, "고양이 키우는 집": rank},
+    }
+    asks = dict(s.measure_questions(conditions))
+    assert asks["강아지 키우는 집"] == "2024년 시도별 강아지 키우는 집 상위 3곳"
+    low = {**rank, "level": "시군구", "sido": "경기도", "top": None, "ascending": True}
+    assert (
+        s.rank_question({**low, "indicator": "출생아 수"})
+        == "2024년 경기도 시군구별 출생아 수 순위"
+    )
+
+
 def test_inherited_question_names_every_split_indicator() -> None:
     parsed = {
         "type": "value",
@@ -3825,6 +3845,36 @@ def test_unanswered_turn_after_a_rate_limit_asks_to_retry(talk: Talk, monkeypatc
     assert asyncio.run(s.handle(None, "서울 출생아 수"))["status"] == "ok"
 
 
+def test_rate_limit_after_the_answer_does_not_replace_a_table_guide(
+    talk: Talk, monkeypatch
+) -> None:
+    """답이 정해진 뒤의 단계(답 판정)만 호출 제한에 걸렸으면 통계표 안내 답을 그대로 둔다"""
+    from app.services import llm_calls
+    from app.services.hcx_client import HcxError
+
+    async def turn(state, question, selections=None, user_id=None):
+        with llm_calls.stage("answer_judge"):
+            limited = HcxError("42901", "Too many requests", 429, retry_after=38.0)
+            llm_calls.record(
+                llm="gemma", model="m", ms=1, options={}, attempts=1, waited_ms=0, error=limited
+            )
+        res = {"status": "tables", "answer": "통계표를 안내합니다", "request_type": s.NEW}
+        return {**res, "parsed": {}, "result": {"status": "tables"}, "trace": {}}, {}, None
+
+    monkeypatch.setattr(s, "_turn", turn)
+    assert asyncio.run(s.handle(None, "인구총조사 통계표 알려줘"))["status"] == "tables"
+
+
+def test_follow_up_naming_an_indicator_keeps_the_month(talk: Talk) -> None:
+    """'서울 인구' 뒤 '출생아 수 3월은?': 지표는 변경 추출이 바꾸고, 변경 추출 칸에 없는 달은
+    코드가 읽어 넣는다 (지표를 말했다고 달을 버리지 않는다)"""
+    talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None, "year": 2025}
+    talk.say("2025년 부산 인구")
+    talk.say("출생아 수 3월은?", request_type="change", changes={"indicator": "출생아 수"})
+    asked = talk.answered[-1]
+    assert asked["indicator"] == "출생아 수" and asked["months_each"] == [[3, 3]]
+
+
 def test_month_reply_changes_the_month_like_a_year_reply() -> None:
     """'12월은?' · '2026년 12월은?' · '상반기는?'은 달(과 연도)만 바꾸는 말이다. 다른 말이 섞이면
     규칙이 잡지 않는다 (변경 추출로)"""
@@ -3841,6 +3891,15 @@ def test_month_reply_changes_the_month_like_a_year_reply() -> None:
     )
     assert c["months_each"] == [[12, 12]] and c["year"] == 2026 and "period" in changed
     assert s.period_text(c) == "2026년 12월"
+    # 연월 범위('2024년 1월부터 2025년 3월까지') 뒤 '6월은?': 추이가 아니라 끝 연도의 6월
+    dated = {**value, "type": "value", "start_year": 2024, "end_year": 2025, "year": 2025,
+             "months": [1, 3], "dated_months": True}  # fmt: skip
+    c, _ = s.apply_changes(dated, {"months_each": [[6, 6]]})
+    assert c["type"] == "value" and (c["start_year"], c["end_year"], c["year"]) == (
+        None,
+        None,
+        2025,
+    )
 
 
 def test_pairs_keep_through_follow_ups_that_do_not_change_region_or_period() -> None:
@@ -3858,6 +3917,11 @@ def test_pairs_keep_through_follow_ups_that_do_not_change_region_or_period() -> 
     assert s.apply_changes(pairs, {"sex": "남"})[0]["pairs"] == pairs["pairs"]
     assert "pairs" not in s.apply_changes(pairs, {"year": 2023})[0]
     assert "pairs" not in s.apply_changes(pairs, {"regions": {"op": "set", "value": ["대구"]}})[0]
+    # 지역을 빼거나 더하면 남은 지역은 제 해를 지킨다 (더한 지역은 묶음의 가장 최근 해)
+    left = s.apply_changes(pairs, {"regions": {"op": "remove", "value": ["부산"]}})[0]
+    assert left["regions"] == ["서울"] and left["year"] == 2020 and "pairs" not in left
+    more = s.apply_changes(pairs, {"regions": {"op": "add", "value": ["대구"]}})[0]
+    assert more["pairs"] == [["서울", 2020], ["부산", 2025], ["대구", 2025]]
     new = {**pairs, "indicator": "사망자 수", "regions": [], "year": None, "pairs": None}
     plain = {"indicator": "user", "regions": "default", "period": "default", "sex": "default"}
     p, src = s.inherit(new, plain, pairs, USER)

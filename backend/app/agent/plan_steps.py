@@ -174,11 +174,31 @@ def ground_combine(question: str, steps: list[dict[str, Any]]) -> list[str]:
         return []
     if step.get("how") == how:
         return []
-    fixed = [f"combine.how {step.get('how')} → {how} (질문이 말한 연산)"]
+    old_how, old_scale = step.get("how"), float(step.get("scale") or 1)
+    fixed = [f"combine.how {old_how} → {how} (질문이 말한 연산)"]
     step["how"] = how
     if how != "ratio":
         step.pop("scale", None)
+    # 연산을 바꾸면 거르기의 기준점도 바꾼다: 차이는 0, 비율은 1(×100이면 100)이 '같음'이다.
+    # '사망자 수 대비 출생아 수가 많은 시도'를 비율로 바꾸고 '0 초과'로 두면 모든 지역이 남는다
+    before = _neutral(old_how, old_scale)
+    after = _neutral(how, float(step.get("scale") or 1))
+    for s in steps:
+        cond = s.get("cond") or {}
+        if s.get("op") != "filter" or s.get("of") != index or len(cond) != 1:
+            continue
+        ((key, value),) = cond.items()
+        if key in ("gt", "ge", "lt", "le") and value == before and before != after:
+            s["cond"] = {key: after}
+            fixed.append(f"filter {key} {before} → {after} (연산의 기준점)")
     return fixed
+
+
+def _neutral(how: str | None, scale: float) -> float | None:
+    """두 값이 같을 때 연산의 값: 차이 0, 비율 1 (×100이면 100)"""
+    if how in (None, "diff"):
+        return 0
+    return scale if how == "ratio" else None
 
 
 # 두 시점의 변화를 무엇으로 물었나: 율 · 률이면 비율(rate), 폭 · 양 · 몇 명이면 차이(diff)
@@ -213,6 +233,10 @@ def ground_change(question: str, steps: list[dict[str, Any]], spans: list[str]) 
 
 
 MORE_THAN = re.compile(r"보다\s*(?:값이\s+)?(?:더\s*)?(?:(많|높|크)|(적|낮|작))")
+# '보다' 바로 앞의 배수 · 비율 ('사망자 수의 2배보다', '절반보다', '120%보다')
+TIMES_BEFORE = re.compile(
+    r"(?:\d+(?:\.\d+)?\s*(?:배|%|퍼센트)|(?:두|세|네|다섯|열)\s*배|절반|반)\s*$"
+)
 
 
 def ground_comparison(question: str, steps: list[dict[str, Any]], spans: list[str]) -> list[str]:
@@ -223,6 +247,9 @@ def ground_comparison(question: str, steps: list[dict[str, Any]], spans: list[st
     m = MORE_THAN.search(question)
     combines = [i for i, s in enumerate(steps) if s.get("op") == "combine"]
     if not m or len(combines) != 1 or len(spans) != 2:
+        return []
+    times = TIMES_BEFORE.search(question[: m.start()])
+    if times and (multiple := _multiple(times[0])) is None:
         return []
     c = combines[0]
     filters = [s for s in steps if s.get("op") == "filter" and s.get("of") == c]
@@ -238,10 +265,29 @@ def ground_comparison(question: str, steps: list[dict[str, Any]], spans: list[st
     if set(gets) != {0, 1}:
         return []
     step = steps[c]
-    step.update(a=gets[1 - b], b=gets[b], how="diff")
     step.pop("scale", None)
+    if times:
+        # 'A가 B의 2배보다 많은'은 A ÷ B > 2 인 비율 비교다 (배수는 질문의 말)
+        step.update(a=gets[1 - b], b=gets[b], how="ratio")
+        filters[0]["cond"] = {"gt": multiple} if m[1] else {"lt": multiple}
+        more = "많음" if m[1] else "적음"
+        return [f"'{spans[1 - b]}'이 '{spans[b]}'의 {times[0].strip()}보다 {more} → 비율로 거름"]
+    step.update(a=gets[1 - b], b=gets[b], how="diff")
     filters[0]["cond"] = {"gt": 0} if m[1] else {"lt": 0}
     return [f"'{spans[1 - b]}'이 '{spans[b]}'보다 {'많음' if m[1] else '적음'} → 차이로 거름"]
+
+
+NATIVE_TIMES = {"두": 2.0, "세": 3.0, "네": 4.0, "다섯": 5.0, "열": 10.0}
+
+
+def _multiple(said: str) -> float | None:
+    """'2배' · '두 배' · '절반' · '120%' → 비율의 기준값 (2 · 2 · 0.5 · 1.2)"""
+    said = said.strip()
+    if m := re.match(r"(\d+(?:\.\d+)?)\s*(배|%|퍼센트)", said):
+        return float(m[1]) if m[2] == "배" else float(m[1]) / 100
+    if m := re.match(r"(두|세|네|다섯|열)\s*배", said):
+        return NATIVE_TIMES[m[1]]
+    return 0.5 if said in ("절반", "반") else None
 
 
 # change.how 마다 그 계산을 이르는 말. 지표 이름 끝에 붙으면 ('인구 증가율') change 가 계산할 몫

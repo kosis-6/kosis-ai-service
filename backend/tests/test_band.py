@@ -132,3 +132,17 @@ def test_definition_word_axis_by_title_or_other_names(monkeypatch) -> None:
     ]
     # 숫자 범위는 정의어가 아니다
     assert band.find(["동거 20년 이상 이혼"], [COHABIT], None)[0].defined is False
+
+
+def test_open_ended_cell_labels() -> None:
+    """'~23주'는 23주까지, '42주~'는 42주부터"""
+    assert band.parse_label("~23주") == band.Band(None, 23.0, "주")
+    assert band.parse_label("42주~") == band.Band(42.0, None, "주")
+
+
+def test_open_end_does_not_hold_the_boundary_cell() -> None:
+    """'1년 미만' 칸은 '1년' 칸을 품지 않는다: '5년 미만'은 1년 미만 · 1년 · 2년 · 3년 · 4년"""
+    years = Dim(2, "동거기간별", {"00": "계", "10": "1년 미만", "11": "1년", "12": "2년",
+                                 "13": "3년", "14": "4년", "15": "5년"})  # fmt: skip
+    ask = band.parse_ask("5년 미만")[0][0]
+    assert band.union_codes(years, ask) == ["10", "11", "12", "13", "14"]

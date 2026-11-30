@@ -52,7 +52,8 @@ class Band:
     open_lo: bool = False  # lo 를 포함하지 않음 (초과)
 
 
-# 칸 이름 → 구간. "1.5㎏미만" · "1.5 - 1.9㎏" · "4.5㎏이상" · "20년이상" · "10~14년" · "0∼4년"
+# 칸 이름 → 구간. "1.5㎏미만" · "1.5 - 1.9㎏" · "4.5㎏이상" · "20년이상" · "10~14년" · "0∼4년" ·
+# "~23주"(23주까지) · "42주~"(42주부터)
 LABEL_PATTERNS = [
     (
         re.compile(rf"^{NUM}{UNIT}?[-~∼]{NUM}{UNIT}$"),
@@ -64,6 +65,8 @@ LABEL_PATTERNS = [
     ),
     (re.compile(rf"^{NUM}{UNIT}이하$"), lambda m: Band(None, float(m[1]), UNITS[m[2]])),
     (re.compile(rf"^{NUM}{UNIT}(?:이상|초과)$"), lambda m: Band(float(m[1]), None, UNITS[m[2]])),
+    (re.compile(rf"^[~∼]{NUM}{UNIT}$"), lambda m: Band(None, float(m[1]), UNITS[m[2]])),
+    (re.compile(rf"^{NUM}{UNIT}[~∼]$"), lambda m: Band(float(m[1]), None, UNITS[m[2]])),
     (re.compile(rf"^{NUM}{UNIT}$"), lambda m: Band(float(m[1]), float(m[1]), UNITS[m[2]])),
 ]
 # 질문의 범위. "2.5kg 미만" · "3kg 이상" · "2.5~3.9kg" · "20년 이상" · "4kg 초과"
@@ -131,8 +134,16 @@ def _straddles(band: Band, ask: Band) -> bool:
 
 
 def _contains(outer: Band, inner: Band) -> bool:
-    lo_ok = outer.lo is None or (inner.lo is not None and inner.lo >= outer.lo)
-    hi_ok = outer.hi is None or (inner.hi is not None and inner.hi <= outer.hi)
+    """outer 가 inner 를 통째로 품는가. 열린 끝('1년 미만'의 1년)은 품지 않는다: '1년 미만'은
+    '1년' 칸을 품지 않는다"""
+    lo_ok = outer.lo is None or (
+        inner.lo is not None
+        and (inner.lo > outer.lo or (inner.lo == outer.lo and (not outer.open_lo or inner.open_lo)))
+    )
+    hi_ok = outer.hi is None or (
+        inner.hi is not None
+        and (inner.hi < outer.hi or (inner.hi == outer.hi and (not outer.open_hi or inner.open_hi)))
+    )
     return lo_ok and hi_ok and outer != inner
 
 

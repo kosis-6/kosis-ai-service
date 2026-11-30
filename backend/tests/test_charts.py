@@ -406,6 +406,10 @@ def test_region_year_pairs_draw_one_bar_each() -> None:
     chart = charts.build({"status": "ok", "split": parts, "split_by": "pair"})
     assert chart["type"] == "bar" and chart["unit"] == "명"
     assert [r["label"] for r in chart["rows"]] == ["2020년 서울특별시", "2025년 부산광역시"]
+    # 월 기준 값은 막대 이름에도 그 시점 (연간 값과 섞여 보이지 않게)
+    monthly = [parts[0], {**parts[1], "year": 2026, "as_of": "2026년 10월 말"}]
+    chart = charts.build({"status": "ok", "split": monthly, "split_by": "pair"})
+    assert [r["label"] for r in chart["rows"]] == ["2020년 서울특별시", "2026년 10월 말 부산광역시"]
 
 
 def _measure(indicator: str, value, unit: str = "가구", **over) -> dict:

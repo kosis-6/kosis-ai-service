@@ -257,11 +257,12 @@ def test_indicators_landing_on_the_same_table_are_one_indicator_only_to_compute(
     found = asyncio.run(multi.handle(question, "S"))["multi"]
     assert (found["mode"], found["n_planned"], found["n_indicators"]) == ("single", 2, 1)
     assert found["merged"] == [["시도별 혼인 건수", "시도별 혼인 추이"]]
-    side = "시도별 혼인 건수와 시도별 혼인 추이 같이"
-    world.plans[side] = {"indicators": indicators}
-    found = asyncio.run(multi.handle(side, "S2"))["multi"]
-    assert (found["mode"], found["n_indicators"], found["merged"]) == ("multi", 2, [])
-    assert [i["span"] for i in found["indicators"]] == ["시도별 혼인 건수", "시도별 혼인 추이"]
+    for n, op in enumerate((None, "compare", "which_larger")):
+        side = f"시도별 혼인 건수와 시도별 혼인 추이 같이 {n}"
+        world.plans[side] = {"indicators": indicators, "combine": {"op": op}}
+        found = asyncio.run(multi.handle(side, f"S{n + 2}"))["multi"]
+        assert (found["mode"], found["n_indicators"], found["merged"]) == ("multi", 2, [])
+        assert [i["span"] for i in found["indicators"]] == ["시도별 혼인 건수", "시도별 혼인 추이"]
 
 
 def test_failed_plan_still_answers(world) -> None:

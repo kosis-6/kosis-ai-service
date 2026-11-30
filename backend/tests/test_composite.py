@@ -118,6 +118,27 @@ def test_getter_keeps_zero_and_omits_a_missing_national_value(
         assert filter_(table, {"above": "전국"}).regions() == ["서울"]
 
 
+@pytest.mark.parametrize(
+    ("result", "used"),
+    [
+        ({"status": "ok", "value": 7, "year": 2025}, 7),
+        # 2025년 전국 값이 없어 2024년 값으로 바꾼 대안 답변: 2025년 시도와 견줄 값이 아니다
+        ({"status": "ok", "value": 7, "year": 2024}, None),
+        ({"status": "ok", "value": 7, "year": 2025, "changed_condition": {"name": "연도"}}, None),
+    ],
+)
+def test_national_value_of_another_year_is_not_the_baseline(monkeypatch, result, used) -> None:
+    from app.services import multi_indicator
+
+    getter = composite.Getter("질문", {}, {}, [{"span": "지표"}], {})
+
+    async def one(asked, p, found, target, kind):
+        return {"status": "ok", "result": result}, {}
+
+    monkeypatch.setattr(multi_indicator, "_one", one)
+    assert asyncio.run(getter._nation(0, 2025)) == used
+
+
 def test_result_shapes_render_with_the_existing_summary() -> None:
     class G:
         sources = [{"source": "A", "basis": "B", "tbl_id": "DT_1", "url": "u"}]

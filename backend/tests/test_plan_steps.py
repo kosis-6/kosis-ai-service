@@ -1,5 +1,7 @@
 """계산 계획 steps 의 스키마 · 정리 · 검증 · combine 호환 변환 (LLM 없음)."""
 
+import pytest
+
 from app.agent import plan_steps as ps
 from app.prompts import plan as plan_prompt
 from app.services import plan_exec as pe
@@ -138,6 +140,50 @@ def test_more_than_becomes_a_positive_difference() -> None:
     steps[2].update(a=1, b=0)
     ps.ground_comparison("사망자 수가 출생아 수보다 적은 시도", steps, ["사망자 수", "출생아 수"])
     assert (steps[2]["a"], steps[2]["b"], steps[3]["cond"]) == (0, 1, {"lt": 0})
+
+
+@pytest.mark.parametrize(
+    ("question", "cond"),
+    [
+        ("출생아 수가 사망자 수의 2배보다 많은 시도는?", {"gt": 2.0}),
+        ("출생아 수가 사망자 수의 두 배보다 많은 시도는?", {"gt": 2.0}),
+        ("출생아 수가 사망자 수의 절반보다 적은 시도는?", {"lt": 0.5}),
+    ],
+)
+def test_a_multiple_before_more_than_is_a_ratio_against_that_multiple(question, cond) -> None:
+    """'A가 B의 2배보다 많은'은 A ÷ B > 2: 차이 > 0 으로 바꾸지 않고, 계획기가 기준값을 0이나 1로
+    두었어도 질문이 말한 배수로 거른다"""
+    steps = [
+        {"op": "get", "indicator": 0},
+        {"op": "get", "indicator": 1},
+        {"op": "combine", "a": 0, "b": 1, "how": "diff"},
+        {"op": "filter", "of": 2, "cond": {"ge": 1}},
+    ]
+    spans = ["출생아 수", "사망자 수"]
+    assert ps.ground_comparison(question, steps, spans)
+    assert steps[2] == {"op": "combine", "a": 0, "b": 1, "how": "ratio"}
+    assert steps[3]["cond"] == cond
+
+
+def test_changing_the_operation_moves_the_neutral_threshold(monkeypatch) -> None:
+    """'사망자 수 대비 출생아 수가 많은 시도': 차이 > 0 을 비율로 바꾸면 기준점도 1 (같음)로.
+    0을 두면 비율은 늘 0보다 커 모든 지역이 남는다. 질문이 말한 기준값(1.2)은 그대로"""
+    monkeypatch.setattr("app.services.indicators.find_in_text", lambda text: [])
+
+    def plan(value):
+        return [
+            {"op": "get", "indicator": 0},
+            {"op": "get", "indicator": 1},
+            {"op": "combine", "a": 1, "b": 0, "how": "diff"},
+            {"op": "filter", "of": 2, "cond": {"gt": value}},
+        ]
+
+    steps = plan(0)
+    assert ps.ground_combine("사망자 수 대비 출생아 수가 많은 시도는?", steps)
+    assert steps[2]["how"] == "ratio" and steps[3]["cond"] == {"gt": 1}
+    steps = plan(1.2)
+    ps.ground_combine("사망자 수 대비 출생아 수가 1.2 넘는 시도는?", steps)
+    assert steps[2]["how"] == "ratio" and steps[3]["cond"] == {"gt": 1.2}
 
 
 def test_change_gets_the_measure_without_the_change_word() -> None:

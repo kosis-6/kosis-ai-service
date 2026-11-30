@@ -681,3 +681,7 @@ def test_single_indicator_target_uses_the_understood_dictionary_indicator(monkey
     assert p["indicator"] == "고령인구 비율"
     named = {**target, "span": "강아지 키우는 집"}
     assert multi_indicator.target_parsed(BASE, named, "rank")["indicator"] == "강아지 키우는 집"
+    # 질문 이해가 근거 없다고 본 사전 지표는 대체 이름으로 쓰지 않는다 (사전 값으로 계산하게 됨)
+    for flag in ({"grounded": False}, {"unsupported": True}):
+        p = multi_indicator.target_parsed({**BASE, "indicator": "고령인구 비율", **flag}, target)
+        assert p["indicator"] != "고령인구 비율"

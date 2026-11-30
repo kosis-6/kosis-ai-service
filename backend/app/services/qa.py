@@ -1600,10 +1600,12 @@ def correct(question, parsed, today=None):
             parsed["corrections"] = fixes
         return parsed
     many_regions = len(parsed.get("regions") or []) > 1
+    # 묶음마다 달을 정했으면 ('2020년 3월 서울 … 2025년 5월 부산') 질문 전체의 달로 다시 읽지 않는다
+    pair_months = any(len(p) > 2 for p in parsed.get("pairs") or [])
     if parsed.get("months") and (parsed.get("type") != "value" or many_regions):
         fix("months_each", [list(parsed["months"][:2])], "달 범위를 지역 비교 · 순위에도")
         parsed["months"] = None
-    each = months_asked(question)
+    each = [] if pair_months else months_asked(question)
     if not parsed.get("months") and each and _month_points_ok(question, parsed):
         parsed["months_each"] = each
         if len(each) > 1 and many_regions:
@@ -1867,8 +1869,12 @@ def _modifier_word(token):
     return min(words, key=len)
 
 
-# 숫자에 붙은 때 · 연령 · 수량 단위 ('2025년' · '3월' · '30대' · '1990년생' · '100만' · '3개')
-NUMERIC_UNIT = re.compile(r"\d+\s*(?:년도?|년생|월|일|분기|세|살|대|만|천|백|억|명|개|곳|위)")
+# 숫자에 붙은 때 · 연령 · 수량 단위 ('2025년' · '3월' · '30대' · '1990년생' · '100만' · '3개').
+# 그 뒤의 때 말까지 단위다 ('2025년까지' · '2020년대' · '5년간' · '2025년말' · '2025년기준')
+NUMERIC_UNIT = re.compile(
+    r"\d+\s*(?:년도?|년대|년생|월|일|분기|세|살|대|만|천|백|억|명|개|곳|위)"
+    r"(?:\s*(?:간|말|초|중반|중|경|까지|부터|기준|이후|이전|현재|당시|동안))*"
+)
 
 
 def _numeric_modifier(token):
@@ -2017,12 +2023,23 @@ def scope_pairs(question):
         places = [r for r in indicators.find_regions(part) if r != "전국"]
         if len(years) != 1 or len(places) != 1:
             return None
-        pairs.append([places[0], int(next(iter(years)))])
-    if len({y for _, y in pairs}) < 2 or len({r for r, _ in pairs}) < 2:
+        pair = [places[0], int(next(iter(years)))]
+        if len(months := months_asked(part)) == 1:
+            pair.append(months[0])  # 묶음마다 달 ('2020년 3월 서울 … 2025년 5월 부산')
+        pairs.append(pair)
+    if len({p[1] for p in pairs}) < 2 or len({p[0] for p in pairs}) < 2:
         return None
     relation = re.compile(rf"(?:{MEASURE_RELATION.pattern})\S*")  # '비교해줘' · '차이는?'
-    measures = {m for p in parts if (m := _measure_phrase(relation.sub(" ", p)))}
+    measures = {m for p in parts if (m := _measure_phrase(relation.sub(" ", _without_months(p))))}
     return pairs if len(measures) <= 1 else None
+
+
+def _without_months(text):
+    """묶음 구절의 달 말('3월' · '1~3월' · '상반기')을 뺀 것: 묶음마다 다른 달은 측정이 아니다"""
+    text = MONTH_SPAN.sub(" ", text)
+    for word in HALF:
+        text = text.replace(word, " ")
+    return MONTH_ONE.sub(" ", QUARTER.sub(" ", text))
 
 
 def _scope_pairs(question, parsed, fix):
@@ -2035,8 +2052,10 @@ def _scope_pairs(question, parsed, fix):
     ):
         return
     parsed["pairs"] = pairs
-    fix("regions", [r for r, _ in pairs], "묶음마다 지역")
-    fix("year", max(y for _, y in pairs), "묶음마다 연도")
+    if any(len(p) > 2 for p in pairs):
+        parsed["months"] = parsed["months_each"] = None  # 달은 묶음마다 (_pair_question)
+    fix("regions", [p[0] for p in pairs], "묶음마다 지역")
+    fix("year", max(p[1] for p in pairs), "묶음마다 연도")
     parsed["start_year"] = parsed["end_year"] = None
     if parsed.get("type") != "value":
         fix("type", "value", "묶음마다 값")
@@ -2789,6 +2808,15 @@ def _read_question(question, parsed, fix):
         if kind != "trend":
             fix("type", "trend", "과거부터의 변화를 물음")
             kind = "trend"
+    if (
+        kind == "trend"
+        and (m := UNTIL.search(question))
+        and not SPAN.search(question)
+        and parsed.get("end_year") != int(m[1])
+    ):
+        # '2025년까지 서울 인구' 추이: 끝 연도를 비우면 자료 마지막 달(최신 월)까지 간다
+        fix("end_year", int(m[1]), "질문의 끝 연도 ('까지')")
+        fix("year", int(m[1]), "질문의 끝 연도")
     fixed_span = any(r.get("kind") == "span_from" for r in parsed.get("time_refs") or [])
     if (m := SINCE.search(question)) and not SPAN.search(question) and not fixed_span:
         asked["since"] = int(m[1])
@@ -3006,6 +3034,20 @@ def _month_label(m0, m1):
     return f"{m0}월" if m0 == m1 else f"{m0}~{m1}월"
 
 
+def _annual_only(name):
+    """달을 물어도 연간 값으로 계산하는 지표: 인구 계산 지표 (lookup 지표는 월별 자료를 쓰거나
+    값 없음으로 끝난다)"""
+    sp = indicators.spec(name or "")
+    return bool(sp) and sp.get("method") != "lookup"
+
+
+def _annual_note(r, name):
+    """달을 물었는데 월별 자료가 없어 연간 값으로 답했다고 밝힌다"""
+    note = f"{josa(name, '은는')} 월별 자료가 없어 {r['year']}년 연간 값으로 답했습니다"
+    if note not in (r.get("notes") or []):
+        r.setdefault("notes", []).append(note)
+
+
 def _with_months(q):
     months = q.get("months_each") or []
     if len(months) > 1:
@@ -3025,7 +3067,12 @@ def _with_months(q):
     finally:
         lookup.MONTHS.reset(token)
     for r in _leaves(result):
-        if r.get("year"):
+        if r.get("year") and _annual_only(r.get("indicator")):
+            # 인구 계산 지표는 수집한 자료가 연간(12월 말) 값이다: 그 값을 그달 값처럼 적지 않는다.
+            # 기준 시점(as_of)이 이미 있으면 그 값이 실제 시점이다 (최신 달 인구)
+            if not r.get("as_of"):
+                _annual_note(r, r.get("indicator") or "")
+        elif r.get("year"):
             r["as_of"] = f"{r['year']}년 {_month_label(m0, m1)}"
             r["month_label"] = _month_label(m0, m1)
             r["months"] = [m0, m1]
@@ -3046,10 +3093,10 @@ def compute(q):
         # 묶음마다 지역과 연도가 함께 다르다: 묶음 하나씩 값으로 계산해 나란히
         asked = {k: v for k, v in (q.get("asked") or {}).items() if k != "latest"}
         base = {**q, "pairs": None, "type": "value", "start_year": None, "end_year": None}
-        return _combine(
-            [compute({**base, "regions": [r], "year": y, "asked": asked}) for r, y in pairs],
-            "pair",
-        )
+        parts = [compute(_pair_question(base, pair, asked)) for pair in pairs]
+        if q.get("aggregate") == "sum" and (total := _sum_pairs(parts)):
+            return total  # '2020년 서울 출생아 수와 2025년 부산 출생아 수를 합산해줘'
+        return _pairs_answered(pairs, parts)
     if q.get("months_each"):
         return _with_months(q)
     if (
@@ -3518,7 +3565,13 @@ def _compute(q):
         at = at or q
         if sp["method"] == "lookup":
             return _compute_lookup(at, sp, kind, rs, year, sex, ages)
-        return _compute_population(at, sp["name"], kind, rs, year, sex, ages, hi)
+        result = _compute_population(at, sp["name"], kind, rs, year, sex, ages, hi)
+        if at.get("months") and result.get("status") == "ok":
+            # 인구는 수집한 자료가 연간(12월 말) 값이다: 달을 물었으면 연간 값이라고 밝힌다
+            for r in _leaves(result):
+                if r.get("year") and not r.get("as_of"):
+                    _annual_note(r, sp["name"])
+        return result
 
     def calc_since(r):
         """지역마다 추이: 시작 해에 아직 없던 지역(세종 등)은 생긴 해부터 보고 그렇게 밝힌다.
@@ -3897,9 +3950,7 @@ def _compute_lookup(q, sp, kind, regions, year, sex, ages):
             return monthly
         r = lookup.value(sp, regions[0], year, sex, ages)
         if r.get("status") == "ok":
-            r.setdefault("notes", []).append(
-                f"{josa(sp['name'], '은는')} 월별 자료가 없어 {year}년 연간 값으로 답했습니다"
-            )
+            _annual_note(r, sp["name"])
         return r
     if kind == "value":
         return lookup.value(sp, regions[0], year, sex, ages)
@@ -4117,6 +4168,58 @@ def _sum_indicators(parts, q):
             if r.get("tbl_id") != rows[0].get("tbl_id")
         ],
         "notes": notes,
+    }
+
+
+def _pair_question(base, pair, asked):
+    """묶음 하나의 값 질문: 그 지역 · 그해 (달이 있으면 그달)"""
+    q = {**base, "regions": [pair[0]], "year": pair[1], "asked": asked}
+    if len(pair) > 2:
+        q.update(months_each=[list(pair[2])], months=None)
+    return q
+
+
+def _pairs_answered(pairs, parts):
+    """묶음마다 낸 값을 나란히. 못 낸 묶음은 빼고 이유를 밝힌다 (하나가 실패했다고 답 전체를
+    그 실패로 바꾸지 않는다). 모두 못 내면 첫 실패"""
+    ok = [p for p in parts if p.get("status") == "ok"]
+    if not ok or len(ok) == len(parts):
+        return _combine(parts, "pair")
+    failed = [
+        (f"{pair[1]}년 {pair[0]}", p)
+        for pair, p in zip(pairs, parts, strict=True)
+        if p.get("status") != "ok"
+    ]
+    why = failed[0][1].get("reason") or ""
+    said = josa(", ".join(label for label, _ in failed), "은는")
+    note = f"{said} 값을 낼 수 없어 뺐습니다" + (f" ({why.rstrip('.')})" if why else "")
+    _leaves(ok[0])[0].setdefault("notes", []).append(note)
+    return ok[0] if len(ok) == 1 else _combine(ok, "pair")
+
+
+def _sum_pairs(parts):
+    """묶음마다 지역 · 연도가 다른 값을 더한다 (건수 · 같은 단위만). 못 더하면 None"""
+    rows = [p for p in parts if p.get("status") == "ok" and not p.get("split")]
+    if len(rows) != len(parts) or any(r.get("value") is None for r in rows):
+        return None
+    if len({r.get("unit") for r in rows}) > 1:
+        return None
+    if any(r.get("kind", "count") != "count" and r.get("unit") not in ("명", "건") for r in rows):
+        return None
+    labels = [f"{_when(r)} {r.get('region') or ''}".strip() for r in rows]
+    first = rows[0]
+    return {
+        **{k: first[k] for k in ("source", "basis", "tbl_id", "url", "unit", "sex") if k in first},
+        "status": "ok",
+        "kind": "count",
+        "indicator": first.get("indicator"),
+        "region": "합계",
+        "period_label": "와 ".join(labels) if len(labels) == 2 else ", ".join(labels),
+        "value": sum(r["value"] for r in rows),
+        "members": [
+            {"region": label, "value": r["value"]} for label, r in zip(labels, rows, strict=True)
+        ],
+        "notes": list(dict.fromkeys(n for r in rows for n in r.get("notes", []))),
     }
 
 
