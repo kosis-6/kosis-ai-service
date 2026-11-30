@@ -423,3 +423,44 @@ def test_judge_asking_for_the_absent_region_is_a_disclosed_change() -> None:
     }
     assert ask_session._disclosed_change(res, other) is False
     assert ask_session._disclosed_change({"result": {"status": "ok"}}, asked) is False
+
+
+PERIOD = {"reason": "기간이 다름", "missing": "2026~2027년 값이 없음", "verdict": "retry"}
+
+
+def _refused_again() -> dict:
+    return {
+        "status": "partial_match",
+        "answer": refusal.TEMPLATES["partial_match"],
+        "parsed": {"indicator": "총인구"},
+        "result": {"status": "partial_match", "refusal": "partial_match"},
+        "sources": [],
+        "trace": {},
+    }
+
+
+def test_period_short_answer_is_not_replaced_by_a_retry_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """안전장치 B: 물은 기간 일부만 자료가 있는 값 있는 답은, 다시 계산이 답변 불가로 끝나도
+    지우지 않고 빠진 부분을 밝혀 낸다"""
+    _judge(monkeypatch, PERIOD)
+    _actions(monkeypatch, agent_action.REPLAN)
+    _retry(monkeypatch, (_refused_again(), "계획 다시", None))
+    res = _run(_first_answer())
+    assert res["status"] == "ok" and "933만" in res["answer"]
+    assert res["answer"].endswith(
+        "※ 질문과 다른 점: 2026~2027년 값이 없음. 자료가 있는 범위로 답했습니다."
+    )
+    assert res["trace"]["answer_judge"]["end"]["case"] == "처음 답 + 주의"
+
+
+def test_wrong_target_answer_can_still_end_as_a_retry_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """'대상이 다름'처럼 답 자체가 틀렸다는 판정은 지금처럼 다시 계산의 답변 불가로 바뀐다"""
+    _judge(monkeypatch, RETRY)
+    _actions(monkeypatch, agent_action.REPLAN)
+    _retry(monkeypatch, (_refused_again(), "계획 다시", None))
+    res = _run(_first_answer())
+    assert res["status"] == "partial_match"

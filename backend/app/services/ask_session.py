@@ -3449,6 +3449,8 @@ _retry_found: ContextVar[dict | None] = ContextVar("ask_retry_found", default=No
 # 고리 끝 경우 1 (값은 냈는데 판정이 거절, 처음 답 유지)에 붙이는 한 줄
 CAUTION = "※ 이 답은 질문의 조건과 다를 수 있습니다."
 NO_VALUE_ENTRY = "값 없음"  # 판정 고리에 값 없는 실패로 들어온 답 (record["entry"])
+# 물은 것의 일부만 모자란 판정 이유: 처음 답을 답변 불가로 덮지 않는다 (안전장치 B)
+PARTIAL_REASONS = {"기간이 다름"}
 
 
 def _keep(found: dict) -> dict:
@@ -4035,8 +4037,17 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
     record["end"] = {"how": how, "case": "처음 답 + 주의"}
     flow.add("고리 끝", "처음 답 + 주의", f"{how}: 다시 한 답이 판정을 통과하지 못함")
     answer = res.get("answer") or ""
-    if CAUTION not in answer:
-        res["answer"] = f"{answer}\n\n{CAUTION}".strip()
+    caution = _partial_caution(record) if record.get("keep_partial") else CAUTION
+    if caution not in answer:
+        res["answer"] = f"{answer}\n\n{caution}".strip()
+
+
+def _partial_caution(record: dict) -> str:
+    """안전장치 B 로 지킨 처음 답의 주의: 무엇이 빠졌는지(판정의 missing)를 밝힌다"""
+    missing = str((record.get("first") or {}).get("missing") or "").strip().rstrip(".")
+    if not missing:
+        return CAUTION
+    return f"※ 질문과 다른 점: {missing}. 자료가 있는 범위로 답했습니다."
 
 
 def _refusal_answer(res: dict, code: str, why: str) -> dict:
@@ -4206,6 +4217,12 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
     if res.get("request_type") == CHANGE:
         # 이어 묻기: 판정이 걸어도 처음 답을 버리지 않는다 (고친 값이 판정을 통과할 때만 바꾼다)
         record["keep_first"] = True
+    elif failure is None and first["verdict"] == "retry" and first.get("reason") in PARTIAL_REASONS:
+        # 안전장치 B (11/30): 값이 있는 처음 답을 판정이 '기간이 다름'(물은 기간 일부만 자료가
+        # 있음)으로 걸었다. 다시 계산이 답변 불가로 끝나도 처음 답을 지우지 않고, 고리 끝에 빠진
+        # 부분을 밝혀 대안으로 낸다 ('2018년부터 10년간 출생아수 변화'가 replan 답변 불가로
+        # 덮이던 것). 지표 · 표가 틀렸다는 이유는 지금처럼 답변 불가로 바뀔 수 있다
+        record["keep_first"] = record["keep_partial"] = True
     record["shown"] = shown  # 후보 칸 다시가 후보마다 같은 질문 글로 판정한다
     res.setdefault("trace", {})["answer_judge"] = record
     if first["verdict"] == "retry" and _disclosed_change(res, first):
