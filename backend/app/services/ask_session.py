@@ -2829,8 +2829,8 @@ async def _talk_and_ask(
 async def _report_turn(
     state: dict, question: str, user_id: int | None
 ) -> tuple[dict, dict, str | None]:
-    """'지금까지 물어본 거 정리해줘': 이 대화의 답을 모아 보고서로 (변경 추출 · 이어 묻기 복원의
-    report 선택지). 로그인 사용자는 보고서를 만들어 저장하고 문장을 만든다(reports.create ·
+    """'지금까지 본 거 보고서로 만들어줘': 이 대화의 답을 모아 보고서로 ('보고서'를 말한 대화 정리,
+    _talk_summary). 로그인 사용자는 보고서를 만들어 저장하고 문장을 만든다(reports.create ·
     generate, 화면 [보고서] 버튼과 같은 함수). 로그인하지 않았으면 저장 없이 요약 문장을 모은다"""
     progress.now(progress.REPORT)
     sid = _session_now.get()
@@ -2917,7 +2917,7 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
         last = {**prev["last"], "chart": res.get("chart") or prev["last"].get("chart")}
         return {**prev, "last": last, "recent": recent, "turn_no": turn_no}
     if res.get("request_type") == REPORT:
-        # 대화 보고서('지금까지 정리해줘', 로그인)는 앞 답들을 묶은 글이다: 직전 통계 답 · 답 기록 ·
+        # 대화 보고서('보고서로 정리해줘', 로그인)는 앞 답들을 묶은 글이다: 직전 통계 답 · 답 기록 ·
         # 조건을 그대로 둬 다음 '막대로' · '자세히'가 그 통계 답을 가리킨다
         # (보고서 에이전트 길 _agent_turn 과 같다)
         return {**prev, "recent": recent, "turn_no": turn_no}
@@ -4782,7 +4782,7 @@ async def handle(
             # 로그인하지 않은 대화는 보기를 저장할 곳이 없어 화면이 질문과 함께 보낸다.
             # 없으면 막대로 바꾼 뒤 '자세히 말해줘'가 처음 모양(꺾은선)으로 돌아갔다
             _show_chart_as(state, chart_view)
-        # 보고서 말은 에이전트로 ('정리해줘' 보고서는 _turn 안에서 따로 간다)
+        # 보고서 말은 에이전트로 ('보고서'를 말하지 않은 정리 · 요약은 _turn 에서 글로)
         if listed and report_router.wants(question, state):
             standalone_stat = bool(
                 report_router.STAT_REQUEST.search(question)
