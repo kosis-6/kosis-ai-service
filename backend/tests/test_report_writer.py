@@ -681,6 +681,28 @@ def test_placeholder_sentence_must_match_its_result(text, ok) -> None:
         assert any("근거 결과" in p for p in problems)
 
 
+def test_single_result_rejects_a_geography_absent_from_the_report(monkeypatch) -> None:
+    monkeypatch.setattr(w.indicators, "find_regions", lambda text: [])
+    its = items(fig("2020년 서울특별시 총인구", 100, unit="명", ind="총인구"))
+    cmp = rc.compare(its)
+    kept, problems, _ = w.check(
+        {"summary": [s("제주특별자치도 총인구는 {r1.value}입니다.", ["r1"])]}, its, cmp, set()
+    )
+    assert not kept["summary"]
+    assert any("근거 결과" in problem and "제주" in problem for problem in problems)
+
+
+@pytest.mark.parametrize(("name", "said"), [("서울특별시", "서울시"), ("경기도 하남시", "하남")])
+def test_report_accepts_the_grounded_regional_alias(monkeypatch, name, said) -> None:
+    monkeypatch.setattr(w.indicators, "find_regions", lambda text: [said] if said in text else [])
+    its = items(fig(f"2020년 {name} 총인구", 100, region=name, unit="명", ind="총인구"))
+    cmp = rc.compare(its)
+    kept, problems, _ = w.check(
+        {"summary": [s(f"{said} 총인구는 {{r1.value}}입니다.", ["r1"])]}, its, cmp, set()
+    )
+    assert kept["summary"] and not problems
+
+
 @pytest.mark.parametrize(
     ("text", "why"),
     [

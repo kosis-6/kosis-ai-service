@@ -11,10 +11,13 @@ import logging
 import re
 from typing import Any
 
+from psycopg import OperationalError
+
 from app.core.config import get_settings
+from app.core.stats_db import StatsNotLoadedError
 from app.prompts import report as prompt
 from app.services import figure as figure_mod
-from app.services import llm_calls, llm_json, report_compare, search_llm
+from app.services import indicators, llm_calls, llm_json, report_compare, search_llm
 from app.services.hcx_client import HcxClient
 from app.services.josa import josa, ro
 
@@ -53,6 +56,13 @@ MULTIPLE = re.compile(
 YEAR_WORD = re.compile(r"((?:19|20)\d{2})\s*년")
 YEAR_ONLY = re.compile(r"(?:19|20)\d{2}")
 REGION_TAIL = re.compile(r"(특별자치시|특별자치도|특별시|광역시|도)$")
+METRO_SHORT = re.compile(r"^(서울|부산|대구|인천|대전|울산|세종)시$")
+PROVINCE_NAME = re.compile(
+    r"(?<![가-힣])(?:서울(?:특별시|시)?|(?:부산|대구|인천|대전|울산)(?:광역시|시)?|광주(?:광역시)?"
+    r"|세종(?:특별자치시|시)?|경기(?:도)?|강원(?:특별자치도|도)?|제주(?:특별자치도|도)?"
+    r"|전북(?:특별자치도)?|(?:충청|전라|경상)[남북]도|충북|충남|전남|경북|경남|전국)"
+    r"(?=(?:은|는|이|가|의|을|를|과|와|에(?:서)?|도)?(?:[^가-힣]|$))"
+)
 # 코드가 문장을 쓰는 비교: 두 시점 변화 · 추이 · 지역 · 성별 차이 (어느 쪽이 큰지 · 어느 값이
 # 어느 시점 · 지역의 것인지를 LLM이 글로 묶지 않게)
 STATED = ("change", "series_change", "gap")
@@ -352,7 +362,25 @@ def check(
 
 
 def _region_stem(name: str | None) -> str:
-    return REGION_TAIL.sub("", (name or "").split()[-1] if name else "")
+    stem = REGION_TAIL.sub("", (name or "").split()[-1] if name else "")
+    stem = METRO_SHORT.sub(r"\1", stem)
+    return {
+        "전라북": "전북",
+        "전라남": "전남",
+        "충청북": "충북",
+        "충청남": "충남",
+        "경상북": "경북",
+        "경상남": "경남",
+    }.get(stem, stem)
+
+
+def _named_regions(text: str) -> set[str]:
+    places = set(PROVINCE_NAME.findall(text))
+    try:
+        places.update(indicators.find_regions(text))
+    except (StatsNotLoadedError, OperationalError):
+        pass
+    return {_region_stem(p) for p in places}
 
 
 def _other_result(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | None:
@@ -365,6 +393,7 @@ def _other_result(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | No
     mine_words = " ".join(
         [f.get("label") or "" for f in mine]
         + [str((f.get("conditions") or {}).get("period") or "") for f in mine]
+        + [str((f.get("conditions") or {}).get("region") or "") for f in mine]
         + [r.get("label") or "" for f in mine for r in f.get("rows") or []]
         + [d["meaning"] for d in cmp["derived"] if d["id"] in refs]
     )
@@ -372,12 +401,19 @@ def _other_result(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | No
     if wrong := [y for y in YEAR_WORD.findall(PLACEHOLDER.sub("", text)) if y not in years]:
         return f"근거 결과에 없는 연도({', '.join(wrong)})를 썼습니다"
     own = {_region_stem((f.get("conditions") or {}).get("region")) for f in mine}
+    own.update(_named_regions(mine_words))
     others = {
         _region_stem((it["figure"].get("conditions") or {}).get("region"))
         for i, it in by_id.items()
         if i not in refs
     }
-    if wrong := sorted(s for s in others - own if len(s) >= 2 and s in text):
+    mentioned = _named_regions(ANY_PLACEHOLDER.sub(" ", text))
+    mentioned.update(s for s in others if len(s) >= 2 and s in text)
+    if wrong := sorted(
+        place
+        for place in mentioned - own
+        if not any(place + suffix in own for suffix in ("시", "군", "구"))
+    ):
         return f"근거 결과가 아닌 다른 결과의 지역({', '.join(wrong)})을 썼습니다"
     return None
 
