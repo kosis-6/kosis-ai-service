@@ -451,6 +451,14 @@ def test_compare_same_unit_adds_gap_line(world) -> None:
     assert "가가 나보다 180명 많습니다" in res["answer"]
 
 
+def test_compare_leads_with_larger_side_gap_and_times(world) -> None:
+    """(실험 12/01) compare 도 큰 쪽 · 차이 · 몇 배를 첫 줄에 (which_larger 와 같은 한 줄)"""
+    world["values"] = {"가": _value("가", 300, "명"), "나": _value("나", 120, "명")}
+    res, _ = run("질문", _found([_target("가"), _target("나")], "compare"))
+    assert res["answer"].splitlines()[0] == "가가 나보다 많습니다 (차이 180명, 2.5배)"
+    assert res["result"]["verdict"]["larger"] == "가"
+
+
 def test_filter_then_lookup_uses_top_region(world) -> None:
     world["values"] = {
         "인구": lambda p: _rank("인구", ["경기도", "서울특별시"]),
