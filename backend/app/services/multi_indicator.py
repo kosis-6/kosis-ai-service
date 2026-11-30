@@ -18,8 +18,18 @@ REGION_FILTER = re.compile(
 )
 RATE_WORDS = re.compile(r"비율|비중|%|퍼센트|몇\s*프로")
 # '이혼률 · 이혼율'처럼 -률/-율로 물은 비율 (조사가 붙어도). '몇 배'를 물으면 배로 둔다
-RATE_SUFFIX = re.compile(r"[가-힣](?:률|율)(?:은|는|이|가|을|를|도|만|의|과|와|로)?(?![가-힣])")
+RATE_PARTICLE = r"(?:은|는|이|가|을|를|도|만|의|과|와|로)?"
+RATE_SUFFIX = re.compile(rf"(?P<word>[가-힣]+(?:률|율)){RATE_PARTICLE}(?![가-힣])")
+# -률/-율로 끝나도 비율이 아닌 낱말
+NOT_RATE = ("법률", "효율", "자율", "규율", "환율", "확률", "선율", "음률", "운율", "계율")
 TIMES_ASKED = re.compile(r"몇\s*배")
+
+
+def rate_word(text: str) -> bool:
+    """'-률/-율'로 비율을 말했나 (법률 · 환율 같은 낱말은 빼고)"""
+    return any(not m.group("word").endswith(NOT_RATE) for m in RATE_SUFFIX.finditer(text or ""))
+
+
 TOP_REGION_OF = re.compile(
     r"(가장|제일)\s*(많|높|적|낮|큰|작)\S*\s*(시도|시군구|지역|도시|시|군|구|곳|동네)\S*?\s*의"
 )
@@ -334,15 +344,17 @@ def asks_rate(question: str) -> bool:
     """분자 ÷ 분모를 %로 낼까: 비율 · 비중 · % 를 말했거나 '-률/-율'로 물었다 ('몇 배'는 배)"""
     if RATE_WORDS.search(question):
         return True
-    return bool(RATE_SUFFIX.search(question)) and not TIMES_ASKED.search(question)
+    return rate_word(question) and not TIMES_ASKED.search(question)
 
 
 # 검색어 앞의 분류 낱말 ('시도별 외국인 아내 이혼 건수' → '외국인 아내 이혼 건수')
 AXIS_WORD = re.compile(r"^(?:\S+별\s+)+")
 # 출처 글 '기관, 표 이름 (표 ID)' 의 표 이름
 SOURCE_TABLE = re.compile(r",\s*(?P<name>[^,]+?)\s*\([A-Za-z0-9_]+\)\s*$")
-# 질문 구절 끝의 '-률/-율' ('… 중의 이혼률' → '… 중의 이혼 비율')
-RATE_TAIL = re.compile(r"(?<=[가-힣])(?:률|율)\s*$")
+# 질문 구절 끝의 '-률/-율' (조사가 붙어도: '… 중의 이혼률은' → '… 중의 이혼 비율')
+RATE_TAIL = re.compile(rf"(?P<stem>[가-힣]+)(?P<suffix>률|율){RATE_PARTICLE}\s*$")
+# 구절 끝의 '비율 · 비중' 뒤 조사 ('노인 비율은' → '노인 비율')
+RATE_WORD_TAIL = re.compile(r"(비율|비중)(?:은|는|이|가|을|를|도|만|의)\s*$")
 
 
 def _search_name(target: dict) -> str:
@@ -373,9 +385,10 @@ def rate_title(span: str) -> str:
     """비율 답의 제목: 질문의 말에서 끝말만 '비율'로 ('… 중의 이혼률' → '… 중의 이혼 비율')"""
     span = span.strip()
     if RATE_WORDS.search(span):
-        return span
-    if RATE_TAIL.search(span):
-        return RATE_TAIL.sub(" 비율", span)
+        return RATE_WORD_TAIL.sub(r"\1", span)
+    m = RATE_TAIL.search(span)
+    if m and not (m.group("stem") + m.group("suffix")).endswith(NOT_RATE):
+        return f"{span[: m.start()]}{m.group('stem')} 비율"
     return f"{span} 비율"
 
 
@@ -402,7 +415,7 @@ def ratio_names(tn: dict, td: dict, num: dict, den: dict) -> tuple[str, str, boo
     표 이름이 먼저다"""
     n, d = _span(tn), _span(td)
     nested = bool(d) and d != n and re.search(re.escape(d) + r"\s*중", n) is not None
-    if not (nested or RATE_SUFFIX.search(n) or RATE_WORDS.search(n)):
+    if not (nested or rate_word(n) or RATE_WORDS.search(n)):
         return n, d, False
     for sn, sd in (
         (_table_name(tn, num), _table_name(td, den)),
