@@ -3747,7 +3747,7 @@ def test_measure_questions_keep_the_rank_shape() -> None:
     low = {**rank, "level": "시군구", "sido": "경기도", "top": None, "ascending": True}
     assert (
         s.rank_question({**low, "indicator": "출생아 수"})
-        == "2024년 경기도 시군구별 출생아 수 순위"
+        == "2024년 경기도 시군구별 출생아 수 낮은 순으로 순위"
     )
 
 
@@ -3865,6 +3865,29 @@ def test_rate_limit_after_the_answer_does_not_replace_a_table_guide(
     assert asyncio.run(s.handle(None, "인구총조사 통계표 알려줘"))["status"] == "tables"
 
 
+def test_rate_limit_during_table_calculation_is_returned_if_still_unanswered(
+    talk: Talk, monkeypatch
+):
+    from app.services import llm_calls
+    from app.services.hcx_client import HcxError
+
+    async def turn(*args):
+        return {"status": "unknown_indicator", "request_type": s.NEW, "result": {}}, {}, None
+
+    async def attach(res, *args):
+        limited = HcxError("42901", "Too many requests", 429, retry_after=12.0)
+        llm_calls.record(
+            llm="hcx", model="m", ms=1, options={}, attempts=1, waited_ms=0, error=limited
+        )
+        res.update(status="tables", answer="통계표 안내", result={"status": "tables"})
+
+    monkeypatch.setattr(s, "_turn", turn)
+    monkeypatch.setattr(s, "_attach_tables", attach)
+    with pytest.raises(HcxError) as raised:
+        asyncio.run(s.handle(None, "저체중아 출생아 수"))
+    assert raised.value.is_rate_limit and raised.value.retry_after == 12.0
+
+
 def test_follow_up_naming_an_indicator_keeps_the_month(talk: Talk) -> None:
     """'서울 인구' 뒤 '출생아 수 3월은?': 지표는 변경 추출이 바꾸고, 변경 추출 칸에 없는 달은
     코드가 읽어 넣는다 (지표를 말했다고 달을 버리지 않는다)"""
@@ -3927,6 +3950,26 @@ def test_pairs_keep_through_follow_ups_that_do_not_change_region_or_period() -> 
     p, src = s.inherit(new, plain, pairs, USER)
     assert p["pairs"] == pairs["pairs"] and p["type"] == "value"
     assert src["regions"] == src["period"] == "inherited"
+
+
+def test_removing_a_region_preserves_different_months_of_the_same_year() -> None:
+    pairs = [["서울", 2024, [3, 3]], ["부산", 2024, [5, 5]], ["대구", 2025, [1, 1]]]
+    conditions = {
+        **BASE,
+        "type": "value",
+        "start_year": None,
+        "end_year": None,
+        "regions": ["서울", "부산", "대구"],
+        "pairs": pairs,
+    }
+    out, _ = s.apply_changes(conditions, {"regions": {"op": "remove", "value": ["대구"]}})
+    assert out["year"] == 2024 and out["pairs"] == pairs[:2]
+    assert s.period_text(out) == "2024년 3월(서울) · 2024년 5월(부산)"
+
+
+def test_full_ascending_rank_preserves_order_when_rebuilding_the_question() -> None:
+    text = s.rank_question({"type": "rank", "indicator": "총인구", "ascending": True, "year": 2024})
+    assert "낮은 순" in text and s.qa.ASCENDING.search(text)
 
 
 @pytest.mark.parametrize("kind", ["rank", "trend"])

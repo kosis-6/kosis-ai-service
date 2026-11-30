@@ -26,7 +26,7 @@ def hcx(monkeypatch):
 def test_same_question_is_understood_once(hcx) -> None:
     trace: dict = {}
     first = asyncio.run(qa.understand("서울 인구 몇 명이야?", trace))
-    qa.finish_understand_cache({"trace": trace}, accepted=True)
+    qa.finish_understand_cache({"trace": trace, "parsed": first}, accepted=True)
     trace = {}
     again = asyncio.run(qa.understand("서울  인구 몇 명이야? ", trace))
     assert hcx == ["서울 인구 몇 명이야?"] and again == first
@@ -36,15 +36,15 @@ def test_same_question_is_understood_once(hcx) -> None:
 def test_cached_result_is_a_copy(hcx) -> None:
     trace: dict = {}
     first = asyncio.run(qa.understand("서울 인구 몇 명이야?", trace))
-    qa.finish_understand_cache({"trace": trace}, accepted=True)
+    qa.finish_understand_cache({"trace": trace, "parsed": first}, accepted=True)
     first["regions"].append("부산")
     assert asyncio.run(qa.understand("서울 인구 몇 명이야?"))["regions"] == ["서울"]
 
 
 def test_new_data_year_misses_the_cache(hcx, monkeypatch) -> None:
     trace: dict = {}
-    asyncio.run(qa.understand("작년 서울 인구", trace))
-    qa.finish_understand_cache({"trace": trace}, accepted=True)
+    first = asyncio.run(qa.understand("작년 서울 인구", trace))
+    qa.finish_understand_cache({"trace": trace, "parsed": first}, accepted=True)
     monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2026))
     asyncio.run(qa.understand("작년 서울 인구"))
     assert len(hcx) == 2
@@ -70,8 +70,8 @@ def test_parse_error_is_not_cached(hcx, monkeypatch) -> None:
 
 def test_end_punctuation_is_same_question(hcx) -> None:
     trace: dict = {}
-    asyncio.run(qa.understand("서울 인구 몇 명이야?", trace))
-    qa.finish_understand_cache({"trace": trace}, accepted=True)
+    first = asyncio.run(qa.understand("서울 인구 몇 명이야?", trace))
+    qa.finish_understand_cache({"trace": trace, "parsed": first}, accepted=True)
     asyncio.run(qa.understand("서울 인구 몇 명이야"))
     asyncio.run(qa.understand("서울 인구 몇 명이야 ?!"))
     assert len(hcx) == 1
@@ -87,3 +87,16 @@ def test_cache_use_is_logged(tmp_path) -> None:
     qa.log_request("서울 인구", {"status": "ok", "trace": trace}, path=path)
     record = json.loads(path.read_text())
     assert record["understand_cached"] is True and record["plan_cache"]["hit"] == 3
+
+
+def test_answer_with_a_different_interpretation_does_not_cache_the_original(hcx) -> None:
+    async def ask_twice():
+        question = "서울 1인 가구 수"
+        first = await qa.understand(question, {})
+        qa.finish_understand_cache({"parsed": {**first, "indicator": "1인 가구 수"}}, accepted=True)
+        trace = {}
+        await qa.understand(question, trace)
+        assert not trace.get("understand_cached")
+
+    asyncio.run(ask_twice())
+    assert len(hcx) == 2

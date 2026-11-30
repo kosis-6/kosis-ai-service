@@ -446,12 +446,13 @@ def _keep_pairs(c: dict, pairs: list, regions: list[str]) -> None:
     kept = [p for p in pairs if any(_same_region(p[0], x) for x in regions)]
     added = [[x, latest] for x in regions if not any(_same_region(x, p[0]) for p in kept)]
     now = kept + added
-    if len(now) > 1 and len({p[1] for p in now}) > 1:
+    if not now:
+        return
+    c["year"] = max(p[1] for p in now)
+    if len({qa.pair_period(p) for p in now}) > 1:
         c["pairs"] = now
-    elif now:
-        c["year"] = now[0][1]
-        if len(now[0]) > 2:
-            c["months_each"] = [list(now[0][2])]
+    elif len(now[0]) > 2:
+        c["months_each"] = [list(now[0][2])]
 
 
 def _retype(c: dict, changed: set[str]) -> None:
@@ -1307,7 +1308,9 @@ def rank_question(m: dict) -> str:
     지역 목록이 아니라 단위 · 범위 · 순서가 질문의 모양이다"""
     scope = m.get("within") or m.get("sido") or ""
     order = "하위" if m.get("ascending") else "상위"
-    tail = f"{order} {m['top']}곳" if m.get("top") else "순위"
+    tail = "낮은 순으로 순위" if m.get("ascending") else "순위"
+    if top := m.get("top"):
+        tail = f"{order} {top}곳"
     what = _with_demographics(m.get("term") or m.get("indicator") or "", m)
     level = f"{m.get('level') or '시도'}별"
     return " ".join(p for p in (period_text(m), scope, level, what, tail) if p)
@@ -4434,7 +4437,11 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
     while True:
         cells, fits, blocked = False, True, False
         if verdict.get("reason") in agent_action.REPICK_REASONS and agent_action.REPICK not in done:
-            evidence = await repick_cells(cur, verdict, _found_now.get(), asked)
+            try:
+                async with asyncio.timeout(left()):
+                    evidence = await repick_cells(cur, verdict, _found_now.get(), asked)
+            except TimeoutError:
+                return timed_out()
             cells, fits = bool(evidence["cells"]), bool(evidence.get("fits", True))
             blocked = bool(evidence.get("blocked"))
             if not blocked and _settled_options(cur):
@@ -5009,16 +5016,6 @@ async def handle(
         _found_now.set(None)
         _session_now.set(sid)
         res, sources, notice = await _turn(state, question, selections, user_id)
-        computing = [c for c in calls or [] if c.get("stage") not in AFTER_ANSWER_STAGES]
-        if res.get("status") in UNCOMPUTED and (limited := llm_calls.last_rate_limit(computing)):
-            # 답을 내지 못했는데 그사이 호출 제한에 걸린 단계가 있다: 그 단계가 실패해 못 낸
-            # 답일 수 있으니 '계산하지 못했습니다'로 남기지 않고 잠시 뒤 다시 묻게 한다
-            raise HcxError(
-                RATE_LIMIT_CODE,
-                "호출 제한으로 답을 내지 못함",
-                429,
-                retry_after=limited.get("retry_after"),
-            )
         talk = res.get("talk_summary")
         report_ref = res.get("report_ref")
         asked = talk["asked"] if talk else question
@@ -5030,6 +5027,15 @@ async def handle(
         await _attach_tables(res, state, asked, user_id)
         await refusal.finalize(res, asked)
         await _judged(res, state, asked, user_id)
+        if res.get("status") in UNCOMPUTED:
+            computing = [c for c in calls if c.get("stage") not in AFTER_ANSWER_STAGES]
+            if limited := llm_calls.last_rate_limit(computing):
+                raise HcxError(
+                    RATE_LIMIT_CODE,
+                    "호출 제한으로 답을 내지 못함",
+                    429,
+                    retry_after=limited.get("retry_after"),
+                )
         progress.now(progress.WRAP_UP)
         if "summary" not in res:  # 직전 답을 다시 쓴 응답(_reuse)은 그 요약을 이미 들고 있다
             res["summary"] = _summary(res.get("result"))

@@ -686,6 +686,56 @@ def test_sum_of_two_cells_and_all_leaves_means_total() -> None:
     assert res["parsed"]["dynamic_spec"]["sources"][0]["filters"]["c2_id"] == "0"
 
 
+def test_requested_sum_is_unavailable_when_a_cell_has_no_value(monkeypatch) -> None:
+    spec = {
+        "name": "통근 통학 인구",
+        "sources": [{"filters": {}}],
+        "parts_op": {
+            "op": "sum",
+            "col": "item_id",
+            "dim": "통근수단",
+            "codes": ["W", "B"],
+            "labels": ["걸어서", "자전거"],
+        },
+    }
+
+    def value(spec, region, year, sex):
+        amount = 100 if spec["sources"][0]["item_id"] == "W" else None
+        return {"status": "ok", "region": region, "value": amount, "unit": "명"}
+
+    monkeypatch.setattr(lookup, "value", value)
+    out = d.parts_answer(BASE, spec, "걸어서나 자전거로 통근한 인구 합계")
+    assert out["status"] == "missing_data" and "value" not in out["result"]
+    assert "자전거 자료가 없어" in out["answer"]
+
+
+@pytest.mark.parametrize("suffix", ["를 제외한", "가 아닌", "(2.5kg 미만)을 제외한"])
+def test_excluding_a_defined_band_selects_the_complement(fake_table, monkeypatch, suffix) -> None:
+    weight_table(fake_table)
+    dims, _, _ = fake_table["tables"]["DT_1PL1502"]
+    dims[-1].codes["4"] = "3.5㎏이상"
+    fake_table["units"]["DT_1PL1502"] = ("명", True)
+    monkeypatch.setattr(lookup, "_table", lambda _: {"tbl_nm": "시도별 출생시 체중별 출생"})
+    spec = build(f"2024년 저체중아{suffix} 출생아 수", indicator="출생아 수")
+    assert spec["sources"][0]["filters"]["c3_id"] == ["2", "3", "4"]
+    assert spec["sources"][0]["complete_dims"] == [3]
+    assert "저체중아 제외(2.5kg 이상)" in spec["name"]
+
+
+@pytest.mark.parametrize("missing", ["2", "3", "4"])
+def test_excluded_band_requires_cells_covering_the_whole_range(fake_table, monkeypatch, missing):
+    weight_table(fake_table)
+    dims, _, _ = fake_table["tables"]["DT_1PL1502"]
+    codes = dims[-1].codes
+    codes["4"] = "3.5㎏이상"
+    codes.pop(missing)
+    monkeypatch.setattr(lookup, "_table", lambda _: {"tbl_nm": "시도별 출생시 체중별 출생"})
+    spec, why = d.build(
+        "DT_1PL1502", "2024년 저체중아를 제외한 출생아 수", {**BASE, "indicator": "출생아 수"}
+    )
+    assert spec is None and "제외 조건" in why
+
+
 @pytest.mark.usefixtures("commute")
 def test_compare_two_cells() -> None:
     res = answer_for("2010년 걸어서 통근한 사람과 자전거로 한 사람 차이는?")

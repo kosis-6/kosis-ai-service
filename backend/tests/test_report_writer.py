@@ -728,6 +728,14 @@ def test_gap_sentence_is_written_by_code() -> None:
     )
 
 
+def test_gap_between_total_and_one_sex_is_written_with_named_sides() -> None:
+    its = items(fig("전체 인구", 100, ind="총인구"), fig("여성 인구", 50, ind="총인구", sex="여"))
+    cmp = rc.compare(its)
+    kept, problems, _ = w.check({"summary": [{"text": "{c1.statement}"}]}, its, cmp, set())
+    assert not problems
+    assert "전체가 여성보다" in kept["summary"][0]["text"]
+
+
 def test_two_years_in_words_are_not_bound_to_values() -> None:
     its = items(
         fig("2020년 서울특별시 1인가구", 100, period="2020년"),

@@ -140,6 +140,14 @@ def finish_understand_cache(res: dict, accepted: bool) -> None:
     _UNDERSTAND_CACHE_CANDIDATE.set(None)
     if not accepted or not candidate or not get_settings().question_cache:
         return
+    # 판정은 최종 답에 대한 것이다. 표 검색이나 조건 대안으로 해석이 바뀌었으면 최초 해석을
+    # 승인한 것이 아니다. 풀이 과정에 붙는 기록만 빼고 두 해석이 같은지 확인한다.
+    diagnostics = {"corrections", "raw", "gate_reasons", "dictionary_shortcut"}
+    before, after = candidate["value"]["parsed"], res.get("parsed") or {}
+    if {k: v for k, v in before.items() if k not in diagnostics} != {
+        k: v for k, v in after.items() if k not in diagnostics
+    }:
+        return
     UNDERSTAND_CACHE.set(candidate["key"], candidate["value"])
 
 
@@ -487,7 +495,9 @@ BIRTH_PAIR_NOTE = (
 BIRTH_PER_WOMAN = re.compile(r"한\s*명(?:이|당)|평생")
 BIRTH_CLEAR = re.compile(r"한\s*명(?:이|당)|평생|태어|낳았|낳은")
 LEVEL_CITY = re.compile(r"전국\s*(의\s*)?시\s*(중|가운데)|시\s*단위")
-ASCENDING = re.compile(r"꼴찌|최하위|가장\s*(낮|적)|제일\s*(낮|적)")
+ASCENDING = re.compile(
+    r"꼴찌|최하위|가장\s*(낮|적)|제일\s*(낮|적)|(?:낮은|적은|작은)\s*순|오름차순"
+)
 DESCENDING = re.compile(r"(높|많)(은|게|을)|상위|1등|1위|top", re.I)
 DECREASE = re.compile(r"낮|적은|적게|감소|줄|유출|빠져")
 TOP_N = re.compile(r"(상위|하위)\s*(\d+)|(\d+)\s*(곳|개|위까지)(?!\s*\S*\s*중)")
@@ -2057,11 +2067,15 @@ def scope_pairs(question):
         if len(months := months_asked(part)) == 1:
             pair.append(months[0])  # 묶음마다 달 ('2020년 3월 서울 … 2025년 5월 부산')
         pairs.append(pair)
-    if len({p[1] for p in pairs}) < 2 or len({p[0] for p in pairs}) < 2:
+    if len({pair_period(p) for p in pairs}) < 2 or len({p[0] for p in pairs}) < 2:
         return None
     relation = re.compile(rf"(?:{MEASURE_RELATION.pattern})\S*")  # '비교해줘' · '차이는?'
     measures = {m for p in parts if (m := _measure_phrase(relation.sub(" ", _without_months(p))))}
     return pairs if len(measures) <= 1 else None
+
+
+def pair_period(pair):
+    return pair[1], tuple(pair[2]) if len(pair) > 2 else ()
 
 
 def _without_months(text):
@@ -3080,6 +3094,8 @@ def _annual_only(name):
     """인구 계산 지표: 한 달을 물으면 KOSIS 월별 자료의 그달 말 값이고(기준 시점 as_of),
     그 값을 받지 못했거나 여러 달을 물으면 연간(12월 말) 값이다 (lookup 지표는 월별 자료를
     쓰거나 값 없음으로 끝난다)"""
+    if name == "인구 구성":
+        return True
     sp = indicators.spec(name or "")
     return bool(sp) and sp.get("method") != "lookup"
 

@@ -246,7 +246,7 @@ def combine(a: Table, b: Table, how: str, scale: float = 1.0) -> Table:
         raise PlanError("missing_data", None, "두 결과에 겹치는 시점이 없음")
     unit = {
         "sum": a.unit,
-        "diff": a.unit,
+        "diff": "%p" if a.unit == b.unit == "%" else a.unit,
         "which_larger": a.unit,
         "ratio": "%" if scale == 100 else "배",
     }
@@ -290,7 +290,7 @@ def filter_(t: Table, cond: dict[str, Any]) -> Table:
         keep = [
             r
             for r, v in values.items()
-            if r != base_region and (v > base if key == "above" else v < base)
+            if r not in (NATION, base_region) and (v > base if key == "above" else v < base)
         ]
     elif key in ("top_pct", "bottom_pct"):
         ranked = sorted(

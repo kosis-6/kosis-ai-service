@@ -162,8 +162,8 @@ def _gap_statement(by_id: dict, d: dict) -> dict:
     ca, cb = a["figure"].get("conditions") or {}, b["figure"].get("conditions") or {}
     key = "region" if ca.get("region") != cb.get("region") else "sex"
 
-    def side(c: dict) -> str:
-        return figure_mod.SEX_WORD.get(c.get(key), c.get(key)) if key == "sex" else c.get(key)
+    def side(it: dict) -> str:
+        return report_compare.gap_side(it, key)
 
     common = figure_mod.name_of(
         ca.get("period"),
@@ -175,17 +175,17 @@ def _gap_statement(by_id: dict, d: dict) -> dict:
     refs = sorted([*d["of"], d["id"]])
     if not d.get("larger"):
         text = (
-            f"{josa(common, '은는')} {josa(side(ca), '과와')} {josa(side(cb), '이가')} 같습니다 "
-            f"({side(ca)} {{{a['id']}.value}}, {side(cb)} {{{b['id']}.value}})."
+            f"{josa(common, '은는')} {josa(side(a), '과와')} {josa(side(b), '이가')} 같습니다 "
+            f"({side(a)} {{{a['id']}.value}}, {side(b)} {{{b['id']}.value}})."
         )
         return {"text": text, "refs": refs}
     big, small = (a, b) if d["larger"] == a["id"] else (b, a)
-    cbig, csmall = (ca, cb) if big is a else (cb, ca)
+    big_name, small_name = side(big), side(small)
     more = "많습니다" if (a["figure"].get("unit") or "") in COUNT_UNITS else "높습니다"
     text = (
-        f"{josa(common, '은는')} {josa(side(cbig), '이가')} {side(csmall)}보다 "
-        f"{{{d['id']}.value}} {more} ({side(cbig)} {{{big['id']}.value}}, "
-        f"{side(csmall)} {{{small['id']}.value}})."
+        f"{josa(common, '은는')} {josa(big_name, '이가')} {small_name}보다 "
+        f"{{{d['id']}.value}} {more} ({big_name} {{{big['id']}.value}}, "
+        f"{small_name} {{{small['id']}.value}})."
     )
     return {"text": text, "refs": refs}
 

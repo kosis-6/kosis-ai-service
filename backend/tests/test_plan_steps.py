@@ -142,10 +142,29 @@ def test_more_than_becomes_a_positive_difference() -> None:
     assert (steps[2]["a"], steps[2]["b"], steps[3]["cond"]) == (0, 1, {"lt": 0})
 
 
+def test_comparison_preserves_calculated_operands_and_prefers_the_full_measure_name() -> None:
+    steps = [
+        {"op": "get", "indicator": 0},
+        {"op": "get", "indicator": 1},
+        {"op": "change", "of": 0, "how": "rate"},
+        {"op": "change", "of": 1, "how": "rate"},
+        {"op": "combine", "a": 3, "b": 2, "how": "ratio"},
+        {"op": "filter", "of": 4, "cond": {"gt": 1}},
+    ]
+    assert ps.ground_comparison(
+        "전체 출생아 수 증가율이 다문화 출생아 수 증가율보다 높은 시도",
+        steps,
+        ["출생아 수", "다문화 출생아 수"],
+    )
+    assert steps[4] == {"op": "combine", "a": 2, "b": 3, "how": "diff"}
+    assert steps[5]["cond"] == {"gt": 0}
+
+
 @pytest.mark.parametrize(
     ("question", "cond"),
     [
         ("출생아 수가 사망자 수의 2배보다 많은 시도는?", {"gt": 2.0}),
+        ("출생아 수가 사망자 수의 2,000배보다 많은 시도는?", {"gt": 2000.0}),
         ("출생아 수가 사망자 수의 두 배보다 많은 시도는?", {"gt": 2.0}),
         ("출생아 수가 사망자 수의 절반보다 적은 시도는?", {"lt": 0.5}),
         ("출생아 수가 사망자 수의 세 곱절보다 많은 시도는?", {"gt": 3.0}),

@@ -483,7 +483,9 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     getter = Getter(question, parsed, found, targets, trace)
     # 전국과 견주는 거르기('전국보다 높은 시도')는 전국 값이 있어야 한다. 순위 답에는 없다
     getter.with_nation = any(
-        s["op"] == "filter" and set(s.get("cond") or {}) & {"above", "below"} for s in p["steps"]
+        s["op"] == "filter"
+        and any((s.get("cond") or {}).get(key) == NATION for key in ("above", "below"))
+        for s in p["steps"]
     )
     try:
         out, all_ = await plan_exec.run({"indicators": targets, **p}, getter, trace)

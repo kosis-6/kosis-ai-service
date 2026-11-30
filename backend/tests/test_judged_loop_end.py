@@ -406,3 +406,24 @@ def test_time_limit_covers_judging_the_new_answer(monkeypatch) -> None:
     record = res["trace"]["answer_judge"]
     assert record["end"]["how"] == "timeout" and record["attempts"][0].get("timed_out")
     assert res["status"] == "partial_match" and "933만" not in res["answer"]
+
+
+def test_time_limit_covers_evidence_before_choosing_an_action(monkeypatch) -> None:
+    _judge(monkeypatch, RETRY)
+    monkeypatch.setattr(agent_action, "MAX_SECONDS", 0.02)
+    cancelled = False
+
+    async def slow_evidence(*args):
+        nonlocal cancelled
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    monkeypatch.setattr(ask_session, "repick_cells", slow_evidence)
+    res = _run(_first_answer())
+
+    record = res["trace"]["answer_judge"]
+    assert cancelled and record["end"]["how"] == "timeout" and not record["attempts"]
+    assert res["status"] == "partial_match" and "933만" not in res["answer"]

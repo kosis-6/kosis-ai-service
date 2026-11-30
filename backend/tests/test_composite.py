@@ -139,6 +139,22 @@ def test_national_value_of_another_year_is_not_the_baseline(monkeypatch, result,
     assert asyncio.run(getter._nation(0, 2025)) == used
 
 
+def test_comparison_with_a_named_region_cannot_list_the_national_total() -> None:
+    values = Table({"전국": {"2025": 500}, "서울": {"2025": 100}, "경기": {"2025": 200}})
+    filtered = filter_(values, {"above": "서울"})
+    assert filtered.regions() == ["경기"]
+
+
+def test_filter_uses_percentage_points_for_a_difference_between_rates() -> None:
+    from app.services import plan_exec
+
+    a = Table({"서울": {"2025": 40}}, unit="%")
+    b = Table({"서울": {"2025": 25}}, unit="%")
+    filtered = filter_(plan_exec.combine(a, b, "diff"), {"ge": 10})
+    assert filtered.single("서울") == 15
+    assert composite._cond_text(filtered.meta["cond"], filtered.unit) == "10%p 이상"
+
+
 def test_result_shapes_render_with_the_existing_summary() -> None:
     class G:
         sources = [{"source": "A", "basis": "B", "tbl_id": "DT_1", "url": "u"}]

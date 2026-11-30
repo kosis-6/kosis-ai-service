@@ -237,10 +237,11 @@ MORE_THAN = re.compile(r"보다\s*(?:값이\s+)?(?:더\s*)?(?:(많|높|크)|(적
 # 수 말: 아라비아 숫자와 고유어 수 ('2' · '두' · '스무' · '스물다섯', agegroup 의 고유어 수)
 TENS = "|".join(sorted(agegroup.NATIVE_TENS, key=len, reverse=True))
 UNITS = "|".join(sorted(agegroup.NATIVE_UNITS, key=len, reverse=True))
-NUMBER_WORD = rf"\d+(?:\.\d+)?|(?:{TENS})\s*(?:{UNITS})?|(?:{UNITS})"
+NUMBER_LITERAL = r"(?<![\d,.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+NUMBER_WORD = rf"{NUMBER_LITERAL}|(?:{TENS})\s*(?:{UNITS})?|(?:{UNITS})"
 # '보다' 바로 앞의 배수 · 비율 ('사망자 수의 2배보다' · '세 곱절보다' · '절반보다' · '120%보다')
 TIMES_BEFORE = re.compile(
-    rf"(?:(?:{NUMBER_WORD})\s*(?:배|곱절|곱)|곱절|\d+(?:\.\d+)?\s*(?:%|퍼센트)|절반|반)\s*$"
+    rf"(?:(?:{NUMBER_WORD})\s*(?:배|곱절|곱)|곱절|{NUMBER_LITERAL}\s*(?:%|퍼센트)|절반|(?<![가-힣])반)\s*$"
 )
 
 
@@ -266,31 +267,48 @@ def ground_comparison(question: str, steps: list[dict[str, Any]], spans: list[st
     cond = (filters[0].get("cond") or {}) if len(filters) == 1 else {}
     if not set(cond) <= {"gt", "ge", "lt", "le"} or not cond:
         return []
-    before = re.sub(r"\s+", "", question[: m.start()])
-    ends = {i: before.rfind(re.sub(r"\s+", "", s)) for i, s in enumerate(spans)}
-    if min(ends.values()) < 0:
+    before = re.sub(r"\s+", "", said[: times.start()] if times else said)
+    names = [re.sub(r"\s+", "", span) for span in spans]
+    starts = [before.rfind(name) for name in names]
+    if not all(names) or min(starts) < 0:
         return []
-    b = max(ends, key=lambda i: ends[i])  # '보다' 에 가장 가까운 지표
-    gets = {s.get("indicator"): i for i, s in enumerate(steps) if s.get("op") == "get"}
-    if set(gets) != {0, 1}:
-        return []
+    # 끝 위치가 같으면 긴 지표명 ('출생아 수' · '다문화 출생아 수')을 택한다.
+    b = max(range(2), key=lambda i: (starts[i] + len(names[i]), len(names[i])))
     step = steps[c]
+    operands = {_operand_indicator(steps, step[key]): step[key] for key in ("a", "b")}
+    if set(operands) != {0, 1}:
+        return []
+    # 변화율처럼 앞 단계에서 계산된 값을 그대로 견준다. 지표 순서를 맞추되 원자료로 돌아가지 않는다.
+    step.update(a=operands[1 - b], b=operands[b])
     step.pop("scale", None)
     if times:
         # 'A가 B의 2배보다 많은'은 A ÷ B > 2 인 비율 비교다 (배수는 질문의 말)
-        step.update(a=gets[1 - b], b=gets[b], how="ratio")
+        step["how"] = "ratio"
         filters[0]["cond"] = {"gt": multiple} if m[1] else {"lt": multiple}
         more = "많음" if m[1] else "적음"
         return [f"'{spans[1 - b]}'이 '{spans[b]}'의 {times[0].strip()}보다 {more} → 비율로 거름"]
-    step.update(a=gets[1 - b], b=gets[b], how="diff")
+    step["how"] = "diff"
     filters[0]["cond"] = {"gt": 0} if m[1] else {"lt": 0}
     return [f"'{spans[1 - b]}'이 '{spans[b]}'보다 {'많음' if m[1] else '적음'} → 차이로 거름"]
 
 
+def _operand_indicator(steps: list[dict[str, Any]], index: int) -> int | None:
+    """단일 지표를 가공하는 단계를 따라가 비교 피연산자의 지표를 찾는다."""
+    while 0 <= index < len(steps):
+        step = steps[index]
+        if step["op"] == "get":
+            return step.get("indicator")
+        source = step.get("of")
+        if not isinstance(source, int) or not 0 <= source < index:
+            break
+        index = source
+    return None
+
+
 def _number(word: str) -> float | None:
     """'2.5' · '스물다섯' · '두' → 수"""
-    if re.fullmatch(r"\d+(?:\.\d+)?", word):
-        return float(word)
+    if re.fullmatch(NUMBER_LITERAL, word):
+        return float(word.replace(",", ""))
     m = re.fullmatch(rf"({TENS})?\s*({UNITS})?", word.strip())
     if not m:
         return None
@@ -307,8 +325,8 @@ def _multiple(said: str) -> float | None:
     said = said.strip()
     if m := re.match(rf"({NUMBER_WORD})\s*(?:배|곱절|곱)", said):
         return _number(m[1])
-    if m := re.match(r"(\d+(?:\.\d+)?)\s*(?:%|퍼센트)", said):
-        return float(m[1]) / 100
+    if m := re.fullmatch(rf"({NUMBER_LITERAL})\s*(?:%|퍼센트)", said):
+        return float(m[1].replace(",", "")) / 100
     return {"곱절": 2.0, "절반": 0.5, "반": 0.5}.get(said)
 
 

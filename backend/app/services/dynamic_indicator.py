@@ -1662,9 +1662,18 @@ def build(
         # 구간 말의 경계 수만 칸 이름과 맞았다 ('37주 미만'의 '37주' 칸): 구간 밖 칸이다
         or not set(literal[u.dim_no]) & set(u.codes)
     }
+    excluded_axes = set()
     for w in band.asked_words([question, *items]):
         # 정의어('고령산모' = 모의 연령 35세 이상)는 조건이다: 그 구간을 칸으로 만들지 못하는 표는
         # 조건을 버린 값(전체 출생아 수)을 낸다
+        if band.excludes_word(question, w.word):
+            axes = {
+                no for no, (_, label) in bands.items() if _norm(f"{w.word} 제외") in _norm(label)
+            }
+            if not axes:
+                return None, f"질문의 '{w.word}' 제외 조건을 이 표에서 계산할 수 없음"
+            excluded_axes.update(axes)
+            continue
         named = any(_norm(w.word) in _norm(n) for d in dims for n in d.codes.values())
         if not named and not any(_norm(w.word) in _norm(label) for _, label in bands.values()):
             return None, f"질문의 '{w.word}'({w.range})를 이 표의 칸으로 만들 수 없음"
@@ -1710,6 +1719,8 @@ def build(
     if 0 in plan.bands and region_dim != 0:
         item = list(plan.bands[0][0])  # 항목 축의 구간 ('35-39세' · '40-44세'): lookup 이 더한다
     src = {"table": tbl_id, "level": level, "item_id": item}
+    if excluded_axes:
+        src["complete_dims"] = sorted(excluded_axes)
     if level == "전국":
         src["national_only"] = True
     filters = _filters(plan, dims, region_dim)
@@ -3625,6 +3636,16 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     when = f"{years[0]}~{years[-1]}년" if len(years) > 1 else f"{year}년"
     where = f"{when} {first.get('region') or region}"
     valid = [x for x in rows if x["value"] is not None]
+    if op["op"] == "sum" and len(valid) != len(rows):
+        missing = ", ".join(x["label"] for x in rows if x["value"] is None)
+        reason = f"{where}의 {missing} 자료가 없어 요청한 합계를 계산할 수 없습니다."
+        result = {
+            **{k: first[k] for k in ("source", "basis", "tbl_id", "url") if k in first},
+            "status": "missing_data",
+            "indicator": name,
+            "reason": reason,
+        }
+        return {"status": result["status"], "answer": reason, "result": result}
     if not valid:
         return {"status": "missing_data", "answer": "", "result": {"status": "missing_data"}}
 
