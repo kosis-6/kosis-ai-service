@@ -692,3 +692,48 @@ def test_compare_times_against_nation_is_region_over_nation() -> None:
         ", 0.97배"
     )
     assert qa._times({"region": "A", "value": 0}, {"region": "B", "value": 3}) == ""
+
+
+def _empty_cell(flag):
+    async def compute(parsed, trace):
+        from app.services import lookup
+
+        if flag and (flags := lookup.EMPTY_FLAGS.get()) is not None:
+            flags.append(flag)
+        return {
+            "status": "ok",
+            "indicator": "미혼 인구",
+            "region": "강원특별자치도 양구군",
+            "year": 2025,
+            "sex": "여",
+            "unit": "명",
+            "value": None,
+            "source": "출처 (DT_1MR2060)",
+            "basis": "기준",
+            "tbl_id": "DT_1MR2060",
+            "url": "u",
+        }
+
+    return compute
+
+
+def test_dictionary_answer_says_suppressed_cell(monkeypatch) -> None:
+    # 11/30 S-39: 사전 경로가 비공개(X) 칸을 "자료가 없습니다" · status ok 로 냈다
+    async def no_refresh(question, parsed, trace):
+        return []
+
+    monkeypatch.setattr(qa, "_refresh_recent", no_refresh)
+    monkeypatch.setattr(qa, "_compute_fetching", _empty_cell("X"))
+    parsed = {"indicator": "미혼 인구", "type": "value", "regions": ["양구군"], "year": 2025}
+    res = asyncio.run(qa.answer(parsed, {}, "2025년 양구군 80~84세 여자 미혼 인구"))
+    assert res["status"] == "missing_data" and res["result"]["final"] is True
+    assert "값이 'X'로 표시되어 알 수 없습니다" in res["answer"]
+    assert "(비밀보호)" in res["answer"]
+
+
+@pytest.mark.parametrize("flags", [None, [], ["-"]])
+def test_empty_cell_without_x_is_left_as_is(flags) -> None:
+    empty = asyncio.run(_empty_cell(None)({}, {}))
+    assert qa._suppressed(empty, flags) is empty
+    filled = {**empty, "value": 3}
+    assert qa._suppressed(filled, ["X"]) is filled

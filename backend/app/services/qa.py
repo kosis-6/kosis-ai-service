@@ -4878,6 +4878,39 @@ def _add_data_end_note(parsed, result, today=None):
     holder["notes"] = [*(holder.get("notes") or []), note]
 
 
+SUPPRESSED_WHY = (
+    "값이 아주 작아(5 미만 등) 개인이 드러날 수 있을 때 통계 작성 기관이 공표하지 않는 칸입니다"
+    "(비밀보호)."
+)
+SUPPRESSED_GUIDE = (
+    "대신 더 넓은 구분(합계, 더 넓은 연령 구간, 시도 단위)의 값은 확인할 수 있습니다."
+)
+
+
+def _suppressed(result: dict, flags: list | None) -> dict:
+    """값을 낸 답인데 값이 모두 비었고 빈 칸 표시에 비공개(X)가 있으면 비밀보호 안내
+    (dynamic_indicator.suppressed_answer 와 같은 말). X가 없거나 값이 하나라도 있으면 그대로"""
+    from app.services.dynamic_indicator import has_values
+
+    if not flags or "X" not in flags or result.get("status") != "ok" or has_values(result):
+        return result
+    if "value" in result and result["value"] is None and result.get("region"):
+        head = _value_text(result).replace(
+            "자료가 없습니다.", "값이 'X'로 표시되어 알 수 없습니다."
+        )
+    else:
+        head = "질문한 조건의 칸은 값이 'X'로 표시되어 알 수 없습니다."
+    kept = ("indicator", "region", "year", "sex", "unit", "source", "basis", "tbl_id", "url")
+    return {
+        **{k: result[k] for k in kept if result.get(k) is not None},
+        "status": "missing_data",
+        "reason": f"{head} {SUPPRESSED_WHY}",
+        "guide": SUPPRESSED_GUIDE,
+        "suppressed": True,
+        "final": True,  # 비공개는 다른 통계표에서도 같다: 표를 다시 찾지 않는다 (searchable_after)
+    }
+
+
 async def answer(parsed, trace=None, question=""):
     progress.now(progress.COMPUTE)
     trace = {} if trace is None else trace
@@ -4901,7 +4934,16 @@ async def answer(parsed, trace=None, question=""):
         result = await run_in_threadpool(ask_followup.missing_year, parsed)
     else:
         notes = await _refresh_recent(question, parsed, trace)
-        result = await _compute_fetching(parsed, trace)
+        # 사전 경로도 빈 칸의 표시(flag)를 모은다: 표 경로(dynamic_indicator._try_once)만 모아,
+        # 비공개(X) 칸이 "자료가 없습니다" · status ok 로 나갔다 (11/30 S-39 양구군 80~84세)
+        flags = [] if lookup.EMPTY_FLAGS.get() is None else None
+        flag_scope = lookup.EMPTY_FLAGS.set(flags) if flags is not None else None
+        try:
+            result = await _compute_fetching(parsed, trace)
+        finally:
+            if flag_scope is not None:
+                lookup.EMPTY_FLAGS.reset(flag_scope)
+        result = _suppressed(result, flags)
         if notes and result.get("status") == "ok":
             result["notes"] = list(result.get("notes") or []) + notes
         _add_data_end_note(parsed, result)
