@@ -135,8 +135,24 @@ def test_gap_counts_from_the_plan(monkeypatch):
             {"status": "ok", "indicator": "1인가구"},
         ],
     }
-    # 이름이 조금 달라도('1인가구') 답한 수가 대상 수와 같으면 빠진 것이 없다
+    # 이름이 조금 달라도('1인가구') 사전 별칭으로 같은 지표면 빠진 것이 없다
     assert asyncio.run(asked.gap("q", {}, both))["missing"] == []
+
+
+def test_gap_checks_the_indicator_not_the_count(monkeypatch):
+    """'출생아 수 · 1인 가구 수'를 물었는데 '출생아 수 · 사망자 수'로 답했으면, 답한 수가 같아도
+    1인 가구 수는 빠졌다 (전에는 답한 수만 보고 빠진 것이 없다고 했다)"""
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(BIRTH, HOME)))
+    other = {
+        "status": "ok",
+        "split_by": "indicator",
+        "split": [
+            {"status": "ok", "indicator": "출생아 수"},
+            {"status": "ok", "indicator": "사망자 수"},
+        ],
+    }
+    need = asyncio.run(asked.gap("q", {}, other))
+    assert need["missing"] == ["1인 가구 수"] and need["extra"] == ["사망자 수"]
 
 
 def test_gap_leaves_other_combines_and_no_plan_to_the_current_path(monkeypatch):
@@ -167,6 +183,15 @@ def test_judge_sees_and_passes_the_disclosed_left_out_indicator():
     assert not ask_session._disclosed_left_out(res, {"reason": "조건이 빠짐", "missing": "성별"})
 
 
+def _one(name, value, cell=None):
+    return {
+        "status": "ok",
+        "answer": f"{name}는 {value}입니다.",
+        "parsed": {"indicator": name},
+        "result": {"status": "ok", "indicator": name, "value": value, "source_cell": cell or name},
+    }
+
+
 def _res(also=None):
     return {
         "status": "ok",
@@ -186,15 +211,15 @@ def test_fill_out_of_scope_target_without_searching_tables(monkeypatch):
     async def gap(question, parsed, result):
         return {"missing": [], "out": ["난임 시술 건수"], "targets": 2}
 
-    async def also(res, parsed, asked_q, sid, user_id, trace):
+    async def also(parsed, asked_q, sid, user_id, trace):
         searched.append(parsed["also_asked"])
-        return False
+        return None, None
 
     async def cards(res, asked_q):
         return None
 
     monkeypatch.setattr(asked, "gap", gap)
-    monkeypatch.setattr(ask_session, "_with_also_asked", also)
+    monkeypatch.setattr(ask_session, "_also_answer", also)
     monkeypatch.setattr(ask_session, "_attach_cards", cards)
     res = _res(also="난임 시술 건수")
     assert asyncio.run(ask_session._fill_asked(res, None, "q", None))
@@ -208,25 +233,10 @@ def test_fill_out_of_scope_target_without_searching_tables(monkeypatch):
 
 
 def test_fill_missing_target_through_the_also_asked_path(monkeypatch):
-    from app.services import ask_session
-
-    searched = []
-
-    async def gap(question, parsed, result):
-        return {"missing": ["1인 가구 수"], "out": [], "targets": 2}
-
-    async def also(res, parsed, asked_q, sid, user_id, trace):
-        searched.append(parsed["also_asked"])
-        return True
-
-    async def cards(res, asked_q):
-        return None
-
-    monkeypatch.setattr(asked, "gap", gap)
-    monkeypatch.setattr(ask_session, "_with_also_asked", also)
-    monkeypatch.setattr(ask_session, "_attach_cards", cards)
-    assert asyncio.run(ask_session._fill_asked(_res(), None, "q", None))
-    assert searched == ["1인 가구 수"]
+    res = _res()
+    placed = _fill(monkeypatch, res, ["1인 가구 수"], {"1인 가구 수": _one("1인 가구 수", 1)})
+    assert [span for span, _ in placed[0]] == ["출생아 수", "1인 가구 수"]
+    assert res["request_type"] == "new" and res["question"] == "q"
 
 
 def test_fill_leaves_composite_answers_alone(monkeypatch):
@@ -239,3 +249,91 @@ def test_fill_leaves_composite_answers_alone(monkeypatch):
     res = _res()
     res["parsed"]["composite"] = True
     assert not asyncio.run(ask_session._fill_asked(res, None, "q", None))
+
+
+def _fill(monkeypatch, res, missing, answers):
+    """빠진 대상을 채우는 길을 돌린다. 나란히 놓는 데 넘긴 (구절, 답)을 돌려준다"""
+    from app.services import ask_session, multi_indicator
+
+    placed = []
+
+    async def gap(question, parsed, result):
+        return {"missing": missing, "out": [], "targets": 3}
+
+    async def also(parsed, asked_q, sid, user_id, trace):
+        return answers.get(parsed["also_asked"]), None
+
+    async def cards(res, asked_q):
+        return None
+
+    def side_by_side(question, parsed, pairs, trace):
+        placed.append(pairs)
+        split = [r["result"] for _, r in pairs]
+        return {
+            "status": "ok",
+            "answer": "나란히",
+            "parsed": parsed,
+            "result": {"status": "ok", "split_by": "indicator", "split": split},
+        }
+
+    monkeypatch.setattr(asked, "gap", gap)
+    monkeypatch.setattr(ask_session, "_also_answer", also)
+    monkeypatch.setattr(ask_session, "_attach_cards", cards)
+    monkeypatch.setattr(multi_indicator, "side_by_side", side_by_side)
+    asyncio.run(ask_session._fill_asked(res, None, "q", None))
+    return placed
+
+
+def _split_res(*parts):
+    res = _res()
+    res["result"] = {
+        "status": "ok",
+        "split_by": "indicator",
+        "split": [{**r["result"]} for r in parts],
+    }
+    return res
+
+
+def test_fill_spreads_an_already_split_answer_instead_of_nesting_it(monkeypatch):
+    """A · B · C를 물어 사전이 A · B를 지표마다 답하고 C가 빠졌다: 합친 답을 한 칸으로 넣으면
+    답 안에 답이 들어간다. A · B를 펼쳐 C와 한 번에 놓는다"""
+    res = _split_res(_one("출생아 수", 1), _one("사망자 수", 2))
+    placed = _fill(monkeypatch, res, ["혼인 건수"], {"혼인 건수": _one("혼인 건수", 3)})
+    assert len(placed) == 1
+    assert [span for span, _ in placed[0]] == ["출생아 수", "사망자 수", "혼인 건수"]
+    assert all("split" not in r["result"] for _, r in placed[0])
+    assert [p["indicator"] for p in res["result"]["split"]] == [
+        "출생아 수",
+        "사망자 수",
+        "혼인 건수",
+    ]
+
+
+def test_fill_two_missing_targets_at_once(monkeypatch):
+    """빠진 대상이 둘이면 앞에서 합친 답을 다음 계산에 다시 넣지 않고 한 번에 놓는다"""
+    answers = {"1인 가구 수": _one("1인 가구 수", 2), "혼인 건수": _one("혼인 건수", 3)}
+    res = _res()
+    res["result"]["source_cell"] = "출생아 수"
+    placed = _fill(monkeypatch, res, ["1인 가구 수", "혼인 건수"], answers)
+    assert len(placed) == 1
+    assert [span for span, _ in placed[0]] == ["출생아 수", "1인 가구 수", "혼인 건수"]
+    assert all("split" not in r["result"] for _, r in placed[0])
+
+
+def test_fill_skips_a_target_that_turns_out_to_be_the_same_cell(monkeypatch):
+    """이름이 달라 빠진 줄 알았는데 계산해 보니 이미 답한 칸이면 같은 지표다: 다시 놓지 않는다"""
+    res = _res()
+    res["result"]["source_cell"] = "출생아 수"
+    placed = _fill(
+        monkeypatch, res, ["태어난 아이 수"], {"태어난 아이 수": _one("출생아", 1, "출생아 수")}
+    )
+    assert placed == []
+    assert res["result"]["indicator"] == "출생아 수" and "also_missing" not in res
+    assert res["trace"]["asked_same_cell"] == ["태어난 아이 수"]
+
+
+def test_fill_says_which_missing_target_it_could_not_compute(monkeypatch):
+    res = _res()
+    placed = _fill(monkeypatch, res, ["혼인 건수"], {})
+    assert placed == []
+    assert "함께 물은 '혼인 건수'는" in res["answer"] and res["also_missing"] == "혼인 건수"

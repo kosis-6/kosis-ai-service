@@ -92,9 +92,13 @@ def targets(p: dict[str, Any] | None, parsed: dict[str, Any]) -> list[dict[str, 
 def _same(a: str | None, b: str | None) -> bool:
     if not a or not b:
         return False
+    from app.agent import plan as planner
+
     na, nb = indicators._norm(a), indicators._norm(b)
-    ca, cb = indicators.canonical_name(a), indicators.canonical_name(b)
+    # 사전 이름 · 별칭으로 같은 지표인지 본다 ('1인가구' = '1인 가구 수',
+    # '시도별 출생아 수' = '출생아 수'). 사전에 없는 이름은 글자가 같아야 한다.
     # 포함 매칭은 하지 않는다 ('다문화 출생아 수'가 '출생아 수'에 붙는 위험)
+    ca, cb = planner.dict_name(a), planner.dict_name(b)
     return na == nb or (bool(ca) and ca == cb)
 
 
@@ -143,8 +147,11 @@ def said(term: str | None, spans: list[str]) -> str | None:
 
 async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | None) -> dict | None:
     """물은 대상 가운데 답에 없는 것. 계획이 없거나 나란히 놓는 결합이 아니면 None (지금 경로).
-    missing: 범위 안인데 답에 없는 대상의 구절, out: 범위 밖 대상의 구절.
-    몇 개인지는 계획이 정한다: 답한 지표 수가 범위 안 대상 수 이상이면 빠진 것이 없다"""
+    missing: 범위 안인데 답에 없는 대상의 구절, out: 범위 밖 대상의 구절,
+    extra: 답에 있지만 물은 대상과 맞지 않은 지표 이름.
+    답한 지표 수가 아니라 지표가 실제로 같은지로 가른다: 'A · B'를 물었는데 'A · C'로 답했으면
+    B는 빠졌다. 이름이 달라 빠진 줄 안 같은 지표는 채울 때 같은 칸인지로 한 번 더 거른다
+    (ask_session._fill_missing)"""
     p = await plan(question, call=False)
     if not p or not p.get("indicators"):
         return None
@@ -153,9 +160,12 @@ async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | No
     want = targets(p, parsed)
     inside = [t for t in want if t["scope"] != "out"]
     parts = answered(result)
-    _, left = match(parts, inside)
-    if len(parts) >= len(inside):
-        left = []
+    pairs, left = match(parts, inside)
+    extra = [
+        str(part.get("indicator") or part.get("subject") or "")
+        for part, hit in pairs
+        if hit is None and not any(_same(t["span"], part.get("indicator")) for t in want)
+    ]
     names = [str(x.get("indicator") or x.get("subject") or "") for x in parts]
     out = [
         t["span"]
@@ -163,7 +173,10 @@ async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | No
         if t["scope"] == "out"
         and not any(_same(t["span"], n) or _same(t["name"], n) for n in names)
     ]
-    return {"missing": [t["span"] for t in left], "out": out, "targets": len(want)}
+    need = {"missing": [t["span"] for t in left], "out": out, "targets": len(want)}
+    if extra:
+        need["extra"] = extra
+    return need
 
 
 def out_note(spans: list[str]) -> str:

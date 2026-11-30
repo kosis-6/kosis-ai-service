@@ -4479,9 +4479,10 @@ def _dictionary_kept_without_value(res: dict, found: dict | None) -> str | None:
     return None
 
 
-async def _with_also_asked(
-    res: dict, parsed: dict, asked: str, sid: str, user_id: int | None, trace: dict
-) -> bool:
+async def _also_answer(
+    parsed: dict, asked: str, sid: str, user_id: int | None, trace: dict
+) -> tuple[dict | None, dict | None]:
+    """함께 물은 지표(parsed['also_asked']) 하나만 계산한다. (계산한 답, 통계표 찾기 결과)"""
     also = parsed["also_asked"]
     question = qa.measure_question(asked, also)
     target = {"span": also, "unsaid_age": not multi_indicator.says_age(question)}
@@ -4501,6 +4502,14 @@ async def _with_also_asked(
         "question": question,
         "by": (computed or {}).get("status") or (found or {}).get("status"),
     }
+    return computed, found
+
+
+async def _with_also_asked(
+    res: dict, parsed: dict, asked: str, sid: str, user_id: int | None, trace: dict
+) -> bool:
+    also = parsed["also_asked"]
+    computed, found = await _also_answer(parsed, asked, sid, user_id, trace)
     pair = [(parsed.get("indicator") or "", dict(res)), (also, computed)]
     both = (
         multi_indicator.side_by_side(asked, parsed, pair, trace)
@@ -4544,8 +4553,8 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
     # 질문 이해가 '함께 물은 지표'로 읽은 낱말이 범위 밖 대상이면 표를 찾지 않는다
     if also and asked_mod.said(also, need["out"]):
         parsed["also_asked"] = None
-    for span in need["missing"][:2]:
-        await _with_also_asked(res, {**parsed, "also_asked": span}, asked, sid, user_id, trace)
+    if need["missing"]:
+        await _fill_missing(res, parsed, asked, sid, user_id, trace, need["missing"][:2])
     if need["out"]:
         res["answer"] = f"{res.get('answer') or ''}\n※ {asked_mod.out_note(need['out'])}"
         if isinstance(res.get("result"), dict):
@@ -4556,6 +4565,58 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
     flow.add("질문 분해", "채움", f"빠진 대상 {need['missing']} · 범위 밖 {need['out']}"[:200])
     await _attach_cards(res, asked)
     return True
+
+
+async def _fill_missing(
+    res: dict,
+    parsed: dict,
+    asked: str,
+    sid: str,
+    user_id: int | None,
+    trace: dict,
+    spans: list[str],
+) -> None:
+    """빠진 대상을 하나씩 계산해, 지금 답의 지표별 값과 함께 한 번에 나란히 놓는다.
+    - 지금 답이 이미 지표마다 나눈 답이면 그 값들을 펼쳐 놓는다 (합친 답을 다시 합쳐 답 안에
+      답이 들어가지 않게)
+    - 계산한 칸이 지금 답의 칸과 같으면 이름만 달랐던 같은 지표다: 다시 놓지 않는다
+    - 계산하지 못한 대상은 답 끝에 알리고 보고서에 담지 않는다"""
+    base = res.get("result") or {}
+    if base.get("split_by") == "indicator":
+        have = [
+            (str(p.get("indicator") or p.get("subject") or ""), {"status": "ok", "result": p})
+            for p in base.get("split") or []
+            if p.get("status") == "ok"
+        ]
+    else:
+        have = [(parsed.get("indicator") or "", dict(res))]
+    cells = {multi_indicator._cell_key(r["result"]) for _, r in have}
+    added: list[tuple[str, dict]] = []
+    missed: list[tuple[str, dict | None]] = []
+    for span in spans:
+        computed, found = await _also_answer(
+            {**parsed, "also_asked": span}, asked, sid, user_id, trace
+        )
+        if not _one_indicator(computed):
+            missed.append((span, found))
+            continue
+        cell = multi_indicator._cell_key((computed or {}).get("result") or {})
+        if cell and cell in cells:
+            trace.setdefault("asked_same_cell", []).append(span)
+            continue
+        cells.add(cell)
+        added.append((span, computed))
+    both = multi_indicator.side_by_side(asked, parsed, [*have, *added], trace) if added else None
+    if both is not None:
+        kind = res.get("request_type")
+        res.clear()
+        res.update(both)
+        res["chart"] = charts.build(res.get("result"))
+        await _attach_cards(res, asked)
+        res["request_type"], res["question"], res["search_session"] = kind, asked, sid
+    for span, found in missed:
+        res["answer"] = f"{res.get('answer') or ''}\n※ {_also_asked_note(span, found)}"
+        res["also_missing"] = res.get("also_missing") or span
 
 
 def _also_asked_note(also: str, found: dict | None) -> str:
