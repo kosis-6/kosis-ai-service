@@ -128,7 +128,8 @@ def apply(
     broad: list[tuple[str, str]] = []
     # topic(지표 이름)은 item 보다 넓은 말이다: item 을 먼저 잇고, 같은 분류에서 item 칸과
     # 다른 topic 칸은 버린다 ("강아지나 고양이 키우는 집"에 '반려동물보유가구-계'가 끼어
-    # 다 버려지지 않게)
+    # 다 버려지지 않게). item 이 글자로 이어졌든 뜻으로 이어졌든 같다
+    yielded = False
     picks = sorted(picks, key=lambda p: _cond_of(p, conds) == "topic")
     for p in picks:
         if not isinstance(p, dict):
@@ -152,12 +153,12 @@ def apply(
                 if not codes or any(c not in d.codes for c in codes):
                     return None
                 same = [x for x in bound if x.dim == d.no and x.by in ("value", "forced")]
-                if (
-                    u.cond == "topic"
-                    and same
-                    and all(x.cond == "item" and x.note == NOTE for x in same)
-                ):
-                    continue  # 질문의 item 이 이미 이 분류의 칸을 정했다
+                if u.cond == "topic" and same and all(x.cond == "item" for x in same):
+                    # 질문의 item 이 이미 이 분류의 칸을 정했다: topic 은 이어진 것으로 본다
+                    if u in left:
+                        left.remove(u)
+                    yielded = True
+                    continue
                 if u.cond == JUDGE and same:
                     # repick: 판정이 틀렸다고 본 답의 칸을 판정 지적대로 바꾼다
                     for x in same:
@@ -194,7 +195,7 @@ def apply(
     left = [u for u in left if not (not u.value and u.cond in names)]
     if covered:
         left = [u for u in left if u.cond != "topic"]
-    if left or not (filled or covered):
+    if left or not (filled or covered or yielded):
         return None
     out = Binding(b.tbl_id, bound, [], list(b.skipped))
     lines = [f"질문의 '{a}'을(를) 표의 '{c}'(으)로 보고 계산했습니다" for a, c in read_as]
