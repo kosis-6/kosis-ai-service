@@ -2264,7 +2264,15 @@ def test_count_said_in_native_words_sets_top(question: str, top: int) -> None:
     assert p["top"] == top
 
 
-@pytest.mark.parametrize("question", ["두 곳 중 어디가 인구가 더 많아?", "한 곳씩 순위 보여줘"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "두 곳 중 어디가 인구가 더 많아?",
+        "한 곳씩 순위 보여줘",
+        "이사 제일 많이 한 지역 순서대로",  # '한'은 했다는 말이지 한 곳이 아니다 (12/01)
+        "전입이 많이 늘어난 도시 순위에서 이사 한 곳",
+    ],
+)
 def test_native_count_words_that_are_not_a_top(question: str) -> None:
     p = qa.correct(question, parsed(type="rank", top=3), TODAY)
     assert p["top"] == 3
