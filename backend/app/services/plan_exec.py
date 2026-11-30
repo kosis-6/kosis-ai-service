@@ -462,8 +462,92 @@ def pick(t: Table, regions: list[str]) -> Table:
 
 
 # ---------------------------------------------------------------- 실행
+# ---------------------------------------------------------------- 시점 맞추기
+class _Realign(Exception):
+    """combine 의 두 쪽 최신 해가 달라 같은 해로 다시 계산해야 함"""
+
+    def __init__(self, step: int, year: int, gets: set[int], latest: dict[str, int]):
+        super().__init__(f"step {step}: {year}")
+        self.step, self.year, self.gets, self.latest = step, year, gets, latest
+
+
+def _year_of(period: str) -> int:
+    """시점 이름의 해 ("2025" · "2026.10" · "2021~2025" 의 끝 해)"""
+    digits = "".join(ch for ch in str(period).split("~")[-1].split("→")[-1] if ch.isdigit())
+    return int(digits[:4]) if len(digits) >= 4 else 0
+
+
+def _feeds(steps: list[dict], i: int) -> set[int]:
+    """step i 의 값에 들어간 get step 번호들 (지역만 고르는 regions · pick 기준은 빼고)"""
+    s = steps[i]
+    if s["op"] == "get":
+        return {i}
+    refs = [s[k] for k in ("of", "a", "b") if isinstance(s.get(k), int)]
+    if s["op"] == "filter":
+        base = next(iter((s.get("cond") or {}).values()), None)
+        if isinstance(base, dict) and isinstance(base.get("from_step"), int):
+            refs.append(base["from_step"])
+    return set().union(*(_feeds(steps, r) for r in refs)) if refs else set()
+
+
+def _relative(years: list[str]) -> bool:
+    return all(str(y).startswith("latest") for y in years)
+
+
+def _pin_years(years: list[str], year: int) -> list[str]:
+    """상대 시점("latest" · "latest-N" · "latest-2~latest")을 기준 해로 고정한다"""
+
+    def one(e: str) -> str:
+        e = e.strip()
+        return str(year - (int(e.split("-", 1)[1]) if "-" in e else 0))
+
+    return ["~".join(one(e) for e in str(y).split("~")) for y in years]
+
+
+def _check_times(steps: list[dict], i: int, a: Table, b: Table, done: bool) -> None:
+    """같은 '최신'을 물은 두 쪽의 끝 해가 다르면(출생아 2025 · 1인 가구 2020) 함께 있는 해로
+    다시 계산한다. 질문이 연도를 정했거나 일부러 다른 시점(latest · latest-5)이면 그대로"""
+    if done:
+        return
+    ya, yb = _year_of(a.last_period()), _year_of(b.last_period())
+    if not ya or not yb or ya == yb:
+        return
+    s = steps[i]
+    ga, gb = _feeds(steps, s["a"]), _feeds(steps, s["b"])
+    exprs_a = {tuple(steps[g]["years"]) for g in ga}
+    exprs_b = {tuple(steps[g]["years"]) for g in gb}
+    if not ga or not gb or exprs_a != exprs_b:
+        return
+    if not all(_relative(steps[g]["years"]) for g in ga | gb):
+        return
+    latest = {a.indicator or a.label or "앞 값": ya, b.indicator or b.label or "뒤 값": yb}
+    raise _Realign(i, min(ya, yb), ga | gb, latest)
+
+
 async def run(plan: dict, get: Getter, trace: dict | None = None) -> tuple[Table, list[Table]]:
-    """steps 를 순서대로. (답 step 의 표, 모든 step 의 표). 실패하면 PlanError(step 번호 포함)"""
+    """steps 를 순서대로. (답 step 의 표, 모든 step 의 표). 실패하면 PlanError(step 번호 포함).
+    combine 의 두 쪽 최신 해가 다르면 한 번만, 두 자료가 함께 있는 가장 최근 해로 다시 계산한다.
+    그 해로도 못 하면 처음 계산대로 두고 각 해를 밝힌다 (meta aligned · mixed)"""
+    try:
+        return await _run(plan, get, trace)
+    except _Realign as r:
+        steps = [dict(x) for x in plan.get("steps") or []]
+        for g in r.gets:
+            steps[g]["years"] = _pin_years(list(steps[g]["years"]), r.year)
+        aligned = {"step": r.step, "year": r.year, "latest": r.latest}
+        try:
+            return await _run({**plan, "steps": steps}, get, trace, aligned=aligned)
+        except PlanError:
+            return await _run(plan, get, trace, mixed={"step": r.step, "latest": r.latest})
+
+
+async def _run(
+    plan: dict,
+    get: Getter,
+    trace: dict | None = None,
+    aligned: dict | None = None,
+    mixed: dict | None = None,
+) -> tuple[Table, list[Table]]:
     steps = plan.get("steps") or []
     problems = validate(steps, len(plan.get("indicators") or []))
     if problems:
@@ -472,6 +556,8 @@ async def run(plan: dict, get: Getter, trace: dict | None = None) -> tuple[Table
     log: list[dict] = []
     if trace is not None:
         trace["plan_exec"] = log
+        if aligned:
+            trace["plan_exec_aligned"] = aligned
     for i, s in enumerate(steps):
         op = s["op"]
         try:
@@ -487,7 +573,13 @@ async def run(plan: dict, get: Getter, trace: dict | None = None) -> tuple[Table
             elif op == "change":
                 t = change(results[s["of"]], s["from"], s["to"], s.get("how", "diff"))
             elif op == "combine":
-                t = combine(results[s["a"]], results[s["b"]], s["how"], float(s.get("scale") or 1))
+                a, b = results[s["a"]], results[s["b"]]
+                _check_times(steps, i, a, b, bool(aligned or mixed))
+                t = combine(a, b, s["how"], float(s.get("scale") or 1))
+                if aligned and aligned["step"] == i:
+                    t.meta["aligned"] = {"year": aligned["year"], "latest": aligned["latest"]}
+                if mixed and mixed["step"] == i:
+                    t.meta["mixed"] = mixed["latest"]
             elif op == "rank":
                 t = rank(results[s["of"]], s.get("top"), s.get("top_pct"), bool(s.get("ascending")))
             elif op == "filter":

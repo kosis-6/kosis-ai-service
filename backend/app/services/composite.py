@@ -19,6 +19,7 @@ from typing import Any
 from app.agent import plan_steps
 from app.prompts import composite as prompt
 from app.services import flow, llm_calls, plan_exec, prefetch, progress, search_llm
+from app.services.josa import josa
 from app.services.plan_exec import PlanError, Table
 
 logger = logging.getLogger(__name__)
@@ -393,6 +394,22 @@ def _assumed(steps: list[dict], tables: list[Table]) -> list[str]:
     return out
 
 
+def _times(tables: list[Table]) -> list[str]:
+    """시점 맞추기 안내 (plan_exec 의 meta aligned · mixed)"""
+    out = []
+    for t in tables:
+        if a := t.meta.get("aligned"):
+            each = ", ".join(f"{k} {v}년" for k, v in a["latest"].items())
+            out.append(
+                f"두 자료가 함께 있는 가장 최근 해인 {a['year']}년 값으로 맞춰 계산했습니다 "
+                f"(가장 최근 자료: {each})"
+            )
+        if m := t.meta.get("mixed"):
+            each = ", ".join(f"{josa(k, '은는')} {v}년" for k, v in m.items())
+            out.append(f"두 자료에 함께 있는 해가 없어 {each} 값으로 계산했습니다")
+    return out
+
+
 def _years(years) -> list[str]:
     """계획의 years (구간 "2016~2020" 은 그 사이 해로). 틀린 구간은 검증이 따로 잡는다"""
     try:
@@ -608,7 +625,12 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     if assumed := _assumed(p["steps"], all_):
         result["assumed"] = assumed
     time_notes = getter.time_notes
-    if "~" in str(result.get("as_of") or "") and time_notes:
+    if times := _times(all_):
+        # 두 자료의 최신 해가 달라 같은 해로 맞췄거나(또는 못 맞춰 각 해를 밝힘): "최신 2025년
+        # 기준" 안내는 맞지 않는다
+        result["times"] = times
+        time_notes = times
+    elif "~" in str(result.get("as_of") or "") and time_notes:
         # 여러 해 답(5년 합 · 매년)에 "2025년 기준으로 답했습니다"를 그대로 두면 판정이
         # "한 해만 봤다"고 건다. 기간을 밝힌다
         last = str(result["as_of"]).rstrip("년").split("~")[-1]

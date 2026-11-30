@@ -240,6 +240,9 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         lines.insert(0, f"계산 순서(코드가 차례로 계산함): {result['steps_text']}")
         for n in [str(x) for x in result.get("notes") or []][:3]:
             lines.insert(1, f"앞 단계 결과: {n}")
+    for t in result.get("times") or []:
+        # 두 지표의 최신 해가 달라 같은 해로 맞춘 답: 최신 해가 아니어도 시점 오류가 아니다
+        lines.insert(0, f"시점: {t} (질문의 '최신'을 두 자료가 함께 있는 해로 맞춤 · 답에 밝힘)")
     for a in result.get("assumed") or []:
         # '많은 편 · 높은 지역들': 기준 숫자가 없는 말을 3곳으로 정하고 답에 밝혔다
         lines.insert(

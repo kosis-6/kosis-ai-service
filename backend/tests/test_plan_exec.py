@@ -279,3 +279,88 @@ def test_validation_of_new_ops_and_year_ranges() -> None:
     problems = " / ".join(pe.validate(bad, 1))
     assert "구간은 11개 해까지" in problems and "aggregate.how" in problems
     assert "기준 from_step" in problems
+
+
+def _two_tables(newer_has_old_year: bool = True):
+    """지표 0: 2020 · 2025 (최신 2025). 지표 1: 2020 까지만 (최신 2020)"""
+    data = {
+        0: {"서울": {"2020": 90.0, "2025": 100.0}, "부산": {"2020": 45.0, "2025": 50.0}},
+        1: {"서울": {"2020": 1000.0}, "부산": {"2020": 800.0}},
+    }
+    if not newer_has_old_year:
+        data[0] = {r: {"2025": v["2025"]} for r, v in data[0].items()}
+    asked: list[tuple] = []
+
+    async def get(ind, regions, years, sex=None):
+        asked.append((ind, tuple(years)))
+        src = data[ind]
+        rows = {}
+        for e in years:
+            last = max(y for r in src.values() for y in r)
+            y = last if e == "latest" else e
+            if not any(y in v for v in src.values()):
+                raise PlanError("out_of_range", None, f"{y} 없음")
+            for r, v in src.items():
+                rows.setdefault(r, {})[y] = v.get(y)
+        return Table(rows, f"지표{ind}", "명", f"지표{ind}")
+
+    return get, asked
+
+
+def test_combine_aligns_two_latest_years_to_the_common_year() -> None:
+    """같은 '최신'을 물었는데 끝 해가 다르면(2025 · 2020) 함께 있는 2020년으로 다시 계산한다"""
+    get, asked = _two_tables()
+    plan = {
+        "indicators": [0, 1],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "get", "indicator": 1, "regions": "all", "years": ["latest"]},
+            {"op": "combine", "a": 0, "b": 1, "how": "ratio", "scale": 100},
+        ],
+    }
+    out, _ = asyncio.run(pe.run(plan, get))
+    assert out.rows["서울"] == {"2020": 9.0}  # 2020년 90 ÷ 2020년 1000 (2025년 100 이 아니라)
+    assert out.meta["aligned"] == {"year": 2020, "latest": {"지표0": 2025, "지표1": 2020}}
+    assert asked[-2:] == [(0, ("2020",)), (1, ("2020",))]
+
+
+def test_combine_keeps_mixed_years_and_says_so_when_no_common_year() -> None:
+    """함께 있는 해가 없으면 처음 계산대로 두고 각 해를 밝힌다 (B)"""
+    get, _ = _two_tables(newer_has_old_year=False)
+    plan = {
+        "indicators": [0, 1],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "get", "indicator": 1, "regions": "all", "years": ["latest"]},
+            {"op": "combine", "a": 0, "b": 1, "how": "diff"},
+        ],
+    }
+    out, _ = asyncio.run(pe.run(plan, get))
+    assert out.meta["mixed"] == {"지표0": 2025, "지표1": 2020}
+    assert "aligned" not in out.meta
+
+
+def test_combine_leaves_years_the_plan_chose_on_purpose() -> None:
+    """질문이 연도를 정했거나 일부러 다른 시점(latest · latest-5)이면 맞추지 않는다"""
+    get, asked = _two_tables()
+    plan = {
+        "indicators": [0, 1],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest-5"]},
+            {"op": "combine", "a": 0, "b": 1, "how": "diff"},
+        ],
+    }
+    get0, _ = _two_tables()
+
+    async def by_offset(ind, regions, years, sex=None):
+        return await get0(ind, regions, ["2020"] if years == ["latest-5"] else years, sex)
+
+    out, _ = asyncio.run(pe.run(plan, by_offset))
+    assert out.rows["서울"] == {"2025": 10.0} and not out.meta
+
+
+def test_pin_years_keeps_offsets_and_ranges() -> None:
+    assert pe._pin_years(["latest", "latest-2"], 2020) == ["2020", "2018"]
+    assert pe._pin_years(["latest-2~latest"], 2020) == ["2018~2020"]
+    assert pe._year_of("2026.10") == 2026 and pe._year_of("2021~2025") == 2025

@@ -388,3 +388,12 @@ def test_describe_shows_the_threshold_the_plan_chose() -> None:
     }  # fmt: skip
     text = answer_judge.describe(result, {"type": "rank"})
     assert "정한 기준: 질문에 정해진 기준이 없어 17곳 중 값이 많은 3곳" in text
+
+
+def test_describe_says_the_years_were_aligned() -> None:
+    note = "두 자료가 함께 있는 가장 최근 해인 2020년 값으로 맞춰 계산했습니다"
+    result = {
+        "status": "ok", "indicator": "x", "region": "서울", "value": 9.0, "year": 2020,
+        "unit": "%", "times": [note],
+    }  # fmt: skip
+    assert f"시점: {note}" in answer_judge.describe(result, {"type": "rank"})

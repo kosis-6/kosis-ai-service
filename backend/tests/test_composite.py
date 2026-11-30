@@ -332,3 +332,18 @@ def test_vague_threshold_is_disclosed_and_kept_on_the_plan_path() -> None:
     assert notes == ["질문에 정해진 기준이 없어 7곳 중 값이 적은 2곳으로 보았습니다"]
     # 질문에 개수가 있으면(assumed 없음) 밝히지 않는다
     assert composite._assumed([steps[0], {**steps[1], "assumed": None}], [ranked, ranked]) == []
+
+
+def test_times_note_says_the_aligned_or_mixed_years() -> None:
+    aligned = Table({"서울": {"2020": 9.0}}, None, "%", "x")
+    aligned.meta["aligned"] = {"year": 2020, "latest": {"등록외국인 수": 2025, "1인 가구 수": 2020}}
+    mixed = Table({"서울": {"2025": 1.0}}, None, "명", "y")
+    mixed.meta["mixed"] = {"등록외국인 수": 2025, "1인 가구 수": 2020}
+    assert composite._times([aligned]) == [
+        "두 자료가 함께 있는 가장 최근 해인 2020년 값으로 맞춰 계산했습니다 "
+        "(가장 최근 자료: 등록외국인 수 2025년, 1인 가구 수 2020년)"
+    ]
+    assert composite._times([mixed]) == [
+        "두 자료에 함께 있는 해가 없어 "
+        "등록외국인 수는 2025년, 1인 가구 수는 2020년 값으로 계산했습니다"
+    ]
