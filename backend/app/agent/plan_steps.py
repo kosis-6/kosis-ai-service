@@ -1,6 +1,6 @@
 """계산 계획의 steps: JSON 스키마 · 코드 검증 · 지금 combine 과의 호환 변환.
 
-계획기(LLM)가 내는 steps 는 plan_exec 의 연산 7개 순서다. 여기서는 LLM 없이
+계획기(LLM)가 내는 steps 는 plan_exec 의 연산 8개 순서다. 여기서는 LLM 없이
 - schema(): 계획 스키마에 steps · answer 칸을 더한 것 (복합 질문일 때만 이 스키마로 부른다)
 - normalize(): LLM 출력의 steps 를 정리하고 plan_exec.validate 로 검증 → (steps, 틀린 점)
 - from_combine(): 지금 계획(combine.op 하나)을 같은 뜻의 steps 로 바꾼다 (호환)"""
@@ -117,6 +117,7 @@ _KEYS = {
     "filter": ("of", "cond", "every"),
     "pick": ("of", "regions"),
     "aggregate": ("of", "how", "over"),
+    "parent": ("of",),
 }
 
 

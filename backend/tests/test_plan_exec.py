@@ -364,3 +364,37 @@ def test_pin_years_keeps_offsets_and_ranges() -> None:
     assert pe._pin_years(["latest", "latest-2"], 2020) == ["2020", "2018"]
     assert pe._pin_years(["latest-2~latest"], 2020) == ["2018~2020"]
     assert pe._year_of("2026.10") == 2026 and pe._year_of("2021~2025") == 2025
+
+
+def test_parent_moves_districts_to_their_sido_and_next_get_uses_them() -> None:
+    """'출생아 수 상위 시군구가 속한 시도의 …'
+    시군구 → 속한 시도(겹치면 한 번) → 그 시도들로 get"""
+    data = {
+        0: {"수원시": {"2024": 9.0}, "화성시": {"2024": 8.0}, "강남구": {"2024": 7.0}},
+        1: {"경기도": {"2024": 0.8}, "서울": {"2024": 0.6}, "부산": {"2024": 0.7}},
+    }
+    asked = []
+
+    async def get(ind, regions, years, sex=None):
+        asked.append((ind, regions))
+        src = data[ind]
+        regs = list(src) if regions == "all" else [r for r in regions if r in src]
+        return Table({r: dict(src[r]) for r in regs})
+
+    up = {"수원시": "경기도", "화성시": "경기도", "강남구": "서울"}.get
+    plan = {
+        "indicators": [{}, {}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "rank", "of": 0, "top": 3},
+            {"op": "parent", "of": 1},
+            {"op": "get", "indicator": 1, "regions": {"from_step": 2}, "years": ["latest"]},
+        ],
+    }
+    out, all_ = asyncio.run(pe.run(plan, get, {}, up=up))
+    assert all_[2].regions() == ["경기도", "서울"]
+    assert all_[2].meta["parent"] == {"경기도": ["수원시", "화성시"], "서울": ["강남구"]}
+    assert asked[-1] == (1, ["경기도", "서울"]) and set(out.rows) == {"경기도", "서울"}
+    with pytest.raises(PlanError):
+        asyncio.run(pe.run(plan, get, {}))  # 상위 지역을 알려 줄 up 이 없으면 실패
+    assert pe.validate([{"op": "parent"}], 1)  # of 가 없으면 검증에서 걸린다

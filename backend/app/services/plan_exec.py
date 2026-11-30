@@ -3,7 +3,7 @@
 계획은 연산(step)의 순서다. 모든 step의 결과는 같은 모양 — 지역 × 시점 표(Table) — 라 서로 이어진다.
 LLM은 계획만 적고 숫자는 여기(코드)가 낸다. 값을 가져오는 get 은 바깥에서 받는다(사전 · 표 경로).
 
-연산(닫힌 목록 7개)
+연산(닫힌 목록 8개)
 - get     : indicator · regions · years · (sex) → 표              (바깥의 getter 가 가져옴)
 - change  : 두 시점의 변화 (diff · rate · ratio)                   → 지역 × 1
 - combine : 두 step 을 같은 지역 · 시점끼리 (diff · ratio · sum · which_larger)
@@ -14,6 +14,9 @@ LLM은 계획만 적고 숫자는 여기(코드)가 낸다. 값을 가져오는 
 - pick    : 앞 step 이 남긴 지역만
 - aggregate: 값 여럿을 하나로 (mean · sum · max · min). over="regions" 면 지역들을 하나로
             (상위 3곳 평균), over="years" 면 지역마다 시점들을 하나로 (5년 합)
+- parent  : 앞 step 이 남긴 시군구를 그 시군구가 속한 시도로 (겹치면 한 번). 값은 없고 지역 목록만
+            남는다 → 다음 get 이 regions {"from_step": k} 로 그 시도들의 값을 가져온다
+            ("그 시군구들이 속한 시도의 …"). 시도 이름은 바깥(up)이 알려 준다
 
 regions 는 "all" · 지역 이름 목록 · {"from_step": k} 셋 중 하나. years 는 숫자 연도 문자열 또는
 "latest" · "latest-N" 상대 표현, 또는 구간 "latest-4~latest" · "2016~2020" (그 사이 모든 해).
@@ -28,7 +31,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-OPS = ("get", "change", "combine", "rank", "filter", "pick", "aggregate")
+OPS = ("get", "change", "combine", "rank", "filter", "pick", "aggregate", "parent")
 CHANGE_HOW = ("diff", "rate", "ratio")
 COMBINE_HOW = ("diff", "ratio", "sum", "which_larger")
 FILTER_KEYS = ("ge", "gt", "le", "lt", "above", "below", "top_pct", "bottom_pct")
@@ -88,6 +91,8 @@ class Table:
 Getter = Callable[[int, Any, list[str], str | None], Awaitable[Table]]
 # get(indicator 번호, regions 지정, years 표현 목록) → Table.
 # regions 지정은 "all" 또는 지역 이름 목록
+# 지역 이름 → 그 지역이 속한 시도 이름 (시도면 그대로, 모르면 None). parent 연산이 쓴다
+Up = Callable[[str], str | None]
 
 
 def _period_key(p: str) -> tuple:
@@ -174,6 +179,9 @@ def validate(steps: list[dict], n_indicators: int) -> list[str]:
             regs = s.get("regions")
             if "of" not in s or not isinstance(regs, dict) or "from_step" not in regs:
                 out.append(f"step {i}: pick 은 of 와 regions.from_step 이 필요")
+        elif op == "parent":
+            if "of" not in s:
+                out.append(f"step {i}: parent 는 of 가 필요")
         elif op == "aggregate":
             if "of" not in s:
                 out.append(f"step {i}: aggregate 는 of 가 필요")
@@ -461,6 +469,26 @@ def pick(t: Table, regions: list[str]) -> Table:
     return Table(rows, t.indicator, t.unit, t.label, order=[r for r in regions if r in rows])
 
 
+def parent(t: Table, up: Up | None) -> Table:
+    """지역들을 속한 시도로 (순서는 처음 나온 순, 겹치면 한 번). meta parent = {시도: [시군구 …]}"""
+    if up is None:
+        raise PlanError("bad_plan", None, "상위 지역을 찾을 수 없음 (up 없음)")
+    members: dict[str, list[str]] = {}
+    unknown = []
+    for r in t.regions():
+        if r == NATION:
+            continue
+        if (sido := up(r)) is None:
+            unknown.append(r)
+            continue
+        members.setdefault(sido, []).append(r)
+    if not members:
+        raise PlanError("missing_data", None, f"속한 시도를 찾지 못함 ({', '.join(unknown[:3])})")
+    out = Table({s: {} for s in members}, t.indicator, t.unit, t.label, order=list(members))
+    out.meta["parent"] = members
+    return out
+
+
 # ---------------------------------------------------------------- 실행
 # ---------------------------------------------------------------- 시점 맞추기
 class _Realign(Exception):
@@ -524,21 +552,23 @@ def _check_times(steps: list[dict], i: int, a: Table, b: Table, done: bool) -> N
     raise _Realign(i, min(ya, yb), ga | gb, latest)
 
 
-async def run(plan: dict, get: Getter, trace: dict | None = None) -> tuple[Table, list[Table]]:
+async def run(
+    plan: dict, get: Getter, trace: dict | None = None, up: Up | None = None
+) -> tuple[Table, list[Table]]:
     """steps 를 순서대로. (답 step 의 표, 모든 step 의 표). 실패하면 PlanError(step 번호 포함).
     combine 의 두 쪽 최신 해가 다르면 한 번만, 두 자료가 함께 있는 가장 최근 해로 다시 계산한다.
     그 해로도 못 하면 처음 계산대로 두고 각 해를 밝힌다 (meta aligned · mixed)"""
     try:
-        return await _run(plan, get, trace)
+        return await _run(plan, get, trace, up=up)
     except _Realign as r:
         steps = [dict(x) for x in plan.get("steps") or []]
         for g in r.gets:
             steps[g]["years"] = _pin_years(list(steps[g]["years"]), r.year)
         aligned = {"step": r.step, "year": r.year, "latest": r.latest}
         try:
-            return await _run({**plan, "steps": steps}, get, trace, aligned=aligned)
+            return await _run({**plan, "steps": steps}, get, trace, aligned=aligned, up=up)
         except PlanError:
-            return await _run(plan, get, trace, mixed={"step": r.step, "latest": r.latest})
+            return await _run(plan, get, trace, mixed={"step": r.step, "latest": r.latest}, up=up)
 
 
 async def _run(
@@ -547,6 +577,7 @@ async def _run(
     trace: dict | None = None,
     aligned: dict | None = None,
     mixed: dict | None = None,
+    up: Up | None = None,
 ) -> tuple[Table, list[Table]]:
     steps = plan.get("steps") or []
     problems = validate(steps, len(plan.get("indicators") or []))
@@ -588,6 +619,8 @@ async def _run(
                 t = filter_(results[s["of"]], s["cond"], bool(s.get("every")), ref)
             elif op == "aggregate":
                 t = aggregate(results[s["of"]], s["how"], s.get("over", "regions"))
+            elif op == "parent":
+                t = parent(results[s["of"]], up)
             else:
                 t = pick(results[s["of"]], results[s["regions"]["from_step"]].regions())
         except PlanError as e:

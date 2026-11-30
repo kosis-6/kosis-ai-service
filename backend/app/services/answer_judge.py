@@ -60,6 +60,13 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
             f"형태: 조건 걸러내기 — {f.get('cond')}인 {p.get('level') or ''} 전부 "
             f"({f.get('count')}곳, 전체 {f.get('total')}곳 중). 순위가 아님"
         ]
+    if (picked := p.get("listed")) and p.get("ranking"):
+        # 복합 질문에서 앞 단계가 고른 지역들의 값 ('상위 시군구가 속한 시도의 합계출산율')
+        names = ", ".join(str(x.get("region")) for x in p["ranking"][:5])
+        return [
+            f"형태: 고른 지역들의 값 — {picked.get('by')} {picked.get('count')}곳의 값 "
+            f"({names}). 순위가 아님 · 질문에 평균 · 합 같은 모으는 말이 없으면 지역마다 값이 답"
+        ]
     if p.get("ranking"):
         shown = top or len(p["ranking"])
         names = ", ".join(str(x.get("region")) for x in p["ranking"][:3])

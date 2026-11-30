@@ -347,3 +347,38 @@ def test_times_note_says_the_aligned_or_mixed_years() -> None:
         "두 자료에 함께 있는 해가 없어 "
         "등록외국인 수는 2025년, 1인 가구 수는 2020년 값으로 계산했습니다"
     ]
+
+
+def test_parent_note_and_leads_skip_the_parent_step() -> None:
+    from app.services.plan_exec import Table
+
+    t = Table({"경기도": {}, "서울": {}}, order=["경기도", "서울"])
+    t.meta["parent"] = {"경기도": ["수원시", "화성시"], "서울": ["강남구"]}
+    assert composite._parents([t]) == ["속한 시도: 경기도(수원시 · 화성시), 서울(강남구)"]
+    assert composite._lead([t], [{"op": "parent", "why": "속한 시도"}], [0]) == []
+
+
+def test_answer_from_parent_regions_is_a_value_list_not_a_ranking() -> None:
+    from app.services import answer_judge
+
+    steps = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"], "why": "사망자 수"},
+        {"op": "rank", "of": 0, "top": 5, "why": "사망자 수 상위 5개 시군구"},
+        {"op": "parent", "of": 1, "why": "속한 시도"},
+        {"op": "get", "indicator": 1, "regions": {"from_step": 2}, "years": ["latest"]},
+    ]
+    assert composite._listed(steps, 3) == {"by": "사망자 수 상위 5개 시군구가 속한 시도"}
+    assert composite._listed(steps[:2], 1) is None  # 순위 답은 그대로
+    r = {
+        "status": "ok",
+        "indicator": "합계출산율",
+        "unit": "명",
+        "year": 2025,
+        "level": "시도",
+        "ranking": [{"rank": 1, "region": "충청북도", "value": 0.96}],
+        "listed": {"by": "사망자 수 상위 5개 시군구가 속한 시도", "count": 1},
+    }
+    assert "순위가 아님" in answer_judge._shape(r, None)[0]
+    assert qa._rank_text(r).startswith(
+        "2025년 사망자 수 상위 5개 시군구가 속한 시도의 합계출산율은"
+    )

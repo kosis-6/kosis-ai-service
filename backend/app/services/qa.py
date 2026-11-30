@@ -4574,9 +4574,18 @@ def _filtered_text(r):
     return f"{head}는 전체 {f['total']}곳 중 {f['count']}곳입니다: {listed}{more}."
 
 
+def _listed_text(r):
+    """복합 질문에서 앞 단계가 고른 지역들의 값: 순위가 아니라 그 지역들의 값 목록"""
+    unit = r.get("unit", "")
+    listed = ", ".join(f"{x['region']}({_val(x['value'], unit)})" for x in r["ranking"][:25])
+    return f"{_when(r)} {r['listed']['by']}의 {josa(_subject(r), '은는')} {listed}입니다."
+
+
 def _rank_text(r):
     if r.get("filtered"):
         return _filtered_text(r)
+    if r.get("listed") and r.get("ranking"):
+        return _listed_text(r)
     name, unit = _subject(r), r.get("unit", "")
     items = r["ranking"]
     if not items:
@@ -4835,6 +4844,10 @@ def _body(r):
                 f"- 가장 높은 {r['highest']}와 가장 낮은 {r['lowest']}의 차이: "
                 f"{_num(r['gap'], r['gap_unit'])}"
             )
+        return lines
+    if r.get("listed") and r.get("ranking"):
+        lines = [f"{_when(r)} {r['listed']['by']}의 {name} ({r['listed']['count']}곳)"]
+        lines += [f"- {x['region']}: {_num(x['value'], unit)}" for x in r["ranking"]]
         return lines
     if r.get("filtered"):
         f = r["filtered"]

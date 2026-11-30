@@ -169,6 +169,9 @@ class Getter:
         self.calls = 0
         self.need_nation = False
         self.pinned: list[str] = []
+        # 계획에 parent(시군구 → 속한 시도)가 있으면 '전체 지역' get 은 시군구 단위다: 질문 이해가
+        # '광역시도'를 보고 단위를 시도로 적어도 ("시군구 5곳이 속한 광역시도의 …")
+        self.districts = False
         self.time_notes: list[str] = []  # get 이 받은 자료 시점 안내 (판정이 시점을 알게)
 
     def _name(self, ind: int) -> str:
@@ -181,14 +184,22 @@ class Getter:
             return str(self.parsed["indicator"])
         return _span(t)
 
-    def _level(self) -> str:
+    def _level(self, regions: Any = None) -> str:
+        """가져올 지역 단위. 앞 step 이 남긴 지역(parent 가 낸 시도들)이 모두 시도면 그 get 은
+        시도 단위다: 질문 전체가 시군구를 말해도 ("그 시군구들이 속한 시도의 …")"""
+        if isinstance(regions, list) and regions and all(_is_sido(r) for r in regions):
+            return "시도"
+        if self.districts and regions == "all":
+            return "시군구"
         if self.parsed.get("level"):
             return self.parsed["level"]
         if "시군구" in self.question or self.parsed.get("sido"):
             return "시군구"
         return "시도"
 
-    async def _rank(self, ind: int, year: int | None, sex: str | None = None) -> dict:
+    async def _rank(
+        self, ind: int, year: int | None, sex: str | None = None, level: str | None = None
+    ) -> dict:
         from app.services import multi_indicator
 
         target = self.targets[ind]
@@ -200,7 +211,7 @@ class Getter:
             "year": year,
             "start_year": None,
             "end_year": None,
-            "level": self._level(),
+            "level": level or self._level(),
             "ascending": False,
             # 질문 전체의 변화량 순위(두 해 차이로 매김)는 change step 이 한다: get 은 그 해의 값만
             "rank_by": None,
@@ -341,9 +352,10 @@ class Getter:
             name = f"{name} ({sex})"
         if self.pinned and regions == self.pinned:
             return await self._values(ind, years, sex, name)
+        level = self._level(regions)
         for expr in years:
             year = await self._year(ind, expr)
-            r = await self._rank(ind, year, sex)
+            r = await self._rank(ind, year, sex, level)
             period = str(r.get("year") or expr)
             if year is None and str(r.get("year", "")).isdigit():
                 self.latest[ind] = int(r["year"])
@@ -391,6 +403,48 @@ def _assumed(steps: list[dict], tables: list[Table]) -> list[str]:
         total = t.meta.get("total_regions")
         among = f"{total}곳 중 " if total else ""
         out.append(f"질문에 정해진 기준이 없어 {among}값이 {side} {len(t.rows)}곳으로 보았습니다")
+    return out
+
+
+def _is_sido(name: str) -> bool:
+    from app.services import indicators
+
+    return name == NATION or indicators.resolve_region(name).get("kind") == "시도"
+
+
+def up_region(name: str) -> str | None:
+    """지역이 속한 시도 이름 (시도면 그대로, 모르면 None). plan_exec 의 parent 연산이 쓴다"""
+    from app.services import indicators
+
+    r = indicators.resolve_region(name)
+    if r.get("status") != "ok":
+        return None
+    return r.get("region_name") if r.get("kind") == "시도" else r.get("sido_name")
+
+
+def _listed(steps: list[dict], k: Any) -> dict | None:
+    """답 step 이 앞 step 이 고른 지역들의 값(get regions from_step)이면 무엇으로 고른 지역인지.
+    순위로 보이면 판정이 "값을 물었는데 순위로 답함"으로 건다"""
+    if not isinstance(k, int) or not (0 <= k < len(steps)):
+        k = len(steps) - 1
+    s = steps[k]
+    regs = s.get("regions")
+    if s.get("op") != "get" or not isinstance(regs, dict):
+        return None
+    src = steps[regs["from_step"]]
+    if src.get("op") == "parent" and isinstance(src.get("of"), int):
+        what = str(steps[src["of"]].get("why") or "앞에서 고른 지역")
+        return {"by": f"{josa(what, '이가')} 속한 시도"}
+    return {"by": str(src.get("why") or "앞에서 고른 지역")}
+
+
+def _parents(tables: list[Table]) -> list[str]:
+    """parent 연산이 묶은 시군구 → 시도 ('속한 시도: 경기도(화성시 · 평택시)')"""
+    out = []
+    for t in tables:
+        if members := t.meta.get("parent"):
+            each = ", ".join(f"{s}({' · '.join(m[:5])})" for s, m in members.items())
+            out.append(f"속한 시도: {each}")
     return out
 
 
@@ -512,8 +566,8 @@ def _lead(all_tables: list[Table], steps: list[dict], with_: list[int]) -> list[
             continue
         t, s = all_tables[k], steps[k]
         regs = t.regions()
-        if not regs:
-            continue
+        if not regs or t.meta.get("parent"):
+            continue  # parent 는 값이 없다: 묶인 시군구는 _parents 가 밝힌다
         what = s.get("why") or f"{s.get('op')} 결과"
         shown = ", ".join(f"{r}({_cell(t, r)})" for r in regs[:10])
         out.append(f"{what}: {shown}")
@@ -575,6 +629,7 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         return None
     flow.add("복합 계획", "steps", " → ".join(s["op"] for s in p["steps"]))
     getter = Getter(question, parsed, found, targets, trace)
+    getter.districts = any(s["op"] == "parent" for s in p["steps"])
     asked_regions = [r for r in parsed.get("regions") or [] if r]
     if asked_regions and not any(s["op"] in ("rank", "filter", "pick") for s in p["steps"]):
         # 질문이 지역을 정했고(춘천시) 계획에 지역을 고르는 연산이 없으면, 계획이 get 을
@@ -593,7 +648,7 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         for s in p["steps"]
     )
     try:
-        out, all_ = await plan_exec.run({"indicators": targets, **p}, getter, trace)
+        out, all_ = await plan_exec.run({"indicators": targets, **p}, getter, trace, up=up_region)
     except PlanError as e:
         record["failed"] = {"step": e.step, "code": e.code, "why": e.why}
         flow.add("복합 계산", e.code, f"step {e.step}: {e.why}"[:200])
@@ -614,8 +669,11 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         if not any(set(out.regions()) == regions for regions in candidates):
             flow.add("복합 계산", "실패", "계산 결과의 지역과 요청한 순위의 지역이 다름")
             return None
-    level = getter._level()
+    level = getter._level(out.regions())
     result = _result(out, getter, level)
+    result["notes"] += _parents(all_)
+    if listed := _listed(p["steps"], (p.get("answer") or {}).get("step")):
+        result["listed"] = {**listed, "count": len(out.regions())}
     leads = _lead(all_, p["steps"], (p.get("answer") or {}).get("with") or [])
     if out.meta.get("from_to"):
         # 변화 표는 전 · 후 값까지: "서울 41.36% → 45.83% (+4.47%p)"
