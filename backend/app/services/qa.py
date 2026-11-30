@@ -4586,6 +4586,12 @@ def _projection_text(r):
 def _trend_text(r):
     name, unit, c = _subject(r), r.get("unit", ""), r["change"]
     first, last = r["series"][0], r["series"][-1]
+    if not c:
+        return (
+            f"{_when(first)} {r['region']}의 {_josa(name, '은는')} "
+            f"{_val(first['value'], unit, full=True)}입니다. "
+            "비교할 시점이 하나뿐이라 증감을 계산할 수 없습니다."
+        )
     text = (
         f"{r['region']}의 {_josa(name, '은는')} {_when(first)} "
         f"{_val(first['value'], unit, full=True)}, {_when(last)} "
@@ -4984,6 +4990,8 @@ def _body(r):
             lines.append(line)
             prev_year = s["year"]
         c = r["change"]
+        if not c:
+            return lines
         total = _signed(c["diff"], c["diff_unit"])
         if "rate" in c:
             total += f", {_signed(c['rate'], c['rate_unit'])}"

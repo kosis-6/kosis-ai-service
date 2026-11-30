@@ -1217,40 +1217,29 @@ def trend(indicator, region, start_year, end_year, sex="계", ages=None):
     if err:
         return err
     reg = regs[0]
-    if bad := _check(name, ind, reg, start_year, end_year):
+    month = _asked_month(ind)
+    _, hi, month_ok = _years_of(ind)
+    deferred = bool(month and month_ok and end_year > hi)
+    if bad := _check(
+        name, ind, reg, start_year, end_year, monthly_available=True if deferred else None
+    ):
         return bad
     comps = _components(
         [reg["region_code"]], start_year, end_year, sex, ind.get("band"), ind.get("area"), ind
     )
-    raw = [(y, ind["calc"](c)) for (y, _), c in sorted(comps.items())]
-    raw = [p for p in raw if p[1] is not None] or raw
+    if deferred and not any(c.get("as_of") for c in comps.values()):
+        return _check(name, ind, reg, start_year, end_year, monthly_available=False)
+    raw = [(y, v) for (y, _), c in sorted(comps.items()) if (v := ind["calc"](c)) is not None]
     if not raw:
         return _base(name, ind, "missing_data", reason=f"{reg['display']}의 기간 자료가 없습니다.")
     series = [{"year": y, "value": _r(v, ind)} for y, v in raw]
-    first, last = raw[0][1], raw[-1][1]
-    change = {
-        "from_year": series[0]["year"],
-        "to_year": series[-1]["year"],
-        "diff": _round(_diff(first, last, ind["kind"]), ind["kind"])
-        if ind["kind"] == "count"
-        else round(_diff(first, last, ind["kind"]), ind.get("digits", 2)),
-        "diff_unit": _diff_unit(ind),
-    }
-    if ind["kind"] == "count" or ind.get("rate"):
-        change["rate"] = round(analysis.growth_rate(first, last), 2)
-        change["rate_unit"] = "%"
-    elif ind["kind"] == "ratio" and first:
-        change["relative_rate"] = round(analysis.growth_rate(first, last), 1)
-    years = series[-1]["year"] - series[0]["year"]
-    if "rate" in change and years and first and last and first > 0 and last > 0:
-        change["cagr"] = round(((last / first) ** (1 / years) - 1) * 100, 1)
     out = _base(
         name,
         ind,
         region=reg["display"],
         sex=sex,
         series=series,
-        change=change,
+        change=_trend_change(raw, ind) if len(raw) > 1 else {},
         notes=_change_notes(reg["region_code"], start_year, end_year)
         + _series_break_notes(start_year, end_year)
         + _optional(_area_note(comps, end_year)),
@@ -1258,7 +1247,7 @@ def trend(indicator, region, start_year, end_year, sex="계", ages=None):
     for point in series:
         if as_of := (comps.get((point["year"], reg["region_code"])) or {}).get("as_of"):
             point["as_of"] = as_of
-    if month := _asked_month(ind):
+    if month:
         if any(p.get("as_of") for p in series):
             out["basis"] = f"주민등록인구, 해마다 {month}월 말 기준 (KOSIS 월별 자료)"
             if len(series) < end_year - start_year + 1:
@@ -1273,6 +1262,24 @@ def trend(indicator, region, start_year, end_year, sex="계", ages=None):
             f"(KOSIS 월별 자료의 최신 달, {hi}년까지는 12월 말)"
         )
     return out
+
+
+def _trend_change(raw, ind):
+    (from_year, first), (to_year, last) = raw[0], raw[-1]
+    change = {
+        "from_year": from_year,
+        "to_year": to_year,
+        "diff": _r(_diff(first, last, ind["kind"]), ind),
+        "diff_unit": _diff_unit(ind),
+    }
+    if ind["kind"] == "count" or ind.get("rate"):
+        change["rate"] = round(analysis.growth_rate(first, last), 2)
+        change["rate_unit"] = "%"
+        if first > 0 and last > 0:
+            change["cagr"] = round(((last / first) ** (1 / (to_year - from_year)) - 1) * 100, 1)
+    elif ind["kind"] == "ratio" and first:
+        change["relative_rate"] = round(analysis.growth_rate(first, last), 1)
+    return change
 
 
 def compare(indicator, regions, year, sex="계", ages=None):

@@ -818,6 +818,33 @@ def test_month_after_annual_coverage_uses_regions_with_values(monkeypatch, popul
     assert ranking["as_of"] == result["as_of"] == "2026년 3월 말"
 
 
+@pytest.mark.parametrize("observed_year", [2025, 2026])
+def test_monthly_trend_with_one_observation_has_no_change(
+    monkeypatch, population_regions, observed_year
+):
+    from app.services import answer_summary
+
+    indicators = population_regions
+    monkeypatch.setattr(
+        indicators.population_latest,
+        "components_many",
+        lambda codes, sex, period=None: (
+            {"11": month_population(observed_year, 3, 10)} if period == f"{observed_year}03" else {}
+        ),
+    )
+    token = qa.lookup.MONTHS.set((3, 3))
+    try:
+        result = indicators.trend("총인구", "서울", observed_year - 1, observed_year)
+    finally:
+        qa.lookup.MONTHS.reset(token)
+    assert len(result["series"]) == 1 and not result["change"]
+    headline = qa.summary(result)
+    assert headline.count(f"{observed_year}년 3월 말") == 1
+    assert "증감을 계산할 수 없습니다" in headline
+    assert answer_summary._trend_headline(result) == headline
+    assert not any("전체 변화" in line for line in qa._body(result))
+
+
 def test_pair_sum_with_a_missing_observation_explains_the_failed_sum(monkeypatch) -> None:
     def compute(q):
         if q["year"] == 2025:

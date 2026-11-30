@@ -28,6 +28,8 @@ def _steps(series: list[dict]) -> list[tuple[int, str]]:
 
 def _trend_headline(r: dict) -> str:
     name, unit, c = qa._subject(r), r.get("unit", ""), r["change"]
+    if not c:
+        return qa._trend_text(r)
     first, last = r["series"][0]["value"], r["series"][-1]["value"]
     span = f"{c['from_year']}~{c['to_year']}년"
     ends = f"{qa._val(first, unit, full=True)} → {qa._val(last, qa._tail(unit))}"
@@ -44,6 +46,8 @@ def _trend_headline(r: dict) -> str:
 
 def _trend_points(r: dict) -> list[str]:
     asked, unit, c = r.get("asked") or {}, r.get("unit", ""), r["change"]
+    if not c:
+        return []
     points = _sentences(qa._trend_answer(r))
     steps = _steps(r["series"])
     dirs = {d for _, d in steps}
