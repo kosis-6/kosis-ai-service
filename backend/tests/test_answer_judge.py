@@ -286,6 +286,31 @@ def test_describe_says_which_of_two_split_values_is_larger() -> None:
     assert "가와 나가 같음" in answer_judge.describe({"status": "ok", "split": split})
 
 
+def test_two_different_indicators_are_not_described_as_a_comparison():
+    """'2020년 서울 출생아 수랑 외국인주민 수': 둘 다 '명'이라 '큰 쪽 서울특별시 (차이 396,998명)'이
+    붙어 판정이 '형태가 다름'으로 걸었다 (11/29). 대상이 같을 때(남 · 여, 지역 둘)만 비교한다"""
+    from app.services import answer_judge
+
+    base = {"status": "ok", "region": "서울특별시", "year": 2020, "unit": "명", "kind": "count"}
+    two = {
+        "status": "ok",
+        "split_by": "indicator",
+        "split": [
+            {**base, "indicator": "출생아 수", "value": 47445},
+            {**base, "indicator": "외국인주민 수", "value": 444443},
+        ],
+    }
+    assert "두 값 비교" not in answer_judge.describe(two)
+    sexes = {
+        "status": "ok",
+        "split": [
+            {**base, "indicator": "출생아 수", "sex": "남", "value": 2},
+            {**base, "indicator": "출생아 수", "sex": "여", "value": 1},
+        ],
+    }
+    assert "형태: 두 값 비교 — 큰 쪽 남성 (차이 1명)" in answer_judge.describe(sexes)
+
+
 def test_describe_explains_couple_table_totals() -> None:
     # 부부 혼인 표에서 남편 · 아내 총계 두 칸을 고른 답: 둘이 같은 전체 건수라는 것을 요약에 적는다
     res = {

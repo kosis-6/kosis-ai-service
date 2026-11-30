@@ -1,7 +1,7 @@
 import type { Applied, Chart, Source } from "../api/types";
 import { LINE_COLORS } from "./chartFormat";
 import { safeUrl } from "./format";
-import type { Figure, Report, ReportLine } from "./reports";
+import type { Figure, Report, ReportLine, ReportResult } from "./reports";
 import reportCssUrl from "./report.css?url&no-inline";
 
 const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (c) => (
@@ -160,9 +160,21 @@ export function bundleBody(report: Report, at: Date): string {
     const fig = it.figure ?? snaps.get(it.turn_id)?.figure;
     return `<div><dt>${escape(fig?.label || it.label || it.question || "")}</dt><dd>${escape(headline(fig, it.value_text))}</dd></div>`;
   }).join("");
-  const results = items.map((it) => {
-    const fig = it.figure ?? snaps.get(it.turn_id)?.figure;
-    return `<section class="result"><h3>${escape(it.question || it.label || "")}</h3>${conditionList(snaps.get(it.turn_id)?.applied ?? [])}${figureTable(fig, it.value_text)}${it.chart ? chartSvg(it.chart) : ""}${it.sources?.length ? `<ul class="sources">${sourceList(it.sources)}</ul>` : ""}</section>`;
+  // 지표 여럿을 함께 물은 답은 결과(수치)가 여럿이어도 답 하나: 질문 · 조건 · 차트 · 출처는 한 번만
+  const answers: ReportResult[][] = [];
+  for (const it of items) {
+    const last = answers[answers.length - 1];
+    if (last && last[0].turn_id === it.turn_id) last.push(it);
+    else answers.push([it]);
+  }
+  const results = answers.map((group) => {
+    const it = group[0];
+    const tables = group.map((g) => {
+      const fig = g.figure ?? snaps.get(g.turn_id)?.figure;
+      const caption = group.length > 1 ? `<h4>${escape(fig?.label || g.label || "")}</h4>` : "";
+      return caption + figureTable(fig, g.value_text);
+    }).join("");
+    return `<section class="result"><h3>${escape(it.question || it.label || "")}</h3>${conditionList(snaps.get(it.turn_id)?.applied ?? [])}${tables}${it.chart ? chartSvg(it.chart) : ""}${it.sources?.length ? `<ul class="sources">${sourceList(it.sources)}</ul>` : ""}</section>`;
   }).join("");
   const notes = [...(c.limits ?? []), ...(c.warnings ?? [])].map((n) => `<li>${escape(n)}</li>`).join("");
   const when = at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "long", timeStyle: "short" });

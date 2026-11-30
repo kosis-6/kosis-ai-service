@@ -449,7 +449,8 @@ async def _intersect(question, parsed, found, targets, trace) -> dict | None:
         part = dict(r["result"])
         part["ranking"] = (part.get("ranking") or [])[:top]
         parts.append(part)
-    result = {"status": "ok", "split": parts, "split_by": "indicator"}
+    # joined: 결론(둘 다 상위 N곳인 곳)이 값 목록에 없어 보고서에 담지 않는다 (figure.figures_of)
+    result = {"status": "ok", "split": parts, "split_by": "indicator", "joined": "intersect"}
     result.update({k: parts[0][k] for k in ("source", "basis", "tbl_id", "url") if k in parts[0]})
     out = _response(question, parsed, result, trace, (), names)
     out["answer"] = f"{lead}.\n\n{out['answer']}"

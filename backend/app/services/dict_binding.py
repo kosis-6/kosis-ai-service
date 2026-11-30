@@ -341,6 +341,43 @@ async def same_meaning(
     return {"same": bool(out["same"]), "why": str(out.get("why") or "")[:160]}
 
 
+async def shadow_each(question: str, parsed: dict, result: dict) -> dict[str, Any] | None:
+    """지표 여럿을 지표마다 계산한 사전 답(split_by indicator): 물은 대상마다 그 대상의 조건을 그
+    지표의 표에 견준다. 질문 전체를 첫 표 하나에 견주면 다른 지표 이름('1인 가구')이 출생아 수 표의
+    칸으로 읽혀 계산한 값을 버렸다 (11/29 보고서 개발셋 R11 · R19).
+    무엇을 몇 개 물었는지는 질문 분해(services/asked.py)가 정한다"""
+    from app.services import asked, qa
+
+    p = await asked.plan(question, call=False)
+    want = asked.targets(p, parsed)
+    inside = [t for t in want if t["scope"] != "out"]
+    pairs, missing = asked.match(result.get("split") or [], inside)
+    parts, reasons = [], []
+    for part, target in pairs:
+        name = str(part.get("indicator") or part.get("subject") or "")
+        own = qa.measure_question(question, (target or {}).get("span") or name)
+        rec = await shadow(own, {**parsed, "indicator": name, "indicators": None}, part)
+        if rec is None:
+            continue
+        rec["target"] = {"name": name, "question": own, "matched": target is not None}
+        parts.append(rec)
+        if rec.get("error"):
+            continue
+        if rec.get("decision") == HAND_OFF:
+            reasons += [f"{name}: {r}" for r in rec.get("reasons") or []]
+    return {
+        "each": parts,
+        "asked": want,
+        "plan": bool(p),
+        # 물었는데 사전 답에 없는 대상 · 범위 밖 대상 (다음 단계에서 대상마다 따로 계산한다)
+        "missing": [t["span"] for t in missing],
+        "out_of_scope": [t["span"] for t in want if t["scope"] == "out"],
+        "reasons": reasons,
+        "decision": HAND_OFF if reasons else KEEP,
+        "understanding": (parts[0].get("understanding") if parts else None) or {},
+    }
+
+
 async def shadow(question: str, parsed: dict, result: dict) -> dict[str, Any] | None:
     if result.get("status") != "ok" or not question:
         return None
