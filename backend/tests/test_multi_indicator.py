@@ -318,6 +318,24 @@ def test_ratio_times_is_first_over_second() -> None:
     assert res["result"]["value"] == 4.0 and trace["multi"]["ratio_by"] == "rule"
 
 
+def test_explicit_years_are_read_separately_before_dividing(world) -> None:
+    first, second = "2016년 출생아 수", "2025년 출생아 수"
+    seen = []
+
+    def by_year(parsed):
+        seen.append(parsed["year"])
+        value = {2016: 400, 2025: 200}.get(parsed["year"])
+        return _value("출생아 수", value, "명", year=parsed["year"]) if value else None
+
+    world["values"] = {first: by_year, second: by_year}
+    found = _found([_target(first), _target(second)], "ratio")
+    found["handoff"]["combine"].update(num=first, den=second)
+    res, _ = run(f"{first}는 {second}의 몇 배인가요?", found, {**BASE, "year": 2025})
+    assert seen == [2016, 2025]
+    assert (res["result"]["value"], res["result"]["unit"]) == (2, "배")
+    assert res["result"]["period_label"] == "2016년 · 2025년"
+
+
 @pytest.mark.usefixtures("two_counts")
 def test_rule_wins_over_the_plan() -> None:
     found = _ratio_found(num="통근 인구", den="1인 가구 수")
@@ -526,7 +544,7 @@ def test_dictionary_target_uses_dictionary(monkeypatch) -> None:
 
     monkeypatch.setattr(indicators, "spec", lambda n: {"name": n} if n == "출생아 수" else None)
     monkeypatch.setattr(indicators, "canonical_name", lambda n: n if n == "출생아 수" else None)
-    monkeypatch.setattr(qa, "answer", fake_answer)
+    monkeypatch.setattr(qa.service, "answer", fake_answer)
     monkeypatch.setattr(d, "_compute_target", fail_target)
     found = _found([_target("출생아 수")])
     found["handoff"]["targets"].append(_target("출생아 수"))
@@ -751,3 +769,74 @@ def test_split_table_answer_keeps_each_measure_for_follow_ups() -> None:
     res = multi_indicator._side_by_side("q", parsed, ok, [], {})
     assert res["parsed"]["type"] == "value"
     assert list(res["parsed"]["measure_conditions"]) == ["강아지 키우는 집", "고양이 키우는 집"]
+
+
+def _measure(span: str, value: int, spec: dict | None) -> tuple[dict, dict]:
+    result = {"status": "ok", "value": value, "indicator": span, "unit": "명", "year": 2020}
+    result["region"] = "서울특별시"
+    parsed = {**BASE, "indicator": span, "dynamic_spec": spec}
+    return {"span": span}, {"status": "ok", "parsed": parsed, "result": result}
+
+
+def test_targets_with_the_same_search_sentence_are_told_apart_by_their_words() -> None:
+    """계획이 두 지표를 같은 검색 문장으로 바꿔 쓰면 그 문장으로는 지표를 가르지 못한다: 질문에서
+    그 지표를 말한 부분으로 계산한다. 문장이 다르면 계획의 문장 그대로"""
+    question = "2020년 서울 강아지 키우는 집과 고양이 키우는 집 알려줘"
+    same = "서울 반려동물 양육 가구 현황"
+    targets = [
+        {"span": "강아지 키우는 집", "question": same},
+        {"span": "고양이 키우는 집", "question": same},
+    ]
+    told = multi_indicator._told_apart(question, targets)
+    assert "강아지" in told[0]["question"] and "고양이" not in told[0]["question"]
+    assert "고양이" in told[1]["question"] and "강아지" not in told[1]["question"]
+    own = [{**targets[0], "question": "강아지 가구"}, {**targets[1], "question": "고양이 가구"}]
+    assert multi_indicator._told_apart(question, own) == own
+
+
+def test_dictionary_and_table_measures_keep_each_condition() -> None:
+    """사전 지표와 표에서 계산한 지표를 나란히 놓으면 둘 다 지표마다의 조건을 남긴다: 표 지표는
+    이름만으로 다시 찾지 못한다. 사전 지표만이면 남기지 않는다 (qa.compute 가 이름으로 계산)"""
+    spec = {"name": "1인 가구 수"}
+    ok = [_measure("출생아 수", 1, None), _measure("1인 가구 수", 2, spec)]
+    res = multi_indicator._side_by_side("q", dict(BASE), ok, [], {})
+    measures = res["parsed"]["measure_conditions"]
+    assert list(measures) == ["출생아 수", "1인 가구 수"]
+    assert measures["1인 가구 수"]["dynamic_spec"] == spec
+    assert measures["출생아 수"]["indicator"] == "출생아 수"
+    plain = [_measure("출생아 수", 1, None), _measure("사망자 수", 2, None)]
+    res = multi_indicator._side_by_side("q", dict(BASE), plain, [], {})
+    assert "measure_conditions" not in res["parsed"]
+
+
+def test_measure_conditions_left_in_parsed_do_not_win() -> None:
+    """넘겨받은 parsed 의 지표 조건(앞 턴 상태)은 새로 계산한 조건을 덮지 않는다. 새로 남길
+    것이 없으면 앞 턴 조건도 지운다"""
+    spec = {"name": "1인 가구 수"}
+    ok = [_measure("출생아 수", 1, None), _measure("1인 가구 수", 2, spec)]
+    old = {"1인 가구 수": {**BASE, "indicator": "1인 가구 수", "dynamic_spec": None, "year": 2015}}
+    res = multi_indicator._side_by_side("q", {**BASE, "measure_conditions": old}, ok, [], {})
+    measures = res["parsed"]["measure_conditions"]
+    fresh = measures["1인 가구 수"]
+    assert fresh["dynamic_spec"] == spec and fresh["year"] == 2020
+    plain = [_measure("출생아 수", 1, None), _measure("사망자 수", 2, None)]
+    res = multi_indicator._side_by_side("q", {**BASE, "measure_conditions": old}, plain, [], {})
+    assert "measure_conditions" not in res["parsed"]
+
+
+def test_single_indicator_target_uses_the_understood_dictionary_indicator(monkeypatch) -> None:
+    """지표가 하나인 질문의 꾸러미에는 지표 구절이 없어 질문 전체가 이름이 된다. 그 지표는 질문
+    이해가 읽은 사전 지표다"""
+    monkeypatch.setattr(
+        multi_indicator.indicators, "spec", lambda n: {"name": n} if n == "고령인구 비율" else None
+    )
+    monkeypatch.setattr(multi_indicator.indicators, "canonical_name", lambda n: None)
+    target = {"question": "고령인구 비율이 전국보다 높은 시도는?"}
+    p = multi_indicator.target_parsed({**BASE, "indicator": "고령인구 비율"}, target, "rank")
+    assert p["indicator"] == "고령인구 비율"
+    named = {**target, "span": "강아지 키우는 집"}
+    assert multi_indicator.target_parsed(BASE, named, "rank")["indicator"] == "강아지 키우는 집"
+    # 질문 이해가 근거 없다고 본 사전 지표는 대체 이름으로 쓰지 않는다 (사전 값으로 계산하게 됨)
+    for flag in ({"grounded": False}, {"unsupported": True}):
+        p = multi_indicator.target_parsed({**BASE, "indicator": "고령인구 비율", **flag}, target)
+        assert p["indicator"] != "고령인구 비율"

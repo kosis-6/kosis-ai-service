@@ -7,14 +7,14 @@ from app.services import ask_session, indicators, lookup, qa
 
 @pytest.fixture(autouse=True)
 def no_stats_db(monkeypatch):
-    monkeypatch.setattr(qa, "_full_region_names", lambda *a: None)
-    monkeypatch.setattr(qa, "_ground_regions", lambda *a: None)
+    monkeypatch.setattr(qa.grounding, "_full_region_names", lambda *a: None)
+    monkeypatch.setattr(qa.grounding, "_ground_regions", lambda *a: None)
     monkeypatch.setattr(indicators, "find_regions", lambda *a: [])
     monkeypatch.setattr(indicators, "_data_years", lambda: (1990, 2025))
     monkeypatch.setattr(indicators, "latest_year", lambda *a: 2025)
     monkeypatch.setattr(indicators, "kosis_url", lambda *a: None)
     monkeypatch.setattr(lookup, "refresh_if_reloaded", lambda: None)
-    monkeypatch.setattr(qa, "_lookup_span", lambda *a: (2000, 2025))
+    monkeypatch.setattr(qa.figures, "_lookup_span", lambda *a: (2000, 2025))
 
 
 def correct(question, indicator, kind="value", regions=None):

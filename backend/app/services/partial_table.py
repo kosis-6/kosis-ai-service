@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
 from functools import lru_cache
+from math import prod
 from typing import Any, NamedTuple
 
 from app.services import timeref
@@ -312,6 +313,9 @@ def sum_rows(table, src, region_codes, y0, y1, item_key, filters, age_codes, gro
                     (m["region_code"], m["valid_from"], m["valid_to"])
                 )
     part = _dim_no(group_dim) if group_dim else None
+    required = [d for d in src.get("complete_dims", ()) if d in want and d != part]
+    expected = prod(len(want[d]) for d in required)
+    seen: dict[tuple, set[tuple]] = {}
     sums: dict[tuple, list] = {}
     for r in _yearly(table, y0, y1):
         if not _matches(r, want):
@@ -330,7 +334,13 @@ def sum_rows(table, src, region_codes, y0, y1, item_key, filters, age_codes, gro
             if r.value is not None:
                 acc[0] += r.value
                 acc[1] += 1
-    return {k: (float(total) if n else None) for k, (total, n) in sums.items()}
+                if required:
+                    seen.setdefault(key, set()).add(tuple(r.codes[d] for d in required))
+    return {
+        k: (float(total) if n else None)
+        for k, (total, n) in sums.items()
+        if not required or len(seen.get(k, ())) == expected
+    }
 
 
 def unit_of(table: Table, item: str, cells: dict[int, list[str]] | None = None):

@@ -233,7 +233,27 @@ def _unit(
     )
     if cells and (not r or r[0]["u"] is None):
         return _unit(tbl_id, item)
+    if (not r or r[0]["u"] is None) and (named := _item_unit(tbl_id, item)):
+        return named
     return (r[0]["u"], bool(r[0]["whole"])) if r else (None, False)
+
+
+ITEM_UNIT = re.compile(r"\(\s*([가-힣]{1,3})\s*\)")
+
+
+def _item_unit(tbl_id: str, item: str) -> tuple[str, bool] | None:
+    """단위가 적재되지 않은 표는 항목 이름의 단위로 ('35-39세(명)', '출생아수(명):15-19세')"""
+    dims, _, _ = schema(tbl_id)
+    m = ITEM_UNIT.search(dims[0].codes.get(item, "")) if dims and dims[0].no == 0 else None
+    if m is None or m[1] not in COUNT_UNITS:
+        return None
+    cond, keys = lookup._in("v.item_key", tbl_id, 0, [item])
+    r = _rows(
+        "select bool_and(v.value = trunc(v.value)) as whole from stat_value v"
+        f" where v.tbl_key = ? and v.{lookup.YEARLY} and {cond}",
+        [lookup._tbl_key(tbl_id), *keys],
+    )
+    return m[1], bool(r and r[0]["whole"])
 
 
 NAME_UNIT = re.compile(r"\(\s*(백만원|천만원|만원|천원|원|%|세|㎡|m²|평)\s*\)\s*$")
@@ -278,10 +298,14 @@ COUNTED_UNITS = ("가구", "인구", "세대")
 def table_words(question: str) -> str:
     if MOVE_CONTEXT.search(question):
         question = SCHOOL_GOING.sub("통학", question)
-    q = _norm(agegroup.count_digits(question))
+    return _table_said(_norm(agegroup.count_digits(question)))
+
+
+def _table_said(text: str) -> str:
+    """일상어를 표의 말로 ('강아지' → '개' · '출퇴근' → '통근')"""
     for word, same in SAME_WORDS.items():
-        q = q.replace(word, same)
-    return q
+        text = text.replace(word, same)
+    return text
 
 
 def _is_place_cell(name: str) -> bool:
@@ -381,6 +405,17 @@ def _place_cell_unasked(question: str, d: Dim, code: str, region_dim: int | None
     )
 
 
+def _whole(word: str) -> str:
+    """칸 이름 찾기 패턴. 숫자로 시작하거나 끝나는 칸 이름은 더 긴 수의 일부와 맞추지 않는다
+    ('3년' 칸이 '2023년'의 끝과 맞지 않게)"""
+    pattern = re.escape(word)
+    if word[:1].isdigit():
+        pattern = rf"(?<![\d.]){pattern}"
+    if word[-1:].isdigit():
+        pattern = rf"{pattern}(?![\d.])"
+    return pattern
+
+
 def _text_hits(
     question: str, dims: list[Dim], skip: set[int], subject: str = ""
 ) -> dict[int, list[str]]:
@@ -399,7 +434,7 @@ def _text_hits(
                 continue
             bare = TOTAL_SUFFIX.sub("", n)
             for word in {n, bare} if len(bare) >= 2 else {n}:
-                found = [(m.start(), m.end(), d.no, code) for m in re.finditer(re.escape(word), q)]
+                found = [(m.start(), m.end(), d.no, code) for m in re.finditer(_whole(word), q)]
                 if found and word == bare != n and bare == counted:
                     weak.add((d.no, code))
                 spans += found
@@ -450,6 +485,13 @@ GENERIC_WORDS = {
 JOSA_TAIL = re.compile(
     r"(이랑|랑|하고|와|과|이나|나|으로|로|에서|에|의|은|는|이|가|을|를|도|만|중에|중|들)$"
 )
+NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _same_numbers(word: str, name: str) -> bool:
+    """낱말의 숫자가 칸 이름에 같은 수로 있다. 앞뒤 글자만 견주면 숫자가 쪼개져 맞는다
+    ('2024년'의 '20' · '4년' → '20∼24년')"""
+    return set(NUMBER.findall(word)) <= set(NUMBER.findall(name))
 
 
 def _word_hits(question: str, d: Dim, subject: str = "") -> list[str]:
@@ -474,7 +516,11 @@ def _word_hits(question: str, d: Dim, subject: str = "") -> list[str]:
     cells = [(c, _norm(n)) for c, n in d.codes.items() if c not in whole]
     out: list[str] = []
     for w in words:
-        found = [c for c, n in cells if w in n or (len(w) >= 4 and w[:2] in n and w[-2:] in n)]
+        found = [
+            c
+            for c, n in cells
+            if w in n or (len(w) >= 4 and w[:2] in n and w[-2:] in n and _same_numbers(w, n))
+        ]
         if topic and w in topic:
             if len(found) > 1:
                 found = [c for c in found if _norm(d.codes[c]) == w]
@@ -1062,7 +1108,7 @@ def uncovered(
         c
         for c in cond.get("classes") or []
         if _norm(c) not in skip
-        and not _class_narrowed(c, plan, dims, said)
+        and not _class_narrowed(c, plan, dims, said, question)
         and not (_norm(c) == "미성년자녀유무" and asked_counts == {(0, 0)})
         and _norm(c) != _norm(table_subject(tbl_nm))  # 표가 세는 대상('가구')은 나눌 분류가 아니다
     ]
@@ -1072,22 +1118,33 @@ def uncovered(
     return None
 
 
-def _class_narrowed(cls: str, plan: Plan, dims: list[Dim], said: dict[int, list[str]]) -> bool:
+def _class_narrowed(
+    cls: str, plan: Plan, dims: list[Dim], said: dict[int, list[str]], question: str = ""
+) -> bool:
+    """질문이 그 분류를 이미 좁혔나: 칸 하나를 말했거나('남자') 구간으로 칸들을 묶었다('2.5kg
+    미만' → 체중별 칸 셋). 질문 이해가 그 분류를 '나눠 볼 분류'로 읽어도 나눠 보기가 아니다"""
     word = _norm(cls)
     if len(word) < 2:
         return False
     in_item = not any(word in _norm(d.name) for d in dims)
-    return any(
-        d.no in plan.matched
-        and plan.matched[d.no] != d.total()
-        and plan.matched[d.no] in (said.get(d.no) or [])
-        and (
-            word in _norm(d.name)
-            or word in _norm(d.codes[plan.matched[d.no]])
-            or (in_item and d.no == 0)
-        )
-        for d in dims
-    )
+    bands = {u.dim_no: u for u in _band_unions(plan)}
+    for d in dims:
+        if d.no in bands:
+            cell = ""
+        elif (
+            d.no in plan.matched
+            and plan.matched[d.no] != d.total()
+            and plan.matched[d.no] in (said.get(d.no) or [])
+        ):
+            cell = d.codes[plan.matched[d.no]]
+        else:
+            continue
+        if word in _norm(d.name) or (cell and word in _norm(cell)) or (in_item and d.no == 0):
+            return True
+    # '혼인 지속기간 5년 미만': 분류 이름 바로 뒤에 구간을 말했으면 그 구간이 좁힌 분류다
+    # (표는 그 축을 다른 이름으로 부른다: '동거기간별')
+    said_text = _norm(question)
+    return any(word + _norm(u.label) in said_text for u in bands.values() if not u.defined)
 
 
 def _chosen_places(plan: Plan, dims: list[Dim], region_dim: int | None) -> list[tuple[Dim, str]]:
@@ -1213,7 +1270,9 @@ def _item_left(
     word = _norm(item)
     if not word:
         return False
-    if any(word in n or n in word for n in names if len(n) >= 2):
+    # 칸 이름과는 표의 말로도 견준다 ('강아지' 조건 → '단일-개' 칸)
+    said = {word, _table_said(word)}
+    if any(w in n or n in w for w in said for n in names if len(n) >= 2):
         return False
     counts = [w for w in agegroup.count_words(item, question) if re.search(r"\d", w)]
     if counts and all(any(w in n for n in names) for w in counts):
@@ -1340,8 +1399,48 @@ def _name(
         # 전체 외국인으로 읽힌다. 칸 이름 대신 '2025년 입국'으로 이름 앞에 붙인다
         named = [d for d in named if not _is_cohort_dim(d)]
         cohort = _cohort_label(dims, plan, table_cohort[1])
-    name = _plain_name(parsed, named, dims, plan, counted, strip_age, unit, target, asked_cohort)
+    name = _plain_name(
+        parsed, named, dims, plan, counted, strip_age, unit, target, asked_cohort, tbl_nm
+    )
     return _with_cohort(name, cohort)
+
+
+def _with_bands(name: str, plan: Plan, dims: list[Dim], tbl_nm: str = "") -> str:
+    """구간 합으로 이은 조건을 이름에 넣는다 ('출생아 수' → '출생시 체중 2.5kg 미만 출생아 수').
+    정의어('저체중아(2.5kg 미만)')는 그 말로 충분해 축 이름을 붙이지 않는다"""
+    for no, (_, label) in plan.bands.items():
+        if _norm(label) in _norm(name):
+            continue
+        word = label.split("(")[0].strip()
+        if "(" in label and word and _norm(word) in _norm(name):
+            # 이름에 정의어가 이미 있으면 그 자리에 범위를 붙인다 ('저체중아 출생아 수' →
+            # '저체중아(2.5kg 미만) 출생아 수', 앞에 한 번 더 붙이지 않는다)
+            spaced = r"\s*".join(map(re.escape, word.replace(" ", "")))
+            name = re.sub(spaced, label.replace("\\", "\\\\"), name, count=1)
+            continue
+        axis = _axis_name(next(d for d in dims if d.no == no), tbl_nm, dims)
+        bare = "(" in label or not axis or _norm(axis) in _norm(name)
+        name = f"{label} {name}" if bare else f"{axis} {label} {name}"
+    return name
+
+
+TITLE_AXIS = re.compile(r"([가-힣]+)별")
+
+
+def _axis_name(d: Dim, tbl_nm: str = "", dims: list[Dim] | tuple = ()) -> str:
+    """분류 축의 이름 ('동거기간별' → '동거기간'). 항목(0번) 축은 이름이 '항목'뿐이라 표 이름의
+    'OO별' 가운데 다른 분류 축이 아닌 것이 그 축이다 ('시도/임신기간별 출생': 시도는 지역 축 →
+    '임신기간'). 하나로 정해지지 않으면 빈 말 (이름에 '항목'을 쓰지 않는다)"""
+    name = re.sub(r"별$", "", d.name.strip())
+    if d.no != 0 or name != "항목":
+        return name
+    others = [_norm(re.sub(r"별$", "", x.name)) for x in dims if x.no != 0]
+    axes = [
+        a
+        for a in dict.fromkeys(TITLE_AXIS.findall(tbl_nm or ""))
+        if not any(_norm(a) in o or o in _norm(a) for o in others if o)
+    ]
+    return axes[0] if len(axes) == 1 else ""
 
 
 def _is_cohort_dim(d: Dim) -> bool:
@@ -1385,10 +1484,25 @@ def _plain_name(
     unit: str,
     target: str,
     asked_cohort: bool,
+    tbl_nm: str = "",
 ) -> str:
     named = [d for d in named if len(d.codes) > 1] or named
     words = [d.codes[plan.matched[d.no]] for d in named]
-    words = words or ([dims[0].codes[plan.pick[0]]] if not asked_cohort else [])
+    # 구간 칸('20년 이상')은 그 말만으로는 무엇의 구간인지 몰라 축 이름을 붙인다
+    ranges = {
+        _label_name(w): " ".join(x for x in (_axis_name(d, tbl_nm, dims), _label_name(w)) if x)
+        for d, w in zip(named, words, strict=True)
+        if band.parse_label(w) is not None
+    }
+    base = str(parsed.get("indicator") or "")
+    if not words and plan.bands and base and not indicators.find_regions(base):
+        # 구간 합만 이은 칸이면 이름은 지표 이름 ('이혼 건수'): 부부 단위 표 항목의 기본 칸
+        # ('남편')을 이름으로 쓰면 '황혼이혼(20년 이상) 남편 수'가 된다
+        return base
+    # 항목 칸을 이름으로 (항목 축이 구간이면 고른 칸은 구간의 첫 칸일 뿐이라 쓰지 않는다)
+    words = words or (
+        [dims[0].codes[plan.pick[0]]] if not asked_cohort and 0 not in plan.bands else []
+    )
     if unit:
         tail = re.compile(rf"\s*\(\s*{re.escape(unit)}\s*\)\s*$")
         words = [tail.sub("", w) or w for w in words]
@@ -1407,6 +1521,9 @@ def _plain_name(
         fits_target = bool(informative) or not about or about in _norm(named)
         if fits_target and all(_norm(w) in _norm(named) for w in needed):
             return _without_age_words(named) if strip_age else named
+    if informative and base and all(w in ranges for w in informative):
+        # '20년 이상 수' 대신 '동거기간 20년 이상 이혼 건수'
+        return f"{' '.join(ranges[w] for w in informative)} {base}"
     if not informative and target:
         words = [_label_name(target)]
     name = " ".join(words)
@@ -1417,11 +1534,27 @@ def _plain_name(
 
 
 def _cells(plan: Plan, dims: list[Dim]) -> str:
-    return ", ".join(
-        f"{d.name} {d.codes[plan.pick[d.no]]}"
-        for d in dims
-        if d.no in plan.pick and len(d.codes) > 1
-    )
+    out = []
+    for d in dims:
+        if d.no not in plan.pick or len(d.codes) <= 1:
+            continue
+        if d.no in plan.bands:
+            # 구간 합은 더한 칸을 모두 적는다: 첫 칸만 적으면 '1.5㎏미만'으로 답한 것으로 읽힌다
+            codes, label = plan.bands[d.no]
+            out.append(f"{d.name} {' + '.join(d.codes[c] for c in codes)} ({label})")
+        else:
+            out.append(f"{d.name} {d.codes[plan.pick[d.no]]}")
+    return ", ".join(out)
+
+
+def other_population(question: str, tbl_id: str) -> str | None:
+    """질문의 지표가 집계 대상을 조사로 정해 두었는데 ('외국인주민 수' = 외국인주민현황) 표가 다른
+    조사면 그 이유"""
+    population = indicators.population_spec(question)
+    survey = _norm(indicators._survey_of(tbl_id) or "") if population else ""
+    if population and survey != _norm(population["population_survey"]):
+        return f"'{population['name']}'의 집계 대상과 다른 조사"
+    return None
 
 
 def build(
@@ -1431,10 +1564,8 @@ def build(
     forced: dict[int, str] | None = None,
     slots: dict | None = None,
 ) -> tuple[dict | None, "str | Ask | None"]:
-    if (population := indicators.population_spec(question)) and (
-        _norm(indicators._survey_of(tbl_id) or "") != _norm(population["population_survey"])
-    ):
-        return None, f"'{population['name']}'의 집계 대상과 다른 조사"
+    if why := other_population(question, tbl_id):
+        return None, why
     dims, region_dim, level = schema(tbl_id)
     if not dims or dims[0].no != 0:
         return None, "항목 정보가 없음"
@@ -1514,17 +1645,38 @@ def build(
             quiet = {no: value for no, value in quiet.items() if no != entry_dim}
     # 숫자 구간 축의 구간 합: "2.5kg 미만" · "고령산모(35세 이상)"가 덮는 칸들을 그 축에 잇는다
     items = list(((slots or {}).get("conditions") or {}).get("items") or [])
-    literal = set(
-        _text_hits(question, dims, {region_dim}, tbl_nm)
-    )  # 칸 이름이 글자로 있으면 그 매칭이 맡는다
+    # 칸 이름이 글자로 있으면 그 매칭이 맡는다
+    literal = _text_hits(question, dims, {region_dim}, tbl_nm)
     category = None
     if multi is None and (summed := _category_sum(question, dims, {region_dim, *literal}, tbl_nm)):
         multi, category = summed
+    # 같은 칸을 가리키면 구간으로 둔다 ('20년 이상' → '20년이상' 칸): 칸 이름만으로는 무엇의
+    # 구간인지 몰라 답 이름이 '20년이상 수'가 된다. 정의어 구간은 글자 매칭보다 먼저다: 항목 축에
+    # 연령 칸이 있는 표('35-39세(명)')에서 '출생아 수'는 측정을 말한 것이고 조건은 '고령산모'다
     bands = {
         u.dim_no: (list(u.codes), u.label)
-        for u in band.find([question, *items], dims, region_dim)
-        if u.dim_no not in literal
+        for u in band.find([question, *items], dims, region_dim, tbl_nm)
+        if u.defined
+        or u.dim_no not in literal
+        or set(literal[u.dim_no]) == set(u.codes)
+        # 구간 말의 경계 수만 칸 이름과 맞았다 ('37주 미만'의 '37주' 칸): 구간 밖 칸이다
+        or not set(literal[u.dim_no]) & set(u.codes)
     }
+    excluded_axes = set()
+    for w in band.asked_words([question, *items]):
+        # 정의어('고령산모' = 모의 연령 35세 이상)는 조건이다: 그 구간을 칸으로 만들지 못하는 표는
+        # 조건을 버린 값(전체 출생아 수)을 낸다
+        if band.excludes_word(question, w.word):
+            axes = {
+                no for no, (_, label) in bands.items() if _norm(f"{w.word} 제외") in _norm(label)
+            }
+            if not axes:
+                return None, f"질문의 '{w.word}' 제외 조건을 이 표에서 계산할 수 없음"
+            excluded_axes.update(axes)
+            continue
+        named = any(_norm(w.word) in _norm(n) for d in dims for n in d.codes.values())
+        if not named and not any(_norm(w.word) in _norm(label) for _, label in bands.values()):
+            return None, f"질문의 '{w.word}'({w.range})를 이 표의 칸으로 만들 수 없음"
     plan, why = choose(
         question, parsed, dims, region_dim, forced, tbl_nm, couple, multi, quiet, bands or None
     )
@@ -1563,7 +1715,12 @@ def build(
     miss = _band_miss([question], dims, region_dim)
     if miss and not ({miss.dim_no} & (set(plan.matched) | set(plan.bands) | set(plan.settled))):
         return None, miss
-    src = {"table": tbl_id, "level": level, "item_id": plan.pick[0]}
+    item: str | list[str] = plan.pick[0]
+    if 0 in plan.bands and region_dim != 0:
+        item = list(plan.bands[0][0])  # 항목 축의 구간 ('35-39세' · '40-44세'): lookup 이 더한다
+    src = {"table": tbl_id, "level": level, "item_id": item}
+    if excluded_axes:
+        src["complete_dims"] = sorted(excluded_axes)
     if level == "전국":
         src["national_only"] = True
     filters = _filters(plan, dims, region_dim)
@@ -1643,6 +1800,8 @@ def build(
                 return None, why
         spec = made
     else:
+        # 비율은 구간이 분자라 이름(전체)에 넣지 않는다 ('출생 중 저체중아(2.5kg 미만) 비율')
+        spec["name"] = _with_bands(spec["name"], plan, dims, tbl_nm)
         if plan.split_sex:
             src["by_sex"] = {
                 s: {**_sex_override(plan, s), "label": label} for s, label in plan.split_sex.items()
@@ -1741,6 +1900,28 @@ def _leaves_overlap(src: dict, d: Dim, tbl_nm: str) -> str | None:
 def table_subject(tbl_nm: str) -> str:
     """표가 세는 대상 ('거처의종류별/반려동물보유유형별가구-시도' → '가구')"""
     return re.sub(r"\(.*$|-[^-]*$", "", (tbl_nm or "").split("별")[-1]).strip()
+
+
+def _measure_item(d: Dim, plan: Plan, parsed: dict, src: dict) -> str | None:
+    """항목 축 구간('35-39세' · '40-44세')의 전체. 합계 표시('-계')가 없는 항목 축의 비율 분모.
+    물은 측정과 이름이 같은 항목 칸('출생아 수' → '출생아수(명)')이 먼저고, 없으면 구간 칸이 아닌
+    칸 가운데 구간 칸을 모두 품는 칸(값으로 확인)이 하나뿐일 때 그 칸"""
+    if d.no != 0 or 0 not in plan.bands:
+        return None
+    said = {_norm(x) for x in (parsed.get("indicator"), parsed.get("term")) if x}
+    inside = list(plan.bands[0][0])
+    others = [c for c in d.codes if c not in inside]
+    named = [c for c in others if _norm(UNIT_TAIL.sub("", _label_name(d.codes[c]))) in said]
+    if named:
+        return named[0]
+    holds = [
+        c
+        for c in others
+        if band.parse_label(d.codes[c]) is None
+        and not is_subtotal(d.codes[c])
+        and part_within_whole(src, d.col, inside, c) is None
+    ]
+    return holds[0] if len(holds) == 1 else None
 
 
 def _item_whole(d: Dim, tbl_nm: str) -> str | None:
@@ -1881,7 +2062,7 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
         den = population_codes if population_ages else age_dim.total()
         parts.append((age_dim.col, codes, den, "·".join(map(indicators.age_label, ages))))
     for d in dims:
-        whole = d.total() or _item_whole(d, tbl_nm)
+        whole = d.total() or _item_whole(d, tbl_nm) or _measure_item(d, plan, parsed, src)
         if d.no in plan.bands and whole:
             codes, label = plan.bands[d.no]
             parts.append((d.col, list(codes), whole, label))
@@ -1944,7 +2125,13 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
 
 def _ratio_name(name: str, part: str, whole: str = "") -> str:
     if re.search(r"비율|비중|%", name):
-        return name
+        # 이름이 분자를 말하지 않으면 넣는다 ('1인 가구 비율' → '1인 가구 중 70세 이상 비율'):
+        # 그대로 두면 1인 가구 전체의 비율로 읽힌다
+        core = _norm(re.sub(r"\(.*?\)", "", part))
+        if not core or core in _norm(name):
+            return name
+        subject = re.sub(r"\s*(?:의\s*)?(?:비율|비중)$", "", name.strip())
+        return f"{subject} 중 {part} 비율" if subject and subject != name.strip() else name
     subject = re.sub(r"\s*수$", "", name)
     # 부분 칸 이름을 빼면 남는 말이 없으면('미성년자녀-없음' 칸 하나를 고름) 합계 칸 이름을 쓴다
     # ('미성년자녀-없음 중 미성년자녀-없음 비율'이 되지 않게)
@@ -2287,6 +2474,16 @@ SKIP_TABLE = "table"  # 표가 질문과 맞지 않음 (추계 · 기간 · 여�
 SKIP_PLAN = "plan"  # 계산 계획 문제 (거를 지표가 없음)
 
 
+def _band_on_table(tbl_id: str, question: str) -> bool:
+    """질문의 구간 · 정의어를 이 표의 칸으로 만들 수 있는가"""
+    try:
+        dims, region_dim, _ = schema(tbl_id)
+        title = lookup._table(tbl_id).get("tbl_nm") or ""
+    except Exception:
+        return False
+    return bool(band.find([question], dims, region_dim, title))
+
+
 def skip_reason(
     entry: dict, picked_exact: bool, parsed: dict | None = None, multi: bool = False
 ) -> str | None:
@@ -2325,6 +2522,16 @@ def handoff_notice(entry: dict, understanding: dict, combine: dict, found_notice
     if oos := combine.get("out_of_scope"):
         lines.append(f"{', '.join(oos)}은(는) 인구 통계가 아니라 답하지 못했습니다")
     return ". ".join(line.rstrip(". ") for line in lines if line) or None
+
+
+def answered_scope(h: dict) -> dict:
+    """안내에 쓸 계획의 combine. 계획이 지표를 모두 범위 밖으로 봤는데 표를 찾아 질문 전체를
+    계산하면 그 판단이 틀렸다: 답한 지표를 '인구 통계가 아니라 답하지 못했다'고 적지 않는다"""
+    combine = h.get("combine") or {}
+    planned = (h.get("plan") or {}).get("indicators") or []
+    if planned and all(i.get("scope") == "out" for i in planned):
+        return {**combine, "out_of_scope": []}
+    return combine
 
 
 async def compute_from_handoff(
@@ -2456,6 +2663,7 @@ async def _compute_target(
     entries = attempt_list(target, q)
     picked = next((e for e in entries if e["kind"] == "picked"), None)
     picked_exact = bool(picked and (picked.get("review") or {}).get("match") == "exact")
+    combine = answered_scope(h)
     sem = asyncio.Semaphore(MAX_FETCH_AT_ONCE)
     budget = _cell_llm_budget.get()
     if budget is None:
@@ -2476,7 +2684,7 @@ async def _compute_target(
             "table_words": [entry.get("tbl_nm"), entry.get("target")],
             "topic": u.get("topic"),
         }
-        return slots, handoff_notice(entry, u, h.get("combine") or {}, found.get("notice"))
+        return slots, handoff_notice(entry, u, combine, found.get("notice"))
 
     def wants_llm(res, ask, sub: dict) -> bool:
         rule = next((x for x in reversed(sub["dynamic"]) if not x.get("by")), None)
@@ -2765,10 +2973,18 @@ async def _compute_target(
     if recent and now_asked and not any((e.get("end_year") or 0) >= recent for e in entries):
         recent = None
 
+    banded = bool(band.asked_words([question]) or band.parse_ask(question))
+
     async def attempt(entry: dict, exact: bool):
         sub: dict = {"dynamic": []}
         tbl_id = entry["tbl_id"]
-        if why := skip_reason(entry, exact, q, multi):
+        why = skip_reason(entry, exact, q, multi)
+        if why == NO_CHECKS_SKIP and banded:
+            # 질문의 구간 · 정의어('황혼이혼' = 동거기간 20년 이상)를 이 표의 칸으로 만들 수 있으면
+            # 표 구조로 맞는 표다: 고른 표가 그 칸을 못 만들 때 이 표로 답한다 (확인한 조건 대신)
+            if await run_in_threadpool(_band_on_table, tbl_id, question):
+                why = None
+        if why:
             step = {"tbl_id": tbl_id, "kind": entry["kind"], "skip": why}
             if why != EXACT_SKIP:
                 step["skip_kind"] = SKIP_TABLE if why == NO_CHECKS_SKIP else SKIP_CHECKS
@@ -3208,11 +3424,7 @@ async def cached_answer(question: str, parsed: dict, trace: dict) -> dict | None
             trace["plan_cache"] = {"hit": plan["id"], "tbl_id": plan["tbl_id"]}
             used = f"전에 계산한 표 {plan['tbl_id']} (통계표 찾기 건너뜀)"
             flow.add("계산 방법 캐시", "씀", used)
-            if res.get("status") == "ok":
-                try:
-                    await plan_cache.used(plan["id"])
-                except Exception:
-                    logger.exception("계산 방법 캐시 기록 실패")
+            res.setdefault("trace", trace)
             return res
     return None
 
@@ -3243,6 +3455,11 @@ def reusable_forced(
 
 
 async def _remember(parsed: dict, tbl_id: str, forced: dict, res: dict, words=()) -> None:
+    """계산 방법을 바로 저장하지 않고 답 판정이 통과할 때까지 보류한다.
+
+    status=ok 은 표에서 숫자를 계산했다는 뜻일 뿐, 질문한 지표·조건을 맞게 골랐다는 뜻은 아니다.
+    바로 저장하면 답 판정이 틀렸다고 찾아낸 표·칸도 다음 질문에서 재사용된다.
+    """
     spec = (res.get("parsed") or {}).get("dynamic_spec")
     from app.core.config import get_settings
 
@@ -3251,9 +3468,59 @@ async def _remember(parsed: dict, tbl_id: str, forced: dict, res: dict, words=()
     try:
         found = await run_in_threadpool(plan_cache.key_of, parsed)
         if found:
-            await plan_cache.save(found[0], found[1], tbl_id, forced, spec, words)
+            trace = res.setdefault("trace", {})
+            candidates = trace.setdefault("plan_cache_candidates", [])
+            candidate = {
+                "key": found[0],
+                "term": found[1],
+                "tbl_id": tbl_id,
+                "forced": dict(forced or {}),
+                "spec": dict(spec),
+                "words": list(words or []),
+            }
+            if candidate not in candidates:
+                candidates.append(candidate)
     except Exception:
-        logger.exception("계산 방법 캐시 저장 실패")
+        logger.exception("계산 방법 캐시 후보 만들기 실패")
+
+
+async def finish_plan_cache(res: dict, verdict: str | None) -> None:
+    """최종 답 판정에 따라 보류한 계산 방법을 저장하거나, 틀린 캐시 항목을 폐기한다.
+
+    verdict=None 은 판정 불가/미실행: 새 항목은 저장하지 않고 기존 검증 항목도 유지한다.
+    """
+    trace = res.get("trace") or {}
+    candidates = trace.pop("plan_cache_candidates", [])
+    hit = trace.get("plan_cache")
+    hit_id = hit.get("hit") if isinstance(hit, dict) else None
+    if verdict not in ("ok", "retry", "refuse"):
+        return
+    from app.core.config import get_settings
+
+    if not get_settings().plan_cache:
+        return
+    try:
+        if verdict == "ok":
+            if hit_id is not None:
+                await plan_cache.used(hit_id)
+            for candidate in candidates:
+                await plan_cache.save(**candidate)
+                flow.add(
+                    "계산 방법 캐시",
+                    "답 판정 통과 후 저장",
+                    f"{candidate['tbl_id']} · {candidate['term']}",
+                )
+        elif hit_id is not None:
+            # 판정기가 캐시 경로의 답을 틀렸다고 판단했다. 저장 경로 자체를 지워 다음번에
+            # 같은 잘못된 표·칸을 다시 내지 않게 하고, 일반 표 검색/재계획으로 보낸다.
+            removed = await plan_cache.drop(hit_id)
+            flow.add(
+                "계산 방법 캐시",
+                "판정 불통과 항목 폐기",
+                f"항목 {hit_id} · 삭제 {'완료' if removed else '이미 없음'}",
+            )
+    except Exception:
+        logger.exception("답 판정 뒤 계산 방법 캐시 정리 실패")
 
 
 async def _try(
@@ -3314,7 +3581,9 @@ async def _try_once(
         spec["note"] = f"{spec['note'].rstrip(' .')}. {notice}"
     if spec.get("parts_op"):
         res = await run_in_threadpool(parts_answer, parsed, spec, question)
-        res.setdefault("trace", trace)
+        # parts_answer 는 독립 실행도 되도록 빈 trace 를 돌려준다. 요청 처리 중에는 빈 trace 로
+        # 덮지 말고, 질문 해석 · 캐시 후보 · LLM 기록이 담긴 현재 요청 trace 를 연결한다.
+        res["trace"] = trace
         step["status"] = res["status"]
         if res["status"] == "ok":
             return res, None
@@ -3370,6 +3639,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     y0, y1 = parsed.get("start_year"), parsed.get("end_year")
     years = list(range(y0, y1 + 1)) if op["op"] == "sum" and y0 and y1 and y0 < y1 else [year]
     rows, first = [], None
+    cells = []  # 계산에 쓴 칸 (lookup 의 source_cell): 지표끼리 같은 칸으로 계산했는지 견준다
     for code, label in zip(op["codes"], op["labels"], strict=True):
         total_of_code = 0
         for y in years:
@@ -3380,6 +3650,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
             if r.get("status") != "ok":
                 return {"status": r.get("status"), "answer": r.get("reason") or "", "result": r}
             first = first or r
+            cells.append(r.get("source_cell"))
             if r.get("value") is None:
                 total_of_code = None
                 break
@@ -3391,6 +3662,16 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     when = f"{years[0]}~{years[-1]}년" if len(years) > 1 else f"{year}년"
     where = f"{when} {first.get('region') or region}"
     valid = [x for x in rows if x["value"] is not None]
+    if op["op"] == "sum" and len(valid) != len(rows):
+        missing = ", ".join(x["label"] for x in rows if x["value"] is None)
+        reason = f"{where}의 {missing} 자료가 없어 요청한 합계를 계산할 수 없습니다."
+        result = {
+            **{k: first[k] for k in ("source", "basis", "tbl_id", "url") if k in first},
+            "status": "missing_data",
+            "indicator": name,
+            "reason": reason,
+        }
+        return {"status": result["status"], "answer": reason, "result": result}
     if not valid:
         return {"status": "missing_data", "answer": "", "result": {"status": "missing_data"}}
 
@@ -3405,8 +3686,17 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         if op.get("word"):
             # 한 낱말을 가진 칸들의 합 ('고양이 보유 가구'): 이름이 그 대상이라 칸 이름은 목록에만
             text = f"{where}의 {qa._josa(name, '은는')} {val(total)}입니다."
-        lines = [f"- {x['label']}: {val(x['value'])}" for x in rows] + [f"- 합계: {val(total)}"]
+        lines = ["합계에 포함된 구분:"]
+        lines += [f"- {x['label']}: {val(x['value'])}" for x in rows]
+        lines.append(f"- 합계: {val(total)}")
         value = total
+    elif op["op"] == "compare" and len(valid) < 2:
+        # 견줄 값이 하나뿐이면 비교가 아니다 ('A가 A보다 0 많습니다'가 되지 않게): 그 값을 답한다
+        only = valid[0]
+        text = f"{where}의 {qa._josa(only['label'], '은는')} {val(only['value'])}입니다."
+        lines = [f"- {x['label']}: {val(x['value']) if x['value'] is not None else '자료 없음'}"
+                 for x in rows]  # fmt: skip
+        value = only["value"]
     elif op["op"] == "compare":
         hi, lo = (
             sorted(valid, key=lambda x: -x["value"])[0],
@@ -3449,6 +3739,10 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         "categories": rows,
         **{k: first.get(k) for k in ("source", "basis", "tbl_id", "url", "is_projection")},
     }
+    if cells and all(cells):
+        # 칸 여럿으로 계산한 값의 칸: 칸 하나 값(lookup)처럼 남겨 두 지표가 같은 칸들을 더했으면
+        # 같은 값을 두 지표의 답으로 내지 않게 한다 (multi_indicator._distinct_cells)
+        result["source_cell"] = {"op": op["op"], "cells": cells}
     notes = [spec.get("note")] if spec.get("note") else []
     tail = [f"※ {n}" for n in notes]
     tail += [f"출처: {result['source']} ({result['basis']})", f"통계표: {result['url']}"]

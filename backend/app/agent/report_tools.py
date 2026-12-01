@@ -7,6 +7,7 @@
   - ask_stat 은 한 요청에 MAX_ASK_STAT 번까지
 """
 
+import math
 import re
 from typing import Any
 
@@ -14,6 +15,7 @@ from sqlalchemy import text
 
 from app.agent import report_router
 from app.services import figure, report_compare, reports
+from app.services.hcx_client import HcxError
 from app.services.reports import ReportError
 
 MAX_ASK_STAT = 3
@@ -301,7 +303,19 @@ async def ask_stat(ctx: Ctx, question: str = "") -> dict:
     ctx.ask_stat_calls += 1
     from app.services import ask_session
 
-    res = await ask_session.handle(None, question, ctx.user_id, listed=False)
+    try:
+        res = await ask_session.handle(None, question, ctx.user_id, listed=False)
+    except HcxError as e:
+        if not e.is_rate_limit:
+            raise
+        # handle 은 호출 제한으로 못 낸 답을 429 로 알린다 (/ask 가 잠시 뒤 다시 묻게).
+        # 에이전트에게는 이 질문만 못 가져온 결과다: 턴 전체를 실패로 끝내지 않는다
+        wait = f" (약 {math.ceil(e.retry_after)}초 뒤)" if e.retry_after else ""
+        return {
+            "error": f"호출 제한으로 통계를 가져오지 못했습니다{wait}."
+            " 지금까지 결과로 ask_user 하세요",
+            "ask_stat_left": MAX_ASK_STAT - ctx.ask_stat_calls,
+        }
     tid = res.get("turn_id")
     if tid:
         await _join_talk(ctx, tid)

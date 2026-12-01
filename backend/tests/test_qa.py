@@ -89,7 +89,9 @@ def test_compute_group_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     values = [{"region": "인천광역시", "value": 2}, {"region": "부산광역시", "value": 1}]
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(qa.indicators, "spec", lambda name: {"name": name, "method": "lookup"})
-    monkeypatch.setattr(qa, "_compute_lookup", lambda *a: {"status": "ok", "values": values})
+    monkeypatch.setattr(
+        qa.figures, "_compute_lookup", lambda *a: {"status": "ok", "values": values}
+    )
     q = {
         "type": "compare",
         "indicator": "혼인 건수",
@@ -105,7 +107,7 @@ def test_calc_error_hides_internal_text(monkeypatch: pytest.MonkeyPatch) -> None
 
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(qa.indicators, "spec", lambda name: {"name": name, "method": "lookup"})
-    monkeypatch.setattr(qa, "_compute_lookup", broken)
+    monkeypatch.setattr(qa.figures, "_compute_lookup", broken)
     r = qa.compute({"type": "value", "indicator": "혼인 건수", "regions": ["서울"], "year": 2024})
     assert r["status"] == "error" and r["reason"] == qa.CALC_ERROR_TEXT
     assert len(r["error_id"]) == 8 and "raw" not in str(r) and "DT_TEST" not in str(r)
@@ -389,7 +391,7 @@ def test_compute_trend_for_each_region(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(qa.indicators, "spec", lambda name: {"name": name, "method": "lookup"})
-    monkeypatch.setattr(qa, "_compute_lookup", fake)
+    monkeypatch.setattr(qa.figures, "_compute_lookup", fake)
     q = {"type": "trend", "indicator": "출생아 수", "regions": ["서울", "부산"]}
     r = qa.compute(q)
     assert asked == [("trend", ["서울"]), ("trend", ["부산"])]
@@ -404,7 +406,7 @@ def test_trend_for_many_regions_keeps_every_region(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(qa.indicators, "spec", lambda name: {"name": name, "method": "lookup"})
     monkeypatch.setattr(
-        qa,
+        qa.figures,
         "_compute_lookup",
         lambda q, sp, kind, regions, *rest: _region_trend(regions[0], [3, 2, 1]),
     )
@@ -470,7 +472,7 @@ def test_compute_each_indicator(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(qa.indicators, "spec", lambda name: {"name": name, "method": "lookup"})
-    monkeypatch.setattr(qa, "_compute_lookup", fake)
+    monkeypatch.setattr(qa.figures, "_compute_lookup", fake)
     q = {
         "type": "value",
         "indicator": "출생아 수",
@@ -630,7 +632,7 @@ def test_sigungu_future_year_is_prediction_with_sido_projection(monkeypatch) -> 
 
 
 def test_lookup_trend_entirely_before_coverage_is_out_of_range(monkeypatch) -> None:
-    monkeypatch.setattr(qa, "_lookup_span", lambda sp, region, sex: (1990, 2025))
+    monkeypatch.setattr(qa.figures, "_lookup_span", lambda sp, region, sex: (1990, 2025))
     sp = {"name": "이혼 건수"}
     q = {"type": "trend", "start_year": 1970, "end_year": 1980}
     r = qa._lookup_trend(q, sp, "서울", None, "계", None)
@@ -652,10 +654,229 @@ def test_latest_month_out_of_range_retries_with_annual(monkeypatch) -> None:
             return {"status": "out_of_range"}
         return {"status": "ok", "value": 1}
 
-    monkeypatch.setattr(qa, "_compute", fake)
+    monkeypatch.setattr(qa.computing, "_compute", fake)
     assert qa.compute({"asked": {"latest": True}})["status"] == "ok" and seen == [True, False]
     seen.clear()
     assert qa.compute({"asked": {"latest": True}, "year": 2030})["status"] == "out_of_range"
+
+
+@pytest.mark.parametrize("monthly_code", ["11", "26", None])
+def test_population_comparison_and_ranking_use_one_time_basis(monkeypatch, monthly_code) -> None:
+    indicators = qa.indicators
+    regions = [
+        {"region_code": "11", "display": "서울", "region_name": "서울", "kind": "시도"},
+        {"region_code": "26", "display": "부산", "region_name": "부산", "kind": "시도"},
+    ]
+
+    def counts(code, total):
+        return {
+            "year": 2025,
+            "region_code": code,
+            "total": total,
+            "young": 4,
+            "working": 5,
+            "old": 1,
+            "band": total,
+        }
+
+    monkeypatch.setattr(
+        indicators,
+        "_prepare",
+        lambda *a: (
+            "총인구",
+            indicators.INDICATORS["총인구"],
+            regions,
+            None,
+        ),
+    )
+    monkeypatch.setattr(indicators, "_check", lambda *a, **kw: None)
+    monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
+    monkeypatch.setattr(indicators, "kosis_url", lambda *a: None)
+    monkeypatch.setattr(
+        indicators,
+        "_rows",
+        lambda sql, *a: regions if "from regions" in sql else [counts("11", 11), counts("26", 20)],
+    )
+    monkeypatch.setattr(
+        indicators.population_latest,
+        "components_many",
+        lambda codes, sex, period: (
+            {monthly_code: {**counts(monthly_code, 10), "month": 3}}
+            if period == "202503" and monthly_code in codes
+            else {}
+        ),
+    )
+    monkeypatch.setattr(indicators.population_latest, "band", lambda m, *a: m["total"])
+
+    token = qa.lookup.MONTHS.set((3, 3))
+    try:
+        result = indicators.compare("총인구", ["서울", "부산"], 2025)
+        ranking = indicators.rank("총인구", 2025)
+    finally:
+        qa.lookup.MONTHS.reset(token)
+
+    values = {row["region"]: row["value"] for row in result["values"]}
+    if monthly_code is None:
+        assert values == {"서울": 11, "부산": 20}
+        assert [(row["region"], row["value"]) for row in ranking["ranking"]] == [
+            ("부산", 20),
+            ("서울", 11),
+        ]
+        assert not ranking.get("as_of")
+        assert not result.get("as_of")
+        assert result["gap"] == 9
+    else:
+        assert values == (
+            {"서울": 10, "부산": None} if monthly_code == "11" else {"서울": None, "부산": 10}
+        )
+        assert result["as_of"] == "2025년 3월 말"
+        assert result["gap"] is None
+        missing = "부산" if monthly_code == "11" else "서울"
+        assert any(f"({missing})" in note for note in result["notes"])
+        included = "서울" if monthly_code == "11" else "부산"
+        assert [(row["region"], row["value"]) for row in ranking["ranking"]] == [(included, 10)]
+        assert ranking["as_of"] == result["as_of"]
+
+
+def test_annual_population_composition_is_not_labeled_as_monthly(monkeypatch) -> None:
+    composition = {"status": "ok", "indicator": "인구 구성", "year": 2025}
+    monkeypatch.setattr(qa.computing, "compute", lambda q: composition)
+    result = qa._with_months({"months_each": [[3, 3]]})
+    assert "as_of" not in result
+    assert "2025년 연간 값으로 답했습니다" in result["notes"][0]
+
+
+@pytest.fixture
+def population_regions(monkeypatch):
+    indicators = qa.indicators
+    regs = [
+        {"region_code": code, "display": name, "region_name": name, "kind": "시도"}
+        for code, name in [("11", "서울"), ("26", "부산"), ("27", "대구")]
+    ]
+    monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
+    monkeypatch.setattr(indicators, "kosis_url", lambda *args: None)
+    monkeypatch.setattr(indicators, "_rows", lambda sql, *_: regs if "from regions" in sql else [])
+    monkeypatch.setattr(
+        indicators,
+        "_prepare",
+        lambda name, regions, *_: (
+            name,
+            indicators.INDICATORS[name],
+            [r for r in regs if r["display"] in regions],
+            None,
+        ),
+    )
+    return indicators
+
+
+def month_population(year, month, total):
+    return {"year": year, "month": month, "total": total, "young": 1, "working": 3, "old": 5}
+
+
+@pytest.mark.parametrize("matched_month", [None, 7, 8])
+def test_latest_population_comparison_fetches_one_month(
+    monkeypatch, population_regions, matched_month
+):
+    indicators = population_regions
+
+    def data(codes, sex, period=None):
+        if period == "202608" and matched_month == 8 and "26" in codes:
+            return {"26": month_population(2026, 8, 12)}
+        if period == "202607" and matched_month == 7 and "11" in codes:
+            return {"11": month_population(2026, 7, 20)}
+        if period is None:
+            batch = {"11": month_population(2026, 8, 10), "26": month_population(2026, 7, 15)}
+            return {c: batch[c] for c in codes if c in batch}
+        return {}
+
+    monkeypatch.setattr(indicators.population_latest, "components_many", data)
+    out = indicators.compare("총인구", ["서울", "부산"], 2026)
+    assert out["as_of"] == f"2026년 {matched_month or 8}월 말"
+    assert {v["region"]: v["value"] for v in out["values"]} == {
+        "서울": 20 if matched_month == 7 else 10,
+        "부산": {7: 15, 8: 12}.get(matched_month),
+    }
+    assert out["gap"] == {7: 5, 8: 2}.get(matched_month)
+
+
+def test_month_after_annual_coverage_uses_regions_with_values(monkeypatch, population_regions):
+    indicators = population_regions
+    batch = {"11": month_population(2026, 3, 10), "26": month_population(2026, 3, 15)}
+
+    def data(codes, sex, period=None):
+        return {c: batch[c] for c in codes if c in batch} if period == "202603" else {}
+
+    monkeypatch.setattr(indicators.population_latest, "components_many", data)
+    token = qa.lookup.MONTHS.set((3, 3))
+    try:
+        result = indicators.compare("총인구", ["서울", "부산", "대구"], 2026)
+        ranking = indicators.rank("총인구", 2026)
+    finally:
+        qa.lookup.MONTHS.reset(token)
+    assert result["gap"] == 5
+    assert result["values"][-1] == {"region": "대구", "value": None}
+    assert any("대구" in note for note in result["notes"])
+    assert [r["region"] for r in ranking["ranking"]] == ["부산", "서울"]
+    assert ranking["as_of"] == result["as_of"] == "2026년 3월 말"
+
+
+@pytest.mark.parametrize("observed_year", [2025, 2026])
+def test_monthly_trend_with_one_observation_has_no_change(
+    monkeypatch, population_regions, observed_year
+):
+    from app.services import answer_summary
+
+    indicators = population_regions
+    monkeypatch.setattr(
+        indicators.population_latest,
+        "components_many",
+        lambda codes, sex, period=None: (
+            {"11": month_population(observed_year, 3, 10)} if period == f"{observed_year}03" else {}
+        ),
+    )
+    token = qa.lookup.MONTHS.set((3, 3))
+    try:
+        result = indicators.trend("총인구", "서울", observed_year - 1, observed_year)
+    finally:
+        qa.lookup.MONTHS.reset(token)
+    assert len(result["series"]) == 1 and not result["change"]
+    headline = qa.summary(result)
+    assert headline.count(f"{observed_year}년 3월 말") == 1
+    assert "증감을 계산할 수 없습니다" in headline
+    assert answer_summary._trend_headline(result) == headline
+    assert not any("전체 변화" in line for line in qa._body(result))
+
+
+def test_pair_sum_with_a_missing_observation_explains_the_failed_sum(monkeypatch) -> None:
+    def compute(q):
+        if q["year"] == 2025:
+            return {"status": "missing_data", "reason": "부산 자료 없음"}
+        return {"status": "ok", "region": "서울", "year": 2024, "unit": "명", "value": 100}
+
+    monkeypatch.setattr(qa.computing, "_compute", compute)
+    monkeypatch.setattr(qa.get_settings(), "alternative_answer", False)
+    result = qa.compute(
+        {
+            "type": "value",
+            "indicator": "출생아 수",
+            "aggregate": "sum",
+            "pairs": [["서울", 2024], ["부산", 2025]],
+        }
+    )
+    message = qa.summary(result)
+    assert result["status"] == "missing_data" and "value" not in result
+    assert "2025년 부산" in message and "요청한 합계를 계산할 수 없습니다" in message
+
+
+def test_scope_pairs_keeps_different_months_of_the_same_year(monkeypatch) -> None:
+    def places(text):
+        return [region for region in ("서울", "부산") if region in text]
+
+    monkeypatch.setattr(qa.indicators, "find_regions", places)
+    assert qa.scope_pairs("2024년 3월 서울 인구와 2024년 5월 부산 인구") == [
+        ["서울", 2024, [3, 3]],
+        ["부산", 2024, [5, 5]],
+    ]
 
 
 def test_mean_of_regions_averages_ranking(monkeypatch) -> None:
@@ -666,7 +887,7 @@ def test_mean_of_regions_averages_ranking(monkeypatch) -> None:
         assert not q["region_mean"] and q["top"] is None
         return {"status": "ok", "kind": "count", "unit": "명", "ranking": rows, "level": "시도"}
 
-    monkeypatch.setattr(qa, "_compute", fake)
+    monkeypatch.setattr(qa.computing, "_compute", fake)
     r = qa._mean_of_regions({"region_mean": True, "level": "시도", "top": 3})
     assert r["value"] == 15 and r["region"] == "2개 시도 평균" and "ranking" not in r
 
@@ -692,3 +913,16 @@ def test_compare_times_against_nation_is_region_over_nation() -> None:
         ", 0.97배"
     )
     assert qa._times({"region": "A", "value": 0}, {"region": "B", "value": 3}) == ""
+
+
+def test_unpublished_month_names_the_latest_month() -> None:
+    """월별 자료는 있는데 물은 달이 아직 없으면 연간 범위가 아니라 마지막 달로 안내한다"""
+    r = {
+        "status": "out_of_range",
+        "indicator": "출생아 수",
+        "reason": "출생아 수 월별 자료는 2026년 9월까지 있습니다.",
+        "available_years": [1981, 2025],
+        "latest_month": [2026, 9],
+    }
+    text = qa.summary(r)
+    assert "2026년 9월로 다시 질문해 주세요" in text and "1981~2025년" not in text

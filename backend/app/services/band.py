@@ -14,7 +14,9 @@ import re
 import tomllib
 import unicodedata
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import lru_cache
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from app.services import lookup
@@ -52,7 +54,8 @@ class Band:
     open_lo: bool = False  # lo 를 포함하지 않음 (초과)
 
 
-# 칸 이름 → 구간. "1.5㎏미만" · "1.5 - 1.9㎏" · "4.5㎏이상" · "20년이상" · "10~14년" · "0∼4년"
+# 칸 이름 → 구간. "1.5㎏미만" · "1.5 - 1.9㎏" · "4.5㎏이상" · "20년이상" · "10~14년" · "0∼4년" ·
+# "~23주"(23주까지) · "42주~"(42주부터)
 LABEL_PATTERNS = [
     (
         re.compile(rf"^{NUM}{UNIT}?[-~∼]{NUM}{UNIT}$"),
@@ -63,7 +66,13 @@ LABEL_PATTERNS = [
         lambda m: Band(None, float(m[1]), UNITS[m[2]], open_hi=True),
     ),
     (re.compile(rf"^{NUM}{UNIT}이하$"), lambda m: Band(None, float(m[1]), UNITS[m[2]])),
-    (re.compile(rf"^{NUM}{UNIT}(?:이상|초과)$"), lambda m: Band(float(m[1]), None, UNITS[m[2]])),
+    (re.compile(rf"^{NUM}{UNIT}이상$"), lambda m: Band(float(m[1]), None, UNITS[m[2]])),
+    (
+        re.compile(rf"^{NUM}{UNIT}초과$"),
+        lambda m: Band(float(m[1]), None, UNITS[m[2]], open_lo=True),
+    ),
+    (re.compile(rf"^[~∼]{NUM}{UNIT}$"), lambda m: Band(None, float(m[1]), UNITS[m[2]])),
+    (re.compile(rf"^{NUM}{UNIT}[~∼]$"), lambda m: Band(float(m[1]), None, UNITS[m[2]])),
     (re.compile(rf"^{NUM}{UNIT}$"), lambda m: Band(float(m[1]), float(m[1]), UNITS[m[2]])),
 ]
 # 질문의 범위. "2.5kg 미만" · "3kg 이상" · "2.5~3.9kg" · "20년 이상" · "4kg 초과"
@@ -113,7 +122,7 @@ def _within(band: Band, ask: Band) -> bool:
     if band.hi is None and ask.hi is not None:
         return False
     if ask.lo is not None and band.lo is not None:
-        if band.lo < ask.lo or (ask.open_lo and band.lo == ask.lo):
+        if band.lo < ask.lo or (ask.open_lo and band.lo == ask.lo and not band.open_lo):
             return False
     if ask.hi is not None and band.hi is not None:
         if band.hi > ask.hi or (ask.open_hi and band.hi >= ask.hi and not band.open_hi):
@@ -131,12 +140,46 @@ def _straddles(band: Band, ask: Band) -> bool:
 
 
 def _contains(outer: Band, inner: Band) -> bool:
-    lo_ok = outer.lo is None or (inner.lo is not None and inner.lo >= outer.lo)
-    hi_ok = outer.hi is None or (inner.hi is not None and inner.hi <= outer.hi)
+    """outer 가 inner 를 통째로 품는가. 열린 끝('1년 미만'의 1년)은 품지 않는다: '1년 미만'은
+    '1년' 칸을 품지 않는다"""
+    lo_ok = outer.lo is None or (
+        inner.lo is not None
+        and (inner.lo > outer.lo or (inner.lo == outer.lo and (not outer.open_lo or inner.open_lo)))
+    )
+    hi_ok = outer.hi is None or (
+        inner.hi is not None
+        and (inner.hi < outer.hi or (inner.hi == outer.hi and (not outer.open_hi or inner.open_hi)))
+    )
     return lo_ok and hi_ok and outer != inner
 
 
-def union_codes(dim: Dim, ask: Band, *, age: bool = False) -> list[str] | None:
+def _covers_complement(ask: Band, cells: list[tuple[Band, str]]) -> bool:
+    # 표가 표시한 단위에서 연속인지 본다. '2.5~2.9kg' 다음 '3.0~3.4kg'는 이어진다.
+    labels = [label for _, label in cells]
+    labels.extend(f"{v:g}" for v in (ask.lo, ask.hi) if v is not None)
+    places = max((len(f) for label in labels for f in re.findall(r"\.(\d+)", label)), default=0)
+    step = Decimal(1).scaleb(-places)
+
+    def bounds(b: Band) -> tuple[Decimal, Decimal | None]:
+        lo = Decimal(str(b.lo or 0)) + (step if b.open_lo else 0)
+        hi = None if b.hi is None else Decimal(str(b.hi)) - (step if b.open_hi else 0)
+        return lo, hi
+
+    runs = [bounds(b) for b, _ in cells]
+    lo, hi = bounds(ask)
+    return (
+        runs[0][0] == lo
+        and runs[-1][1] == hi
+        and all(
+            prev_hi is not None and prev_hi + step == next_lo
+            for (_, prev_hi), (next_lo, _) in pairwise(runs)
+        )
+    )
+
+
+def union_codes(
+    dim: Dim, ask: Band, *, age: bool = False, complement: bool = False
+) -> list[str] | None:
     """질문 범위가 덮는 칸 코드들. 칸이 경계를 걸치거나 덮는 칸이 없으면 None.
     겹치는 칸(동거기간 '20년이상'과 '20~24년')이 있으면 넓은 칸 하나를 우선한다"""
     bands: dict[str, Band] = {}
@@ -165,13 +208,20 @@ def union_codes(dim: Dim, ask: Band, *, age: bool = False) -> list[str] | None:
     inside = {c: b for c, b in bands.items() if _within(b, ask)}
     if not inside:
         return None
-    exact = [c for c, b in inside.items() if b == ask or (b.lo == ask.lo and b.hi == ask.hi)]
+    exact = [
+        c
+        for c, b in inside.items()
+        if b == ask or (not complement and b.lo == ask.lo and b.hi == ask.hi)
+    ]
     if exact:
         return exact[:1]
 
     # 겹치는 칸 제거: 다른 선택 칸을 통째로 품는 넓은 칸이 있으면 좁은 칸들을 뺀다
     codes = [c for c, b in inside.items() if not any(_contains(o, b) for o in inside.values())]
-    return sorted(codes, key=lambda c: inside[c].lo if inside[c].lo is not None else -1)
+    codes.sort(key=lambda c: inside[c].lo if inside[c].lo is not None else -1)
+    if complement and not _covers_complement(ask, [(inside[c], dim.codes[c]) for c in codes]):
+        return None
+    return codes
 
 
 # ---------------------------------------------------------------- 정의어 (toml [[band_words]])
@@ -195,44 +245,104 @@ class Union:
     dim_no: int
     codes: tuple[str, ...]
     label: str  # 답에 쓰는 말 ("저체중아(2.5kg 미만)")
+    defined: bool = False  # 정의어에서 온 구간 ('고령산모'): 질문이 그 조건을 이름으로 말했다
 
 
-def find(texts: list[str], dims: list[Dim], region_dim: int | None) -> list[Union]:
+def asked_words(texts: list[str]) -> list[Word]:
+    """질문 글에 나온 정의어 ('고령산모' · '저체중아')"""
+    norm = _norm(" ".join(t for t in texts if t))
+    return [w for w in words() if _norm(w.word) in norm]
+
+
+def excludes_word(text: str, word: str) -> bool:
+    """정의어 바로 뒤에 붙은 제외 표현 ('저체중아를 제외한', '저체중아가 아닌')."""
+    tail = r"(?:\([^()]*\))?(?:은|는|이|가|을|를)?(?:제외|빼고|뺀|아닌)"
+    return bool(re.search(re.escape(_norm(word)) + tail, _norm(text)))
+
+
+def _excluded_band(ask: Band) -> tuple[Band, str] | None:
+    if ask.lo is None and ask.hi is not None:
+        label = f"{ask.hi:g}{ask.unit} {'이상' if ask.open_hi else '초과'}"
+        return Band(ask.hi, None, ask.unit, open_lo=not ask.open_hi), label
+    if ask.hi is None and ask.lo is not None:
+        label = f"{ask.lo:g}{ask.unit} {'이하' if ask.open_lo else '미만'}"
+        return Band(None, ask.lo, ask.unit, open_hi=not ask.open_lo), label
+    return None
+
+
+def _intersection(a: Band, b: Band) -> Band | None:
+    lower = [v for v in (a.lo, b.lo) if v is not None]
+    upper = [v for v in (a.hi, b.hi) if v is not None]
+    lo, hi = max(lower, default=None), min(upper, default=None)
+    open_lo = any(v.lo == lo and v.open_lo for v in (a, b))
+    open_hi = any(v.hi == hi and v.open_hi for v in (a, b))
+    if lo is not None and hi is not None and (lo > hi or (lo == hi and (open_lo or open_hi))):
+        return None
+    return Band(lo, hi, a.unit, open_hi=open_hi, open_lo=open_lo)
+
+
+def defined_axes(texts: list[str]) -> list[str]:
+    """글에 나온 정의어가 가리키는 축 이름 ('고령산모' → '모의 연령', '황혼이혼' → '결혼생활기간' ·
+    '동거기간'): 그 조건으로 나뉜 표를 찾는 말"""
+    return list(dict.fromkeys(a for w in asked_words(texts) for a in w.dim.split("|")))
+
+
+def _axis_of(d: Dim, dim_word: str, title: str) -> bool:
+    """정의어가 가리킨 축인가. dim 은 '|'로 이름 여럿 ('결혼생활기간|동거기간': 같은 축을 표마다
+    다르게 부른다). 항목(0번) 칸이 그 축의 구간이면 축 이름이 '항목'이라 표 이름으로 본다
+    ('모의 연령별(5세간격) 출생' 표의 항목 '35-39세(명)')"""
+    names = [d.name, title] if d.no == 0 and title else [d.name]
+    return any(_norm(w) in _norm(n) for w in dim_word.split("|") for n in names)
+
+
+def find(texts: list[str], dims: list[Dim], region_dim: int | None, title: str = "") -> list[Union]:
     """질문 글(또는 조건 말)에서 단위 있는 범위 · 정의어를 찾아 각 축의 구간 합으로 잇는다"""
     out: list[Union] = []
     seen: set[int] = set()
     joined = " ".join(t for t in texts if t)
-    norm = _norm(joined)
-    asks: list[tuple[Band, str, str | None]] = [(b, shown, None) for b, shown in parse_ask(joined)]
-    for w in words():
-        if _norm(w.word) in norm:
-            for b, shown in parse_ask(w.range):
-                asks.append((b, f"{w.word}({shown})", w.dim))
-            if w.range.endswith(("세 이상", "세 미만", "세 이하")) or "세" in w.range:
-                if parsed := lookup.parse_age(w.range):
-                    asks.append(
-                        (
-                            Band(
-                                float(parsed[0]),
-                                None if parsed[1] is None else float(parsed[1]),
-                                "세",
-                            ),
-                            f"{w.word}({w.range})",
-                            w.dim,
-                        )
-                    )
-    for ask, shown, dim_word in asks:
+    defined = asked_words(texts)
+    excluded_words = {w for w in defined if excludes_word(joined, w.word)}
+    excluded_asks: list[tuple[Band, str, str | None]] = []
+    included_asks: list[tuple[Band, str, str | None]] = []
+    for w in defined:
+        ranges = parse_ask(w.range)
+        if "세" in w.range and (parsed := lookup.parse_age(w.range)):
+            lo, hi = parsed
+            ranges.append((Band(float(lo), None if hi is None else float(hi), "세"), w.range))
+        for b, shown in ranges:
+            if w in excluded_words:
+                if excluded := _excluded_band(b):
+                    complement, label = excluded
+                    excluded_asks.append((complement, f"{w.word} 제외({label})", w.dim))
+            else:
+                included_asks.append((b, f"{w.word}({shown})", w.dim))
+    # 제외 표현의 괄호 속 정의는 포함 조건이 아니다.
+    explicit: list[tuple[Band, str, str | None]] = [
+        (b, shown, None)
+        for b, shown in parse_ask(joined)
+        if not any(_norm(shown) == _norm(w.range) for w in excluded_words)
+    ]
+    for ask, shown, dim_word in [*excluded_asks, *explicit, *included_asks]:
         for d in dims:
             if d.no == region_dim or d.no in seen:
                 continue
-            if dim_word and _norm(dim_word) not in _norm(d.name):
+            if dim_word and not _axis_of(d, dim_word, title):
                 continue
             age = ask.unit == "세"
             if age and not (dim_word and d.is_age()):
                 continue  # 사람 연령은 lookup._age_codes 가 맡는다. 정의어가 가리킨 연령 축만
-            codes = union_codes(d, ask, age=age)
+            excluded = (ask, shown, dim_word) in excluded_asks
+            narrowed, label = ask, shown
+            if excluded:
+                for bound, literal, _ in explicit:
+                    if bound.unit == ask.unit:
+                        narrowed = _intersection(narrowed, bound)
+                        if narrowed is None:
+                            break
+                        label = f"{label} · {literal}"
+            codes = union_codes(d, narrowed, age=age, complement=excluded) if narrowed else None
             if codes:
-                out.append(Union(d.no, tuple(codes), shown))
+                out.append(Union(d.no, tuple(codes), label, defined=dim_word is not None))
                 seen.add(d.no)
                 break
     return out

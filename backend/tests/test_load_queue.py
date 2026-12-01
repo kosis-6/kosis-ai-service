@@ -48,8 +48,8 @@ def _ask_with(monkeypatch, error):
     def compute(parsed):
         raise error
 
-    monkeypatch.setattr(qa, "understand", understand)
-    monkeypatch.setattr(qa, "compute", compute)
+    monkeypatch.setattr(qa.understanding, "understand", understand)
+    monkeypatch.setattr(qa.computing, "compute", compute)
     return asyncio.run(qa.ask("서울 전입자 수"))
 
 

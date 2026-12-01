@@ -19,6 +19,7 @@ from __future__ import annotations
 import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 OPS = ("get", "change", "combine", "rank", "filter", "pick")
@@ -133,6 +134,13 @@ def validate(steps: list[dict], n_indicators: int) -> list[str]:
                 out.append(f"step {i}: combine 은 a · b 가 필요")
             if s.get("how") not in COMBINE_HOW:
                 out.append(f"step {i}: combine.how {s.get('how')!r}")
+            if "rhs_factor" in s and not (
+                s.get("how") == "diff"
+                and isinstance(s["rhs_factor"], (int, float))
+                and math.isfinite(s["rhs_factor"])
+                and s["rhs_factor"] >= 0
+            ):
+                out.append(f"step {i}: rhs_factor 는 차이에 쓰는 유한한 배수")
         elif op == "rank":
             if "of" not in s:
                 out.append(f"step {i}: rank 는 of 가 필요")
@@ -204,9 +212,8 @@ def change(t: Table, from_: str, to: str, how: str = "diff") -> Table:
     rows = {r: {label: _change_value(v.get(p0), v.get(p1), how)} for r, v in t.rows.items()}
     unit = {"diff": "%p" if t.unit == "%" else t.unit, "rate": "%", "ratio": "배"}[how]
     how_ko = {"diff": "변화", "rate": "증감률", "ratio": "배"}[how]
-    out = Table(
-        rows, t.indicator, unit, f"{t.label or t.indicator or ''} {p0}→{p1} {how_ko}".strip()
-    )
+    # 두 시점은 결과의 시점(period)이 말한다: 이름에 또 넣으면 '2016년→2025년 인구 2016→2025 증감률'
+    out = Table(rows, t.indicator, unit, f"{t.label or t.indicator or ''} {how_ko}".strip())
     # 답에 "41.36% → 45.83% (+4.47%p)"처럼 전 · 후 값을 같이 보이도록 남긴다
     out.meta["from_to"] = {r: (v.get(p0), v.get(p1)) for r, v in t.rows.items()}
     out.meta["from_to_unit"] = t.unit
@@ -223,7 +230,9 @@ def _combine_value(a: float | None, b: float | None, how: str, scale: float) -> 
     return _round(a - b)  # diff · which_larger
 
 
-def combine(a: Table, b: Table, how: str, scale: float = 1.0) -> Table:
+def combine(
+    a: Table, b: Table, how: str, scale: float = 1.0, *, rhs_factor: float | None = None
+) -> Table:
     """같은 지역 · 같은 시점끼리. 한쪽이 시점 하나뿐이면 그 값을 모든 시점에 쓴다"""
     regions = [r for r in a.regions() if r in b.rows]
     if not regions:
@@ -239,7 +248,11 @@ def combine(a: Table, b: Table, how: str, scale: float = 1.0) -> Table:
         for p in periods:
             va = ra.get(p, next(iter(ra.values())) if len(ra) == 1 else None)
             vb = rb.get(p, next(iter(rb.values())) if len(rb) == 1 else None)
-            row[p] = _combine_value(va, vb, how, scale)
+            if rhs_factor is not None and va is not None and vb is not None:
+                # 십진수 배수의 경계에서 110 < 1.1 × 100 처럼 틀리지 않게 한다.
+                row[p] = float(Decimal(str(va)) - Decimal(str(rhs_factor)) * Decimal(str(vb)))
+            else:
+                row[p] = _combine_value(va, vb, how, scale)
             if how == "which_larger" and va is not None and vb is not None:
                 larger[r] = "a" if va > vb else "b" if vb > va else "같음"
         rows[r] = row
@@ -247,7 +260,7 @@ def combine(a: Table, b: Table, how: str, scale: float = 1.0) -> Table:
         raise PlanError("missing_data", None, "두 결과에 겹치는 시점이 없음")
     unit = {
         "sum": a.unit,
-        "diff": a.unit,
+        "diff": "%p" if a.unit == b.unit == "%" else a.unit,
         "which_larger": a.unit,
         "ratio": "%" if scale == 100 else "배",
     }
@@ -257,6 +270,9 @@ def combine(a: Table, b: Table, how: str, scale: float = 1.0) -> Table:
         out.label = (
             f"{a.label or ''} {'+' if how == 'sum' else '÷'} {b.label or ''} {how_ko}".strip()
         )
+    if rhs_factor is not None:
+        left, right = a.label or a.indicator or "", b.label or b.indicator or ""
+        out.label = f"{left} − ({right} × {rhs_factor:g})"
     if larger:
         out.meta["larger"] = larger
     return out
@@ -291,7 +307,7 @@ def filter_(t: Table, cond: dict[str, Any]) -> Table:
         keep = [
             r
             for r, v in values.items()
-            if r != base_region and (v > base if key == "above" else v < base)
+            if r not in (NATION, base_region) and (v > base if key == "above" else v < base)
         ]
     elif key in ("top_pct", "bottom_pct"):
         ranked = sorted(
@@ -349,7 +365,13 @@ async def run(plan: dict, get: Getter, trace: dict | None = None) -> tuple[Table
             elif op == "change":
                 t = change(results[s["of"]], s["from"], s["to"], s.get("how", "diff"))
             elif op == "combine":
-                t = combine(results[s["a"]], results[s["b"]], s["how"], float(s.get("scale") or 1))
+                t = combine(
+                    results[s["a"]],
+                    results[s["b"]],
+                    s["how"],
+                    float(s.get("scale") or 1),
+                    rhs_factor=s.get("rhs_factor"),
+                )
             elif op == "rank":
                 t = rank(results[s["of"]], s.get("top"), s.get("top_pct"), bool(s.get("ascending")))
             elif op == "filter":

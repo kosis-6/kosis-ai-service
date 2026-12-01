@@ -7,8 +7,8 @@ from app.services import indicators, qa
 
 @pytest.fixture(autouse=True)
 def no_region_db(monkeypatch):
-    monkeypatch.setattr(qa, "_full_region_names", lambda *args: None)
-    monkeypatch.setattr(qa, "_ground_regions", lambda *args: None)
+    monkeypatch.setattr(qa.grounding, "_full_region_names", lambda *args: None)
+    monkeypatch.setattr(qa.grounding, "_ground_regions", lambda *args: None)
     monkeypatch.setattr(indicators, "find_regions", lambda *args: [])
     monkeypatch.setattr(indicators, "_data_years", lambda: (1990, 2025))
 
@@ -65,7 +65,7 @@ def test_unspecified_period_is_cleared(question):
 
 def test_split_compute_runs_both_sexes(monkeypatch):
     monkeypatch.setattr(
-        qa, "_compute", lambda q: {"status": "ok", "indicator": "총인구", "sex": q["sex"]}
+        qa.computing, "_compute", lambda q: {"status": "ok", "indicator": "총인구", "sex": q["sex"]}
     )
     result = qa.compute(correct("서울 남녀 인구 비교", type="compare"))
     assert [part["sex"] for part in result["split"]] == ["남", "여"]

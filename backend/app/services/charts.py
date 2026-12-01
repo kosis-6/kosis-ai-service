@@ -218,15 +218,115 @@ def _parts(result: dict) -> dict | None:
     }
 
 
+def _pairs(result: dict) -> dict | None:
+    """묶음마다 지역 · 연도가 다른 값 ('2020년 서울' · '2025년 부산')을 막대로. 막대 이름의 시점은
+    그 값의 기준 시점이다 ('2026년 10월 말 부산': 연간 값과 섞여 보이지 않게)"""
+    parts = result["split"]
+    rows = [
+        {"label": _title(_when(p), p.get("region")), "value": p["value"]}
+        for p in parts
+        if _number(p.get("value"))
+    ]
+    if len(rows) < 2:
+        return None
+    return {
+        "type": "bar",
+        "title": _title(parts[0].get("indicator"), _sex(parts[0])),
+        "category": "지역 · 연도",
+        "rows": rows,
+        "note": None,
+        "unit": parts[0].get("unit") or "",
+    }
+
+
+def _indicators(result: dict) -> dict | None:
+    """지표마다 나눠 답한 값을 한 그래프로 ('개 보유 가구' · '고양이 보유 가구'). 단위가 같은
+    지표만 한 축에 놓는다 (명과 %를 한 그래프에 섞지 않는다). 값 하나씩이면 지표별 막대, 모두
+    추이면 지표별 꺾은선"""
+    parts = result["split"]
+    units = {p.get("unit") for p in parts}
+    if len(parts) < 2 or len(units) != 1 or None in units or any(p.get("split") for p in parts):
+        return None
+    unit = units.pop()
+    regions = {p.get("region") for p in parts}
+    where = parts[0].get("region") if len(regions) == 1 else None
+    shared_sex = len({_sex(p) for p in parts}) == 1
+    sex = _sex(parts[0]) if shared_sex else None
+
+    def sex_label(p: dict) -> str | None:
+        return None if shared_sex else _sex(p) or "(전체)"
+
+    if all(p.get("series") for p in parts):
+        by_year = [
+            {s["year"]: s["value"] if _number(s.get("value")) else None for s in p["series"]}
+            for p in parts
+        ]
+        years = sorted({y for values in by_year for y in values})
+        rows = [
+            {"label": f"{y}", "value": None, "values": [values.get(y) for values in by_year]}
+            for y in years
+        ]
+        if len(rows) < 2 or len(regions) != 1:
+            return None
+        months = {p.get("month_label") for p in parts}
+        month = parts[0].get("month_label") if len(months) == 1 else None
+        names = [
+            _title(
+                p.get("indicator"), p.get("month_label") if len(months) > 1 else None, sex_label(p)
+            )
+            for p in parts
+        ]
+        return {
+            "type": "line",
+            "title": _title(where, f"{rows[0]['label']}~{rows[-1]['label']}년", month, sex),
+            "category": "연도",
+            "rows": rows,
+            "series": names,
+            "unit": unit,
+            "crowded": len(names) > MAX_LINES,
+        }
+    if any(p.get("series") for p in parts) or not all(_number(p.get("value")) for p in parts):
+        return None
+    periods = {_when(p) for p in parts}
+    rows = [
+        {
+            "label": _title(
+                _when(p) if len(periods) > 1 else None,
+                p.get("region") if len(regions) > 1 else None,
+                p.get("indicator"),
+                sex_label(p),
+            ),
+            "value": p["value"],
+        }
+        for p in parts
+    ]
+
+    return {
+        "type": "bar",
+        "title": _title(_when(parts[0]) if len(periods) == 1 else None, where, sex),
+        "category": "지표",
+        "rows": rows,
+        "note": None,
+        "unit": unit,
+    }
+
+
 def build(result: dict | None) -> dict | None:
     if not result or result.get("status") != "ok":
         return None
-    if result.get("split"):
+    if result.get("split") and result.get("split_by") == "pair":
+        chart = _pairs(result)
+    elif result.get("split") and result.get("split_by") == "indicator":
+        chart = _indicators(result)
+    elif result.get("split"):
         chart = _lines(result) if result.get("split_by") == "region" else None
     elif result.get("series"):
         chart = _line(result)
     elif result.get("values"):
         chart = _bar(result, result["values"])
+    elif result.get("ranking") and result.get("filtered"):
+        # 조건 거르기 결과도 지역 목록을 ranking 에 싣지만 순위가 아니다 ('N위' 안내 없이)
+        chart = _bar(result, result["ranking"], result.get("order"))
     elif result.get("ranking"):
         chart = _bar(result, result["ranking"], result.get("order"), ranked=True)
     elif result.get("parts"):
