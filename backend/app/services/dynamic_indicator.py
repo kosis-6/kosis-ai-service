@@ -857,6 +857,10 @@ def choose(
             plan.sex_dim = d
         elif d.no not in (0, region_dim) and d.is_age() and d.total():
             plan.age_dim = d
+    if plan.sex_dim is None and sex == "여" and search.FEMALE_ONLY_TABLE.search(_norm(tbl_nm)):
+        # (실험 12/01) 표 전체가 여성을 센 표(기혼여성 · 가임여성 …): 성별 칸이 없어도 '여' 조건은
+        # 이미 채워졌다 (잇기 binding.bind 는 이렇게 본다. 규칙 칸 고르기만 표를 떨어뜨렸다)
+        sex = "계"
     if plan.sex_dim is None and sex in ("남", "여"):
         return None, "표에 성별 구분이 없음"
     if plan.age_dim is None and parsed.get("ages"):
