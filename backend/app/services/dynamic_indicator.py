@@ -2329,6 +2329,31 @@ HANDOFF_STATUSES = ("ok", "partial_match")
 WHOLE_COUNTRY = {"전국", "우리나라", "한국", "대한민국", "국내"}
 
 
+def spouse_not_sex(parsed: dict, understanding: dict) -> bool:
+    """표 찾기가 배우자 조건(spouse: 외국인 아내 · 외국인 남편)을 읽었고 성별은 비워 뒀는데
+    질문 이해가 성별을 남 · 여로 둔 경우, 질문 단위 조건(parsed)의 성별을 '계'로 되돌린다.
+    '외국인 여성과 결혼한 사람들'의 '여성'은 배우자이지 성별 조건이 아니다.
+
+    표 계산 조건(to_parsed) · 지표별 계산 · 나누기(cross_indicator) · 화면의 조건 표시가 모두
+    parsed 를 다시 읽으므로, 한 곳만 고치면 다음 단계가 '여'를 되살린다. 그래서 표 계산의
+    입구에서 parsed 를 한 번 고친다 (제자리에서 바꾼다)"""
+    cond = understanding.get("conditions") or {}
+    spouse = understanding.get("spouse")
+    if (
+        not spouse
+        or cond.get("sex") not in (None, "", "계")
+        or parsed.get("sex") not in ("남", "여")
+    ):
+        return False
+    before = parsed["sex"]
+    parsed["sex"] = "계"
+    parsed.pop("split_sex", None)
+    parsed.setdefault("corrections", []).append(
+        f"sex: '{before}' → '계' (배우자 조건 '{spouse}'의 성별 낱말)"
+    )
+    return True
+
+
 def to_parsed(understanding: dict, parsed: dict, *, question: str = "") -> tuple[dict, dict]:
     cond = understanding.get("conditions") or {}
     q = dict(parsed)
@@ -2520,6 +2545,7 @@ async def compute_from_handoff(
     (_compute_target 의 repick_one). recell 은 표 경로의 질문당 상한(_recell_budget)을 쓰지 않는다:
     판정 고리 몫은 repick 한 번에 1회 (docs/agent_redesign_2026-11-26.md 2-2)"""
     progress.now(progress.COMPUTE)
+    spouse_not_sex(parsed, (found.get("handoff") or {}).get("understanding") or {})
     if repick is not None:
         trace.setdefault("dynamic", [])
         h = found.get("handoff") or {}

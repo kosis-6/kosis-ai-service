@@ -1201,6 +1201,52 @@ def test_search_handoff_keeps_corrected_sex_for_household_member_terms(question,
     assert parsed["sex"] == sex and "sex" not in diff
 
 
+@pytest.mark.parametrize(
+    ("spouse", "search_sex", "sex", "after"),
+    [
+        ("외국인 아내", None, "여", "계"),  # '외국인 여성과 결혼한' 의 여성은 배우자
+        ("외국인 남편", None, "남", "계"),
+        ("외국인 아내", "계", "여", "계"),
+        ("외국인 아내", "여", "여", "여"),  # 표 찾기도 성별을 읽었으면 그대로
+        (None, None, "여", "여"),  # 배우자 조건이 없으면 그대로
+        ("외국인 아내", None, "계", "계"),
+    ],
+)
+def test_spouse_words_are_not_a_sex_condition(spouse, search_sex, sex, after) -> None:
+    u = _understanding(spouse=spouse)
+    u["conditions"]["sex"] = search_sex
+    parsed = {**BASE, "sex": sex, "split_sex": True}
+    changed = d.spouse_not_sex(parsed, u)
+    assert parsed["sex"] == after and changed is (after != sex)
+    if changed:
+        assert "split_sex" not in parsed
+        assert parsed["corrections"] == [
+            f"sex: '{sex}' → '계' (배우자 조건 '{spouse}'의 성별 낱말)"
+        ]
+
+
+def test_handoff_drops_spouse_sex_for_every_later_step(computed, monkeypatch) -> None:
+    """표 계산 입구에서 질문 단위 조건을 고쳐, 표 계산과 그 뒤 단계가 모두 '계'를 본다
+    ('2015년 외국인 여성과 결혼한 사람들 중의 이혼률': '여'로 남아 표마다
+    '성별 구분 없음'으로 빠졌다)"""
+    seen = []
+    build = d.build
+
+    def spy(tbl_id, question, parsed, forced=None, slots=None):
+        seen.append(parsed.get("sex"))
+        return build(tbl_id, question, parsed, forced, slots)
+
+    monkeypatch.setattr(d, "build", spy)
+    parsed = {**BASE, "sex": "여"}
+    cands = [_cand("A", 1, picked=True, checks={"year": True}, review={"match": "exact"})]
+    res = asyncio.run(
+        d.compute_from_handoff(Q1, parsed, _found(cands, _understanding(spouse="외국인 아내")), {})
+    )
+    assert res["status"] == "ok"
+    assert seen and set(seen) == {"계"}
+    assert parsed["sex"] == "계"
+
+
 def test_school_going_is_commute_only_with_movement() -> None:
     assert {"통근", "통학"} <= {
         w for w in ("통근", "통학") if w in d.table_words("출근하거나 학교 가는 사람 수")
