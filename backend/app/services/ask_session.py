@@ -79,16 +79,22 @@ TABLES = "tables"
 ASK_INDICATOR = "asked_place"
 REGION_RETRY_STATUSES = ("missing_data", "no_region_level")
 TYPES = {"value", "trend", "compare", "rank", "composition"}
-CHART_VIEWS = ("line", "bar", "table")
+CHART_VIEWS = charts.VIEWS
 NO_CONDITIONS = {"other", "parse_error", None}
 
-# 순서대로 본다: '막대그래프'는 bar, 모양을 말하지 않은 '그래프로'는 chart(직전 차트의 기본 모양)
+# 순서대로 본다: '막대그래프'는 bar, 모양을 말하지 않은 '그래프로'는 chart(직전 차트의 기본 모양).
+# '증감 막대'는 bar보다 먼저, '지도로 그려'는 chart보다 먼저 본다
 CHART_WORDS = {
     "table": re.compile(r"표\s*로|표\s*형태|표로\s*정리|테이블"),
+    "change": re.compile(
+        r"(?:증감|늘고\s*준|변화량|증감폭)\s*(?:막대|그래프|차트)"
+        r"|증감\s*으로(?=\s*(?:보여|그려|바꿔|볼))"
+    ),
     "bar": re.compile(r"막대(?![하한])"),
     "line": re.compile(r"꺾은\s*선|선\s*그래프|라인|(?<![가-힣])선\s*으로"),
     "pie": re.compile(r"원\s*그래프|원형|파이|도넛"),
     "scatter": re.compile(r"산점도|산포도|스캐터"),
+    "map": re.compile(r"(?<![가-힣])지도(?![가-힣])|지도\s*(?:로|에|위|상)"),
     "chart": re.compile(r"그래프|차트|시각화|그림\s*으로|그려"),
 }
 CHART_REQUEST = re.compile(
@@ -115,12 +121,28 @@ _CHART_PARTICLE = r"으로|로|는|은|도|요|가|을|를|에|서|이"
 CHART_ONLY_REST = re.compile(rf"(?:{_CHART_FILLER}|{_CHART_VERB}|{_CHART_PARTICLE}|[\s?.!~,])*")
 # 모양을 정하지 않는 차트 말 ('표 말고 그래프로'의 '표'). '통계표'의 표는 아니다
 CHART_NOUN = re.compile(r"(?<![가-힣])표")
-CHART_NAMES = {"line": "꺾은선 그래프", "bar": "막대그래프", "parts": "구성비 막대그래프"}
+CHART_NAMES = {
+    "line": "꺾은선 그래프",
+    "bar": "막대그래프",
+    "parts": "구성비 막대그래프",
+    "pie": "원그래프",
+    "change": "증감 막대그래프",
+    "scatter": "산점도",
+    "map": "지도",
+}
 CHART_CANNOT = {
     "line": "꺾은선은 연도별 추이에만 씁니다",
-    "pie": "원그래프는 지원하지 않습니다",
-    "scatter": "산점도는 지원하지 않습니다",
+    "bar": "두 지표는 단위가 달라 한 막대그래프에 놓지 않습니다",
+    "pie": f"원그래프는 전체를 나눈 구성비(항목 {charts.MAX_PARTS}개까지)에만 씁니다",
+    "change": "증감 막대는 연도별 추이에만 씁니다",
+    "scatter": (
+        f"산점도는 여러 지역({charts.MIN_SCATTER_POINTS}곳 이상)의 두 지표를"
+        " 함께 본 결과에만 씁니다"
+    ),
+    "map": f"지도는 시도나 시군구마다 값이 있는 결과({charts.MIN_MAP_REGIONS}곳 이상)에만 씁니다",
 }
+# 그래프 종류를 정하는 보기 (막대 · 꺾은선 · 표는 차트 종류에 따라 이름이 달라진다)
+NAMED_VIEWS = ("pie", "change", "scatter", "map")
 SUMMARY_REQUEST = re.compile(
     r"^\s*((한|두|세)\s*줄로|짧게|간단히|간단하게|간략히)?\s*(요약|정리)\s*"
     r"(좀\s*)?(해\s*(줘요?|주세요|줄래요?|봐요?|주라)?|부탁\s*(해요?|합니다|드려요)?)?\s*[.!?~]*$"
@@ -1532,7 +1554,7 @@ def redraw(
     되묻지 않는다: 무엇을 원하는지(그림 바꾸기)는 분명하다.
     split_by: 직전 답이 지표별로 나눈 답이면 "indicator" (값이 여럿이라 '값이 하나라'가 아니다)"""
     if not chart:
-        prefix = f"{CHART_CANNOT[view]}. " if view in ("scatter", "pie") else ""
+        prefix = f"{CHART_CANNOT[view]}. " if view in NAMED_VIEWS else ""
         if status == "ok" and split_by == "indicator":
             # 지표마다 나눠 답한 값은 여럿이다 ('값이 하나라'가 아니다). 단위가 같은 지표는
             # 차트가 있다(charts._indicators): 여기는 단위나 모양(값 · 추이)이 다른 지표다
@@ -1560,6 +1582,9 @@ def redraw(
 
 
 def chart_name(chart: dict, view: str | None = None) -> str:
+    view = view or chart.get("view")
+    if view in NAMED_VIEWS:
+        return CHART_NAMES[view]
     if charts.crowded(chart):
         return "지역별 꺾은선 그래프"
     return CHART_NAMES["bar" if view == "bar" and chart["type"] == "line" else chart["type"]]
@@ -1568,7 +1593,7 @@ def chart_name(chart: dict, view: str | None = None) -> str:
 def reshape(chart: dict, view: str) -> tuple[dict, str | None]:
     """차트를 view 모양으로 → (차트, 못 그린 이유). 못 그리면 그릴 수 있는 기본 모양으로 둔다"""
     kind = chart["type"]
-    shown = {**chart, "view": "bar" if kind == "parts" else kind}
+    shown = {**chart, "view": charts.default_view(chart)}
     if view == "chart":
         return shown, None
     if charts.view_fits(chart, view):
