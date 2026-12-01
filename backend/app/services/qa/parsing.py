@@ -32,6 +32,7 @@ from app.services.qa.patterns import (
     FEMALE_BIRTH_WORDS,
     MALE_BIRTH_WORDS,
     NATIVE_PARTS,
+    NOW_WORD,
     PCT_ASK,
     PERIOD_KINDS,
     REGISTERED_POPULATION,
@@ -41,6 +42,7 @@ from app.services.qa.patterns import (
     SURVEY_ASK,
     YEAR,
     YEAR_NUMBER,
+    YEAR_VS_NOW,
 )
 
 logger = logging.getLogger(__name__)
@@ -341,7 +343,8 @@ def _apply_time(question, parsed, fix, today):
     refs = timeref.find(question)
     if not refs:
         parsed.pop("time_refs", None)
-        _drop_unsaid_years(question, parsed, fix, set())
+        touched = _year_vs_now(question, parsed, fix, today)
+        _drop_unsaid_years(question, parsed, fix, touched)
         return
     end = None
     said = sorted({int(y) for y in YEAR.findall(question)})
@@ -389,6 +392,30 @@ def _apply_time(question, parsed, fix, today):
                 fix(key, None, "질문에 숫자로 없는 연도 (상대 기간은 코드가 센다)")
     _drop_unsaid_years(question, parsed, fix, touched)
     parsed["time_refs"] = resolved
+
+
+def _year_vs_now(question, parsed, fix, today) -> set[str]:
+    """'2000년과 최근 서울 인구 비교': 숫자 연도 하나와 지금을 견준다. '2000년부터 지금까지'
+    (timeref until_now)와 같게 시작은 그 해, 끝은 비워 가장 최근 자료까지 본다. 그래야 올해 월별
+    최신 달(2026년 10월 말)까지 들고, '2025년과 최근'처럼 연간 자료 마지막 해를 물어도 두 번째
+    시점이 남는다. 끝이 없으면 '질문에 없는 연도'로 지워져 그 한 해 값으로 답했다 (11/30 S-21,
+    #291 리뷰). 고친 칸 이름을 돌려준다"""
+    said = sorted({int(y) for y in YEAR.findall(question)})
+    if len(said) != 1 or not (m := YEAR_VS_NOW.search(question)):
+        return set()
+    if parsed.get("type") not in ("compare", "value", "trend", None) or said[0] >= today.year:
+        return set()
+    now = re.search(NOW_WORD, m[0])[0]
+    why = f"'{said[0]}년과 {now}' = {said[0]}년부터 가장 최근 자료까지"
+    if parsed.get("start_year") != said[0]:
+        fix("start_year", said[0], why)
+    for key in ("end_year", "year"):
+        if parsed.get(key) is not None:
+            fix(key, None, why)
+    if parsed.get("type") != "trend":
+        fix("type", "trend", "그 해와 최근 두 시점을 견줌 (그 사이 추이)")
+    parsed["time_refs"] = [{"expr": now, "kind": "vs_now"}]
+    return {"start_year", "end_year", "year"}
 
 
 def _drop_unsaid_years(question, parsed, fix, touched):

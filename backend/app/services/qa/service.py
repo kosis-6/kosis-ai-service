@@ -14,13 +14,14 @@ from app.services import (
     flow,
     indicators,
     load_queue,
+    lookup,
     progress,
     slots,
     substitute,
     table_cache,
 )
 from app.services.qa import computing, correction, figures, parsing, understanding, wording
-from app.services.qa.patterns import PERIOD_KINDS
+from app.services.qa.patterns import PERIOD_KINDS, SUPPRESSED_GUIDE, SUPPRESSED_WHY
 
 RECENT_WORDS = re.compile(r"최근|최신|현재|요즘|요새|지금|올해|금년")
 
@@ -148,6 +149,34 @@ def _add_data_end_note(parsed, result, today=None):
     holder["notes"] = [*(holder.get("notes") or []), note]
 
 
+def _suppressed(result: dict, flags: list | None) -> dict:
+    """값을 낸 답인데 값이 모두 비었고 값이 없는 칸이 모두 비공개(X)면 비밀보호 안내
+    (dynamic_indicator.suppressed_answer 와 같은 말). flags 는 lookup._empty_marks 가 값 없는 칸마다
+    남긴 표시(없는 행 · 표시 없는 빈 칸은 None). 하나라도 X 가 아니거나 값이 있으면 그대로 둔다:
+    X 칸과 그냥 빈 칸이 섞인 답을 통째로 비공개라 하지 않게 (11/30 #291 리뷰)"""
+    from app.services.dynamic_indicator import has_values
+
+    if not flags or any(f != "X" for f in flags) or result.get("status") != "ok":
+        return result
+    if has_values(result):
+        return result
+    if "value" in result and result["value"] is None and result.get("region"):
+        head = wording._value_text(result).replace(
+            "자료가 없습니다.", "값이 'X'로 표시되어 알 수 없습니다."
+        )
+    else:
+        head = "질문한 조건의 칸은 값이 'X'로 표시되어 알 수 없습니다."
+    kept = ("indicator", "region", "year", "sex", "unit", "source", "basis", "tbl_id", "url")
+    return {
+        **{k: result[k] for k in kept if result.get(k) is not None},
+        "status": "missing_data",
+        "reason": f"{head} {SUPPRESSED_WHY}",
+        "guide": SUPPRESSED_GUIDE,
+        "suppressed": True,
+        "final": True,  # 비공개는 다른 통계표에서도 같다: 표를 다시 찾지 않는다 (searchable_after)
+    }
+
+
 async def answer(parsed, trace=None, question=""):
     progress.now(progress.COMPUTE)
     trace = {} if trace is None else trace
@@ -171,7 +200,16 @@ async def answer(parsed, trace=None, question=""):
         result = await run_in_threadpool(ask_followup.missing_year, parsed)
     else:
         notes = await _refresh_recent(question, parsed, trace)
-        result = await _compute_fetching(parsed, trace)
+        # 사전 경로도 빈 칸의 표시(flag)를 모은다: 표 경로(dynamic_indicator._try_once)만 모아,
+        # 비공개(X) 칸이 "자료가 없습니다" · status ok 로 나갔다 (11/30 S-39 양구군 80~84세)
+        flags = [] if lookup.EMPTY_FLAGS.get() is None else None
+        flag_scope = lookup.EMPTY_FLAGS.set(flags) if flags is not None else None
+        try:
+            result = await _compute_fetching(parsed, trace)
+        finally:
+            if flag_scope is not None:
+                lookup.EMPTY_FLAGS.reset(flag_scope)
+        result = _suppressed(result, flags)
         if notes and result.get("status") == "ok":
             result["notes"] = list(result.get("notes") or []) + notes
         _add_data_end_note(parsed, result)

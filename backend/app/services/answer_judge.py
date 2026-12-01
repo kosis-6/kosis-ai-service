@@ -102,6 +102,17 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         shown = ", ".join(f"{x.get('label')} {x.get('share')}%" for x in parts[:8])
         more = f" 외 {len(parts) - 8}개" if len(parts) > 8 else ""
         return [f"형태: 구성비 — 전체를 {len(parts)}개 항목으로 나눈 비중 ({shown}{more})"]
+    if (cats := p.get("categories")) and p.get("parts_op") == "sum":
+        # 표의 칸 여럿을 더한 답 (dynamic_indicator.parts_answer): '구분별 값'으로만 적으면
+        # 판정이 "합산해야 함"으로 막는다 (11/30 S-16 걸어서 · 자전거)
+        # 값이 없는 칸은 더하지 않았다: 더한 칸만 적고 빠진 칸을 밝힌다 (#291 리뷰)
+        added = [c for c in cats if isinstance(c.get("value"), (int, float))]
+        names = ", ".join(str(c.get("label")) for c in added[:6])
+        more = f" 외 {len(added) - 6}개" if len(added) > 6 else ""
+        line = f"형태: 합계 — {names}{more}를 더한 값 ({len(added)}개)"
+        if missing := [str(c.get("label")) for c in cats if c not in added]:
+            line += f". {', '.join(missing)}은(는) 자료가 없어 더하지 않음"
+        return [line]
     if cats := p.get("categories"):
         # 값이 큰 순으로 보여 준다: 분류 순위("어느 나라 사람이 제일 많아")의 답은 categories 에
         # 모든 구분이 표 순서대로 들어 있어, 앞 다섯 개만 보이면 판정이 순위를 못 뽑았다고 봤다
@@ -202,6 +213,16 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         lines.insert(0, f"계산 순서(코드가 차례로 계산함): {result['steps_text']}")
         for n in [str(x) for x in result.get("notes") or []][:3]:
             lines.insert(1, f"앞 단계 결과: {n}")
+    ends = {(p["series"][0]["year"], p["series"][-1]["year"]) for p in parts if p.get("series")}
+    if (two := (parsed or {}).get("two_points")) and tuple(two) in ends:
+        # 이어 묻기가 앞 질문의 two_points 를 물려받아도 실제 추이의 처음 · 끝과 같을 때만 적는다
+        # 두 연도 비교 → 그 기간의 추이 (qa._one_region_years): 판정이 "두 시점을 물었는데 N개
+        # 연도로 답함"으로 막지 않게, 처음 → 끝 변화량이 두 시점의 비교라는 것을 적는다 (11/30 S-50)
+        lines.append(
+            f"형태 설명: {two[0]}년과 {two[1]}년 두 시점을 견준 질문은 그 사이 연도를 함께 보여 "
+            f"주는 추이로 답한다. 처음({two[0]}년) → 끝({two[1]}년) 변화량 · 증감률이 두 시점의 "
+            "비교다 (기간이 다른 것이 아님)"
+        )
     if cc := substitute.common_change(result):
         # 대안 답변 (substitute): 판정이 바꾼 조건을 틀린 것으로 보지 않게
         lines.append(

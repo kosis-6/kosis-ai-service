@@ -188,6 +188,7 @@ _EXPORTS = {
     ),
     "service": (
         "_add_data_end_note",
+        "_suppressed",
         "answer",
         "ask",
         "flow_result",

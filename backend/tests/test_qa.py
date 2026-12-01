@@ -915,6 +915,88 @@ def test_compare_times_against_nation_is_region_over_nation() -> None:
     assert qa._times({"region": "A", "value": 0}, {"region": "B", "value": 3}) == ""
 
 
+def _empty_cell(flag):
+    async def compute(parsed, trace):
+        from app.services import lookup
+
+        if flag and (flags := lookup.EMPTY_FLAGS.get()) is not None:
+            flags.append(flag)
+        return {
+            "status": "ok",
+            "indicator": "미혼 인구",
+            "region": "강원특별자치도 양구군",
+            "year": 2025,
+            "sex": "여",
+            "unit": "명",
+            "value": None,
+            "source": "출처 (DT_1MR2060)",
+            "basis": "기준",
+            "tbl_id": "DT_1MR2060",
+            "url": "u",
+        }
+
+    return compute
+
+
+def test_dictionary_answer_says_suppressed_cell(monkeypatch) -> None:
+    # 11/30 S-39: 사전 경로가 비공개(X) 칸을 "자료가 없습니다" · status ok 로 냈다
+    async def no_refresh(question, parsed, trace):
+        return []
+
+    monkeypatch.setattr(qa.service, "_refresh_recent", no_refresh)
+    monkeypatch.setattr(qa.service, "_compute_fetching", _empty_cell("X"))
+    parsed = {"indicator": "미혼 인구", "type": "value", "regions": ["양구군"], "year": 2025}
+    res = asyncio.run(qa.answer(parsed, {}, "2025년 양구군 80~84세 여자 미혼 인구"))
+    assert res["status"] == "missing_data" and res["result"]["final"] is True
+    assert "값이 'X'로 표시되어 알 수 없습니다" in res["answer"]
+    assert "(비밀보호)" in res["answer"]
+
+
+@pytest.mark.parametrize("flags", [None, [], ["-"]])
+def test_empty_cell_without_x_is_left_as_is(flags) -> None:
+    empty = asyncio.run(_empty_cell(None)({}, {}))
+    assert qa._suppressed(empty, flags) is empty
+    filled = {**empty, "value": 3}
+    assert qa._suppressed(filled, ["X"]) is filled
+
+
+@pytest.mark.parametrize(
+    ("flags", "suppressed"),
+    [(["X"], True), (["X", "X"], True), (["X", None], False), ([None], False), (["X", "-"], False)],
+)
+def test_suppressed_only_when_every_empty_cell_is_x(flags, suppressed) -> None:
+    # 11/30 #291 리뷰: X 칸과 그냥 빈 칸 · 없는 칸이 섞인 답을 통째로 비공개라 하지 않는다
+    empty = asyncio.run(_empty_cell(None)({}, {}))
+    got = qa._suppressed(empty, flags)
+    assert (got["status"] == "missing_data") is suppressed
+    assert got is empty or suppressed
+
+
+@pytest.mark.parametrize(("y0", "suggested"), [(2010, True), (2000, False)])
+def test_projection_offered_only_when_just_the_end_is_in_the_future(
+    monkeypatch, y0, suggested
+) -> None:
+    # 11/30 #291 S-21: '2000년과 최근'(2000 ~ 올해)이 수록 기간(2008~2025) 앞이라 넘었는데
+    # 끝(올해)도 넘는다고 2026년 장래추계를 대안으로 붙였다. 시작이 앞서면 대안 없이 다른
+    # 통계표를 찾게 둔다
+    from app.services import indicators
+
+    monkeypatch.setattr(indicators, "_not_yet", lambda *a: None)
+    monkeypatch.setattr(indicators, "_years_of", lambda ind: (2008, 2025, False))
+    monkeypatch.setattr(indicators, "_out_of_range_reason", lambda lo, hi, ind: "범위 밖")
+    monkeypatch.setattr(indicators, "projection", lambda name, code, year: {"status": "ok"})
+    monkeypatch.setattr(indicators, "_base", lambda name, ind, status, **kw: {"status": status})
+    reg = {
+        "kind": "시도",
+        "region_code": "11",
+        "region_name": "서울특별시",
+        "display": "서울특별시",
+    }
+    out = indicators._check("총인구", {"projection_c3": "x"}, reg, y0, 2026)
+    assert out["status"] == "out_of_range"
+    assert ("suggestion" in out) is suggested
+
+
 def test_unpublished_month_names_the_latest_month() -> None:
     """월별 자료는 있는데 물은 달이 아직 없으면 연간 범위가 아니라 마지막 달로 안내한다"""
     r = {

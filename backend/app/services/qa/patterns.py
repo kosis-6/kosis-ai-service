@@ -245,6 +245,12 @@ SPAN = re.compile(
 )
 YEAR_NUMBER = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 YEAR = re.compile(r"((?:19|20)\d{2})\s*년(?!대(?!비)|생)")
+NOW_WORD = r"(?:최근|지금|현재|요즘)"
+WITH_WORD = r"(?:과|와|이랑|랑|하고|및|vs|VS)"
+YEAR_VS_NOW = re.compile(
+    rf"(?:19|20)\d{{2}}\s*년?\s*{WITH_WORD}\s*{NOW_WORD}(?!\s*\d)"
+    rf"|{NOW_WORD}\s*{WITH_WORD}\s*(?:19|20)\d{{2}}\s*년?"
+)
 YEAR_WORDS = re.compile(r"(?<![청소노중장성])년|때|당시|해(?![가-힣])")
 HAE_ATTACHED = ("그", "첫", "이듬", "다음")
 HAE_SPACED = (*HAE_ATTACHED, "이", "한", "같은", "어느", "몇")
@@ -539,3 +545,12 @@ QUARTER = re.compile(r"([1-4])\s*분기")
 
 
 _josa, _ro = josa, ro
+
+
+SUPPRESSED_WHY = (
+    "값이 아주 작아(5 미만 등) 개인이 드러날 수 있을 때 통계 작성 기관이 공표하지 않는 칸입니다"
+    "(비밀보호)."
+)
+SUPPRESSED_GUIDE = (
+    "대신 더 넓은 구분(합계, 더 넓은 연령 구간, 시도 단위)의 값은 확인할 수 있습니다."
+)

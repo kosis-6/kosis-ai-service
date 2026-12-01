@@ -238,6 +238,23 @@ def test_describe_orders_categories_by_value_and_says_top_n() -> None:
     assert "값이 큰 순으로 (나, 다, 가)" in answer_judge.describe(res)
 
 
+def test_describe_says_cells_were_summed() -> None:
+    # 11/30 S-16: 걸어서 + 자전거를 더한 답이 '구분별 값'으로 보여 판정이 "합산해야 함"으로 막았다
+    res = {
+        "status": "ok",
+        "indicator": "통근 통학 인구",
+        "value": 7525077,
+        "parts_op": "sum",
+        "categories": [
+            {"label": "걸어서", "value": 7083654},
+            {"label": "자전거", "value": 441423},
+        ],
+    }
+    text = answer_judge.describe(res)
+    assert "형태: 합계 — 걸어서, 자전거를 더한 값 (2개)" in text
+    assert "구분별 값" not in text
+
+
 def test_describe_composition_lists_its_parts_not_one_value() -> None:
     # 11/29 점검: 구성비 답이 '형태: 값 하나'로 보여 판정이 "값 하나로 답함"으로 막았다
     res = {
@@ -336,3 +353,37 @@ def test_describe_does_not_call_a_measured_value_a_projection() -> None:
         {**base, "year": 2040, "value": 8000000, "scenario": "중위", "notes": []}
     )
     assert projected and "장래추계 통계표의 추계값" in projected
+
+
+def test_describe_says_two_year_compare_is_answered_as_trend() -> None:
+    # 11/30 S-50: "2010년과 2025년 비교"를 추이로 답했는데 판정이 "기간이 다름"으로 막았다
+    series = [{"year": y, "value": 10 - (y - 2010)} for y in range(2010, 2026)]
+    res = {"status": "ok", "indicator": "총인구", "region": "서울특별시", "series": series}
+    text = answer_judge.describe(res, {"two_points": [2010, 2025]})
+    assert "2010년과 2025년 두 시점을 견준 질문은 그 사이 연도를 함께 보여 주는 추이로" in text
+    assert "형태 설명" not in answer_judge.describe(res, {})
+    assert "형태 설명" not in answer_judge.describe(res, {"two_points": [2015, 2025]})
+
+
+def test_describe_sum_names_only_the_cells_it_added() -> None:
+    # #291 리뷰: 한 칸이 비어도 '걸어서, 자전거를 더한 값'으로 적었다
+    res = {
+        "status": "ok",
+        "indicator": "통근 통학 인구",
+        "value": 7083654,
+        "parts_op": "sum",
+        "categories": [
+            {"label": "걸어서", "value": 7083654},
+            {"label": "자전거", "value": None},
+        ],
+    }
+    text = answer_judge.describe(res)
+    assert "형태: 합계 — 걸어서를 더한 값 (1개). 자전거은(는) 자료가 없어 더하지 않음" in text
+
+
+def test_two_points_line_needs_both_years_in_the_series() -> None:
+    # #291 리뷰: 첫해(2010)가 비어 실제로는 2011 → 2012 를 계산했는데 2010 → 2012 로 전하면 안 된다.
+    # 추이는 빈 해를 series 에 넣지 않으므로 처음 해가 달라 설명 줄을 붙이지 않는다
+    series = [{"year": 2011, "value": 10}, {"year": 2012, "value": 9}]
+    res = {"status": "ok", "indicator": "총인구", "region": "서울특별시", "series": series}
+    assert "형태 설명" not in answer_judge.describe(res, {"two_points": [2010, 2012]})

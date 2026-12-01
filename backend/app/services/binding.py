@@ -619,7 +619,10 @@ def retry_plan(b: Binding, question: str, parsed: dict, ratio_ok: bool = False) 
                 or bool(RANK_ASK.search(question))
             )
             codes = [c for c in di._leaf_codes(d) if not (rank and RANK_SKIP.search(d.codes[c]))]
-            group = (x.dim, codes, "rank" if rank else "compare")
+            # '국적별 이혼 통계'처럼 분류를 통째로 물은 말은 비교가 아니라 목록이다. 비교 말이
+            # 없는데 compare 로 두면 가장 큰 칸과 가장 작은 칸을 견준 답이 나갔다 (11/30 S-40)
+            compare = di._multi_op(question) == "compare"
+            group = (x.dim, codes, "rank" if rank else "compare" if compare else "list")
         elif len(x.codes) > 1:
             group = (x.dim, list(x.codes), di._multi_op(question) or "sum")
         else:
