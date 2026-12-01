@@ -3378,3 +3378,17 @@ def test_all_members_of_a_group_read_the_group_total() -> None:
     assert d._named_subtotal(two, "가 추이") is None  # 묶음이 여럿이면 칸 고르기가 정한다
     assert d._group_total(two, ["A1", "A2"]) == "A0"
     assert d._group_total(two, ["A1", "B1"]) is None
+
+
+def test_binding_that_only_names_the_counted_unit_is_not_an_answer() -> None:
+    """(12/01) 잇기가 표가 세는 대상의 합계 칸('가구-계')만 이었으면 조건을 이은 것이 아니다:
+    그 칸으로 답하지 않고 칸 고르기로 넘긴다. 다른 칸을 이었으면 그대로 쓴다"""
+    from app.services.binding import Binding, Bound
+
+    name = "가구원수별/동물 보유 유형별가구-시도"
+    unit = Bound("word", "가구-계", "value", 0, ["T00"], ["가구-계"])
+    total = Bound("가구원수", "계", "total", 2, ["000"], ["계"])
+    cell = Bound("word", "보유가구-계", "value", 0, ["T20"], ["보유가구-계"])
+    assert d.only_counted_unit(Binding("T", bound=[unit, total]), name)
+    assert not d.only_counted_unit(Binding("T", bound=[cell, total]), name)
+    assert not d.only_counted_unit(Binding("T", bound=[total]), name)  # 이은 말이 없으면 해당 없음

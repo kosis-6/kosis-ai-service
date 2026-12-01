@@ -144,6 +144,21 @@ class Dim:
         return len(ages) >= 3 and len(ages) * 2 >= len(self.codes)
 
 
+def only_counted_unit(b, tbl_nm: str) -> bool:
+    """잇기 결과가 '표가 세는 대상의 합계 칸'(가구 표의 '가구-계') 말고는 질문의 말을 칸에 잇지
+    못했는가. 합계로 둔 분류(by=total) · 지역 · 시점은 조건을 이은 것이 아니다"""
+    counted = _norm(table_subject(tbl_nm))
+    words = [x for x in b.bound if x.by not in ("total", "forced", "table")]
+    if not counted or not words:
+        return False
+    return all(
+        x.cond == "word"
+        and x.names
+        and all(TOTAL_SUFFIX.sub("", _norm(n)).strip("-_ ") == counted for n in x.names)
+        for x in words
+    )
+
+
 def _sex_group_total(d: "Dim") -> str | None:
     """성별 칸이 '묶음_남자' · '묶음_여자' 꼴일 때 그 묶음의 계 칸 ('묶음_계'). 없으면 None"""
     codes = d.sex_codes()
@@ -3008,6 +3023,12 @@ async def _compute_target(
             plan = await run_in_threadpool(binding.retry_plan, b, question, q_used)
         except Exception:
             logger.exception("잇기로 다시 계산할 칸 만들기 실패: %s", tbl_id)
+            return None, None
+        if plan is not None and only_counted_unit(b, entry.get("tbl_nm") or ""):
+            # (실험 12/01) 잇기가 이은 것이 표가 세는 대상의 합계 칸뿐이다 ('가구 수'의 '가구' →
+            # '가구-계'). 무엇을 세는지 말했을 뿐 질문의 조건을 이은 것이 아니다: 이 칸으로 답하면
+            # 조건을 버린 전체 값이 나간다. 규칙 칸 고르기와 같은 기준으로 칸 고르기 LLM 에 넘긴다
+            sub["dynamic"][-1]["binding_skip"] = "세는 대상의 합계 칸만 이어짐"
             return None, None
         if plan is None:
             sub["dynamic"][-1]["binding_skip"] = (
