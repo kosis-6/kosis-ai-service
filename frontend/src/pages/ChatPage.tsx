@@ -307,24 +307,6 @@ export function ChatPage() {
           </section>
         )}
         <div className="side-bottom">
-          <div className="guide">
-            <span className="guide-icon">
-              <Icon name="chart" size={18} />
-            </span>
-            <p className="guide-title">
-              궁금한 통계,
-              <br />
-              시작은 질문 하나로
-            </p>
-            <p className="guide-text">
-              주제와 기간, 대상을 함께 알려주면 더 알맞은 통계표를 찾을 수 있어요.
-            </p>
-            <hr />
-            <a className="guide-link" href="https://kosis.kr" target="_blank" rel="noopener">
-              KOSIS 국가통계포털
-              <Icon name="external" size={14} />
-            </a>
-          </div>
           {user ? (
             <div className="account">
               <span className="account-mark" aria-hidden="true">

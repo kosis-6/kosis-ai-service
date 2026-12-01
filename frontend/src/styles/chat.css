@@ -71,29 +71,6 @@ body[data-page="chat"] {
 .menu-item[aria-current="page"] { background: var(--accent-soft); }
 .menu-item[aria-current="page"] .icon { color: var(--ink); }
 .side-bottom { display: flex; flex-direction: column; gap: 16px; }
-.guide {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 20px;
-  border-radius: 16px;
-  background: var(--panel);
-}
-.guide-icon {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  background: var(--accent-soft);
-}
-.guide-title { font-size: 16px; font-weight: 600; line-height: 24px; }
-.guide-text { color: var(--muted); font-size: 12px; line-height: 18px; text-wrap: pretty; }
-.guide hr { width: 100%; height: 1px; margin: 0; border: 0; background: var(--line); }
-.guide-link { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 500; line-height: 16px; text-decoration: none; }
-.guide-link .icon { color: var(--muted); }
-.guide-link:hover { text-decoration: underline; }
 .account { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .account-mark {
   flex: none;
