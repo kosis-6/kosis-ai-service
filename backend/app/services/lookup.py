@@ -269,6 +269,7 @@ def _conds(src, item_key, filters, age_codes):
 
 
 EMPTY_FLAGS: ContextVar[list | None] = ContextVar("empty_flags", default=None)
+HIDDEN = partial_table.HIDDEN
 MONTHS: ContextVar[tuple[int, int] | None] = ContextVar("months", default=None)
 
 
@@ -308,12 +309,22 @@ def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, month
     지역 코드는 region_code_map으로 맞춘다. 같은 원래 코드가 연도에 따라 다른 기준 코드가 되므로
     (예: 부천 원미구 2015년 41195, 2024년 41192) 그 연도에 유효한 대응만 쓴다.
     장래추계는 추계 당시 행정구역 기준이라 유효 연도를 보지 않는다.
+    더하는 칸 중 하나라도 비공개(X)면 그 합은 None 이다: X 는 값이 있는데 감춘 칸이라 빼고 더하면
+    실제보다 작은 값이 정확한 값처럼 나간다.
     이 질문에서 칸만 받은 표면 받은 행으로 같은 계산을 한다 (partial_table.sum_rows)"""
     tbl = src["table"]
     if (part := partial_table.active(tbl)) is not None:
-        return partial_table.sum_rows(
-            part, src, codes, y0, y1, item_key, filters, age_codes, group_dim, _projection(tbl)
-        )
+        flags = EMPTY_FLAGS.get()
+        marks: list | None = [] if flags is not None else None
+        got = partial_table.sum_rows(
+            part, src, codes, y0, y1, item_key, filters, age_codes, group_dim, _projection(tbl),
+            marks,
+        )  # fmt: skip
+        if flags is not None:
+            national = part.region_dim is None or src.get("national_only")
+            places = ("00",) if national else codes
+            flags += marks + _absent_marks({(k[0], str(k[1])) for k in got}, y0, y1, False, places)
+        return got
     period_sql, year_sql, period_params = _period_where(y0, y1, monthly)
     conds, params = _conds(src, item_key, filters, age_codes)
     complete_dims = set(src.get("complete_dims") or [])
@@ -361,7 +372,8 @@ def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, month
     flag_sql = ", max(v.flag) filter (where v.value is null) as flag" if flags is not None else ""
     rows = _rows(
         f"""
-        select {year_sql} as year, {rc} as rc{part}, sum(v.value)::float8 as v, count(v.value) as n
+        select {year_sql} as year, {rc} as rc{part}, sum(v.value)::float8 as v, count(v.value) as n,
+               count(*) filter (where v.value is null and v.flag = '{HIDDEN}') as hidden
                {flag_sql}
         from stat_value v{region_sql}
         where v.tbl_key = ? and {period_sql}
@@ -379,7 +391,7 @@ def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, month
 
     if flags is not None:
         flags += _empty_marks(rows, y0, y1, monthly, ("00",) if region_dim is None else codes)
-    return {key(r): (r["v"] if r["n"] else None) for r in rows}
+    return {key(r): (r["v"] if r["n"] and not r["hidden"] else None) for r in rows}
 
 
 def _asked_periods(y0, y1, monthly):
@@ -394,13 +406,21 @@ def _asked_periods(y0, y1, monthly):
 
 
 def _empty_marks(rows, y0, y1, monthly, codes):
-    """값이 없는 칸마다 그 표시: 빈 행은 flag(X 등, 없으면 None), 물었는데 행이 아예 없는
-    (시점, 지역)은 None. 비공개 안내(qa._suppressed)는 이것이 모두 X 일 때만 낸다: 여러 칸을 나눠
-    계산할 때 X 칸과 그냥 빈 칸 · 없는 칸이 섞여도 전체를 비공개로 보지 않게 (11/30 #291 리뷰)"""
+    """값이 없는 칸마다 그 표시: 빈 행은 flag(X 등, 없으면 None), 더한 칸 중 X 가 있어 합을 못 낸
+    행은 X, 물었는데 행이 아예 없는 (시점, 지역)은 None. 비공개 안내(qa._suppressed)는 이것이 모두
+    X 일 때만 낸다: 여러 칸을 나눠 계산할 때 X 칸과 그냥 빈 칸 · 없는 칸이 섞여도 전체를 비공개로
+    보지 않게"""
+    marks = [
+        HIDDEN if r.get("hidden") else r.get("flag") for r in rows if not r["n"] or r.get("hidden")
+    ]
     present = {(r["year"], str(r["rc"])) for r in rows}
-    marks = [r.get("flag") for r in rows if not r["n"]]
+    return marks + _absent_marks(present, y0, y1, monthly, codes)
+
+
+def _absent_marks(present, y0, y1, monthly, codes):
+    """물었는데 행이 아예 없는 (시점, 지역)마다 None"""
     asked = [(p, str(c)) for p in _asked_periods(y0, y1, monthly) for c in codes]
-    return marks + [None for k in asked if k not in present]
+    return [None for k in asked if k not in present]
 
 
 def _fetch(src, codes, y0, y1, age_codes=None, parts=None):

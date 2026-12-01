@@ -33,8 +33,10 @@ from app.services import (
     table_cache,
 )
 from app.services.memory_cache import MISSING, MemoryCache
+from app.services.qa.patterns import SUPPRESSED_GUIDE, SUPPRESSED_WHY
 
 logger = logging.getLogger(__name__)
+HIDDEN_TEXT = "비공개(X)"  # 값이 'X'(비밀보호)인 칸을 답에 적는 말 ('자료 없음'과 나눈다)
 
 SAFE_TOTAL = re.compile(
     r"(?<!특)성별|연령|각세|나이|국적|교육정도|혼인상태|가구원수|세대구성|거처|점유형태|사용방수|직업|산업|"
@@ -3488,9 +3490,7 @@ async def _compute_target(
         if hidden and not is_ok(res):
             trace["handoff"]["used"] = {"tbl_id": entry["tbl_id"], "kind": entry["kind"]}
             trace["handoff"]["suppressed"] = entry["tbl_id"]
-            return await run_in_threadpool(
-                suppressed_answer, q, entry["tbl_id"], hidden.get("cells") or ""
-            )
+            return await run_in_threadpool(_suppressed_from, q, entry["tbl_id"], hidden)
         if res is not None and res.get("status") == "ok":
             trace["handoff"]["used"] = {"tbl_id": entry["tbl_id"], "kind": entry["kind"]}
             last = sub["dynamic"][-1] if sub["dynamic"] else {}
@@ -3656,7 +3656,7 @@ async def _substituted(
                 "대안 답변", "비공개", f"{entry['tbl_id']} {swap.before} → {swap.after} 칸이 X"
             )
             return await run_in_threadpool(
-                suppressed_answer, {**q, **swap.change}, entry["tbl_id"], hidden.get("cells") or ""
+                _suppressed_from, {**q, **swap.change}, entry["tbl_id"], hidden
             )
         if ok:
             trace["substitute"] = log
@@ -3809,9 +3809,7 @@ async def cached_answer(question: str, parsed: dict, trace: dict) -> dict | None
         if dropped := {k: v for k, v in saved.items() if k not in forced}:
             step["cache_dropped"] = dropped
         if step.get("flag") == "X":
-            res = await run_in_threadpool(
-                suppressed_answer, parsed, plan["tbl_id"], step.get("cells") or ""
-            )
+            res = await run_in_threadpool(_suppressed_from, parsed, plan["tbl_id"], step)
             res["trace"] = trace
         elif res is not None and res.get("status") != "ok":
             step.setdefault("skip", f"캐시한 표로 답하지 못함 ({res.get('status')})")
@@ -3997,6 +3995,14 @@ async def _try_once(
             return res, None
         step["skip"] = res.get("answer", "")[:60]
         step["skip_kind"] = SKIP_MISSING if res["status"] == "missing_data" else SKIP_CELLS
+        if (got := res.get("result") or {}).get("suppressed"):
+            # 칸 여럿 중 비공개(X) 칸이 있어 값을 못 냄: 칸 하나가 X 일 때처럼 비공개 안내로 끝낸다
+            step["flag"] = "X"
+            step["hidden_cells"] = got.get("hidden_cells")
+            if got.get("visible"):
+                step["wider"] = "공표된 칸의 값: " + ", ".join(got["visible"]) + "."
+            if got.get("reason"):
+                step["x_reason"] = got["reason"]
         return None, None
     flags: list = []
     flag_scope = lookup.EMPTY_FLAGS.set(flags)
@@ -4017,6 +4023,10 @@ async def _try_once(
         # X 칸과 그냥 빈 칸이 섞이면 비공개 안내를 내지 않는다 (qa._suppressed 와 같은 규칙)
         if flags and all(f == "X" for f in flags):
             step["flag"] = "X"
+            try:
+                step["wider"] = await run_in_threadpool(wider_text, parsed, spec) or None
+            except Exception:
+                logger.exception("비공개 칸의 더 넓은 구분 값 읽기 실패: %s", tbl_id)
         return None, None
     if res["status"] in ("ok", "out_of_range", "band_mismatch"):
         return res, None
@@ -4084,10 +4094,20 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     years = list(range(y0, y1 + 1)) if op["op"] == "sum" and y0 and y1 and y0 < y1 else [year]
     rows, first = [], None
     cells = []  # 계산에 쓴 칸 (lookup 의 source_cell): 지표끼리 같은 칸으로 계산했는지 견준다
+    outer = lookup.EMPTY_FLAGS.get()
     for code, label in zip(op["codes"], op["labels"], strict=True):
         total_of_code = 0
+        hidden = False
         for y in years:
-            r = lookup.value(_set_code(spec, op["col"], code), region, y, sex)
+            # 칸마다 값 없는 까닭(비공개 X)을 따로 모은다: 어느 칸이 비공개인지 답에 밝힌다
+            marks: list = []
+            token = lookup.EMPTY_FLAGS.set(marks)
+            try:
+                r = lookup.value(_set_code(spec, op["col"], code), region, y, sex)
+            finally:
+                lookup.EMPTY_FLAGS.reset(token)
+            if outer is not None:
+                outer += marks
             if r.get("status") != "ok" and op["op"] in ("rank", "list"):
                 total_of_code = None
                 break
@@ -4097,9 +4117,12 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
             cells.append(r.get("source_cell"))
             if r.get("value") is None:
                 total_of_code = None
+                hidden = bool(marks) and all(m == lookup.HIDDEN for m in marks)
                 break
             total_of_code += r["value"]
-        rows.append({"label": label, "value": total_of_code})
+        rows.append(
+            {"label": label, "value": total_of_code, **({"hidden": True} if hidden else {})}
+        )
     # 표에 이름이 같은 칸이 둘 있고 한쪽만 값이 있으면 빈 쪽을 뺀다 (DT_1B85B21 '몽골' 1928 · 1929:
     # "몽골: 자료 없음"과 "몽골: 54건"이 함께 나갔다, 11/30 S-40)
     filled = {x["label"] for x in rows if x["value"] is not None}
@@ -4110,8 +4133,17 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     when = f"{years[0]}~{years[-1]}년" if len(years) > 1 else f"{year}년"
     where = f"{when} {first.get('region') or region}"
     valid = [x for x in rows if x["value"] is not None]
+    hidden = [x for x in rows if x.get("hidden")]
+
+    def val(v):
+        return qa._val(v, unit)
+
+    def shown(x):
+        return HIDDEN_TEXT if x.get("hidden") else val(x["value"])
+
     if op["op"] == "sum" and len(valid) != len(rows):
-        missing = ", ".join(x["label"] for x in rows if x["value"] is None)
+        gone = [x for x in rows if x["value"] is None]
+        missing = ", ".join(x["label"] for x in gone)
         reason = f"{where}의 {missing} 자료가 없어 요청한 합계를 계산할 수 없습니다."
         result = {
             **{k: first[k] for k in ("source", "basis", "tbl_id", "url") if k in first},
@@ -4119,12 +4151,22 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
             "indicator": name,
             "reason": reason,
         }
-        return {"status": result["status"], "answer": reason, "result": result}
+        if all(x.get("hidden") for x in gone):
+            # 더할 칸이 비공개(X)다: 나머지만 더하면 실제보다 작은 합이 된다. 공표된 칸은 보여 준다
+            result.update(
+                reason=f"{where}의 {missing} 칸은 값이 'X'로 표시되어 요청한 합계를 계산할 수 "
+                f"없습니다. {SUPPRESSED_WHY}",
+                suppressed=True,
+                hidden_cells=f"{op['dim']} {missing}",
+                visible=[f"{x['label']} {val(x['value'])}" for x in valid],
+            )
+        return {"status": result["status"], "answer": result["reason"], "result": result}
     if not valid:
-        return {"status": "missing_data", "answer": "", "result": {"status": "missing_data"}}
-
-    def val(v):
-        return qa._val(v, unit)
+        result = {"status": "missing_data"}
+        if hidden and len(hidden) == len(rows):
+            names = ", ".join(x["label"] for x in hidden)
+            result.update(suppressed=True, hidden_cells=f"{op['dim']} {names}")
+        return {"status": "missing_data", "answer": "", "result": result}
 
     lines = []
     if op["op"] == "sum":
@@ -4143,8 +4185,11 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         # 견줄 값이 하나뿐이면 비교가 아니다 ('A가 A보다 0 많습니다'가 되지 않게): 그 값을 답한다
         only = valid[0]
         text = f"{where}의 {qa._josa(only['label'], '은는')} {val(only['value'])}입니다."
-        lines = [f"- {x['label']}: {val(x['value']) if x['value'] is not None else '자료 없음'}"
-                 for x in rows]  # fmt: skip
+        if hidden:
+            # 견줄 상대가 비공개(X)다: 한쪽 값만 내고 비교할 수 없다고 밝힌다
+            names = ", ".join(x["label"] for x in hidden)
+            text += f" {qa._josa(names, '은는')} 값이 'X'(비밀보호로 비공개)라 비교할 수 없습니다."
+        lines = [f"- {x['label']}: {shown(x)}" for x in rows]
         value = only["value"]
         done = {"op": "value", "labels": [only["label"]]}
     elif op["op"] == "compare":
@@ -4170,7 +4215,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         # 두지 않는다: 가장 큰 칸을 두면 보고서 대표 수치에 칸 이름 없이 전체 값처럼 들어갔다
         # (#291 리뷰). 값이 있는지는 categories 로 본다 (has_values)
         text = f"{where}의 {op['dim']} {qa._josa(name, '은는')} 다음과 같습니다."
-        lines = [f"- {x['label']}: {val(x['value'])}" for x in rows]
+        lines = [f"- {x['label']}: {shown(x)}" for x in rows]
         value = None
         done = {"op": "list", "dim": op.get("dim"), "labels": [x["label"] for x in rows]}
     else:
@@ -4186,6 +4231,9 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
             f"가장 많은 {len(top)}개는 {listed}입니다."
         )
         lines = [f"{i}. {x['label']}: {val(x['value'])}" for i, x in enumerate(top, 1)]
+        if hidden:
+            names = ", ".join(x["label"] for x in hidden)
+            lines.append(f"※ {names}: 값이 'X'(비밀보호로 비공개)라 순위에서 뺐습니다.")
         value = top[0]["value"]
         done = {"op": "rank", "dim": op.get("dim"), "top": len(top), "of": len(valid)}
         done["labels"] = [x["label"] for x in top]
@@ -4281,16 +4329,22 @@ def band_answer(parsed: dict, tbl_id: str, miss: BandMiss) -> dict:
     }
 
 
-def suppressed_answer(parsed: dict, tbl_id: str, cells: str) -> dict:
+def suppressed_answer(
+    parsed: dict, tbl_id: str, cells: str, guide: str = "", reason: str = ""
+) -> dict:
+    """질문한 칸이 비공개(X)라 값을 낼 수 없다는 답. guide 는 대신 볼 수 있는 값의 안내
+    (wider_text · 합에서 공표된 칸), reason 은 칸 여럿의 합을 못 낸 까닭"""
     tbl = lookup._table(tbl_id)
     where = f" ({cells})" if cells else ""
+    head = reason or (
+        f"'{tbl['tbl_nm']}' 표에서 질문한 조건의 칸{where}은 값이 'X'로 표시되어 "
+        f"알 수 없습니다. {SUPPRESSED_WHY}"
+    )
     result = {
         "status": "missing_data",
         "indicator": tbl["tbl_nm"],
-        "reason": f"'{tbl['tbl_nm']}' 표에서 질문한 조건의 칸{where}은 값이 'X'로 표시되어 "
-        "알 수 없습니다. 값이 아주 작아(5 미만 등) 개인이 드러날 수 있을 때 통계 작성 기관이 "
-        "공표하지 않는 칸입니다(비밀보호).",
-        "guide": "대신 더 넓은 구분(합계, 더 넓은 연령 구간, 시도 단위)의 값은 확인할 수 있습니다.",
+        "reason": head,
+        "guide": guide or SUPPRESSED_GUIDE,
         "suppressed": True,
         "source": f"{tbl['org_nm']}, {tbl['tbl_nm']} ({tbl_id})",
         "basis": tbl["basis"] or "KOSIS 공표 값",
@@ -4306,6 +4360,85 @@ def suppressed_answer(parsed: dict, tbl_id: str, cells: str) -> dict:
         "sources": qa.sources(result),
         "trace": {},
     }
+
+
+MAX_WIDER = 2
+
+
+def _wider_code(d: Dim, code: str) -> tuple[str, int] | None:
+    """칸 하나를 한 단계 넓힌 칸과 그 가까운 순서: 그 칸이 든 묶음의 계 (0, '1세대가구_부부+
+    미혼형제자매' → '1세대가구_계'), 없으면 그 분류의 계 (1), 그것도 없으면 연령 범위가 그 칸을
+    덮는 소계 (2, '85세이상' → '60세 이상 - 계')"""
+    name = d.codes[code]
+    parts = re.split(r"[_\-]", name.strip())
+    if len(parts) >= 2 and not is_subtotal(name):
+        group = _norm(" ".join(parts[:-1]))
+        totals = [
+            c
+            for c, n in d.codes.items()
+            if c != code and is_subtotal(n) and _norm(_label_name(n)) == group
+        ]
+        if len(totals) == 1:
+            return totals[0], 0
+    if (total := d.total()) is not None:
+        return (total, 1) if total != code else None
+    span = lookup.parse_age(name)
+    if span is None:
+        return None
+    covers = []
+    for c, n in d.codes.items():
+        wide = lookup.parse_age(_label_name(n)) if is_subtotal(n) and c != code else None
+        if wide and wide[0] <= span[0] and (wide[1] is None or (span[1] or 999) <= wide[1]):
+            covers.append(c)
+    return (covers[0], 2) if len(covers) == 1 else None
+
+
+def wider_text(parsed: dict, spec: dict) -> str:
+    """비공개(X) 칸 대신 같은 표에서 볼 수 있는 값: 질문이 고른 칸 하나만 한 단계 넓히고
+    (_wider_code) 다른 조건은 그대로 둔 값. 넓힐 칸이 없거나 넓혀도 값이 없으면 빈 말"""
+    src = spec["sources"][0]
+    dims, region_dim, _ = schema(src["table"])
+    region = (parsed.get("regions") or ["전국"])[0]
+    year = parsed.get("year") or lookup._years(src)[1]
+    sex = parsed.get("sex") or "계"
+    # 연령 칸 축(age_dim)으로 고른 연령은 lookup 이 ages 로 받는다 (qa 의 계산과 같게)
+    ages = parsed.get("ages") if src.get("age_dim") else None
+    if spec.get("ages_in_filters") or spec.get("ignore_ages") or len(ages or []) > 1:
+        ages = None
+    options = []
+    for d in dims:
+        code = src.get("item_id") if d.no == 0 else (src.get("filters") or {}).get(d.col)
+        if d.no == region_dim or not isinstance(code, str) or code not in d.codes:
+            continue
+        if (wider := _wider_code(d, code)) is not None:
+            options.append((wider[1], d, wider[0]))
+    age_dim = next((d for d in dims if d.col == f"{src.get('age_dim')}_id"), None)
+    if ages and age_dim is not None and src.get("age_total") in age_dim.codes:
+        options.append((1, age_dim, None))  # 연령 조건을 뺀 값 (그 축의 합계 칸)
+    found = []
+    for _, d, wide in sorted(options, key=lambda x: x[0]):
+        if wide is None:
+            r = lookup.value(spec, region, year, sex)
+            wide = src["age_total"]
+        else:
+            r = lookup.value(_set_code(spec, d.col, wide), region, year, sex, ages)
+        if r.get("status") == "ok" and r.get("value") is not None:
+            unit = r.get("unit") or spec.get("unit") or ""
+            found.append(f"{d.codes[wide]}({d.name}) {qa._val(r['value'], unit)}")
+        if len(found) >= MAX_WIDER:
+            break
+    if not found:
+        return ""
+    return "다른 조건은 그대로 두고 구분 하나만 넓힌 값: " + ", ".join(found) + "."
+
+
+def _suppressed_from(parsed: dict, tbl_id: str, step: dict) -> dict:
+    """비공개(X)로 끝난 계산 단계(_try_once 의 step)의 비공개 안내"""
+    cells = step.get("hidden_cells") or step.get("cells") or ""
+    extra = {"guide": step["wider"]} if step.get("wider") else {}
+    if step.get("x_reason"):
+        extra["reason"] = step["x_reason"]
+    return suppressed_answer(parsed, tbl_id, cells, **extra)
 
 
 def ask_answer(question, parsed, tbl_id, tbl_nm, ask: Ask, forced=None) -> dict:

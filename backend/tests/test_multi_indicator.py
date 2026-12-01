@@ -471,6 +471,21 @@ def test_filter_then_lookup_uses_top_region(world) -> None:
     assert "인구가 가장 높은 지역은 경기도입니다" in res["answer"]
 
 
+def test_filter_then_lookup_needs_a_word_that_picks_one_region(world) -> None:
+    # 계획이 대상의 조건('…가 함께 사는 가구의')을 거르는 지표로 나눴다: 1위 지역을 골라 그
+    # 지역으로 답하면 질문한 지역(부산 금정구)을 버린다. 이 계산을 하지 않는다
+    world["values"] = {
+        "부부와 형제자매가 사는 가구": lambda p: _rank("가구", ["경기도 고양시"]),
+        "85세 이상 인구": lambda p: _value("85세 이상 인구", 7, "명", region=p["regions"][0]),
+    }
+    targets = [_target("부부와 형제자매가 사는 가구", role="filter"), _target("85세 이상 인구")]
+    found = _found(targets, "filter_then_lookup")
+    parsed = {**BASE, "regions": ["부산광역시 금정구"]}
+    res, trace = run("부산 금정구 부부와 형제자매가 사는 가구의 85세 이상 인구", found, parsed)
+    assert res is None and world["asked"] == []
+    assert trace["multi"]["skip"] == "고르는 말이 없는 filter_then_lookup"
+
+
 def test_filter_then_lookup_lowest_region_says_lowest(world) -> None:
     world["values"] = {
         "인구": lambda p: _rank("인구", ["세종특별자치시", "제주특별자치도"]),

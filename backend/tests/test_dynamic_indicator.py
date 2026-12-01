@@ -783,6 +783,111 @@ def test_requested_sum_is_unavailable_when_a_cell_has_no_value(monkeypatch) -> N
     out = d.parts_answer(BASE, spec, "걸어서나 자전거로 통근한 인구 합계")
     assert out["status"] == "missing_data" and "value" not in out["result"]
     assert "자전거 자료가 없어" in out["answer"]
+    assert not out["result"].get("suppressed")  # 표시 없는 빈 칸은 비공개라 하지 않는다
+
+
+HOUSEHOLD = ["1세대가구_부부", "1세대가구_부부+미혼형제자매"]
+
+
+def _hidden_parts(monkeypatch, op: str) -> dict:
+    """둘째 칸이 비공개(X)인 칸 여럿 계산: lookup._sum 처럼 값 없는 칸의 표시를 남긴다"""
+
+    def value(spec, region, year, sex):
+        if spec["sources"][0]["item_id"] == "T12":
+            lookup.EMPTY_FLAGS.get().append("X")
+            return {"status": "ok", "region": region, "value": None, "unit": "명"}
+        return {"status": "ok", "region": region, "value": 925, "unit": "명"}
+
+    monkeypatch.setattr(lookup, "value", value)
+    spec = {
+        "name": "85세이상 인구",
+        "sources": [{"filters": {}}],
+        "parts_op": {"op": op, "col": "item_id", "dim": "세대구성별", "codes": ["T11", "T12"],
+                     "labels": HOUSEHOLD},
+    }  # fmt: skip
+    return d.parts_answer({**BASE, "regions": ["부산광역시 금정구"]}, spec, "질문")
+
+
+def test_sum_with_hidden_cell_says_suppressed_and_shows_published_cells(monkeypatch) -> None:
+    # X 칸은 값을 감춘 칸이다: 나머지만 더한 값을 내지 않고, 비공개라 합을 못 낸다고 밝힌다
+    out = _hidden_parts(monkeypatch, "sum")
+    assert out["status"] == "missing_data" and out["result"]["suppressed"]
+    assert "1세대가구_부부+미혼형제자매 칸은 값이 'X'로 표시되어" in out["answer"]
+    assert out["result"]["visible"] == ["1세대가구_부부 925명"]
+    assert out["result"]["hidden_cells"] == "세대구성별 1세대가구_부부+미혼형제자매"
+
+
+def test_compare_with_hidden_side_says_it_cannot_compare(monkeypatch) -> None:
+    out = _hidden_parts(monkeypatch, "compare")
+    assert out["status"] == "ok"
+    assert "값이 'X'(비밀보호로 비공개)라 비교할 수 없습니다" in out["answer"]
+    assert "- 1세대가구_부부+미혼형제자매: 비공개(X)" in out["answer"]
+
+
+def test_list_marks_hidden_cell_instead_of_no_data(monkeypatch) -> None:
+    out = _hidden_parts(monkeypatch, "list")
+    assert "- 1세대가구_부부+미혼형제자매: 비공개(X)" in out["answer"]
+    assert "자료 없음" not in out["answer"]
+
+
+def test_suppressed_step_keeps_reason_and_published_values(monkeypatch) -> None:
+    monkeypatch.setattr(
+        lookup,
+        "_table",
+        lambda t: {"tbl_nm": "성, 세대구성 및 연령별 고령자", "org_nm": "청", "basis": ""},
+    )
+    monkeypatch.setattr(d.indicators, "kosis_url", lambda t: "u")
+    step = {
+        "cells": "항목 85세이상",
+        "hidden_cells": "세대구성별 가",
+        "wider": "공표된 칸의 값: 나 3명.",
+    }
+    out = d._suppressed_from({}, "T", step)
+    assert "질문한 조건의 칸 (세대구성별 가)은 값이 'X'로 표시되어" in out["answer"]
+    assert out["result"]["guide"] == "공표된 칸의 값: 나 3명."
+    out = d._suppressed_from({}, "T", {**step, "x_reason": "합을 못 냄."})
+    assert out["result"]["reason"] == "합을 못 냄."
+    plain = d._suppressed_from({}, "T", {"cells": "항목 가"})
+    assert plain["result"]["guide"].startswith("대신 더 넓은 구분")
+
+
+HOUSEHOLD_TYPES = d.Dim(3, "세대구성별", {
+    "00": "계", "10": "1세대가구_계", "11": "1세대가구_부부", "12": "1세대가구_부부+미혼형제자매",
+    "20": "2세대가구_계", "26": "2세대가구_부부+미혼자녀+부부미혼형제자매",
+})  # fmt: skip
+AGE_ITEMS = d.Dim(0, "항목", {"T061": "60세 이상 - 계", "T065": "60~64세", "T086": "85세이상"})
+
+
+def test_wider_cell_is_group_total_then_axis_total_then_covering_age() -> None:
+    assert d._wider_code(HOUSEHOLD_TYPES, "12") == ("10", 0)
+    assert d._wider_code(HOUSEHOLD_TYPES, "10") == ("00", 1)
+    assert d._wider_code(HOUSEHOLD_TYPES, "00") is None
+    assert d._wider_code(AGE_ITEMS, "T086") == ("T061", 2)
+    assert d._wider_code(d.Dim(0, "항목", {"A": "가", "B": "나"}), "A") is None
+
+
+def test_wider_text_widens_one_condition_at_a_time(monkeypatch) -> None:
+    region = d.Dim(1, "행정구역별(시군구)", {"21110": "금정구"})
+    monkeypatch.setattr(d, "schema", lambda t: ([AGE_ITEMS, region, HOUSEHOLD_TYPES], 1, "시군구"))
+    values = {("T086", "10"): 942, ("T061", "12"): 31}
+
+    def value(spec, region, year, sex="계", ages=None):
+        src = spec["sources"][0]
+        got = values.get((src["item_id"], src["filters"]["c3_id"]))
+        return {"status": "ok", "value": got, "unit": "명"}
+
+    monkeypatch.setattr(lookup, "value", value)
+    spec = {
+        "unit": "명",
+        "sources": [{"table": "T", "item_id": "T086", "filters": {"c3_id": "12"}}],
+    }
+    text = d.wider_text({"regions": ["부산광역시 금정구"], "year": 2025}, spec)
+    assert text == (
+        "다른 조건은 그대로 두고 구분 하나만 넓힌 값: "
+        "1세대가구_계(세대구성별) 942명, 60세 이상 - 계(항목) 31명."
+    )
+    values.clear()
+    assert d.wider_text({"regions": ["부산광역시 금정구"], "year": 2025}, spec) == ""
 
 
 @pytest.mark.parametrize("suffix", ["를 제외한", "가 아닌", "(2.5kg 미만)을 제외한"])

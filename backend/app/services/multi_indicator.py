@@ -35,6 +35,8 @@ def rate_word(text: str) -> bool:
 TOP_REGION_OF = re.compile(
     r"(가장|제일)\s*(많|높|적|낮|큰|작)\S*\s*(시도|시군구|지역|도시|시|군|구|곳|동네)\S*?\s*의"
 )
+# 하나를 고르는 말: filter_then_lookup 은 거르는 지표 1위(또는 꼴찌) 지역 하나를 고른다
+PICK_ONE = re.compile(r"가장|제일|최고|최저|최대|최소|1\s*위|꼴찌")
 
 
 def _ok(res: dict | None) -> bool:
@@ -704,6 +706,12 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         return None
     if op in ("intersect", "rank", "none") and len(targets) >= 2 and TOP_REGION_OF.search(question):
         op = trace["multi"]["op"] = "filter_then_lookup"
+    if op == "filter_then_lookup" and not PICK_ONE.search(question):
+        # 거르는 지표 1위 지역의 값을 내는 계산인데 질문에 '가장 · 제일' 같은 고르는 말이 없다.
+        # 계획이 대상의 조건('…가 함께 사는 가구의')을 거르는 지표로 나눈 것이라, 하면 질문한
+        # 지역을 버리고 다른 지역 순위로 답한다: 이 계산을 하지 않는다
+        trace["multi"]["skip"] = "고르는 말이 없는 filter_then_lookup"
+        return None
     if op == "filter_then_lookup" and len(targets) >= 2:
         return await _filter_then_lookup(question, parsed, found, targets, trace)
     if op == "intersect" and len(targets) >= 2:

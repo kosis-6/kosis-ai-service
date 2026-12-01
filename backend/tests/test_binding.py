@@ -457,3 +457,64 @@ def test_ask_of_said_choice_and_never_with_a_missing_cell() -> None:
     assert ask is not None and ask.dim_no == 2 and ask.forced == {0: "T1"}
     b.unbound.append(binding.Unbound("item", "농업", "맞는 칸 없음"))
     assert binding.ask_of(b) is None and binding.ask_of(b, unsaid=True) is None
+
+
+GENERATION_NAMES = {
+    "00": "계", "10": "1세대가구_계", "11": "1세대가구_부부", "12": "1세대가구_부부+미혼형제자매",
+    "13": "1세대가구_부부+기타 친인척", "14": "1세대가구_가구주+미혼형제자매",
+    "15": "1세대가구_가구주+기타 친인척", "19": "1세대가구_기타", "20": "2세대가구_계",
+    "21": "2세대가구_부부+미혼자녀", "24": "2세대가구_부부+양친", "25": "2세대가구_부부+한부모",
+    "26": "2세대가구_부부+미혼자녀+부부미혼형제자매", "31": "3세대가구_부부+미혼자녀+양친",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("question", "code"),
+    [
+        # 낱말마다 칸 여럿 (부부 10 · 형제자매 3): 둘 다 든 칸 중 이름 조각을 모두 말한 칸
+        ("부산 금정구에서 부부와 결혼 안 한 형제자매가 함께 사는 가구의 85세 이상 인구", "12"),
+        # '친척' → '친인척' (한 글자 줄임)
+        ("태백시에 부부와 기타 친척이 함께 사는 1세대 가구 몇 가구야?", "13"),
+    ],
+)
+def test_words_that_each_hit_many_cells_bind_the_cell_having_them_all(
+    monkeypatch, question, code
+) -> None:
+    gen = Dim(3, "세대구성별", dict(GENERATION_NAMES))
+    _table(monkeypatch, [Dim(0, "항목", {"T1": "인구"}), gen])
+    b = binding.bind("T", question, {}, _slots())
+    got = next(x for x in b.bound if x.dim == 3)
+    assert got.codes == [code] and got.note == "질문 낱말이 모두 든 칸"
+
+
+def test_words_with_many_cells_fall_back_when_no_single_cell_is_told(monkeypatch) -> None:
+    gen = Dim(3, "세대구성별", dict(GENERATION_NAMES))
+    _table(monkeypatch, [Dim(0, "항목", {"T1": "인구"}), gen])
+    # '부부'만으로는 어느 갈래인지 정해지지 않는다 (1세대가구_부부 · …): 전처럼 합계 칸
+    b = binding.bind("T", "부부가 사는 가구의 인구", {}, _slots())
+    assert _by(b, "세대구성별").by == "total"
+    # 낱말이 든 칸이 한 묶음의 전부면 그 묶음의 계
+    multi = Dim(2, "다문화가구별", {"0": "계", "1": "다문화가구_계", "2": "다문화가구_결혼이민자",
+                                  "3": "다문화가구_귀화자", "4": "다문화가구_기타"})  # fmt: skip
+    _table(monkeypatch, [Dim(0, "항목", {"T1": "가구"}), multi])
+    b = binding.bind("T", "다문화 가구 몇 개야", {}, _slots())
+    assert next(x for x in b.bound if x.dim == 2).codes == ["1"]
+
+
+def test_sum_word_dimension_is_left_to_the_category_sum(monkeypatch) -> None:
+    # '고양이 키우는 가구'는 고양이가 든 칸 모두의 합이다 (_category_words): 이름 조각이 가장
+    # 들어맞는 '단일-고양이' 하나로 잇지 않는다
+    pets = Dim(2, "반려동물별", {"0": "계", "1": "단일-개", "2": "단일-고양이",
+                                 "3": "복합-개+고양이", "4": "복합-고양이+기타"})  # fmt: skip
+    _table(monkeypatch, [Dim(0, "항목", {"T1": "가구"}), pets])
+    b = binding.bind("T", "고양이 키우는 가구 수", {}, _slots())
+    assert next(x for x in b.bound if x.dim == 2).codes != ["2"]
+
+
+def test_joint_cells_needs_a_word_that_hits_many_cells() -> None:
+    gen = Dim(3, "세대구성별", dict(GENERATION_NAMES))
+    assert binding._joint_cells("부부와 양친이 사는 가구", gen) == ["24"]
+    assert binding._joint_cells("양친이 사는 가구", gen) == []  # 양친 2칸: 글자 매칭이 맡는다
+    assert binding._joint_cells("인구", gen) == []
+    assert binding._says("친척", "친인척") and not binding._says("결혼", "미혼형제자매")
+    assert not binding._says("친척", "친가인척")

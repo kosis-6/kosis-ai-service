@@ -283,10 +283,23 @@ def bind(
 
     taken = {b.dim for b in out.bound if b.dim is not None}
     multi = di._multi_op(question)
+    # 낱말이 든 칸 합(_category_words: '고양이 키우는 가구')이 맡은 분류. '기타' 같은 두루 쓰는
+    # 말로 걸린 묶음은 그 대상을 말한 것이 아니다
+    claimed = summed[0] if summed and set(summed[2]) - di.GENERIC_WORDS else None
     for d in dims:
         if d.no in skip or d.no in taken:
             continue
         codes = [c for c in hits.get(d.no, []) if (d.no, c) not in used]
+        if (
+            d is not sex_dim
+            and d.no != claimed
+            and (joint := _joint_cells(question, d))
+            and _narrower(d, codes, joint[0])
+        ):
+            names = [d.codes[c] for c in joint]
+            out.bound.append(Bound("word", " · ".join(names), "value", d.no, joint, names,
+                                   note="질문 낱말이 모두 든 칸"))  # fmt: skip
+            continue
         if d is sex_dim:
             _bind_sex_default(d, codes, couple, age, out)
         elif len(codes) > 1 and d.total() and set(codes) == set(di._leaf_codes(d)):
@@ -303,6 +316,72 @@ def bind(
             _bind_default(d, couple, age, out)
     _bind_topic(slots, parsed, sex, sex_dim, out)
     return out
+
+
+PART_SPLIT = re.compile(r"[_+\-\s·,()/]+")
+GROUP_SPLIT = re.compile(r"[_\-]")
+
+
+def _says(word: str, part: str) -> bool:
+    """질문 낱말이 칸 이름 조각을 가리키는가: 조각에 그대로 들었거나, 첫 · 끝 글자가 같고 글자가
+    차례대로 든 한 글자 줄임 ('친척' → '친인척')"""
+    if word in part:
+        return True
+    if len(word) < 2 or len(part) != len(word) + 1 or part[0] != word[0] or part[-1] != word[-1]:
+        return False
+    rest = iter(part)
+    return all(ch in rest for ch in word)
+
+
+def _joint_cells(question: str, d: "di.Dim") -> list[str]:
+    """질문 낱말 하나하나는 이 분류의 끝 칸 여럿에 걸려 칸을 정하지 못할 때 (_text_hits 는 칸이
+    셋 이상 걸린 낱말을 버린다) 그 낱말들이 모두 든 칸. 그 칸 이름의 조각(묶음 이름 뒤)을 질문이
+    모두 말한 칸이 하나뿐이면 그 칸, 낱말들이 든 칸이 한 묶음의 전부면 그 묶음의 계.
+    아니면 [] (합계 칸으로 두는 기존 규칙). '부부와 결혼 안 한 형제자매가 함께 사는 가구' →
+    부부 · 형제자매가 모두 든 칸 둘 중 이름 조각을 모두 말한 '1세대가구_부부+미혼형제자매'"""
+    leaves = di._leaf_codes(d)
+    tokens = [search.norm(di.JOSA_TAIL.sub("", t)) for t in question.split()]
+    tokens = [t for t in tokens if len(t) >= 2 and not t.isdigit()]
+    parts = {}
+    for c in leaves:
+        name = d.codes[c]
+        head = GROUP_SPLIT.split(name.strip())[0] if GROUP_SPLIT.search(name) else ""
+        body = name.strip()[len(head) :] if head else name
+        parts[c] = [search.norm(p) for p in PART_SPLIT.split(body) if search.norm(p)]
+    hits = {}
+    for w in tokens:
+        if w in di.GENERIC_WORDS:
+            continue
+        found = {
+            c for c in leaves if any(_says(w, p) for p in [search.norm(d.codes[c]), *parts[c]])
+        }
+        if found:
+            hits[w] = found
+    if not hits or all(len(f) <= di.MAX_WORD_CELLS for f in hits.values()):
+        return []  # 낱말 하나로 칸이 정해지거나 걸린 낱말이 없다: 기존 규칙이 맡는다
+    common = set.intersection(*hits.values())
+    if not common:
+        return []
+    told = [c for c in common if all(any(_says(t, p) for t in tokens) for p in parts[c])]
+    if len(told) == 1:
+        return told
+    total = di._group_total(d, [c for c in leaves if c in common])
+    return [total] if total else []
+
+
+def _narrower(d: "di.Dim", codes: list[str], joint: str) -> bool:
+    """낱말이 모두 든 칸(joint)을 잇는가: 글자 매칭이 이 분류에서 아무 칸도 못 잡았거나, 잡은 칸이
+    그 칸이 든 묶음의 계 하나뿐일 때 ('1세대 가구' → '1세대가구_계' 인데 '부부와 기타 친척'까지
+    말했으면 '1세대가구_부부+기타 친인척')"""
+    if not codes:
+        return True
+    if len(codes) != 1 or not di.is_subtotal(d.codes[codes[0]]):
+        return False
+    group = search.norm(di._label_name(d.codes[codes[0]]))
+    name = d.codes[joint]
+    return GROUP_SPLIT.search(name) is not None and (
+        search.norm(GROUP_SPLIT.split(name.strip())[0]) == group
+    )
 
 
 MATCHED_BY = {"value", "forced", "dim", "band"}

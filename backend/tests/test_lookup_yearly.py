@@ -47,7 +47,7 @@ def test_value_uses_only_mapped_regions_when_region_axis_exists(
         db.row_factory = sqlite3.Row
         db.executescript("""
             create table stat_value (
-                tbl_key int, period int, prd_se text, item_key int, c1 int, value int
+                tbl_key int, period int, prd_se text, item_key int, c1 int, value int, flag text
             );
             create table stat_dimension (tbl_key int, dim_no int, name text);
             create table stat_code (tbl_key int, dim_no int, code_key int, code text, name text);
@@ -59,7 +59,7 @@ def test_value_uses_only_mapped_regions_when_region_axis_exists(
             insert into stat_code values
                 (7, 0, 1, 'T10', '인구'), (7, 1, 10, 'total', '전국'),
                 (7, 1, 11, 'local1', '지역1'), (7, 1, 12, 'local2', '지역2');
-            insert into stat_value values
+            insert into stat_value (tbl_key, period, prd_se, item_key, c1, value) values
                 (7, 2018, 'A', 1, 10, 6792),
                 (7, 2018, 'A', 1, 11, 2396),
                 (7, 2018, 'A', 1, 12, 4396);
@@ -150,6 +150,43 @@ def test_sum_marks_every_empty_cell_including_missing_rows(monkeypatch, cells, m
             lookup.EMPTY_FLAGS.reset(token)
     assert sorted(flags, key=str) == sorted(marks, key=str)
     assert {k[0]: v for k, v in got.items()} == {y: v for y, v, _ in cells}
+
+
+@pytest.mark.parametrize("collect", [True, False])
+@pytest.mark.parametrize(
+    ("other", "value", "marks"),
+    [
+        ((None, "X"), None, ["X"]),  # 더할 칸 하나가 비공개: 나머지만 더한 값을 내지 않는다
+        ((None, "-"), 10.0, []),  # 해당 없음(-)은 더하지 않아도 합이 맞다
+        ((5, None), 15.0, []),
+    ],
+)
+def test_sum_with_a_hidden_cell_is_not_a_partial_sum(monkeypatch, other, value, marks, collect):
+    monkeypatch.setattr(lookup, "_tbl_key", lambda tbl: 7)
+    monkeypatch.setattr(lookup, "_region_dim", lambda tbl: None)
+    monkeypatch.setattr(lookup, "_conds", lambda *a: (["v.item_key in (?, ?)"], [1, 2]))
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.execute(
+            "create table stat_value"
+            " (tbl_key int, period int, prd_se text, item_key int, value real, flag text)"
+        )
+        db.executemany(
+            "insert into stat_value values (7, 2025, 'A', ?, ?, ?)", [(1, 10, None), (2, *other)]
+        )
+        monkeypatch.setattr(
+            lookup,
+            "_rows",
+            lambda sql, p: [dict(r) for r in db.execute(sql.replace("::float8", ""), p)],
+        )
+        flags: list = []
+        token = lookup.EMPTY_FLAGS.set(flags if collect else None)
+        try:
+            got = lookup._sum({"table": "T"}, ("11",), 2025, 2025, None, {}, None)
+        finally:
+            lookup.EMPTY_FLAGS.reset(token)
+    assert got == {(2025, "00"): value}
+    assert flags == (marks if collect else [])
 
 
 def test_asked_months_roll_over_the_year() -> None:
