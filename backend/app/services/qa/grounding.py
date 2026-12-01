@@ -302,7 +302,7 @@ PLAIN_POPULATION_WORDS = re.compile(
 
 
 def _qualified_population(phrase: str, spans: list[tuple[int, int]]) -> bool:
-    """(실험 12/01) 총인구 표현 앞뒤에 다른 집단을 가리키는 말이 남는가 ('장애인 인구'의 '장애인').
+    """(12/01) 총인구 표현 앞뒤에 다른 집단을 가리키는 말이 남는가 ('장애인 인구'의 '장애인').
     '전체 인구' · '주민등록 인구'처럼 범위 · 꾸밈 말만 남으면 그냥 총인구다"""
     rest = phrase
     for a, b in sorted(spans, reverse=True):

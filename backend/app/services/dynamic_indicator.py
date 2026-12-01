@@ -724,10 +724,10 @@ def _category_sum(question: str, dims: list[Dim], skip: set[int], tbl_nm: str = 
     no, codes, used = found
     d = next((x for x in dims if x.no == no), None)
     if d is not None and _group_total(d, list(codes)):
-        # (실험 12/01) 그 말을 가진 칸이 한 묶음의 전부이고 묶음의 계 칸이 있다: 더하지 않는다
+        # (12/01) 그 말을 가진 칸이 한 묶음의 전부이고 묶음의 계 칸이 있다: 더하지 않는다
         return None
     if d is not None and set(codes) == set(d.sex_codes().values()):
-        # (실험 12/01) 그 말을 가진 칸이 남 · 여 둘뿐이다: 여러 갈래를 더할 대상이 아니라 성별로
+        # (12/01) 그 말을 가진 칸이 남 · 여 둘뿐이다: 여러 갈래를 더할 대상이 아니라 성별로
         # 나뉜 한 대상이다. 합으로 만들지 않고 성별 처리(계 칸 또는 남 · 여)에 맡긴다. 부분 합은
         # 연령 조건을 싣지 못해 '65세 이상'을 물어도 전체 값이 나갔다
         return None
@@ -934,7 +934,7 @@ def choose(
         elif d.no not in (0, region_dim) and d.is_age() and d.total():
             plan.age_dim = d
     if plan.sex_dim is None and sex == "여" and search.FEMALE_ONLY_TABLE.search(_norm(tbl_nm)):
-        # (실험 12/01) 표 전체가 여성을 센 표(기혼여성 · 가임여성 …): 성별 칸이 없어도 '여' 조건은
+        # (12/01) 표 전체가 여성을 센 표(기혼여성 · 가임여성 …): 성별 칸이 없어도 '여' 조건은
         # 이미 채워졌다 (잇기 binding.bind 는 이렇게 본다. 규칙 칸 고르기만 표를 떨어뜨렸다)
         sex = "계"
     if plan.sex_dim is None and sex in ("남", "여"):
@@ -991,7 +991,7 @@ def choose(
                 continue
             base = (others[:1] or [d.total()] or [None])[0]
             if base is None:
-                # (실험 12/01) 성별 칸이 '○○_남자' · '○○_여자' 꼴이고 같은 묶음의 '○○_계'가 있으면
+                # (12/01) 성별 칸이 '○○_남자' · '○○_여자' 꼴이고 같은 묶음의 '○○_계'가 있으면
                 # 그 계가 성별을 말하지 않은 질문의 칸이다. 없다고 보면 남 · 여를 따로 더한 부분
                 # 합이 되고, 부분 합은 연령 조건을 싣지 못한다 (연령 · 성별 장애인 인구 표)
                 base = _sex_group_total(d)
@@ -3025,7 +3025,7 @@ async def _compute_target(
             logger.exception("잇기로 다시 계산할 칸 만들기 실패: %s", tbl_id)
             return None, None
         if plan is not None and only_counted_unit(b, entry.get("tbl_nm") or ""):
-            # (실험 12/01) 잇기가 이은 것이 표가 세는 대상의 합계 칸뿐이다 ('가구 수'의 '가구' →
+            # (12/01) 잇기가 이은 것이 표가 세는 대상의 합계 칸뿐이다 ('가구 수'의 '가구' →
             # '가구-계'). 무엇을 세는지 말했을 뿐 질문의 조건을 이은 것이 아니다: 이 칸으로 답하면
             # 조건을 버린 전체 값이 나간다. 규칙 칸 고르기와 같은 기준으로 칸 고르기 LLM 에 넘긴다
             sub["dynamic"][-1]["binding_skip"] = "세는 대상의 합계 칸만 이어짐"
@@ -3622,7 +3622,7 @@ async def _substituted(
             (s for s in (trace.get("dynamic") or [])[before:] if s.get("flag") == "X"), None
         )
         if not ok and hidden and len(log) == 1:
-            # (실험 12/01) 조건을 바꿔 본 첫 표의 그 칸이 비공개(X)다: 순위가 낮은 표(다른 조사 ·
+            # (12/01) 조건을 바꿔 본 첫 표의 그 칸이 비공개(X)다: 순위가 낮은 표(다른 조사 ·
             # 옛 판)로 넘어가 대안 값을 내지 않고 비공개 안내로 끝낸다. 0b7932c 가 후보 계산 중의
             # 사전 대안을 끈 뒤, 1위 표의 가까운 구간이 X 인데 옛 총조사 표의 값으로 답하던 것
             trace["substitute"] = log

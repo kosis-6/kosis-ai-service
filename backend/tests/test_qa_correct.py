@@ -2332,7 +2332,7 @@ def test_two_year_compare_marks_two_points(monkeypatch) -> None:
 
 
 def test_two_said_years_are_read_when_understanding_gave_one() -> None:
-    """(실험 12/01) 'A년과 B년 비교'에 질문 이해가 연도 하나만 줘도 두 연도를 질문에서 읽는다"""
+    """(12/01) 'A년과 B년 비교'에 질문 이해가 연도 하나만 줘도 두 연도를 질문에서 읽는다"""
     q = "부산 사망자 수 1985년과 1995년 비교해줘"
     p = qa.correct(q, parsed(type="compare", regions=["부산"], year=1985), TODAY)
     assert (p["start_year"], p["end_year"], p["type"]) == (1985, 1995, "trend")

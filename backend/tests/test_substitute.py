@@ -374,7 +374,7 @@ def test_swap_lead_says_it_assumed_the_sub_area() -> None:
 
 
 def test_table_alternative_stops_when_the_first_swapped_cell_is_suppressed(monkeypatch):
-    """(실험 12/01) 구간을 바꿔 본 첫 표의 칸이 비공개(X)면 낮은 순위 표의 값으로 대안을 내지 않고
+    """(12/01) 구간을 바꿔 본 첫 표의 칸이 비공개(X)면 낮은 순위 표의 값으로 대안을 내지 않고
     비공개 안내로 끝낸다"""
     ran: list[str] = []
     trace: dict = {"dynamic": []}

@@ -377,7 +377,7 @@ def correct(question, parsed, today=None):
         and (m := SPAN.search(question))
         and int(m[1]) != int(m[3])
     ):
-        # (실험 12/01) 'A년과 B년 비교'인데 질문 이해가 연도 하나만 준 경우: 두 연도는 질문에 글자로
+        # (12/01) 'A년과 B년 비교'인데 질문 이해가 연도 하나만 준 경우: 두 연도는 질문에 글자로
         # 있으니 코드가 읽는다. 같은 질문에 질문 이해가 한 번은 기간으로, 한 번은 연도 하나로 읽어
         # 답이 '한 해 값'으로 흔들렸다. 뒤의 _one_region_years 가 추이(두 시점 비교)로 바꾼다
         y0, y1 = sorted((int(m[1]), int(m[3])))

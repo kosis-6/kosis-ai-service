@@ -2219,7 +2219,7 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     # 사전 경로는 지역 하나(전국)의 값이나 전체 순위로 답해 조건을 거르지 않는다
     filter_scope = composite.FILTER_SCOPE.search(question)
     if filter_scope and (trace.get("dict_meaning") or {}).get("same") is True:
-        # (실험 12/01) 뜻 대조가 질문 전체를 사전 지표와 같은 통계라고 했다: '…보다 많은'이 그
+        # (12/01) 뜻 대조가 질문 전체를 사전 지표와 같은 통계라고 했다: '…보다 많은'이 그
         # 지표의 정의에 든 말일 수 있다 ('전입이 전출보다 많은' = 순이동). 글자만으로 복합이라
         # 정하지 않고 아래 판별(LLM)에 맡긴다. 맞는 사전 순위 답을 버리고 같은 칸끼리 빼 0 을 냈다
         filter_scope = None
@@ -2245,7 +2245,7 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
         and steps
         and composite.simple_plan(steps)
     ):
-        # (실험 12/01) 계획기가 '연산 하나뿐인 단순 질문'이라 했고, 사전 답은 게이트가 질문의 조건을
+        # (12/01) 계획기가 '연산 하나뿐인 단순 질문'이라 했고, 사전 답은 게이트가 질문의 조건을
         # 모두 담았다고 본 답이다: '…보다 많은'은 걸러 낼 조건이 아니라 그 지표의 뜻이었다
         # ('전입이 전출보다 많은' = 순이동). 글자만 보고 거절하지 않고 사전 답을 둔다
         flow.add("복합 계산", "사전 답 유지", "계획이 단순 · 사전 답이 조건을 모두 담음")

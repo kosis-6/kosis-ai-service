@@ -452,7 +452,7 @@ def test_compare_same_unit_adds_gap_line(world) -> None:
 
 
 def test_compare_leads_with_larger_side_gap_and_times(world) -> None:
-    """(실험 12/01) compare 도 큰 쪽 · 차이 · 몇 배를 첫 줄에 (which_larger 와 같은 한 줄)"""
+    """(12/01) compare 도 큰 쪽 · 차이 · 몇 배를 첫 줄에 (which_larger 와 같은 한 줄)"""
     world["values"] = {"가": _value("가", 300, "명"), "나": _value("나", 120, "명")}
     res, _ = run("질문", _found([_target("가"), _target("나")], "compare"))
     assert res["answer"].splitlines()[0] == "가가 나보다 많습니다 (차이 180명, 2.5배)"

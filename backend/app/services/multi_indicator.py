@@ -761,7 +761,7 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     verdict = None
     if op in ("compare", "which_larger") and not gap and (line := _compare_line(ok)):
         notes.append(line)
-        # (실험 12/01) compare 도 큰 쪽 · 차이 · 몇 배를 첫 줄에 낸다: 두 값을 나란히만 적고 차이는
+        # (12/01) compare 도 큰 쪽 · 차이 · 몇 배를 첫 줄에 낸다: 두 값을 나란히만 적고 차이는
         # 끝의 ※ 줄에, 몇 배는 없던 답이 '어느 쪽이 더 많아'에 대한 답으로 읽히지 않았다
         verdict = _larger(ok)
     out = _side_by_side(question, parsed, ok, failed, trace, notes)
