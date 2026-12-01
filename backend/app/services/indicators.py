@@ -818,7 +818,7 @@ def _monthly(code, sex, year, ind=None):
 def latest_year(region_names, sex="계"):
     """연도를 말하지 않은 질문의 '가장 최근 해'. 지역이 여럿이면 모든 지역이 함께 있는 가장 최근
     해다: 첫 지역만 보면 서울(올해 월별 값 있음)과 전라남도(2025년까지 있는 지역)를 견줄 때 올해가
-    되어 '전라남도는 2025년까지 있는 지역입니다'로 거절됐다 (12/01 변형셋 P-056)"""
+    되어 '전라남도는 2025년까지 있는 지역입니다'로 거절됐다 (12/01)"""
     hi = _data_years()[1]
     if not region_names:
         m = population_latest.components("00", sex)
