@@ -192,3 +192,34 @@ def test_sum_with_a_hidden_cell_is_not_a_partial_sum(monkeypatch, other, value, 
 def test_asked_months_roll_over_the_year() -> None:
     assert lookup._asked_periods(202511, 202602, True) == [202511, 202512, 202601, 202602]
     assert lookup._asked_periods(2024, 2025, False) == [2024, 2025]
+
+
+def test_city_without_its_own_row_is_the_sum_of_its_districts(monkeypatch) -> None:
+    """표에 통합 창원시 행이 없고 일반구 행만 있으면 그 해 일반구들의 합이 시 값이다"""
+    kids = {
+        "48120": [("48121", 2010, None), ("48123", 2010, None)],
+        "41190": [("41192", 2024, None)],
+    }
+    monkeypatch.setattr(lookup, "_districts", lambda: kids)
+    rows = {(2025, "48121"): 10.0, (2025, "48123"): 5.0}
+    monkeypatch.setattr(lookup, "_sum", lambda src, codes, *a: dict(rows))
+    args = (2025, 2025, "item_id", {}, None, None, False)
+    got = {(2025, "41110"): 7.0}
+    lookup._fill_cities(got, {"table": "T"}, ["41110", "48120"], *args)
+    assert got == {(2025, "41110"): 7.0, (2025, "48120"): 15.0}  # 행이 있는 시는 그대로
+    rows[(2025, "48123")] = None  # 일반구 하나가 비면(비공개 X 포함) 채우지 않는다
+    got = {}
+    lookup._fill_cities(got, {"table": "T"}, ["48120"], *args)
+    assert got == {}
+    got = {}  # 그 해에 없던 일반구로는 채우지 않는다
+    lookup._fill_cities(
+        got, {"table": "T"}, ["41190"], 2020, 2020, "item_id", {}, None, None, False
+    )
+    assert got == {}
+
+
+def test_only_counts_and_computed_ratios_are_summed_across_regions() -> None:
+    assert lookup._additive({"unit": "건"}, {})
+    assert lookup._additive({"unit": "%"}, {"den_item_id": "T40"})  # 분자 · 분모를 각각 더한다
+    assert not lookup._additive({"unit": "천명당"}, {})  # 공표된 비율은 더하지 않는다
+    assert not lookup._additive({"unit": "%"}, {})

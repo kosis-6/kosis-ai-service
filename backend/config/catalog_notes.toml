@@ -664,6 +664,8 @@ method = "lookup"
 note = "연간 출생아 수 ÷ 연앙인구 × 1000"
 sources = [
   { table = "DT_1B8000H", item_id = "T11", level = "시도" },
+  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
+  { table = "DT_1B8000I", item_id = "T11", level = "시군구" },
   # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "21" } },
 ]
@@ -703,6 +705,8 @@ method = "lookup"
 note = "연간 사망자 수 ÷ 연앙인구 × 1000"
 sources = [
   { table = "DT_1B8000H", item_id = "T22", level = "시도" },
+  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
+  { table = "DT_1B8000I", item_id = "T22", level = "시군구" },
   # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "22" } },
 ]
@@ -717,6 +721,8 @@ method = "lookup"
 desc = "출생아 수 − 사망자 수 (음수면 사망자가 더 많음)"
 sources = [
   { table = "DT_1B8000H", item_id = "T30", level = "시도" },
+  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
+  { table = "DT_1B8000I", item_id = "T30", level = "시군구" },
   # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "14" } },
 ]
@@ -731,6 +737,8 @@ unit = "건"
 method = "lookup"
 sources = [
   { table = "DT_1B8000H", item_id = "T40", level = "시도" },
+  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
+  { table = "DT_1B8000I", item_id = "T40", level = "시군구" },
   # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "41" } },
 ]
@@ -750,6 +758,8 @@ method = "lookup"
 note = "연간 혼인 건수 ÷ 연앙인구 × 1000"
 sources = [
   { table = "DT_1B8000H", item_id = "T41", level = "시도" },
+  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
+  { table = "DT_1B8000I", item_id = "T41", level = "시군구" },
   # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "42" } },
 ]
@@ -773,6 +783,8 @@ unit = "건"
 method = "lookup"
 sources = [
   { table = "DT_1B8000H", item_id = "T50", level = "시도" },
+  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
+  { table = "DT_1B8000I", item_id = "T50", level = "시군구" },
   # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "51" } },
 ]
@@ -792,6 +804,8 @@ method = "lookup"
 note = "연간 이혼 건수 ÷ 연앙인구 × 1000"
 sources = [
   { table = "DT_1B8000H", item_id = "T51", level = "시도" },
+  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
+  { table = "DT_1B8000I", item_id = "T51", level = "시군구" },
   # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "52" } },
 ]
@@ -808,6 +822,8 @@ desc = "같은 해 이혼 건수 ÷ 혼인 건수 × 100. '결혼한 부부 중 
 note = "같은 해의 이혼 건수를 혼인 건수로 나눈 값입니다. 이혼한 부부는 대부분 그 전 해들에 결혼했으므로 '결혼한 부부 중 이혼한 비율'(이혼율)이 아닙니다. 인구 대비 이혼은 조이혼율을 봅니다"
 sources = [
   { table = "DT_1B8000H", item_id = "T50", den_item_id = "T40", level = "시도" },
+  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
+  { table = "DT_1B8000I", item_id = "T50", den_item_id = "T40", level = "시군구" },
   # 1970~1989년: 전국 장기 표 (이혼 51 ÷ 혼인 41)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "51" }, den_item_id = "T1", den_filters = { c1_id = "41" } },
 ]

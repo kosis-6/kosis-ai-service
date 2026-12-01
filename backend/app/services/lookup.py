@@ -391,7 +391,61 @@ def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, month
 
     if flags is not None:
         flags += _empty_marks(rows, y0, y1, monthly, ("00",) if region_dim is None else codes)
-    return {key(r): (r["v"] if r["n"] and not r["hidden"] else None) for r in rows}
+    got = {key(r): (r["v"] if r["n"] and not r["hidden"] else None) for r in rows}
+    if src.get("additive") and region_dim is not None and not _projection(tbl):
+        args = (y0, y1, item_key, filters, age_codes, group_dim, monthly)
+        _fill_cities(got, src, codes, *args)
+    return got
+
+
+@lru_cache
+def _districts():
+    """시 코드 → 그 시의 일반구 [(코드, 시작 연도, 끝 연도)]. 일반구 코드의 앞 네 자리에 0을 붙이면
+    그 시의 코드다 (장안구 41111 → 수원시 41110, 의창구 48121 → 창원시 48120)"""
+    try:
+        rows = _rows("select region_code, valid_from, valid_to from regions where kind = '일반구'")
+    except Exception:
+        return {}
+    out: dict[str, list] = {}
+    for r in rows:
+        code = str(r["region_code"])
+        out.setdefault(code[:4] + "0", []).append((code, r["valid_from"], r["valid_to"]))
+    return out
+
+
+def _fill_cities(got, src, codes, y0, y1, item_key, filters, age_codes, group_dim, monthly):
+    """표에 시 행이 없고 일반구 행만 있는 시점(통합 창원시 · 안산시처럼)은 그 해 일반구들의 합을 시
+    값으로 채운다. 더해도 되는 칸(_additive)일 때만 부른다. 그 해의 일반구 가운데 하나라도 행이
+    없거나 값이 없으면(비공개 X 포함) 채우지 않는다"""
+    kids = _districts()
+    periods = _asked_periods(y0, y1, monthly)
+    present = {(k[0], str(k[1])) for k in got}
+    wanted = {}
+    for city in map(str, codes):
+        for p in periods:
+            year = p // 100 if monthly else p
+            here = [
+                code
+                for code, start, end in kids.get(city, [])
+                if (start is None or year >= start) and (end is None or year <= end)
+            ]
+            if here and (p, city) not in present:
+                wanted[(p, city)] = here
+    if not wanted:
+        return
+    child_codes = sorted({c for here in wanted.values() for c in here})
+    plain = {k: v for k, v in src.items() if k != "additive"}
+    quiet = EMPTY_FLAGS.set(None)  # 일반구의 빈 칸 표시는 시의 비공개 판단에 넣지 않는다
+    try:
+        rows = _sum(plain, child_codes, y0, y1, item_key, filters, age_codes, group_dim, monthly)
+    finally:
+        EMPTY_FLAGS.reset(quiet)
+    parts = {k[2] for k in rows} if group_dim else {None}
+    for (p, city), here in wanted.items():
+        for part in parts:
+            values = [rows.get((p, c, part) if group_dim else (p, c)) for c in here]
+            if all(v is not None for v in values):
+                got[(p, city, part) if group_dim else (p, city)] = sum(values)
 
 
 def _asked_periods(y0, y1, monthly):
@@ -466,6 +520,12 @@ def _resolve(spec, names, year):
     return regs
 
 
+def _additive(spec, src):
+    """이 출처의 칸을 지역끼리 더해도 되는가: 지표가 건수이거나 분자 · 분모 칸으로 계산하는 비율
+    (분자 · 분모가 각각 건수라 더한 뒤 나눠도 맞다). 공표된 비율 · 평균 칸은 더하면 안 된다"""
+    return spec.get("unit") in OPERAND_UNITS or bool(src.get("den_item_id"))
+
+
 def _pick(spec, level, y0, y1, sex):
     fits = []
     for s in _sources_for_sex(spec, sex):
@@ -475,7 +535,7 @@ def _pick(spec, level, y0, y1, sex):
             continue
         eff = _effective(s, sex)
         if eff is not None:
-            fits.append(eff)
+            fits.append({**eff, "additive": _additive(spec, eff)})
     if not fits:
         top = max((s["level"] for s in spec["sources"]), key=LEVELS.get)
         return None, {
@@ -1096,6 +1156,7 @@ def _month_range(tbl_id, item_ids):
 
 
 TABLE_CACHES = (
+    _districts,
     _table,
     _tbl_key,
     _codes_db,
