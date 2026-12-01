@@ -49,7 +49,7 @@ body[data-page="chat"] {
   transition: background-color var(--fast) var(--ease);
 }
 .home-btn:hover { background: var(--accent-soft); }
-.side-new { height: 44px; }
+.btn.side-new { height: 36px; gap: 6px; border-radius: 10px; font-size: 13px; line-height: 20px; }
 .side-label { margin-bottom: -12px; color: var(--muted); font-size: 12px; font-weight: 500; line-height: 16px; }
 .made-by { color: var(--muted); font-size: 12px; line-height: 16px; }
 .menu { display: flex; flex-direction: column; gap: 4px; }

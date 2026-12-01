@@ -287,7 +287,7 @@ export function ChatPage() {
             <span className="side-team">LIKE SNAKE</span>
           </div>
           <button type="button" className="btn primary block side-new" onClick={reset}>
-            <Icon name="plus" />새 대화
+            <Icon name="plus" size={14} />새 대화
           </button>
           {user?.admin && (
             <nav className="menu" aria-label="메뉴">
