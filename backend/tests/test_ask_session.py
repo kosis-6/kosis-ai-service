@@ -4020,3 +4020,33 @@ def test_change_shape_read_by_extraction_is_kept_to_the_end(monkeypatch, ask_ses
     _shape_turn(monkeypatch, s.CHANGE, "bar")
     res = asyncio.run(s.handle(None, "남자만 그래프로"))
     assert res["chart"]["view"] == "bar" and s.CHART_READ not in res
+
+
+def test_no_joint_each_value_is_built_from_the_classified_parts(monkeypatch) -> None:
+    """거절 사유 분류가 낸 두 질문을 각각 계산해 나란히 보이고, 그 대안은 판정하지 않는다"""
+    values = {"등록외국인 수": 1604920, "미혼모 수": 20074}
+
+    async def new(question, state, **_):
+        result = {
+            "status": "ok", "indicator": question, "kind": "count", "unit": "명",
+            "value": values[question], "region": "전국", "year": 2025, "sex": "계",
+            "source": "표", "basis": "기준", "tbl_id": "T", "url": None, "notes": [],
+        }  # fmt: skip
+        return {"status": "ok", "result": result, "parsed": {}}, {}, None
+
+    monkeypatch.setattr(s, "_new", new)
+    monkeypatch.setattr(indicators, "spec", lambda name: {"name": name} if name in values else None)
+    res = {
+        "status": "no_joint_table",
+        "request_type": "new",
+        "question": "외국인 미혼모 몇 명 있어?",
+        "parsed": {},
+        "trace": {"refusal_reason": {"code": "no_joint_table", "parts": list(values)}},
+    }
+    each = asyncio.run(s._each_instead(res, "외국인 미혼모 몇 명 있어?"))
+    assert each["status"] == "ok" and each["request_type"] == "new"
+    assert "그 수는 알 수 없습니다" in each["answer"].split("\n")[0]
+    assert "1,604,920" in each["answer"] and "20,074" in each["answer"]
+    assert not s.judgeable(each)
+    res["trace"]["refusal_reason"]["parts"] = ["등록외국인 수"]
+    assert asyncio.run(s._each_instead(res, "q")) is None  # 조건이 둘이 아니면 거절 그대로

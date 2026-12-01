@@ -254,3 +254,16 @@ def test_region_name_listed_as_outside_indicator_is_not_refused(monkeypatch) -> 
 def test_all_indicators_inside_the_domain_are_left_alone() -> None:
     assert _finalize(_multi("ok", []))["status"] == "ok"
     assert _finalize(_multi("tables", []))["status"] == "tables"
+
+
+def test_classify_gives_each_condition_only_for_no_joint_table(monkeypatch) -> None:
+    out = {"code": "no_joint_table", "detail": "x", "parts": ["등록외국인 수", "미혼모 수", ""]}
+
+    async def ask(*_):
+        return out
+
+    monkeypatch.setattr(refusal, "_ask", ask)
+    picked = asyncio.run(refusal.classify("외국인 미혼모 몇 명 있어?", "이유"))
+    assert picked["parts"] == ["등록외국인 수", "미혼모 수"]
+    out.update(code="partial_match")
+    assert asyncio.run(refusal.classify("q", "이유"))["parts"] == []

@@ -213,9 +213,12 @@ async def classify(question: str, reason: str) -> dict[str, Any] | None:
         return None
     if not out or out.get("code") not in prompt.CODES:
         return None
+    parts = out.get("parts") if out["code"] == "no_joint_table" else None
     return {
         "code": out["code"],
         "detail": str(out.get("detail") or "").strip()[:120],
+        # 함께 집계한 표가 없는 두 조건을 각각 묻는 질문 (조건마다의 값을 대신 보인다)
+        "parts": [str(p).strip()[:60] for p in parts or [] if str(p).strip()][:3],
         "ms": round((time.perf_counter() - start) * 1000),
     }
 

@@ -562,6 +562,37 @@ def _record_more(trace: dict, targets, outcomes) -> None:
     ]
 
 
+def _dictionary_value(res: dict) -> bool:
+    result = res.get("result") or {}
+    return _ok(res) and indicators.spec(str(result.get("indicator") or "")) is not None
+
+
+def no_joint_lead(names: list[str]) -> str:
+    joined = " · ".join(f"'{n}'" for n in names)
+    return (
+        f"{joined} 조건을 함께 가진 대상을 따로 집계한 통계표가 없어 그 수는 알 수 없습니다. "
+        "대신 조건마다의 값을 보여 드립니다."
+    )
+
+
+def each_instead(
+    question: str, parsed: dict, answers: list[tuple[str, dict]], trace: dict, names: list[str]
+) -> dict | None:
+    """두 조건을 함께 가진 수를 집계한 표가 없을 때 거절 대신 조건마다의 값을 나란히 보인다.
+    첫 문장에 함께 가진 수는 알 수 없다고 밝힌다 (밝힌 대안이라 답 판정에 넘기지 않는다:
+    result.no_joint_each). 모든 조건을 지표 사전의 지표로 계산했을 때만 보인다: 표에서 바로
+    계산한 값은 조건만으로 칸을 잘못 잡을 수 있는데, 판정을 받지 않으니 거절 그대로 둔다 (None)"""
+    answers = [(span, res or {}) for span, res in answers]  # 계산하지 못한 조건은 None
+    if not all(_dictionary_value(res) for _, res in answers):
+        return None
+    done = side_by_side(question, parsed, answers, trace)
+    if done is None:
+        return None
+    done["answer"] = f"{no_joint_lead(names)}\n\n{done['answer']}"
+    done["result"] = {**done["result"], "no_joint_each": True}
+    return done
+
+
 async def _intersect(question, parsed, found, targets, trace) -> dict | None:
     names = [_span(t) for t in targets]
     if not REGION_FILTER.search(question) and parsed.get("type") != "rank":
@@ -570,6 +601,11 @@ async def _intersect(question, parsed, found, targets, trace) -> dict | None:
         if candidates := joint_candidates(found.get("handoff") or {}, targets):
             if result := await _one_table_intersection(question, parsed, found, candidates, trace):
                 return result
+        outcomes = await _all(question, parsed, found, targets)
+        _record(trace, targets, outcomes)
+        answers = [(_span(t), r) for t, (r, _) in zip(targets, outcomes, strict=True)]
+        if done := each_instead(question, parsed, answers, trace, names):
+            return done
         joined = " · ".join(f"'{n}'" for n in names)
         text = (
             f"{joined} 조건을 함께 만족하는 대상을 따로 집계한 통계표를 찾지 못했습니다. "

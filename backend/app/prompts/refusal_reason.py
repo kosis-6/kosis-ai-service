@@ -18,13 +18,20 @@ SYSTEM = """너는 인구 통계 챗봇이 질문에 답하지 못한 사유를 
 detail 에는 그 사유를 고른 까닭을 한 문장으로 쓴다 (기록용이며 사용자에게 보이지 않는다).
 60자 이내.
 
-JSON 으로만 답한다: {"code": "...", "detail": "..."}"""
+parts 는 code 가 no_joint_table 일 때만 쓴다: 함께 물은 두 조건을 각각 하나의 인구 통계로 묻는
+짧은 질문 2개. 질문에 있던 연도 · 지역은 두 질문에 그대로 붙이고, 없으면 붙이지 않는다.
+예) '외국인 미혼모 몇 명 있어?' → ["등록외국인 수", "미혼모 수"]
+    '2024년 서울 장애인 있는 다문화 가정 몇 가구?' → ["2024년 서울 다문화 가구 수", "2024년 서울 장애인 가구 수"]
+다른 code 면 빈 배열.
+
+JSON 으로만 답한다: {"code": "...", "detail": "...", "parts": [...]}"""
 
 SCHEMA = {
     "type": "object",
     "properties": {
         "code": {"type": "string", "enum": list(CODES)},
         "detail": {"type": "string"},
+        "parts": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["code", "detail"],
 }

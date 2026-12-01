@@ -517,7 +517,25 @@ def test_intersect_of_one_group_has_no_number(world) -> None:
     assert res["status"] == "no_joint_table" and "value" not in res["result"]
     assert "함께 만족하는 대상을 따로 집계한 통계표를 찾지 못했습니다" in res["answer"]
     assert res["tables"]["recommendations"][0]["tbl_id"] == "T1"
-    assert world["asked"] == []
+    # 조건마다의 값을 먼저 계산해 본다 (둘 다 못 내면 거절 그대로)
+    assert [a[0] for a in world["asked"]] == ["노인 1인 가구", "연금 수급자"]
+
+
+def test_intersect_without_joint_table_shows_each_value(world, monkeypatch) -> None:
+    """두 조건을 함께 가진 수를 집계한 표가 없으면 거절 대신 조건마다의 값을 보이고, 함께 가진
+    수는 알 수 없다고 첫 문장에 밝힌다 (밝힌 대안이라 판정에 넘기지 않는다)"""
+    world["values"] = {
+        "노인 1인 가구": _value("노인 1인 가구", 300),
+        "연금 수급자": _value("연금 수급자", 900, "명"),
+    }
+    found = _found([_target("노인 1인 가구"), _target("연금 수급자")], "intersect")
+    monkeypatch.setattr(multi_indicator, "_dictionary_value", lambda res: True)  # 사전 지표
+    res, _ = run("2020년 서울 노인 1인 가구 중 연금 수급자 수", found)
+    assert res["status"] == "ok" and res["result"]["no_joint_each"]
+    first = res["answer"].split("\n")[0]
+    assert "'노인 1인 가구' · '연금 수급자' 조건을 함께 가진 대상을" in first
+    assert "그 수는 알 수 없습니다" in first
+    assert [p["indicator"] for p in res["result"]["split"]] == ["노인 1인 가구", "연금 수급자"]
 
 
 def test_intersect_uses_joint_table_for_original_question(world) -> None:
@@ -889,3 +907,14 @@ def test_single_indicator_target_uses_the_understood_dictionary_indicator(monkey
     for flag in ({"grounded": False}, {"unsupported": True}):
         p = multi_indicator.target_parsed({**BASE, "indicator": "고령인구 비율", **flag}, target)
         assert p["indicator"] != "고령인구 비율"
+
+
+def test_each_value_needs_dictionary_indicators(world) -> None:
+    """표에서 바로 계산한 값(사전 지표 아님)은 판정 없이 내보내지 않는다: 거절 그대로"""
+    world["values"] = {
+        "농업 종사자": _value("농업 종사자", 10),
+        "외국인 혼인": _value("외국인 혼인", 5),
+    }
+    found = _found([_target("농업 종사자"), _target("외국인 혼인")], "intersect")
+    res, _ = run("농사짓는 남자가 외국 여자랑 결혼한 건수", found)
+    assert res["status"] == "no_joint_table"

@@ -3617,6 +3617,25 @@ CHANGE_REASONS = {
 }
 
 
+async def _each_instead(res: dict, question: str) -> dict | None:
+    """거절 사유 분류가 '함께 집계한 표 없음'으로 보고 두 조건을 각각 묻는 질문을 냈으면 조건마다의
+    값을 새로 계산해 나란히 보인다 (multi_indicator.each_instead). 계산하지 못하면 None"""
+    picked = (res.get("trace") or {}).get("refusal_reason") or {}
+    parts = picked.get("parts") or []
+    if len(parts) < 2:
+        return None
+    answers = []
+    for part in parts:
+        sub, _, _ = await _new(part, None)
+        answers.append((part, sub))
+    trace = res.setdefault("trace", {})
+    done = multi_indicator.each_instead(question, res.get("parsed") or {}, answers, trace, parts)
+    if done is None:
+        return None
+    flow.add("함께 집계한 표 없음", "조건마다의 값", " · ".join(parts))
+    return {**res, **done, "request_type": res.get("request_type"), "question": res.get("question")}
+
+
 def _disclosed_change(res: dict, verdict: dict) -> bool:
     """판정 '다시'의 이유가 대안 답변에서 밝히고 바꾼 조건에 관한 것인가. 지표 여럿 · 남녀 따로로
     나눈 답은 값마다 같은 조건을 바꿨을 때 (substitute.common_change)"""
@@ -3649,7 +3668,11 @@ def _disclosed_left_out(res: dict, verdict: dict) -> bool:
 
 def judgeable(res: dict) -> bool:
     """판정할 답: 새 질문 · 되묻기에 답해 완성된 질문 · 조건을 바꾼 이어 묻기에 값으로 답한 것.
-    이어 묻기는 그 말만으로는 질문 전체를 알 수 없어 앞 질문과 함께 판정한다(judge_question)"""
+    이어 묻기는 그 말만으로는 질문 전체를 알 수 없어 앞 질문과 함께 판정한다(judge_question).
+    함께 집계한 표가 없어 조건마다의 값으로 답한 대안은 판정하지 않는다 (판정은 늘 '두 조건을
+    함께 가진 수가 아니다'로 건다)"""
+    if (res.get("result") or {}).get("no_joint_each"):
+        return False
     if not (
         res.get("status") == "ok"
         and res.get("request_type") in (NEW, REPLY, CHANGE)
@@ -5073,6 +5096,8 @@ async def handle(
         read = res.pop(CHART_READ, None)
         await _attach_tables(res, state, asked, user_id)
         await refusal.finalize(res, asked)
+        if res.get("status") == "no_joint_table" and (each := await _each_instead(res, asked)):
+            res, sources = each, each.get("sources") or {}
         await _judged(res, state, asked, user_id)
         if res.get("status") in UNCOMPUTED:
             computing = [c for c in calls if c.get("stage") not in AFTER_ANSWER_STAGES]
