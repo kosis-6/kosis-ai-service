@@ -538,6 +538,35 @@ body.resizing { cursor: col-resize; user-select: none; }
 .answer-notes li { position: relative; padding-left: 16px; }
 .answer-notes li::before { content: "※"; position: absolute; left: 0; }
 .answer-detail-body .answer-notes { border-top-color: var(--accent-mid); }
+/* 답 말풍선 본문: 핵심 한 문장 → 들여쓴 나머지 문장, 단위가 붙은 수치는 형광펜 */
+.answer-preface { margin-bottom: 6px; color: var(--muted); font-size: 13px; line-height: 20px; }
+.answer-lead { font-size: 15px; font-weight: 500; line-height: 24px; }
+.answer-points {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 0 0 0 4px;
+  list-style: none;
+}
+.answer-points li { position: relative; padding-left: 14px; line-height: 22px; }
+.answer-points li::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  left: 2px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--sage);
+}
+mark.num {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: linear-gradient(transparent 50%, #d3e8cc 50%);
+  color: inherit;
+  font-weight: 600;
+}
 
 .sources { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .sources li {

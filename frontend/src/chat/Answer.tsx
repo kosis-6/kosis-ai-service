@@ -48,12 +48,86 @@ function Linked({ text }: { text: string }) {
   );
 }
 
-/** 본문 아래에 ※ 안내를 구분선 · 작은 글자로 따로 둔다 */
-function AnswerText({ text }: { text: string }) {
-  const { body, notes } = splitNotes(text);
+/** 단위가 붙은 수치 ('14,446명' · '-3.02%' · '1.2%p'). 연도 · 나이 · 순위('2021년' · '65세' · '3위')는
+ *  조건이라 빼고, '1명당'처럼 기준을 말하는 수도 뺀다 */
+const VALUE = String.raw`[+-]?\d[\d,]*(?:\.\d+)?\s?(?:천명|만명|명|건|가구|세대|%p|%|배|개|쌍|호|원|㎢)(?!당)`;
+const HAS_VALUE = new RegExp(VALUE);
+const VALUE_PARTS = new RegExp(`(${VALUE})`, "g");
+// 문장 끝: '~다.' · '~요.' · '(증감률 -3.02%).' 뒤의 빈칸. 소수점('3.02')은 뒤에 빈칸이 없어 나뉘지 않는다
+const SENTENCE_END = /(?<=[다요)]\.)\s+/;
+const POINT = /^[-•·]\s+(.*)$/;
+
+/** 답 본문을 핵심 한 문장 · 나머지 문장(들여쓴 목록)으로 나눈다. 핵심은 수치가 처음 나오는
+ *  문장이고, 그 앞 문장('표에 33~38세 구간이 없어 …로 답합니다.')은 앞 안내로 둔다 */
+export function answerParts(text: string): { preface: string[]; lead: string; points: string[] } {
+  const items: { text: string; point: boolean }[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const point = POINT.exec(line);
+    if (point) items.push({ text: point[1], point: true });
+    else items.push(...line.split(SENTENCE_END).filter(Boolean).map((s) => ({ text: s, point: false })));
+  }
+  let at = items.findIndex((it) => !it.point && HAS_VALUE.test(it.text));
+  if (at < 0) at = items.findIndex((it) => !it.point);
+  if (at < 0) return { preface: [], lead: "", points: items.map((it) => it.text) };
+  return {
+    preface: items.slice(0, at).map((it) => it.text),
+    lead: items[at].text,
+    points: items.slice(at + 1).map((it) => it.text),
+  };
+}
+
+/** 수치에 형광펜. 주소가 든 줄은 링크로만 그린다 */
+function Marked({ text }: { text: string }) {
+  if (/https?:\/\//.test(text)) return <Linked text={text} />;
   return (
     <>
-      {body && <Linked text={body} />}
+      {text.split(VALUE_PARTS).map((part, i) =>
+        i % 2 ? (
+          <mark key={i} className="num">
+            {part}
+          </mark>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+/** 본문 아래에 ※ 안내를 구분선 · 작은 글자로 따로 둔다. structured: 답 말풍선의 본문을
+ *  핵심 문장 + 들여쓴 목록 + 수치 강조로 그린다 (답 글 자체는 그대로 · 보고서 · 판정도 같은 글을 쓴다) */
+function AnswerText({ text, structured = false }: { text: string; structured?: boolean }) {
+  const { body, notes } = splitNotes(text);
+  const parts = structured && body ? answerParts(body) : null;
+  return (
+    <>
+      {parts ? (
+        <>
+          {parts.preface.map((p, i) => (
+            <p key={i} className="answer-preface">
+              <Marked text={p} />
+            </p>
+          ))}
+          {parts.lead && (
+            <p className="answer-lead">
+              <Marked text={parts.lead} />
+            </p>
+          )}
+          {parts.points.length > 0 && (
+            <ul className="answer-points">
+              {parts.points.map((p, i) => (
+                <li key={i}>
+                  <Marked text={p} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      ) : (
+        body && <Linked text={body} />
+      )}
       {notes.length > 0 && (
         <ul className="answer-notes">
           {notes.map((note, i) => (
@@ -238,7 +312,7 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
     <>
       {notice}
       <div className="bubble">
-        <AnswerText text={lead} />
+        <AnswerText text={lead} structured />
       </div>
       <Conditions applied={data.applied ?? []} />
       {reportButton}
