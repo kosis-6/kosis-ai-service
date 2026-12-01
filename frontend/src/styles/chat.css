@@ -49,6 +49,46 @@ body[data-page="chat"] {
   transition: background-color var(--fast) var(--ease);
 }
 .home-btn:hover { background: var(--accent-soft); }
+/* 사이드바 닫기(사이드바 안) · 열기(닫았을 때 헤더 왼쪽) */
+.side-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.side-toggle:hover { background: var(--accent-soft); color: var(--ink); }
+.side-head .side-toggle { margin-left: auto; }
+.head > .side-toggle { margin-left: -8px; }
+/* 너비 조절 손잡이: 사이드바와 본문 사이 틈(20px)에 겹쳐 둔다. 평소엔 안 보이고 올리면 선이 보인다 */
+.side-resize {
+  flex: none;
+  position: relative;
+  width: 12px;
+  margin: 0 -16px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.side-resize::after {
+  content: "";
+  position: absolute;
+  top: 24px;
+  bottom: 24px;
+  left: 5px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color var(--fast) var(--ease);
+}
+.side-resize:hover::after, .side-resize:focus-visible::after, body.resizing .side-resize::after { background: var(--accent-mid); }
+.side-resize:focus-visible { outline: none; }
+body.resizing { cursor: col-resize; user-select: none; }
 .btn.side-new { height: 36px; gap: 6px; border-radius: 10px; font-size: 13px; line-height: 20px; }
 .side-label { margin-bottom: -12px; color: var(--muted); font-size: 12px; font-weight: 500; line-height: 16px; }
 .made-by { color: var(--muted); font-size: 12px; line-height: 16px; }
