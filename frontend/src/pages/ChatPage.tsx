@@ -280,9 +280,12 @@ export function ChatPage() {
     <>
       <aside className="sidebar">
         <div className="side-top">
-          <Link className="home-btn" to="/" aria-label="처음 화면으로" title="처음 화면으로" onClick={goHome}>
-            <Icon name="home" size={20} />
-          </Link>
+          <div className="side-head">
+            <Link className="home-btn" to="/" aria-label="처음 화면으로" title="처음 화면으로" onClick={goHome}>
+              <Icon name="home" size={20} />
+            </Link>
+            <span className="side-team">LIKE SNAKE</span>
+          </div>
           <button type="button" className="btn primary block side-new" onClick={reset}>
             <Icon name="plus" />새 대화
           </button>
