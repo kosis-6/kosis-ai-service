@@ -617,15 +617,88 @@ def _prepare(spec, names, y0, y1, sex, ages):
 # ---- 공개 함수 -------------------------------------------------------------------
 
 
-def _operands(src, num, den):
+OPERAND_UNITS = {"명", "천명", "건", "가구", "천가구", "세대", "개", "쌍", "호"}
+TOTAL_CELLS = {"계", "합계", "총계", "소계", "전체"}
+NAME_UNIT = re.compile(r"\s*\(([^()]*)\)\s*$")
+# 항목 이름 안의 구분 기호 ('내국인_미혼' · '내국인-미혼'). 숫자 사이('15-64세')는 그대로 둔다
+NAME_JOINER = re.compile(r"(?<=\D)[_-](?=\D)")
+FORMULA_TAIL = re.compile(r"\s*×\s*[\d,]+\s*$")
+
+
+def _formula_names(formula):
+    """지표 계산식의 분자 · 분모 이름 ('미혼 인구 ÷ 18세 이상 내국인 인구 × 100'
+    → '미혼 인구' · '18세 이상 내국인 인구'). 나누기가 하나가 아니면 쓰지 않는다"""
+    if not formula or formula.count("÷") != 1:
+        return None, None
+    num, den = (FORMULA_TAIL.sub("", NAME_UNIT.sub("", p)).strip() for p in formula.split("÷"))
+    return (num, den) if num and den else (None, None)
+
+
+def _cell_names(tbl_id, dim_no, codes):
+    known = _codes(tbl_id, dim_no)
+    codes = codes if isinstance(codes, list) else [codes]
+    return [known[str(c)][1] if str(c) in known else str(c) for c in codes]
+
+
+def _operand_name(name):
+    """표의 항목 이름을 답에 쓸 이름 · 단위로 ('이혼건수 (건)' → '이혼건수' · 건,
+    '내국인(18세이상)_계' → '내국인(18세이상)', '총계' → '전체')"""
+    unit = None
+    if (m := NAME_UNIT.search(name)) and m[1].strip() in OPERAND_UNITS:
+        unit, name = m[1].strip(), name[: m.start()]
+    words = NAME_JOINER.sub(" ", name).split()
+    if len(words) > 1 and words[-1] in TOTAL_CELLS:
+        words = words[:-1]
+    text = " ".join(words)
+    return ("전체" if text in TOTAL_CELLS else text), unit
+
+
+def _operand_side(src, item_key, filters, other_filters):
+    """분자 또는 분모 한쪽의 이름 · 단위. 항목 이름에, 다른 쪽과 다르게 고정한 분류 칸이 있으면
+    그 칸 이름을 괄호로 붙인다 (같은 '총인구' 항목을 65세 이상 ÷ 계로 나눈 표). 항목이 합계뿐이면
+    칸 이름만 쓴다 ('전체(3아, 4아)' 대신 '3아, 4아')"""
+    tbl = src["table"]
+    items = [_operand_name(n) for n in _cell_names(tbl, 0, src[item_key])]
+    name = " + ".join(n for n, _ in items)
+    unit = next((u for _, u in items if u), None)
+    narrowed = [
+        n
+        for col, codes in filters.items()
+        if other_filters.get(col) != codes
+        for n in _cell_names(tbl, _dim_no(col), codes)
+        if n not in TOTAL_CELLS
+    ]
+    if not narrowed:
+        return name, unit
+    return (", ".join(narrowed) if name == "전체" else f"{name}({', '.join(narrowed)})"), unit
+
+
+def _operands(src, num, den, formula=None):
     """두 칸을 나눈 사전 지표의 분자 · 분모 (qa._body가 "계산: A ÷ B × 100" 줄로 보여 준다).
-    이름은 출처의 num_label · den_label, 없으면 칸 코드"""
-    unit = src.get("operand_unit", "명")
-    num_label = src.get("num_label") or str(src.get("item_id"))
-    den_label = src.get("den_label") or str(src.get("den_item_id"))
+    이름은 출처의 num_label · den_label → 지표 계산식(formula) → 표의 항목 이름 순으로 정한다.
+    단위는 operand_unit, 없으면 항목 이름의 단위('이혼건수 (건)'). 항목 코드('T2 ÷ T1')를 그대로
+    보이면 사용자가 무엇을 나눴는지 알 수 없다"""
+    num_filters = src.get("filters", {})
+    den_filters = src.get("den_filters") or num_filters
+    given_unit = src.get("operand_unit")
+    written = _formula_names(formula)
+
+    def side(label, item_key, mine, other):
+        if label and given_unit:
+            return label, given_unit
+        try:
+            name, unit = _operand_side(src, item_key, mine, other)
+        except StatsTableMissing:
+            name, unit = str(src.get(item_key)), None
+        return label or name, given_unit or unit or "명"
+
+    (num_label, num_unit), (den_label, den_unit) = (
+        side(src.get("num_label") or written[0], "item_id", num_filters, den_filters),
+        side(src.get("den_label") or written[1], "den_item_id", den_filters, num_filters),
+    )
     return [
-        {"label": num_label, "value": ind_mod._operand(num), "unit": unit},
-        {"label": den_label, "value": ind_mod._operand(den), "unit": unit},
+        {"label": num_label, "value": ind_mod._operand(num), "unit": num_unit},
+        {"label": den_label, "value": ind_mod._operand(den), "unit": den_unit},
     ]
 
 
@@ -639,7 +712,12 @@ def value(spec, region, year, sex="계", ages=None):
     v = _fetch(src, [reg["region_code"]], year, year, age_codes, parts).get(key)
     extra = {}
     if v is not None and parts:  # 분자 ÷ 분모 지표 (den_item_id): 나눈 두 값을 답에 보여 준다
-        extra["operands"] = _operands(src, parts["num"].get(key), parts["den"].get(key))
+        num, den = parts["num"].get(key), parts["den"].get(key)
+        # 계산식은 첫 출처 기준으로 적혀 있다 (미혼 비율: 18세 이상 표). 옛 연도 표(15세 이상)는
+        # 표의 항목 이름으로 부른다
+        first = (spec.get("sources") or [{}])[0].get("table")
+        formula = spec.get("formula") if src.get("table") == first else None
+        extra["operands"] = _operands(src, num, den, formula)
         extra["scale"] = src.get("den_scale", 100)
     elif v is not None:
         extra["source_cell"] = _source_cell(src, reg["region_code"], year, year, age_codes)
