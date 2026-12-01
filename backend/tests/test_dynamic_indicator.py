@@ -3346,3 +3346,16 @@ def test_population_ratio_keeps_the_denominator_name_for_age_cells() -> None:
     assert d._whole_name(None, whole, ["65", "70"]) == ""
     assert d._whole_name(None, whole, "T1") == "총인구"
     assert d._whole_name("65세 이상", whole, "T1") == "65세 이상"
+
+
+def test_sex_pair_on_the_item_axis_uses_the_group_total_not_a_sum() -> None:
+    """(12/01) 항목 축이 '○○_계 · ○○_남자 · ○○_여자'인 표: 남 · 여 두 칸은 더할 갈래가 아니라
+    성별로 나뉜 한 대상이다. 합으로 만들지 않고 묶음의 계 칸을 쓴다 (연령 조건이 실린다)"""
+    items = d.Dim(0, "항목", {"T1": "등록 인구_계", "T2": "등록 인구_남자", "T3": "등록 인구_여자"})
+    ages = d.Dim(2, "연령별", {"000": "합계", "A1": "0~4세", "A2": "5~9세", "A3": "10~14세"})
+    assert d._sex_group_total(items) == "T1"
+    assert (
+        d._category_sum("등록 인구 몇 명", [items, ages], set(), "연령 및 성별 등록 인구") is None
+    )
+    plain = d.Dim(3, "성별", {"0": "계", "1": "남자", "2": "여자"})
+    assert d._sex_group_total(plain) is None  # 이름이 묶음 꼴이 아니면 해당 없음

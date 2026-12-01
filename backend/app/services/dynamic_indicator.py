@@ -144,6 +144,19 @@ class Dim:
         return len(ages) >= 3 and len(ages) * 2 >= len(self.codes)
 
 
+def _sex_group_total(d: "Dim") -> str | None:
+    """성별 칸이 '묶음_남자' · '묶음_여자' 꼴일 때 그 묶음의 계 칸 ('묶음_계'). 없으면 None"""
+    codes = d.sex_codes()
+    if not codes:
+        return None
+    parts = re.split(r"[_\-]", d.codes[codes["남"]].strip())
+    if len(parts) < 2:
+        return None
+    group = _norm(" ".join(parts[:-1]))
+    totals = [c for c, n in d.codes.items() if is_subtotal(n) and _norm(_label_name(n)) == group]
+    return totals[0] if len(totals) == 1 else None
+
+
 @dataclass
 class Plan:
     pick: dict[int, str] = field(default_factory=dict)
@@ -655,6 +668,12 @@ def _category_sum(question: str, dims: list[Dim], skip: set[int], tbl_nm: str = 
     if (found := _category_words(question, dims, skip, tbl_nm)) is None:
         return None
     no, codes, used = found
+    d = next((x for x in dims if x.no == no), None)
+    if d is not None and set(codes) == set(d.sex_codes().values()):
+        # (실험 12/01) 그 말을 가진 칸이 남 · 여 둘뿐이다: 여러 갈래를 더할 대상이 아니라 성별로
+        # 나뉜 한 대상이다. 합으로 만들지 않고 성별 처리(계 칸 또는 남 · 여)에 맡긴다. 부분 합은
+        # 연령 조건을 싣지 못해 '65세 이상'을 물어도 전체 값이 나갔다
+        return None
     return (no, codes, "sum"), " 또는 ".join(used)
 
 
@@ -914,6 +933,18 @@ def choose(
                 plan.pick[d.no] = plan.matched[d.no] = both[0]
                 continue
             base = (others[:1] or [d.total()] or [None])[0]
+            if base is None:
+                # (실험 12/01) 성별 칸이 '○○_남자' · '○○_여자' 꼴이고 같은 묶음의 '○○_계'가 있으면
+                # 그 계가 성별을 말하지 않은 질문의 칸이다. 없다고 보면 남 · 여를 따로 더한 부분
+                # 합이 되고, 부분 합은 연령 조건을 싣지 못한다 (연령 · 성별 장애인 인구 표)
+                base = _sex_group_total(d)
+                if base is not None and any(
+                    len(w) >= 2 and _norm(w) in _norm(question)
+                    for w in _label_name(d.codes[base]).split()
+                ):
+                    plan.matched[d.no] = (
+                        base  # 질문이 그 묶음을 말했다 ('장애인' ↔ '장애인 인구_계')
+                    )
             if base is None:
                 rest = [c for c in d.codes if c not in sex_set]
                 base = rest[0] if len(rest) == 1 else None
