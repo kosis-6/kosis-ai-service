@@ -752,6 +752,21 @@ def test_parse_delta_moves_a_chart_shape_out_of_the_changes() -> None:
     assert kept["changes"] == {"type": "trend"} and kept["chart"] is None
 
 
+def test_parse_delta_drops_a_type_that_is_not_a_word() -> None:
+    """HCX가 type 에 글자 대신 객체를 넣으면 버린다 (전에는 set 비교에서 TypeError로 500)"""
+    raw = (
+        '{"request_type": "change", "changes": {"type": {"from": "trend", "to": "rank"}, "top": 3}}'
+    )
+    assert s.parse_delta(raw) == {
+        "request_type": "change",
+        "changes": {"top": 3},
+        "chart": None,
+        "unclear": None,
+    }
+    listed = s.parse_delta('{"request_type": "change", "changes": {"type": ["rank"]}}')
+    assert listed["request_type"] == "new" and listed["changes"] == {}
+
+
 def test_chart_without_a_shape_uses_the_last_chart(talk: Talk) -> None:
     first = talk.say("부산 출생아 최근 5년 보여 줘")
     res = talk.say("그래프로 보여줘")

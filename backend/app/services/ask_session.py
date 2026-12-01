@@ -1726,11 +1726,13 @@ def parse_delta(raw: str) -> dict:
         kind = NEW
     chart = data.get("chart") if data.get("chart") in CHART_VIEWS else None
     # HCX가 그림 모양을 조건에 넣기도 한다 ("type": "bar" · "chart": "table"). 맞지 않는 type이
-    # 남으면 apply_changes가 보는 방식을 다시 맞추는 단계(_retype)를 건너뛴다
+    # 남으면 apply_changes가 보는 방식을 다시 맞추는 단계(_retype)를 건너뛴다.
+    # type 에 글자 대신 객체({"from": ..., "to": ...})를 넣기도 해서 글자일 때만 TYPES 와 비교한다
     changes = dict(changes)
     for key in ("type", "chart"):
-        if key in changes and (key == "chart" or changes[key] not in TYPES):
-            value = changes.pop(key)
+        value = changes.get(key)
+        if key in changes and (key == "chart" or not (isinstance(value, str) and value in TYPES)):
+            changes.pop(key)
             chart = chart or (value if value in CHART_VIEWS else None)
     if kind == CHANGE and not changes and not unclear:
         kind = CHART if chart else NEW
