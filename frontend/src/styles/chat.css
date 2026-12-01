@@ -210,6 +210,7 @@ body[data-page="chat"] {
 .welcome > :nth-child(3), .welcome > :nth-child(4) { animation-delay: 100ms; }
 .welcome > :nth-child(5) { animation-delay: 150ms; }
 .welcome > :nth-child(6) { animation-delay: 200ms; }
+.welcome > :nth-child(7) { animation-delay: 250ms; }
 /* 첫 화면 인사: LIKE SNAKE 캐릭터. 그림자는 바닥에 선 듯 아래로만 */
 .emblem {
   display: block;
@@ -222,6 +223,21 @@ body[data-page="chat"] {
 .welcome-title { font-size: 36px; font-weight: 600; line-height: 48px; letter-spacing: -0.02em; }
 .welcome-title em { color: var(--sage); font-style: normal; }
 .welcome-text { color: var(--muted); line-height: 22px; }
+/* 할 수 있는 일: 누르는 것이 아니라서 칸 · 테두리 없이 구분선만 둔다 */
+.abilities {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+  max-width: 520px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.abilities li { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 0 8px; }
+.abilities li + li { border-left: 1px solid var(--line); }
+.ability-name { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; line-height: 20px; }
+.ability-name .icon { color: var(--sage); }
+.ability-desc { color: var(--muted); font-size: 12px; line-height: 18px; white-space: nowrap; }
 .examples { display: flex; flex-direction: column; gap: 8px; width: 100%; margin-top: 12px; text-align: left; }
 .examples-label { color: var(--muted); font-size: 12px; line-height: 16px; }
 .examples-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -671,7 +687,7 @@ button.pill:active { transform: scale(0.97); }
 .report-view-bar .text-btn { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; line-height: 20px; }
 .report-frame { flex: 1; min-height: 0; width: 100%; border: 0; border-radius: 16px; background: var(--panel); }
 
-@media (min-width: 861px) and (max-height: 860px) {
+@media (min-width: 861px) and (max-height: 960px) {
   .head { min-height: 72px; padding: 12px 32px; }
   .log { padding-block: 8px; }
   .composer { padding-top: 8px; padding-bottom: 20px; }
@@ -682,7 +698,14 @@ button.pill:active { transform: scale(0.97); }
   .examples-grid { gap: 8px; }
   .example { min-height: 72px; gap: 4px; padding-block: 12px; }
 }
-@media (min-width: 861px) and (max-height: 720px) {
+@media (min-width: 861px) and (max-height: 780px) {
+  .emblem { display: none; }
+}
+@media (min-width: 861px) and (max-height: 680px) {
+  .examples { margin-top: 2px; }
+  .example { min-height: 60px; }
+}
+@media (max-width: 860px) and (max-height: 720px) {
   .emblem { display: none; }
 }
 
@@ -727,6 +750,8 @@ button.pill:active { transform: scale(0.97); }
   .emblem { height: 88px; }
   .welcome-title { font-size: 28px; line-height: 36px; }
   .welcome-text { font-size: 13px; line-height: 20px; }
+  .ability-name { font-size: 13px; }
+  .ability-desc { font-size: 11px; line-height: 16px; white-space: normal; text-align: center; }
   .examples-grid { gap: 8px; }
   .example { min-height: 96px; padding: 12px 16px; }
   .example-cat { font-size: 11px; line-height: 16px; }

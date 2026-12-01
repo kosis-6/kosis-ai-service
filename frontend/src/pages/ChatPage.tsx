@@ -37,10 +37,18 @@ const TEXT = {
   title: "인구 통계 안내",
   placeholder: "궁금한 인구 통계를 편하게 물어보세요",
   typing: "통계를 찾고 있어요",
-  wide: ["평소 말투로 물어보세요. 수치는 차트와 함께,", "질문에 맞는 KOSIS 통계표와 출처까지 안내해 드려요."],
-  narrow: ["평소 말투로 물어보세요.", "수치·차트와 통계표를 함께 찾아드려요."],
+  wide: ["인구 · 가구 · 출생 · 사망 · 혼인 · 인구 이동 · 외국인까지,", "KOSIS 인구 분야 통계표에서 값을 찾아 출처와 함께 답해 드려요."],
+  narrow: ["KOSIS 인구 분야 통계표에서", "값을 찾아 출처와 함께 답해 드려요."],
+  source: "KOSIS 인구 통계표 기반",
   note: ["수치는 KOSIS 통계표에서 조회·계산한 값입니다. 출처에서 확인해 주세요.", "수치는 KOSIS 통계표 기준입니다."],
 } as const;
+
+/** 첫 화면에서 보이는 할 수 있는 일: 찾기만 하는 게 아니라 값을 계산 · 그림 · 요약까지 한다 */
+const ABILITIES = [
+  { icon: "calculator", name: "계산", desc: "증감 · 비율 · 순위" },
+  { icon: "chart", name: "차트", desc: "꺾은선 · 막대 · 표" },
+  { icon: "fileText", name: "요약", desc: "짧게 요약 · 대화 정리" },
+] as const;
 
 const MAIN_EXAMPLES = EXAMPLES.slice(0, EXAMPLE_CATEGORIES.length);
 const MORE_EXAMPLES = EXAMPLES.slice(EXAMPLE_CATEGORIES.length);
@@ -337,7 +345,7 @@ export function ChatPage() {
           </div>
           <Brand className="only-narrow" />
           <div className="head-actions">
-            <p className="source only-wide">KOSIS 데이터 기반</p>
+            <p className="source only-wide">{text.source}</p>
             {canMakeReport && (
               <button type="button" className="btn quiet head-btn" onClick={() => setSheet({ kind: "report" })}>
                 보고서
@@ -386,7 +394,7 @@ export function ChatPage() {
             <section className="welcome">
               <Mascot place="welcome" className="emblem" label="LIKE SNAKE 캐릭터" />
               <h2 className="welcome-title">
-                어떤 통계가
+                어떤 인구 통계가
                 <br />
                 <em>궁금하신가요?</em>
               </h2>
@@ -400,6 +408,17 @@ export function ChatPage() {
                 <br />
                 {text.narrow[1]}
               </p>
+              <ul className="abilities" aria-label="할 수 있는 일">
+                {ABILITIES.map((a) => (
+                  <li key={a.name}>
+                    <span className="ability-name">
+                      <Icon name={a.icon} size={16} />
+                      {a.name}
+                    </span>
+                    <span className="ability-desc">{a.desc}</span>
+                  </li>
+                ))}
+              </ul>
               <div className="examples">
                 <p className="examples-label">이런 질문으로 시작해 보세요</p>
                 <div className="examples-grid">
