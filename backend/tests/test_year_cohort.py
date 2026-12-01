@@ -12,8 +12,8 @@ TODAY = date(2026, 11, 22)
 def no_statistics_db(monkeypatch):
     monkeypatch.setattr(qa.indicators, "find_regions", lambda *a: [])
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (1990, 2025))
-    monkeypatch.setattr(qa, "_full_region_names", lambda *a: None)
-    monkeypatch.setattr(qa, "_ground_regions", lambda *a: None)
+    monkeypatch.setattr(qa.grounding, "_full_region_names", lambda *a: None)
+    monkeypatch.setattr(qa.grounding, "_ground_regions", lambda *a: None)
 
 
 def _slots(question: str) -> dict:
@@ -239,7 +239,7 @@ def test_value_before_birth_does_not_fall_back_to_total_population(monkeypatch):
 
 def test_cohort_lookup_trend_uses_each_years_age(monkeypatch):
     calls = []
-    monkeypatch.setattr(qa, "_lookup_span", lambda *a: (2020, 2025))
+    monkeypatch.setattr(qa.figures, "_lookup_span", lambda *a: (2020, 2025))
 
     def value(spec, region, year, sex, ages):
         calls.append((year, ages))

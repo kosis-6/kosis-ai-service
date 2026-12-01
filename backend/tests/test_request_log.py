@@ -33,7 +33,7 @@ def test_logs_every_request_with_stages(
     async def fake_ask(question: str, adjust=None) -> dict:
         return answered()
 
-    monkeypatch.setattr(qa, "ask", fake_ask)
+    monkeypatch.setattr(qa.service, "ask", fake_ask)
     response = client.post("/ask", json={"question": "2025년 부산 여성 고령인구 비율"})
     assert response.status_code == 200
     assert "trace" not in response.json()
@@ -50,7 +50,7 @@ def test_logs_failed_request(request_logs: Path, monkeypatch: pytest.MonkeyPatch
     async def fail(question: str, adjust=None) -> dict:
         raise HcxError("40100", "Unauthorized", 401)
 
-    monkeypatch.setattr(qa, "ask", fail)
+    monkeypatch.setattr(qa.service, "ask", fail)
     assert client.post("/ask", json={"question": "서울 인구"}).status_code == 502
     [record] = read(request_logs / "requests.jsonl")
     assert record["status"] is None

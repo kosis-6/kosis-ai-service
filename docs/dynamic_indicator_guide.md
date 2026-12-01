@@ -13,7 +13,7 @@
 | `backend/app/services/dynamic_indicator.py` | 칸 고르기, 계산 계획 만들기, 검증, 분류 안의 합·비교·순위 |
 | `backend/app/services/plan_cache.py` | 계산 방법 캐시 (`app.dynamic_plans`, 마이그레이션 0018) |
 | `backend/app/services/memory_cache.py` | 서버 메모리 캐시 (LRU + TTL, 계산 방법·대화 상태) |
-| `backend/app/services/qa.py` | 원인·예측 질문 거절, 지원하지 않는 조건, 근거 판단 (`grounded`) |
+| `backend/app/services/qa/` (correction·service) | 원인·예측 질문 거절, 지원하지 않는 조건, 근거 판단 (`grounded`) |
 | `backend/app/services/lookup.py` | 값·비교·추이·순위·구성비 계산, 맞는 구간 없음 (`band_mismatch`) |
 | `backend/app/services/ask_session.py` | 언제 바로 계산을 시도할지 (사전에 없음 / 근거 없음 / 옛 연도) |
 

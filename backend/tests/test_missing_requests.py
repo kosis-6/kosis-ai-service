@@ -29,7 +29,7 @@ def test_logs_only_data_gaps(tmp_path: Path) -> None:
 
 def test_ask_route_logs_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     log = tmp_path / "missing.jsonl"
-    monkeypatch.setattr(qa, "MISSING_LOG", log)
+    monkeypatch.setattr(qa.request_log, "MISSING_LOG", log)
 
     async def fake_ask(question: str, adjust=None) -> dict:
         return refused("out_of_range")
@@ -37,7 +37,7 @@ def test_ask_route_logs_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     async def no_search(*args, **kwargs) -> bool:
         return False
 
-    monkeypatch.setattr(qa, "ask", fake_ask)
+    monkeypatch.setattr(qa.service, "ask", fake_ask)
     monkeypatch.setattr(ask_session, "_search_after", no_search)
     assert client.post("/ask", json={"question": "2030년 서울 인구"}).status_code == 200
     assert json.loads(log.read_text(encoding="utf-8"))["question"] == "2030년 서울 인구"
