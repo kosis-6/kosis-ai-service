@@ -196,6 +196,12 @@ async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | No
         if t["scope"] == "out"
         and not any(_same(t["span"], n) or _same(t["name"], n) for n in names)
     ]
+    if len(inside) == 1 and len(parts) == 1 and left and not extra:
+        # 물은 대상도 하나, 답한 값도 하나: 이름만 달라 짝을 못 지은 같은 대상이다
+        # ('이십대' ↔ '20대 인구', '외국인' ↔ '외국인주민 수'). 빠졌다고 보고 표에서 또 계산하면
+        # 질문 하나에 값이 둘 나오고 표에서 계산한 값이 첫 줄에 온다 (12/01).
+        # 서로 다른 지표가 확실하면(extra: 둘 다 사전 이름이 있고 다름) 지금처럼 빠진 대상으로 둔다
+        return {"missing": [], "out": out, "targets": len(want), "same_one": left[0]["span"]}
     need = {"missing": [t["span"] for t in left], "out": out, "targets": len(want)}
     if extra:
         need["extra"] = extra
