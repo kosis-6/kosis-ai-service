@@ -793,3 +793,19 @@ button.pill:active { transform: scale(0.97); }
 .offer-actions .btn.outline { border: 1px solid var(--accent-mid); background: var(--panel); }
 .offer-actions .btn.outline:hover { border-color: var(--sage); }
 .offer-actions .text-btn { height: 32px; padding: 0 8px; font-size: 13px; }
+/* 되묻기 선택지('네 · 아니오', '지역 안에서의 이사도 포함' …): 답 바로 아래 작은 버튼 한 줄, 길면 줄바꿈 */
+.option-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.option-list .btn {
+  height: auto;
+  min-height: 36px;
+  padding: 6px 16px;
+  border: 1px solid var(--accent-mid);
+  border-radius: 10px;
+  background: var(--panel);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: normal;
+  text-align: left;
+}
+.option-list .btn:hover:not(:disabled) { border-color: var(--sage); background: var(--accent-soft); }
+.option-list .btn:disabled { opacity: .6; }

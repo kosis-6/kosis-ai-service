@@ -176,12 +176,12 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
         </div>
         {reportButton}
         {clarification && options.length > 0 && (
-          <div className="choices" role="group" aria-label="집계 범위 선택">
+          <div className="option-list" role="group" aria-label="선택지">
             {options.map((option) => (
               <button
                 key={option}
                 type="button"
-                className="btn secondary"
+                className="btn"
                 disabled={busy}
                 onClick={() => onSend(option, {
                   clarification_kind: clarification.kind,
