@@ -2341,3 +2341,17 @@ def test_two_said_years_are_read_when_understanding_gave_one() -> None:
     given = parsed(type="compare", regions=["부산"], start_year=1985, end_year=1995)
     p = qa.correct(q, given, TODAY)
     assert (p["start_year"], p["end_year"]) == (1985, 1995)
+
+
+def test_qualified_population_phrase_is_not_total_population() -> None:
+    """(12/01) '○○ 인구'처럼 인구 앞에 다른 집단을 가리키는 말이 있으면 총인구로 바꾸지 않는다.
+    범위 · 꾸밈 말('전체 인구')이나 변화를 묻는 말('인구 증감률')만 붙으면 그대로 총인구"""
+    from app.services.qa import grounding
+
+    def other(phrase: str) -> bool:
+        q = f"{phrase} 최근 3년 동안 어떻게 변했어?"
+        return grounding._says_other_indicator(q, {"term": phrase, "indicator": phrase})
+
+    assert other("참전유공자 인구")
+    assert not other("전체 인구")
+    assert not other("인구 증감률")

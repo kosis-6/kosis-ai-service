@@ -21,6 +21,7 @@ from app.services.qa.patterns import (
     AGE_UNDER_EQ,
     AXIS_REGION,
     BY_REGION,
+    CHANGE_ASK,
     CITY_RANK,
     COMMON_WORD_REGIONS,
     COUNT_ASK,
@@ -293,6 +294,25 @@ def _age_population(question, parsed, fix):
     parsed.pop("unsupported", None)
 
 
+# 인구 앞에 붙어도 다른 집단을 만들지 않는 말 (범위 · 시점 · 꾸밈)
+PLAIN_POPULATION_WORDS = re.compile(
+    r"전체|전국|우리나라|대한민국|한국|국내|총|전|현재|지금|요즘|최근|주민등록|주민|등록|거주|사는|"
+    r"사람|인원|수|명|의|은|는|이|가|을|를|에|별"
+)
+
+
+def _qualified_population(phrase: str, spans: list[tuple[int, int]]) -> bool:
+    """(실험 12/01) 총인구 표현 앞뒤에 다른 집단을 가리키는 말이 남는가 ('장애인 인구'의 '장애인').
+    '전체 인구' · '주민등록 인구'처럼 범위 · 꾸밈 말만 남으면 그냥 총인구다"""
+    rest = phrase
+    for a, b in sorted(spans, reverse=True):
+        rest = rest[:a] + " " + rest[b:]
+    # 변화 · 순위를 묻는 말('인구 증감률' · '인구 추이')은 집단이 아니라 답의 형태다
+    rest = CHANGE_ASK.sub(" ", rest)
+    rest = PLAIN_POPULATION_WORDS.sub(" ", rest)
+    return any(len(w) >= 2 for w in re.findall(r"[가-힣]+", rest))
+
+
 def _says_other_indicator(question, parsed):
     if parsed.get("ages") or parsed.get("age_group"):
         return False
@@ -305,7 +325,8 @@ def _says_other_indicator(question, parsed):
             continue
         if parsing.extract_ages(phrase) or agegroup.resolve(phrase):
             continue
-        if any(n == "총인구" for *_, n in indicators.find_in_text(phrase)):
+        spans = [(a, b) for a, b, n in indicators.find_in_text(phrase) if n == "총인구"]
+        if spans and not _qualified_population(p, spans):
             continue
         if indicators.find_regions(phrase):
             continue
