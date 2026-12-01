@@ -12,7 +12,7 @@ from app.services import (
 )
 from app.services.josa import josa
 from app.services.qa import computing, wording
-from app.services.qa.patterns import LATEST_KINDS, MOVE_REASONS, _josa
+from app.services.qa.patterns import LATEST_KINDS, MOVE_REASONS, _josa, _ro
 
 
 def _rank_by_change(q, hi):
@@ -113,6 +113,24 @@ LIMIT_REASONS = {
 }
 
 
+def _prediction_views(name):
+    """예측 질문에 대신 볼 수 있는 것: 그 지표의 장래인구추계 · 달별 자료를 이름으로 알린다"""
+    sp = indicators.spec(name or "") or {}
+    projected = bool(sp.get("projection_sources")) or any(
+        a.get("survey") == "장래인구추계" for a in sp.get("alt_sources") or []
+    )
+    if projected:
+        text = (
+            f" 미래 연도를 넣어 물으면 장래인구추계의 {_ro(sp['name'])} 답합니다"
+            " (기본은 중위 추계, 가정에 따라 값이 다릅니다)."
+        )
+    else:
+        text = " 미래 연도를 넣어 물으면 장래인구추계가 있는 지표는 추계값으로 답합니다."
+    if sp.get("monthly_sources"):
+        text += f" 최근 달별 {sp['name']}도 물어볼 수 있습니다."
+    return text
+
+
 def _limit_result(status, alternative):
     out = {"status": status, "reason": LIMIT_REASONS[status]}
     alt = wording._source_result(alternative) if alternative else {}
@@ -128,7 +146,7 @@ def _limit_result(status, alternative):
     )
     out["guide"] = f"대신 {_josa(what.strip(), '은는')} 아래 통계표에서 확인할 수 있습니다."
     if status == "prediction_question":
-        out["guide"] += " 미래 연도를 넣어 물으면 장래인구추계가 있는 지표는 추계값으로 답합니다."
+        out["guide"] += _prediction_views(alt.get("indicator"))
     out.update({k: alt.get(k) for k in ("indicator", "region", "source", "basis", "tbl_id", "url")})
     return out
 

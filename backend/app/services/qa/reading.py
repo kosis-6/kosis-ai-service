@@ -20,6 +20,7 @@ from app.services.qa.patterns import (
     DIRECTION_WORDS,
     FOCUS_WORDS,
     FUTURE_WORDS,
+    JUDGE_CHANGE,
     LATEST,
     LATEST_KINDS,
     LEVEL_CITY,
@@ -43,6 +44,14 @@ from app.services.qa.patterns import (
     YEAR,
     YEAR_EXTREME,
 )
+
+
+def _said_years(question, parsed):
+    """질문의 말이 가리키는 연도: 숫자 연도와 낱말 시점('내년' · '3년 뒤')을 푼 해"""
+    years = [int(y) for y in YEAR.findall(question)]
+    for ref in parsed.get("time_refs") or []:
+        years += [ref[k] for k in ("year", "start", "end") if isinstance(ref.get(k), int)]
+    return years
 
 
 def _read_question(question, parsed, fix):
@@ -70,8 +79,9 @@ def _read_question(question, parsed, fix):
     predicts = PREDICT.search(question) or PREDICT_GUESS.search(question)
     if predicts and kind not in ("other", "parse_error"):
         lo, hi = indicators._data_years()
-        years = [y for y in (parsed.get("year"), parsed.get("end_year")) if y]
-        if not any(y > hi for y in years):
+        # 미래 연도는 질문 이해의 연도가 아니라 질문의 말에서 센다: 이 단계는 '내년' 같은 낱말
+        # 시점을 연도로 고치기 전이라, 질문 이해가 적은 연도에 기대면 판단이 흔들린다
+        if JUDGE_CHANGE.search(question) or not any(y > hi for y in _said_years(question, parsed)):
             parsed["prediction"] = True
     if (
         guess

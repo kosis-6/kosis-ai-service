@@ -210,9 +210,13 @@ def correct(question, parsed, today=None):
                 per_woman = BIRTHS_PER_WOMAN.search(question)
                 names |= {"합계출산율" if per_woman else "출생아 수"}
             if not names - {"총인구"} and (ages or parsed.get("age_group")):
+                # 두 연령 구간의 비로 정해지는 지표
+                # ('일하는 연령 100명이 부양하는 노인' = 노년부양비)
+                names |= grounding.age_ratio_indicators(question)
+            if not names - {"총인구"} and (ages or parsed.get("age_group")):
                 if (
                     PEOPLE_COUNT.search(question)
-                    and not PCT_ASK.search(question)
+                    and not patterns.asks_rate(question)
                     and not OTHER_PEOPLE.search(question)
                 ):
                     names |= {"총인구"}
@@ -247,6 +251,10 @@ def correct(question, parsed, today=None):
             )
             if parsing._both_sides(current, name, question):
                 names = names | {current}
+            elif _keeps_rate_reading(question, parsed.get("indicator"), name):
+                # 질문 이해의 비율 읽기를 둔다 (근거 여부는 아래에서 따로 본다).
+                # 두 지표를 나눈 값이면 뒤의 _cross 가 그 계산으로 잇는다
+                pass
             elif not said and (
                 name != "총인구" or current is None or (ages and not PCT_ASK.search(question))
             ):
@@ -267,6 +275,10 @@ def correct(question, parsed, today=None):
         kind = parsed.get("type")
         chosen = indicators.canonical_name(parsed.get("indicator") or "")
         parsed["grounded"] = (chosen in names) if chosen else None
+        if parsed["grounded"] is False and grounding._age_grounded(question, chosen):
+            # 이름 대신 지표를 정하는 연령 구간과 값의 꼴을 말했다
+            # ('일하는 연령 100명이 부양하는 노인')
+            parsed["grounded"] = True
         parsed.pop("ungrounded_by", None)
         if parsed["grounded"] is False:
             # 질문에 지표 이름 · 별칭이 글자로 없을 뿐이다. 이 경우만 사전 게이트가 조건을 검사해
@@ -512,6 +524,13 @@ def correct(question, parsed, today=None):
                 parsed.setdefault("asked", {})["birth_pair"] = True
 
     _cross(question, parsed, fix)
+    per_base = patterns.asks_per_base(question)
+    if per_base and not parsed.get("cross") and not parsed.get("indicators"):
+        # 기준 N명당 값을 물었는데 건수 지표로 읽었고 두 지표 나누기로도 잇지 못했다:
+        # 사전 답(건수)은 물은 값이 아니다. 표 경로가 비율 표 · 비율 칸을 찾게 넘긴다
+        chosen_spec = indicators.spec(parsed.get("indicator") or "")
+        if chosen_spec is not None and lookup.kind_of(chosen_spec) == "count":
+            _hard_ungrounded(parsed, "기준 N명당 값을 물었는데 건수 지표")
     _change_rank(question, parsed, fix)
     _region_mean(question, parsed, fix)
     other_axis = OTHER_AXIS.search(question) and not AXIS_REGION.search(question)
@@ -710,6 +729,29 @@ def _mean_of_regions(q):
     return out
 
 
+RATE_NAME = re.compile(r"비율|비중|%|[률율](?![가-힣])|부양비|성비|지수|당")
+
+
+def _keeps_rate_reading(question, reading, found):
+    """비율 · 비중 · N명당을 물었고 질문 이해가 비율로 읽었으면, 질문 글자에 보이는 건수 지표로
+    바꾸지 않는다 ('등록외국인 가운데 결혼이민자 비율' · '주민 1천 명당 등록외국인'을 등록외국인
+    수로 바꾸면 건수로 답한다). 사전에 없는 이름은 이름이 비율을 말할 때만 둔다.
+    두 지표 사이의 값(질문에 사전 지표가 둘 이상)이거나 기준 N명당일 때만 본다: 한 지표 안의
+    구성('인구 중 남녀 비중')은 지금처럼 그 지표의 구성 · 비율 지표로 고친다"""
+    if not reading or not patterns.asks_rate(question):
+        return False
+    target = indicators.spec(found)
+    if target is None or lookup.kind_of(target) != "count":
+        return False
+    named = {name for *_, name in indicators.find_in_text(question)}
+    if len(named) < 2 and not patterns.asks_per_base(question):
+        return False
+    own = indicators.spec(reading)
+    if own is not None:
+        return lookup.kind_of(own) != "count"
+    return bool(RATE_NAME.search(str(reading)))
+
+
 def _about_births(parsed):
     name = indicators.canonical_name(parsed.get("indicator") or "") or ""
     return "출생" in name or name == REVERSE_BIRTH_SEX_RATIO
@@ -717,8 +759,14 @@ def _about_births(parsed):
 
 def _cross(question, parsed, fix):
     found = cross_indicator.detect(question) or cross_indicator.detect_partial(question)
-    if found is None or parsed.get("type") in ("causal", "composition"):
+    if found is None or parsed.get("type") == "causal":
         return
+    if parsed.get("type") == "composition":
+        # 'A 중 B가 차지하는 비중'처럼 다른 지표 안의 비중이면 두 지표를 나눈 값이다.
+        # 한 지표를 항목으로 나눈 구성(연령대 · 남녀)은 두 지표가 아니라 여기 오지 않는다
+        if found.form != "within" or found.num == found.den:
+            return
+        fix("type", "value", "다른 지표 안의 비중 (두 지표를 나눈 값)")
     if parsed.get("share_base"):
         # '서울 인구 중 강남3구 비율'은 지역 묶음 ÷ 시도 (_group_against_others): '강남3구 인구'를
         # 다른 지표로 읽어 두 지표를 나누면 묶음이 사라진다
@@ -737,6 +785,15 @@ def _cross(question, parsed, fix):
         fix("type", "value", "'대비'는 두 지표를 나눈 것 (비교할 지역이 하나)")
     parsed["term"] = found.official or found.name
     parsed["indicators"] = None
+    asked = parsed.setdefault("asked", {})
+    if (
+        parsed.get("type") in patterns.LATEST_KINDS
+        and not parsed.get("year")
+        and "latest" not in asked
+    ):
+        # 연도를 말하지 않았으면 두 지표 모두 각자 마지막 해로 본다 (아래 계산이 같은 해로 맞춘다).
+        # 질문 이해가 사전에 없는 비율 이름으로 읽어 앞 단계(_read_question)가 표시하지 못한 경우
+        asked["latest"] = True
     parsed["grounded"] = True
     parsed.pop("ungrounded_by", None)
     parsed.pop("unsupported", None)

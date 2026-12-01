@@ -2870,6 +2870,13 @@ async def compute_from_handoff(
     res = await _compute_target(question, parsed, found, target, trace)
     from app.services import multi_indicator
 
+    if res and _share_answered_as_count(question, res):
+        # 비중(%)을 물었는데 건수로 낸 답은 다른 지표다 (답 판정을 못 받아도 내보내지 않는다)
+        unit = (res.get("result") or {}).get("unit")
+        why = f"비중을 물었는데 건수({unit})로 계산됨"
+        trace["dynamic"].append({"skip": why, "skip_kind": SKIP_PLAN})
+        flow.add("표 칸으로 계산", "버림", why)
+        return None
     if res and multi_indicator.TOP_REGION_OF.search(question):
         if "value" in (res.get("result") or {}) and "ranking" not in (res.get("result") or {}):
             trace["dynamic"].append(
@@ -2877,6 +2884,24 @@ async def compute_from_handoff(
             )
             return None
     return res
+
+
+SHARE_WORDS = re.compile(r"차지하")
+COUNT_WORDS = re.compile(
+    r"몇\s*(?:명|건|가구|쌍|개|곳)(?!\s*꼴)"
+    r"|(?:수|인구|건수|가구)\s*(?:는|가|를|은)?\s*(?:몇|얼마|\?|$)"
+)
+
+
+def _share_answered_as_count(question: str, res: dict) -> bool:
+    """비율 · 비중(%)만 묻고 수는 묻지 않았는데 답의 단위가 건수인가"""
+    if res.get("status") != "ok" or res.get("clarification"):
+        return False
+    unit = re.sub(r"[\s()]", "", str((res.get("result") or {}).get("unit") or ""))
+    if unit not in COUNT_UNITS:
+        return False
+    asks_share = PCT_ASK.search(question) or SHARE_WORDS.search(question)
+    return bool(asks_share) and not COUNT_WORDS.search(question)
 
 
 async def multi_answer(question: str, parsed: dict, found: dict, trace: dict) -> dict | None:

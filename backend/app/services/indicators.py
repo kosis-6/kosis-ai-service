@@ -913,14 +913,15 @@ def _check(name, ind, reg, y0, y1, *, monthly_available=None):
         # 장래추계 대안은 끝만 미래로 넘을 때만: 시작이 수록 기간보다 앞서면('2000년부터 지금까지')
         # 미래 값이 물은 것이 아니라 그 앞 해가 없는 것이다. 그때는 대안을 붙이지 않아 앞 해가 있는
         # 통계표를 찾게 둔다 (11/30 #291 S-21: '2000년과 최근'이 2026년 장래추계로 답했다)
-        if y1 > hi and y0 >= lo and reg["kind"] in ("전국", "시도") and "projection_c3" in ind:
+        projected = projection_code(name, ind) is not None
+        if y1 > hi and y0 >= lo and reg["kind"] in ("전국", "시도") and projected:
             proj = projection(name, reg["region_code"], y1)
             if proj["status"] == "ok":
                 out["suggestion"] = proj
             elif proj.get("available_years"):
                 out["reason"] += " " + proj["reason"]
                 out["available_years"] = proj["available_years"]
-        elif y0 > hi and reg.get("sido_code") and "projection_c3" in ind:
+        elif y0 > hi and reg.get("sido_code") and projected:
             proj = projection(name, reg["sido_code"], y1)
             if proj["status"] == "ok":
                 out.update(
@@ -1552,9 +1553,22 @@ def rank(
     return _mark_monthly(out, as_of, year, ind)
 
 
+def projection_code(name, ind):
+    """장래추계 표(PROJ_TABLE)에서 이 지표의 칸(c3). 코드의 지표 정의에 없으면 지표 사전이 적어 둔
+    장래인구추계 출처(alt_sources)의 칸을 쓴다 (노년부양비 · 성비 · 중위연령도 미래 연도를
+    추계값으로 답하게: 추계 칸은 사전 한 곳에서 관리)"""
+    if code := ind.get("projection_c3"):
+        return code
+    for alt in (spec(name) or {}).get("alt_sources") or []:
+        if alt.get("survey") == "장래인구추계" and alt.get("table") == PROJ_TABLE:
+            if code := (alt.get("filters") or {}).get("c3_id"):
+                return code
+    return None
+
+
 def projection(indicator, region, year, scenario=DEFAULT_SCENARIO):
     name, ind = _get_indicator(indicator)
-    if name is None:
+    if name is None or projection_code(name, ind) is None:
         return {
             "status": "unknown_indicator",
             "indicator": indicator,
@@ -1569,7 +1583,7 @@ def projection(indicator, region, year, scenario=DEFAULT_SCENARIO):
         where tbl_id = ? and region_code = ? and c3_id = ? and year = ? and scenario = ?
               and not is_missing
     """,
-        [PROJ_TABLE, reg["region_code"], ind["projection_c3"], year, scenario],
+        [PROJ_TABLE, reg["region_code"], projection_code(name, ind), year, scenario],
     )
     if not rows:
         span = _rows(

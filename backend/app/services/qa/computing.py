@@ -587,9 +587,14 @@ def _compute(q):
     if refusal:
         if not (q.get("dynamic_spec") or indicators.spec(ind)) or q.get("unsupported"):
             return figures._limit_result(refusal, None)
+        # 예측은 그 지역(말하지 않았으면 전국)의 지금까지 변화를 대신 보인다. 원인 질문은 지역이
+        # 없으면 지역별 값을 견준다. 미래 연도는 자료가 없으니 자료 마지막 해로 둔다
+        if refusal == "prediction_question" and not regions:
+            regions = ["전국"]
         kind = "trend" if regions else "rank"
-        q = {**q, "prediction": False, "start_year": None, "end_year": None}
-        q["year"] = None if kind == "trend" else q.get("year")
+        q = {**q, "prediction": False, "start_year": None, "end_year": None, "regions": regions}
+        future = (q.get("year") or 0) > indicators._data_years()[1]
+        q["year"] = None if kind == "trend" or future else q.get("year")
 
     if area := q.get("sub_area"):
         out = {

@@ -141,6 +141,26 @@ SUM_WORDS = re.compile(
 )
 COUNT_ASK = re.compile(r"몇\s*(명|건|가구|곳|개)|인구는|인구가|인구\s*수|수는|수가|건수")
 PCT_ASK = re.compile(r"%|퍼센트|비율|비중|몇\s*프로")
+# 기준 N명(가구 · 세대)마다의 값을 묻는 말: '인구 100명당' · '주민 1천 명당' · '일하는 연령 100명이
+# 부양하는 노인 몇 명' · '여성 100명에 남성 몇 명꼴'. 건수가 아니라 기준에 견준 값이다.
+# 1명당(평균)은 뜻이 달라 넣지 않는다
+PER_BASE_NUMBER = r"(?:\d[\d,]*\d\s*(?:십|백|천|만)?|\d\s*(?:십|백|천|만)|십|백|천|만)"
+PER_BASE = re.compile(rf"(?<![\d,]){PER_BASE_NUMBER}\s*(?:명|가구|세대)\s*(?:당|마다)")
+PER_BASE_ASK = re.compile(rf"(?<![\d,]){PER_BASE_NUMBER}\s*명\s*(?:이(?!상|하|내)|에|중).*몇\s*명")
+PER_BASE_ANY = re.compile(f"{PER_BASE.pattern}|{PER_BASE_ASK.pattern}")
+# 'A에서 B가 차지하는 (몫)': 전체 가운데 부분의 비중을 묻는다
+SHARE_ASK = re.compile(r"차지하")
+
+
+def asks_per_base(question: str) -> bool:
+    return bool(PER_BASE_ANY.search(question))
+
+
+def asks_rate(question: str) -> bool:
+    """건수가 아니라 비율 · 비중 · 기준 N명당 값을 묻는가"""
+    return bool(PCT_ASK.search(question) or SHARE_ASK.search(question)) or asks_per_base(question)
+
+
 COMPOSITION_WORDS = re.compile(r"구성|비중|비율|%|퍼센트|나누면|몇\s*프로")
 BY_REGION = re.compile(r"(구|시군구|시군|시도|지역|시)\s*(별|마다)|\d+\s*개\s*(구|시군구)\s*중")
 BOTH_ENDS = re.compile(
@@ -305,6 +325,9 @@ GUESS_TAIL = re.compile(r"(?:것|거)\s*같|(?:될|할)\s*(?:거|것)\s*래")
 # '반등할 것 같아?': 앞으로 바뀔지를 짐작해 달라는 말 ('반등할까'와 같다). '까 · 지'로 끝나지
 # 않아도 예측 질문이다
 PREDICT_GUESS = re.compile(rf"{WILL_CHANGE}\s*(?:것|거)\s*같")
+# 늘지 · 줄지(방향)를 짐작해 달라는 말. 미래 연도를 말해도 값이 아니라 판단을 묻는다
+# ('내년에 출생아 늘어날 것 같아?'). '2040년 인구 몇 명으로 예상돼?'는 값을 물어 장래추계로 답한다
+JUDGE_CHANGE = re.compile(rf"{WILL_CHANGE}\s*(?:까|지|(?:것|거)\s*같)")
 FUTURE_WORDS = re.compile(r"내년|내후년|앞으로|향후|장차|\d+\s*년\s*(?:뒤|후)")
 DIRECTION_WORDS = re.compile(r"더\s|다시|계속|여전히")
 

@@ -8,7 +8,7 @@ from app.services import (
     lookup,
     slots,
 )
-from app.services.qa import parsing
+from app.services.qa import parsing, patterns
 from app.services.qa.patterns import (
     AGE_DECADE,
     AGE_DECADE_OVER,
@@ -30,6 +30,8 @@ from app.services.qa.patterns import (
     OTHER_AXIS,
     OTHER_PEOPLE,
     PCT_ASK,
+    PER_BASE_ANY,
+    PER_BASE_NUMBER,
     PERIOD_KINDS,
     PREV_YEAR,
     RATIO_ASK,
@@ -189,6 +191,10 @@ AGE_DEFINED = {
     "고령인구 비율": ([(65, None)], PCT_ASK, None),
     "유소년인구 비율": ([(0, 14)], PCT_ASK, None),
     "노령화지수": ([(0, 14), (65, None)], re.compile(r"몇\s*배|대비"), (0, 14)),
+    # 부양비는 15~64세 N명당 부양할 나이의 인구다 ('일하는 연령 100명이 부양하는 노인 수')
+    "노년부양비": ([(15, 64), (65, None)], PER_BASE_ANY, (15, 64)),
+    "유소년부양비": ([(0, 14), (15, 64)], PER_BASE_ANY, (15, 64)),
+    "총부양비": ([(0, 14), (15, 64), (65, None)], PER_BASE_ANY, (15, 64)),
 }
 PEOPLE_ASK = re.compile(r"인구|몇\s*(명|분)|사람|인원")
 OTHER_UNITS = re.compile(r"가구|세대|몇\s*(곳|개|건|집)")
@@ -210,7 +216,11 @@ def _band_spans(question):
     return sorted(spans)
 
 
-BASE_MARK = re.compile(r"\s*(?:이|가|은|는|들)?\s*(?:보다|대비|에\s*비해|에\s*비하면)")
+BASE_MARK = re.compile(
+    r"\s*(?:이|가|은|는|들)?\s*(?:보다|대비|에\s*비해|에\s*비하면)"
+    # 기준 N명: '일하는 연령 100명이 …' · '어린이 100명당 …'
+    rf"|\s*(?:인구\s*)?{PER_BASE_NUMBER}\s*명"
+)
 
 
 def _base_band(question):
@@ -229,6 +239,17 @@ def _age_grounded(question, name):
         return False
     said = _base_band(question)
     return base is None or said is None or said == base
+
+
+def age_ratio_indicators(question):
+    """질문의 두 연령 구간과 값의 꼴(기준 N명당 · 몇 배)로 정해지는 사전 지표. 기준 구간이 있는
+    지표만 보고, 하나로 정해질 때만 돌려준다"""
+    found = {
+        name
+        for name, (_, _, base) in AGE_DEFINED.items()
+        if base is not None and _age_grounded(question, name)
+    }
+    return found if len(found) == 1 else set()
 
 
 COUNT_FILLER = frozenset(
@@ -343,7 +364,8 @@ def _guard_indicator(question, parsed, names, fix):
     for start, end, name in indicators.find_in_text(question):
         if name == sp["name"]:
             rest = rest[:start] + " " * (end - start) + rest[end:]
-    asks_count = COUNT_ASK.search(rest) and not PCT_ASK.search(rest)
+    # 'N명당 몇 명' · '100명이 부양하는 노인 몇 명'의 '몇 명'은 기준에 견준 값이다 (건수가 아님)
+    asks_count = COUNT_ASK.search(rest) and not patterns.asks_rate(rest)
     ungrounded = (
         sp["method"] == "computed"
         and sp["name"] != "총인구"

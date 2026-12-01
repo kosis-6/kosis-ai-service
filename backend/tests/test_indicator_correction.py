@@ -279,3 +279,128 @@ def test_birth_count_uses_sex_breakdown_for_lookup_and_trend(monkeypatch) -> Non
     assert (male["table"], male["item_id"]) == ("DT_1B81A03", "T2")
     [(female, start, end)] = lookup._spans(spec, "시도", 2021, 2025, "여")
     assert (female["table"], female["item_id"], start, end) == ("DT_1B81A03", "T3", 2021, 2025)
+
+
+@pytest.fixture
+def data_years(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
+
+
+RATE_TODAY = date(2026, 11, 30)
+
+
+@pytest.mark.parametrize(
+    ("question", "reading", "kind", "cross"),
+    [
+        (
+            "2025년 서울 주민 1천 명당 등록외국인 몇 명꼴이야?",
+            "등록외국인 비율",
+            "value",
+            ("등록외국인 수", "총인구", 1000),
+        ),
+        (
+            "서울 인구에서 결혼이민자가 차지하는 비중은?",
+            "결혼이민자 비율",
+            "composition",
+            ("결혼이민자 수", "총인구", 100),
+        ),
+        (
+            "최근 5년간 등록외국인 가운데 결혼이민자가 차지하는 비율 변화는?",
+            "등록외국인 중 결혼이민자 비율",
+            "trend",
+            ("결혼이민자 수", "등록외국인 수", 100),
+        ),
+    ],
+)
+def test_rate_reading_is_not_turned_into_count(
+    seoul_region, data_years, question, reading, kind, cross
+) -> None:
+    # 비율 · N명당을 물었는데 질문 글자에 보이는 건수 지표(등록외국인 수 · 결혼이민자 수)로
+    # 바꾸면 건수로 답한다. 두 지표를 나눈 값으로 잇는다
+    parsed = qa.correct(
+        question,
+        {"type": kind, "indicator": reading, "regions": [], "sex": "계", "year": 2025},
+        RATE_TODAY,
+    )
+    got = parsed.get("cross") or {}
+    assert (got.get("num"), got.get("den"), got.get("scale")) == cross
+    assert parsed["type"] in ("value", "trend") and parsed["grounded"] is True
+
+
+def test_per_base_with_count_reading_goes_to_tables(seoul_region, data_years) -> None:
+    # 기준 N명당 값을 물었는데 건수 지표로 읽었고 두 지표 나누기로도 잇지 못하면 사전 답(건수)을
+    # 두지 않는다
+    parsed = qa.correct(
+        "2025년 서울 인구 100명당 몇 명이 이사했어?",
+        {"type": "value", "indicator": "이동자 수", "regions": ["서울"], "sex": "계"},
+        RATE_TODAY,
+    )
+    assert parsed["indicator"] == "이동자 수" and not parsed.get("cross")
+    assert parsed["grounded"] is False
+    assert parsed["ungrounded_by"] == "기준 N명당 값을 물었는데 건수 지표"
+
+
+@pytest.mark.parametrize("reading", ["노년부양비", "총인구"])
+def test_dependency_ratio_by_age_groups_and_base(seoul_region, data_years, reading) -> None:
+    # '일하는 연령 100명이 부양하는 노인 수' = 노년부양비. '노인'(연령)과 '몇 명' 때문에 연령 구간
+    # 인구 수(총인구)로 바꾸지 않는다. 미래 연도의 값을 물은 것이라 예측 거절도 아니다
+    parsed = qa.correct(
+        "2052년 서울 일하는 연령 100명이 부양하는 노인 수 몇 명으로 예상돼?",
+        {"type": "value", "indicator": reading, "regions": ["서울"], "sex": "계", "year": 2052},
+        RATE_TODAY,
+    )
+    assert parsed["indicator"] == "노년부양비"
+    assert parsed["grounded"] is True
+    assert not parsed.get("prediction")
+
+
+@pytest.mark.parametrize("hcx_year", [2025, 2027, None])
+def test_direction_guess_is_prediction_whatever_year_was_read(
+    seoul_region, data_years, hcx_year
+) -> None:
+    # 늘지 · 줄지를 짐작해 달라는 말은 미래 연도를 말해도 판단을 묻는다. 질문 이해가 연도를
+    # 어떻게 적었는지('내년'을 2027로 · 마지막 해로)에 따라 갈리지 않는다
+    parsed = qa.correct(
+        "내년에 출생아 늘어날 것 같아?",
+        {"type": "value", "indicator": "출생아 수", "regions": [], "sex": "계", "year": hcx_year},
+        RATE_TODAY,
+    )
+    assert parsed.get("prediction") is True
+
+
+def test_future_value_question_is_not_prediction(seoul_region, data_years) -> None:
+    parsed = qa.correct(
+        "2040년 서울 고령인구 비율은 얼마로 예상돼?",
+        {"type": "value", "indicator": "고령인구 비율", "regions": ["서울"], "sex": "계"},
+        RATE_TODAY,
+    )
+    assert not parsed.get("prediction")
+
+
+def test_prediction_guide_names_projection_and_monthly_views() -> None:
+    text = qa.figures._prediction_views("출생아 수")
+    assert "장래인구추계의 출생아 수로 답합니다" in text and "최근 달별 출생아 수도" in text
+    plain = qa.figures._prediction_views("다문화 출생아 수")
+    assert "장래인구추계가 있는 지표는 추계값으로 답합니다" in plain
+
+
+def test_projection_cell_comes_from_dictionary_alt_sources() -> None:
+    # 코드 정의(INDICATORS)에 추계 칸이 없던 지표도 사전의 장래인구추계 출처로 추계값을 낸다
+    assert indicators.projection_code("총인구", indicators.INDICATORS["총인구"]) == "10"
+    assert indicators.projection_code("노년부양비", indicators.INDICATORS["노년부양비"]) == "42"
+    assert indicators.projection_code("성비", indicators.INDICATORS["성비"]) == "13"
+    assert indicators.projection_code("세대당 인구", indicators.INDICATORS["세대당 인구"]) is None
+
+
+def test_future_dependency_ratio_suggests_projection(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
+    monkeypatch.setattr(indicators, "_monthly", lambda *a: False)
+    proj = {"status": "ok", "region": "서울특별시", "year": 2052, "value": 67.2}
+    monkeypatch.setattr(indicators, "projection", lambda name, code, year: proj)
+    monkeypatch.setattr(
+        indicators, "_base", lambda name, ind, status, **kw: {"status": status, **kw}
+    )
+    monkeypatch.setattr(indicators, "_out_of_range_reason", lambda lo, hi, ind=None: "기간 밖")
+    reg = {"kind": "시도", "region_code": "11", "region_name": "서울특별시"}
+    out = indicators._check("노년부양비", indicators.INDICATORS["노년부양비"], reg, 2052, 2052)
+    assert out["status"] == "out_of_range" and out["suggestion"] is proj

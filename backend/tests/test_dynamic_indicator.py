@@ -3392,3 +3392,18 @@ def test_binding_that_only_names_the_counted_unit_is_not_an_answer() -> None:
     assert d.only_counted_unit(Binding("T", bound=[unit, total]), name)
     assert not d.only_counted_unit(Binding("T", bound=[cell, total]), name)
     assert not d.only_counted_unit(Binding("T", bound=[total]), name)  # 이은 말이 없으면 해당 없음
+
+
+@pytest.mark.parametrize(
+    ("question", "unit", "dropped"),
+    [
+        # 비중(%)만 물었는데 다른 표의 가구 수로 답했다
+        ("가구원 모두 65세 이상인 가구가 전체 가구에서 몇 % 차지해?", "가구", True),
+        ("서울 1인 가구 비율은?", "%", False),
+        ("서울 1인 가구 비율이랑 가구 수는 몇 가구야?", "가구", False),  # 수도 물음
+        ("서울 1인 가구는 몇 가구야?", "가구", False),
+    ],
+)
+def test_share_question_answered_as_count_is_dropped(question, unit, dropped) -> None:
+    res = {"status": "ok", "result": {"unit": unit, "value": 1}}
+    assert d._share_answered_as_count(question, res) is dropped
