@@ -94,7 +94,6 @@ KINDS = (
     "span_until",
     "until_now",
 )
-N_KINDS = ("ago", "later", "recent", "span", "compare_ago", "span_from", "span_until")
 _N = r"(?<![\d~])(\d{1,2})\s*"
 SPAN_FROM = re.compile(r"((?:19|20)\d{2})\s*년\s*부터\s*(\d{1,2})\s*(?:개년|년)\s*(?:간|동안)")
 SPAN_UNTIL = re.compile(

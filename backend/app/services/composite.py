@@ -32,6 +32,13 @@ YEARS_IN_TEXT = re.compile(r"(?:19|20)\d{2}\s*(?:~\s*(?:19|20)\d{2})?\s*년\s*")
 RANKED_SCOPE = re.compile(
     r"(상위|하위)\s*(\d+)\s*(?:개\s*)?(?:시군구|시\s*도|지역|곳)\s*(?:의|에서)\s*\S"
 )
+# 값의 조건을 만족하는 지역을 묻는 말: 비교 표현 바로 뒤에 지역 단위가 온다
+# ('사망자 수보다 많은 시도는', '전국보다 높은 시도', '0.8 이상인 시도', '100만 명 넘는 시군구')
+FILTER_SCOPE = re.compile(
+    r"(?:보다\s*(?:\S{1,8}\s+)?(?:더\s*)?(?:많|높|크|적|낮|작)|\d[\d.,]*\s*(?:만|천|억)?\s*"
+    r"(?:명|건|가구|%|퍼센트|배)?\s*(?:이상|이하|초과|미만|넘))\S*\s*"
+    r"(?:시도|시군구|지역|곳|도시|구|군|시)(?:들)?(?:은|는|이|가|을|를)?(?=\s|[?.!]|$)"
+)
 ABSOLUTE_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 
 
@@ -84,10 +91,12 @@ def begin(question: str) -> None:
 
 
 def simple_plan(steps: list[dict]) -> bool:
-    """get 말고 연산이 하나뿐이고 앞 step 의 지역을 되가리키지 않으면 지금 경로가 하는 일이다"""
+    """get 말고 연산이 하나뿐이고 앞 step 의 지역을 되가리키지 않으면 지금 경로가 하는 일이다.
+    조건 거르기(filter)는 지금 경로에 없어 하나뿐이어도 단순하지 않다"""
     others = [s for s in steps if s.get("op") != "get"]
     back = any(isinstance(s.get("regions"), dict) for s in steps)
-    return len(others) <= 1 and not back
+    filters = any(s.get("op") == "filter" for s in steps)
+    return len(others) <= 1 and not back and not filters
 
 
 # ---------------------------------------------------------------- 계획 (LLM)
@@ -131,6 +140,12 @@ async def plan(question: str, spans: list[str], record: dict) -> dict | None:
             continue
         steps, problems = plan_steps.normalize(raw.get("steps"), len(spans), raw.get("answer"))
         if steps is not None:
+            fixed = plan_steps.ground_comparison(question, steps, spans)
+            fixed = fixed or plan_steps.ground_combine(question, steps)
+            fixed = [*fixed, *plan_steps.ground_change(question, steps, spans)]
+            if fixed:
+                record.setdefault("fixed", []).extend(fixed)
+        if steps is not None:
             years = {
                 str(year)
                 for step in steps
@@ -152,6 +167,7 @@ class Getter:
         self.latest: dict[int, int] = {}
         self.sources: list[dict] = []
         self.calls = 0
+        self.with_nation = False
 
     def _name(self, ind: int) -> str:
         """표 · 답에 쓰는 지표 이름. 꾸러미에 지표 이름(span)이 없으면 질문 전체가 이름이 되므로
@@ -224,6 +240,36 @@ class Getter:
         self.sources.append({k: r.get(k) for k in ("source", "basis", "tbl_id", "url") if r.get(k)})
         return r
 
+    async def _nation(self, ind: int, year: Any, sex: str | None = None) -> float | None:
+        """같은 지표 · 연도의 전국 값 (순위 답에 전국 값이 없을 때)"""
+        from app.services import multi_indicator
+
+        target = self.targets[ind]
+        p = {
+            **self.parsed,
+            "regions": ["전국"],
+            "year": int(year) if str(year).isdigit() else None,
+            "start_year": None,
+            "end_year": None,
+            "top": None,
+            "target": None,
+            # 순위와 같은 시점: 연도가 있으면 그해 (최신 달 값으로 바꾸지 않는다)
+            "asked": {**(self.parsed.get("asked") or {}), "latest": not str(year).isdigit()},
+            **({"sex": sex, "split_sex": False} if sex else {}),
+        }
+        asked = f"{year}년 전국 {_span(target)}" if str(year).isdigit() else f"전국 {_span(target)}"
+        target = {**target, "question": asked, "conditions": {"year": p["year"]}}
+        self.calls += 1
+        res, _ = await multi_indicator._one(asked, p, self.found, target, "value")
+        r = ((res or {}).get("result") or {}) if multi_indicator._ok(res) else {}
+        if r.get("changed_condition") or (
+            p["year"] is not None and r.get("year") not in (None, p["year"])
+        ):
+            # 다른 해 값으로 바꾼 대안 답변: 그해 지역 값과 견줄 전국 값이 아니다
+            return None
+        value = r.get("value")
+        return value if isinstance(value, (int, float)) else None
+
     async def _year(self, ind: int, expr: str) -> int | None:
         if expr == "latest":
             return None
@@ -250,8 +296,11 @@ class Getter:
             unit = unit or r.get("unit")
             for x in r.get("ranking") or []:
                 rows.setdefault(x["region"], {})[period] = x.get("value")
-            if r.get("national") is not None:
-                rows.setdefault(NATION, {})[period] = r["national"]
+            nation = r.get("national")
+            if nation is None and self.with_nation:
+                nation = await self._nation(ind, r.get("year"), sex)
+            if nation is not None:
+                rows.setdefault(NATION, {})[period] = nation
         if isinstance(regions, list):
             rows = {k: v for k, v in rows.items() if k in regions}
         return Table(rows, indicator=name, unit=unit, label=name)
@@ -270,9 +319,11 @@ COND_WORDS = {
 
 
 def _cond_text(cond: dict, unit: str | None) -> str:
+    from app.services import qa
+
     key, val = next(iter(cond.items()))
     if key in ("ge", "gt", "le", "lt"):
-        val = f"{_num(float(val), unit)}"
+        val = qa._val(float(val), unit or "")  # 답의 값과 같은 꼴 (단위 · 자릿수)
     return COND_WORDS.get(key, "{v}").format(v=val)
 
 
@@ -319,14 +370,21 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
     if table.order is None:
         # 순위 step 이 아닌 결과(여러 지역의 변화 · 비율)는 값이 큰 순으로 보여 준다
         regions = sorted(regions, key=lambda r: (table.single(r) is None, -(table.single(r) or 0)))
-    items = _ranked(regions, table, bool(table.meta.get("ascending")))
-    return {
+    # 값이 없는 지역(두 지표의 차이에서 한쪽이 없음)은 순위를 매길 수 없다: 순위에 넣지 않고 따로
+    unranked = [r for r in regions if table.single(r) is None]
+    items = _ranked(
+        [r for r in regions if r not in unranked], table, bool(table.meta.get("ascending"))
+    )
+    out = {
         **base,
         "ranking": items,
         "order": "낮은 순" if table.meta.get("ascending") else "높은 순",
         "level": level,
         "total_regions": table.meta.get("total_regions") or len(items),
     }
+    if unranked:
+        out["unranked"] = unranked
+    return out
 
 
 def _ranked(regions: list[str], table: Table, ascending: bool) -> list[dict]:
@@ -386,6 +444,15 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     if not targets or h.get("status") not in ("ok", "partial_match"):
         return None
     spans = [_span(t) for t in targets]
+    measures = [i for i in (h.get("plan") or {}).get("indicators") or [] if i.get("scope") != "out"]
+    if len(targets) == 1 and not targets[0].get("span") and len(measures) == 1:
+        # 지표 하나인 검색 꾸러미에는 지표 구절이 없어 질문 전체가 지표 이름이 된다. 그러면 계획이
+        # '…인구 증가율…'을 이미 비율인 지표로 읽어 변화 계산(change)을 빼먹는다: 검색 계획이 읽은
+        # 측정 구절('인구')을 준다
+        said = measures[0].get("span") or ""
+        if said and said in question:
+            # 값을 가져오는 쪽(Getter)도 같은 측정으로: 계획과 다른 지표 값을 가져오지 않게
+            spans, targets = [said], [{**targets[0], "span": said, "dict": measures[0].get("dict")}]
     record: dict[str, Any] = {"spans": spans}
     trace["composite"] = record
     try:
@@ -402,7 +469,24 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         flow.add("복합 계획", "단순", "연산이 하나뿐 → 지금 경로")
         return None
     flow.add("복합 계획", "steps", " → ".join(s["op"] for s in p["steps"]))
+    if bases := plan_steps.change_bases(question, p["steps"], spans):
+        from app.agent.plan import dict_name
+
+        # 변화 말은 change 가 계산한다: 값은 변화 전 측정으로 가져온다 ('인구 증가율' → '인구')
+        spans, targets = list(spans), list(targets)
+        for i, base in bases.items():
+            old, asked = spans[i], targets[i].get("question") or question
+            asked = asked.replace(old, base)
+            spans[i] = base
+            targets[i] = {**targets[i], "span": base, "dict": dict_name(base), "question": asked}
+            record.setdefault("fixed", []).append(f"get 측정 '{old}' → '{base}'")
     getter = Getter(question, parsed, found, targets, trace)
+    # 전국과 견주는 거르기('전국보다 높은 시도')는 전국 값이 있어야 한다. 순위 답에는 없다
+    getter.with_nation = any(
+        s["op"] == "filter"
+        and any((s.get("cond") or {}).get(key) == NATION for key in ("above", "below"))
+        for s in p["steps"]
+    )
     try:
         out, all_ = await plan_exec.run({"indicators": targets, **p}, getter, trace)
     except PlanError as e:
@@ -433,6 +517,8 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         leads.append(
             "지역별 전 → 후: " + ", ".join(f"{r} {_cell(out, r)}" for r in out.regions()[:10])
         )
+    if unranked := result.get("unranked"):
+        leads.append(f"값이 없어 순위에서 뺀 곳: {', '.join(unranked)}")
     result["notes"] = [*leads, "질문을 계산 순서로 나눠 차례로 계산했습니다"]
     # 답 판정이 "걸러내기 · 변화량이 빠졌다"고 틀리게 걸지 않도록 계산 순서를 결과에 남긴다
     result["steps_text"] = " → ".join(

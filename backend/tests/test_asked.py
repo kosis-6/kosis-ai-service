@@ -2,7 +2,18 @@
 
 import asyncio
 
+import pytest
+
 from app.services import asked, dict_binding, indicators
+
+
+@pytest.fixture(autouse=True)
+def region_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """사전 이름이 없는 대상은 구절에서 지역 말을 떼어 보는데, 지역 목록은 DB(region_aliases)에
+    있다. CI는 빈 DB로 돌아서 테스트에 나오는 지역만 둔다"""
+    names = ["서울특별시", "부산광역시", "서울", "부산"]
+    monkeypatch.setattr(indicators, "_region_names", lambda: names)
+
 
 PLAN = {
     "shared": {"region": "서울", "year": 2020},
@@ -53,8 +64,6 @@ def test_gate_checks_each_indicator_against_its_own_table(monkeypatch):
 
     monkeypatch.setattr(asked, "plan", fake_plan)
     monkeypatch.setattr(dict_binding, "shadow", fake_shadow)
-    # 지역 이름은 통계 DB(region_aliases)에서 읽는다. 데이터 없는 CI DB 에서도 돌게 막는다
-    monkeypatch.setattr(indicators, "find_regions", lambda t: ["서울"] if "서울" in t else [])
     result = {
         "status": "ok",
         "split_by": "indicator",
@@ -139,6 +148,24 @@ def test_gap_counts_from_the_plan(monkeypatch):
     }
     # 이름이 조금 달라도('1인가구') 사전 별칭으로 같은 지표면 빠진 것이 없다
     assert asyncio.run(asked.gap("q", {}, both))["missing"] == []
+
+
+def test_gap_counts_each_pair_as_an_answered_target(monkeypatch):
+    """'2020년 서울 인구와 2025년 부산 인구': 묶음마다 나눈 답은 묶음 하나가 물은 대상 하나다.
+    맨 위에 지표 이름이 없다고 둘 다 빠졌다고 보면 같은 값을 통계표로 다시 계산해 덧붙인다"""
+    # 실제 계획처럼 dict 가 없고 구절에 연도 · 지역이 붙어 있다 (조건은 override · search 에)
+    seoul = {"span": "2020년 서울 인구", "search": "서울시 인구 현황", "scope": "in"}
+    busan = {"span": "2025년 부산 인구", "search": "부산시 인구 현황", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(seoul, busan)))
+    pairs = {
+        "status": "ok",
+        "split_by": "pair",
+        "split": [
+            {"status": "ok", "indicator": "총인구", "region": "서울특별시", "year": 2020},
+            {"status": "ok", "indicator": "총인구", "region": "부산광역시", "year": 2025},
+        ],
+    }
+    assert asyncio.run(asked.gap("q", {}, pairs))["missing"] == []
 
 
 def test_gap_checks_the_indicator_not_the_count(monkeypatch):

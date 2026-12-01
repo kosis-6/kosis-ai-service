@@ -30,7 +30,8 @@ def test_compare_uses_raw_order_and_keeps_missing_values(monkeypatch, regions, m
     else:
         spec["calc"] = lambda comp: comp["value"]
         monkeypatch.setattr(indicators, "_prepare", lambda *a: ("비율", spec, regs, None))
-        monkeypatch.setattr(indicators, "_check", lambda *a: None)
+        monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
+        monkeypatch.setattr(indicators, "_check", lambda *a, **kw: None)
         monkeypatch.setattr(indicators, "_base", lambda *a, **kwargs: kwargs)
         monkeypatch.setattr(
             indicators,

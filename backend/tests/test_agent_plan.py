@@ -1,5 +1,7 @@
 from datetime import date
 
+import pytest
+
 from app.agent import plan as pl
 
 TODAY = date(2026, 11, 12)
@@ -196,3 +198,101 @@ def test_dict_name_strips_level_and_axis_words_but_never_matches_by_containment(
     # 포함 매칭은 하지 않는다: 수식어가 붙어 뜻이 달라진 말은 사전에 붙이지 않는다
     assert planner.dict_name("등록외국인 결혼이민자 수") is None
     assert planner.dict_name("") is None and planner.dict_name(None) is None
+
+
+def test_same_measure_split_by_year_becomes_one_indicator() -> None:
+    """같은 측정을 연도만 달리해 나눈 지표('2016년 인구' · '2025년 인구')는 한 지표의 두 시점이다"""
+    q = "2016년 대비 2025년 인구 증가율 상위 3개 시군구"
+    p = {
+        "shared": {"region_level": "시군구", "year_from": 2025, "year_to": 2025},
+        "indicators": [
+            {"span": "2016년 인구", "search": "시군구별 인구 현황", "scope": "in",
+             "role": "measure", "override": {"year_from": 2016, "year_to": 2016}},
+            {"span": "2025년 인구", "search": "시군구별 인구 현황", "scope": "in",
+             "role": "measure"},
+        ],
+        "combine": {"op": "ratio", "num": "2025년 인구", "den": "2016년 인구"},
+    }  # fmt: skip
+    fixes = pl.merge_same_measure(q, p)
+    assert len(p["indicators"]) == 1 and fixes
+    one = p["indicators"][0]
+    assert one["span"] == "인구" and (one["override"]["year_from"], one["override"]["year_to"]) == (
+        2016,
+        2025,
+    )
+    assert p["combine"]["op"] == "none"
+
+
+@pytest.mark.parametrize(
+    ("op", "phrase"),
+    [
+        ("ratio", "는 {second}의 몇 배인가요?"),
+        ("sum", "와 {second}를 합산해줘"),
+        ("diff", "와 {second}의 차이는?"),
+    ],
+)
+def test_explicit_operation_preserves_two_years_of_the_same_measure(op, phrase) -> None:
+    first, second = "2016년 출생아 수", "2025년 출생아 수"
+    p = {
+        "shared": {},
+        "indicators": [
+            {
+                "span": span,
+                "search": "출생아 수",
+                "scope": "in",
+                "role": "measure",
+                "override": {"year_from": year, "year_to": year},
+            }
+            for span, year in ((first, 2016), (second, 2025))
+        ],
+        "combine": {"op": op, "num": first, "den": second},
+    }
+    corrected = pl.correct(first + phrase.format(second=second), p)
+    assert corrected["combine"] == {"op": op, "num": first, "den": second}
+    assert [i["override"]["year_from"] for i in corrected["indicators"]] == [2016, 2025]
+
+
+def test_different_measures_or_conditions_are_not_merged() -> None:
+    p = {
+        "shared": {},
+        "indicators": [
+            {"span": "2016년 남자 인구", "search": "시군구별 인구", "scope": "in",
+             "override": {"year_from": 2016, "year_to": 2016, "sex": "남"}},
+            {"span": "2025년 인구", "search": "시군구별 인구", "scope": "in",
+             "override": {"year_from": 2025, "year_to": 2025}},
+            {"span": "출생아 수", "search": "시군구별 출생아 수", "scope": "in", "override": {}},
+        ],
+        "combine": {"op": "compare"},
+    }  # fmt: skip
+    assert pl.merge_same_measure("2016년 남자 인구와 2025년 인구, 출생아 수", p) == []
+    assert len(p["indicators"]) == 3
+
+
+def test_same_measure_split_by_region_scope_becomes_one_indicator() -> None:
+    """'전국 고령인구 비율' · '시도별 고령인구 비율'은 같은 측정이다"""
+    p = {
+        "shared": {"region_level": "시도"},
+        "indicators": [
+            {"span": "전국 고령인구 비율", "search": "전국 고령인구 비율", "scope": "in"},
+            {"span": "시도별 고령인구 비율", "search": "시도별 고령인구 비율", "scope": "in"},
+        ],
+        "combine": {"op": "compare"},
+    }
+    assert pl.merge_same_measure("고령인구 비율이 전국보다 높은 시도는?", p)
+    assert [i["span"] for i in p["indicators"]] == ["고령인구 비율"]
+    assert p["combine"]["op"] == "none"
+
+
+def test_spans_naming_different_regions_are_not_merged() -> None:
+    p = {
+        "shared": {},
+        "indicators": [
+            {"span": "2020년 서울 인구", "search": "시도별 인구", "scope": "in",
+             "override": {"year_from": 2020, "year_to": 2020}},
+            {"span": "2025년 부산 인구", "search": "시도별 인구", "scope": "in",
+             "override": {"year_from": 2025, "year_to": 2025}},
+        ],
+        "combine": {"op": "diff"},
+    }  # fmt: skip
+    assert pl.merge_same_measure("2020년 서울 인구와 2025년 부산 인구 차이", p) == []
+    assert len(p["indicators"]) == 2

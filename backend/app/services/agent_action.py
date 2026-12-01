@@ -34,7 +34,6 @@ from typing import Any
 
 REPICK, RETABLE, REPLAN, GIVE_UP = "repick", "retable", "replan", "give_up"
 ACTIONS = (REPICK, RETABLE, REPLAN, GIVE_UP)
-LADDER = (REPICK, RETABLE, REPLAN)  # 좁은 것부터
 
 # 판정 이유 (app/prompts/answer_judge.py REASONS)
 MISSING, TARGET, UNANSWERABLE = "조건이 빠짐", "대상이 다름", "답할 수 없는 질문"
@@ -53,7 +52,6 @@ MAX_LLM_RETRIES = 1  # 그중 replan(Gemma 호출)은 1회
 # repick 의 recell(HCX)은 위 한도와 따로 센다: repick 은 질문당 한 번이라 recell 도 1회.
 # 표가 틀린 답에 repick 이 recell 을 써도 replan 기회가 남는다
 MAX_SECONDS = 60  # 판정 시작부터 (설계서 4-5). 넘으면 지금까지 얻은 것으로 끝낸다
-LLM_ACTIONS = (REPLAN,)
 
 
 @dataclass

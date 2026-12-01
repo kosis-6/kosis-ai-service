@@ -315,6 +315,23 @@ def test_age_class_with_age_condition_is_that_age(monkeypatch) -> None:
     assert plan is not None and plan.multi is None and plan.parsed["ages"] == [[0, 19]]
 
 
+def test_class_narrowed_by_a_band_binds_the_band_cells(monkeypatch) -> None:
+    """질문 이해가 '체중'을 나눠 볼 분류로 줘도 '2.5kg 미만'이 그 분류를 좁혔다: 분류 전체를
+    견주지 않고(값 하나를 물었는데 두 칸 비교가 됨) 구간의 칸들을 더한다"""
+    weight = Dim(
+        3,
+        "출생시 체중별",
+        {"0": "계", "1": "1.5㎏미만", "2": "1.5 - 1.9㎏", "3": "2.0 - 2.4㎏", "4": "2.5 - 2.9㎏"},
+    )
+    _table(monkeypatch, [Dim(0, "항목", {"B": "출생"}), weight], name="출생시 체중별 출생")
+    question = "2.5kg 미만 출생아 수"
+    b = binding.bind("T", question, {"type": "value"}, _slots(classes=["체중"]))
+    bound = _by(b, "class")
+    assert bound.by == "band" and bound.codes == ["1", "2", "3"]
+    plan = binding.retry_plan(b, question, {"type": "value"})
+    assert plan.multi == (3, ["1", "2", "3"], "sum")
+
+
 def test_retry_plan_groups(monkeypatch) -> None:
     items = Dim(0, "항목", {"T10": "가구_계", "T22": "3자녀", "T23": "4자녀", "T24": "5자녀 이상"})
     _table(monkeypatch, [items])
