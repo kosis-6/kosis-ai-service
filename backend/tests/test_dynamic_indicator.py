@@ -3359,3 +3359,22 @@ def test_sex_pair_on_the_item_axis_uses_the_group_total_not_a_sum() -> None:
     )
     plain = d.Dim(3, "성별", {"0": "계", "1": "남자", "2": "여자"})
     assert d._sex_group_total(plain) is None  # 이름이 묶음 꼴이 아니면 해당 없음
+
+
+def test_all_members_of_a_group_read_the_group_total() -> None:
+    """(12/01) 한 묶음의 갈래 칸 전부는 더하지 않고 묶음의 계 칸을 읽는다. 묶음이 여럿인 축이나
+    갈래 일부만 고른 경우는 해당 없음"""
+    one = d.Dim(0, "항목", {"T1": "등록 인구_계", "T2": "등록 인구_갑", "T3": "등록 인구_을"})
+    assert d._group_total(one, ["T2", "T3"]) == "T1"
+    assert d._group_total(one, ["T2"]) is None
+    assert d._named_subtotal(one, "등록 인구 추이") == "T1"
+    assert d._named_subtotal(one, "전입 인구 추이") == "T1"  # '인구'가 묶음 이름의 낱말
+    assert d._named_subtotal(one, "가구 수 추이") is None
+    two = d.Dim(
+        0,
+        "항목",
+        {"A0": "가_계", "A1": "가_갑", "A2": "가_을", "B0": "나_계", "B1": "나_갑", "B2": "나_을"},
+    )
+    assert d._named_subtotal(two, "가 추이") is None  # 묶음이 여럿이면 칸 고르기가 정한다
+    assert d._group_total(two, ["A1", "A2"]) == "A0"
+    assert d._group_total(two, ["A1", "B1"]) is None

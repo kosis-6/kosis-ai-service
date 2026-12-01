@@ -157,6 +157,45 @@ def _sex_group_total(d: "Dim") -> str | None:
     return totals[0] if len(totals) == 1 else None
 
 
+def _named_subtotal(d: "Dim", question: str) -> str | None:
+    """축 전체가 한 묶음('○○_계'와 '○○_갈래'들)이고 질문이 그 묶음 이름을 말했으면 그 계 칸.
+    묶음이 여럿인 축(반려동물 종류처럼 갈래를 골라야 하는 표)은 해당 없음: 칸 고르기가 정한다"""
+    totals = [c for c, n in d.codes.items() if is_subtotal(n)]
+    if len(totals) != 1:
+        return None
+    members = [c for c in d.codes if c != totals[0]]
+    if _group_total(d, members) != totals[0]:
+        return None
+    q = _norm(question)
+    label = _label_name(d.codes[totals[0]])
+    return totals[0] if any(len(w) >= 2 and _norm(w) in q for w in label.split()) else None
+
+
+def _group_total(d: "Dim", codes: list[str]) -> str | None:
+    """codes 가 '묶음_○○' 꼴 칸들이고 그 묶음의 나머지 없이 전부이며 '묶음_계'가 있으면 그 계 칸.
+    묶음을 이루는 칸을 모두 더한 값은 공표된 계와 같다: 더하지 않고 계 칸을 읽는다 (부분 합은
+    추이 · 연령 같은 다른 조건을 싣지 못한다)"""
+    if len(codes) < 2:
+        return None
+    heads = {
+        _norm(" ".join(parts[:-1]))
+        for c in codes
+        if len(parts := re.split(r"[_\-]", d.codes[c].strip())) >= 2
+    }
+    if len(heads) != 1 or len(codes) != sum(1 for c in codes if re.search(r"[_\-]", d.codes[c])):
+        return None
+    group = next(iter(heads))
+    totals = [c for c, n in d.codes.items() if is_subtotal(n) and _norm(_label_name(n)) == group]
+    members = [
+        c
+        for c, n in d.codes.items()
+        if c not in totals
+        and len(parts := re.split(r"[_\-]", n.strip())) >= 2
+        and _norm(" ".join(parts[:-1])) == group
+    ]
+    return totals[0] if len(totals) == 1 and set(members) == set(codes) else None
+
+
 @dataclass
 class Plan:
     pick: dict[int, str] = field(default_factory=dict)
@@ -669,6 +708,9 @@ def _category_sum(question: str, dims: list[Dim], skip: set[int], tbl_nm: str = 
         return None
     no, codes, used = found
     d = next((x for x in dims if x.no == no), None)
+    if d is not None and _group_total(d, list(codes)):
+        # (실험 12/01) 그 말을 가진 칸이 한 묶음의 전부이고 묶음의 계 칸이 있다: 더하지 않는다
+        return None
     if d is not None and set(codes) == set(d.sex_codes().values()):
         # (실험 12/01) 그 말을 가진 칸이 남 · 여 둘뿐이다: 여러 갈래를 더할 대상이 아니라 성별로
         # 나뉜 한 대상이다. 합으로 만들지 않고 성별 처리(계 칸 또는 남 · 여)에 맡긴다. 부분 합은
@@ -985,6 +1027,12 @@ def choose(
             continue
         if len(codes) > 1 and d.total() and set(codes) == set(_leaf_codes(d)):
             plan.pick[d.no] = plan.matched[d.no] = d.total()
+            continue
+        if len(codes) > 1 and (whole := _group_total(d, codes)):
+            plan.pick[d.no] = plan.matched[d.no] = whole  # 묶음의 칸 전부 = 묶음의 계
+            continue
+        if not codes and d.total() is None and (whole := _named_subtotal(d, question)):
+            plan.pick[d.no] = plan.matched[d.no] = whole  # 질문이 말한 묶음의 계 ('○○_계')
             continue
         op = _multi_op(question) if len(codes) > 1 and not plan.multi else None
         if op:
