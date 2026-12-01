@@ -787,3 +787,9 @@ button.pill:active { transform: scale(0.97); }
   font-size: 14px; color: var(--ink);
 }
 .report-offer p { margin: 0; }
+/* 답 사이에 끼는 작은 제안이라 버튼도 한 줄 · 작게: 만들기(주) · 고르기(보조) · 괜찮아요(글자) */
+.offer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.offer-actions .btn { height: 32px; padding: 0 14px; border-radius: 8px; font-size: 13px; line-height: 20px; }
+.offer-actions .btn.outline { border: 1px solid var(--accent-mid); background: var(--panel); }
+.offer-actions .btn.outline:hover { border-color: var(--sage); }
+.offer-actions .text-btn { height: 32px; padding: 0 8px; font-size: 13px; }

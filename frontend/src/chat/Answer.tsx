@@ -75,11 +75,11 @@ function ReportOffer({ data, busy, onReport, onSend }: { data: AskResponse; busy
       <p>
         지금까지 본 <strong>{offer.topic}</strong> 통계 {offer.count}개로 보고서를 만들까요?
       </p>
-      <div className="choices">
-        <button type="button" className="btn secondary" disabled={busy} onClick={() => { setClosed(true); onSend("보고서 만들어줘"); }}>
+      <div className="offer-actions">
+        <button type="button" className="btn primary" disabled={busy} onClick={() => { setClosed(true); onSend("보고서 만들어줘"); }}>
           만들기
         </button>
-        <button type="button" className="btn secondary" onClick={onReport}>
+        <button type="button" className="btn outline" onClick={onReport}>
           고르기
         </button>
         <button type="button" className="text-btn" disabled={busy} onClick={() => { setClosed(true); onSend("괜찮아요"); }}>
