@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import type { AskResponse, ChartView, ConversationRead, Parsed, Recommendation } from "../api/types";
 import { logout } from "../auth/client";
@@ -16,6 +16,7 @@ import { newProgressId, Waiting } from "../chat/Waiting";
 import { Brand } from "../components/Brand";
 import { Icon } from "../components/Icon";
 import { Mascot, MascotFace } from "../components/Mascot";
+import { SidebarClose, SidebarOpen, SidebarResize, useSidebar } from "../components/Sidebar";
 import { usePage } from "../components/usePage";
 import "../styles/chat.css";
 
@@ -37,10 +38,18 @@ const TEXT = {
   title: "인구 통계 안내",
   placeholder: "궁금한 인구 통계를 편하게 물어보세요",
   typing: "통계를 찾고 있어요",
-  wide: ["평소 말투로 물어보세요. 수치는 차트와 함께,", "질문에 맞는 KOSIS 통계표와 출처까지 안내해 드려요."],
-  narrow: ["평소 말투로 물어보세요.", "수치·차트와 통계표를 함께 찾아드려요."],
+  wide: ["인구 · 가구 · 출생 · 사망 · 혼인 · 인구 이동 · 외국인까지,", "KOSIS 인구 분야 통계표에서 값을 찾아 출처와 함께 답해 드려요."],
+  narrow: ["KOSIS 인구 분야 통계표에서", "값을 찾아 출처와 함께 답해 드려요."],
+  source: "KOSIS 인구 통계표 기반",
   note: ["수치는 KOSIS 통계표에서 조회·계산한 값입니다. 출처에서 확인해 주세요.", "수치는 KOSIS 통계표 기준입니다."],
 } as const;
+
+/** 첫 화면에서 보이는 할 수 있는 일: 찾기만 하는 게 아니라 값을 계산 · 그림 · 요약까지 한다 */
+const ABILITIES = [
+  { icon: "calculator", name: "계산", desc: "증감 · 비율 · 순위" },
+  { icon: "chart", name: "차트", desc: "꺾은선 · 막대 · 표" },
+  { icon: "fileText", name: "요약", desc: "짧게 요약 · 대화 정리" },
+] as const;
 
 const MAIN_EXAMPLES = EXAMPLES.slice(0, EXAMPLE_CATEGORIES.length);
 const MORE_EXAMPLES = EXAMPLES.slice(EXAMPLE_CATEGORIES.length);
@@ -60,6 +69,7 @@ export function ChatPage() {
   const [sheet, setSheet] = useState<SheetState | null>(null);
   const [history, setHistory] = useState<ConversationRead[] | null>(null);
   const [chartViews] = useState(createChartViewQueue);
+  const sidebar = useSidebar();
 
   const saved = user !== null;
 
@@ -226,6 +236,14 @@ export function ChatPage() {
     inputRef.current?.focus();
   }
 
+  /** 로그인하지 않은 대화는 주소가 계속 '/'라 링크만으로는 처음 화면으로 돌아가지 않는다:
+   *  새 탭으로 여는 클릭이 아니면 '새 대화'처럼 비운다 */
+  function goHome(e: MouseEvent<HTMLAnchorElement>) {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    reset();
+  }
+
   function openFromList(id: string) {
     setSheet(null);
     if (id !== routeId) navigate(`/c/${id}`);
@@ -262,24 +280,26 @@ export function ChatPage() {
 
   return (
     <>
-      <aside className="sidebar">
+      <aside className="sidebar" id="sidebar" style={{ width: sidebar.side.width }} hidden={!sidebar.side.open}>
         <div className="side-top">
-          <Brand />
+          <div className="side-head">
+            <Link className="home-btn" to="/" aria-label="처음 화면으로" title="처음 화면으로" onClick={goHome}>
+              <Icon name="home" size={20} />
+            </Link>
+            <span className="side-team">LIKE SNAKE</span>
+            <SidebarClose sidebar={sidebar} />
+          </div>
           <button type="button" className="btn primary block side-new" onClick={reset}>
-            <Icon name="plus" />새 대화
+            <Icon name="plus" size={14} />새 대화
           </button>
-          <nav className="menu" aria-label="메뉴">
-            <div className="menu-item" aria-current="page">
-              <Icon name="search" size={18} />
-              통계 찾기
-            </div>
-            {user?.admin && (
+          {user?.admin && (
+            <nav className="menu" aria-label="메뉴">
               <Link className="menu-item" to="/admin">
                 <Icon name="chart" size={18} />
                 사용 기록
               </Link>
-            )}
-          </nav>
+            </nav>
+          )}
         </div>
         {saved && (
           <section className="history" aria-labelledby="history-title">
@@ -290,24 +310,6 @@ export function ChatPage() {
           </section>
         )}
         <div className="side-bottom">
-          <div className="guide">
-            <span className="guide-icon">
-              <Icon name="chart" size={18} />
-            </span>
-            <p className="guide-title">
-              궁금한 통계,
-              <br />
-              시작은 질문 하나로
-            </p>
-            <p className="guide-text">
-              주제와 기간, 대상을 함께 알려주면 더 알맞은 통계표를 찾을 수 있어요.
-            </p>
-            <hr />
-            <a className="guide-link" href="https://kosis.kr" target="_blank" rel="noopener">
-              KOSIS 국가통계포털
-              <Icon name="external" size={14} />
-            </a>
-          </div>
           {user ? (
             <div className="account">
               <span className="account-mark" aria-hidden="true">
@@ -323,15 +325,15 @@ export function ChatPage() {
           )}
         </div>
       </aside>
+      <SidebarResize sidebar={sidebar} />
 
       <div className="main">
         <header className="head">
-          <div className="service only-wide">
-            <h1 className="service-name">{text.title}</h1>
-          </div>
+          <h1 className="sr-only">{text.title}</h1>
+          <SidebarOpen sidebar={sidebar} />
           <Brand className="only-narrow" />
           <div className="head-actions">
-            <p className="source only-wide">KOSIS 데이터 기반</p>
+            <p className="source only-wide">{text.source}</p>
             {canMakeReport && (
               <button type="button" className="btn quiet head-btn" onClick={() => setSheet({ kind: "report" })}>
                 보고서
@@ -380,7 +382,7 @@ export function ChatPage() {
             <section className="welcome">
               <Mascot place="welcome" className="emblem" label="LIKE SNAKE 캐릭터" />
               <h2 className="welcome-title">
-                어떤 통계가
+                어떤 인구 통계가
                 <br />
                 <em>궁금하신가요?</em>
               </h2>
@@ -394,6 +396,17 @@ export function ChatPage() {
                 <br />
                 {text.narrow[1]}
               </p>
+              <ul className="abilities" aria-label="할 수 있는 일">
+                {ABILITIES.map((a) => (
+                  <li key={a.name}>
+                    <span className="ability-name">
+                      <Icon name={a.icon} size={16} />
+                      {a.name}
+                    </span>
+                    <span className="ability-desc">{a.desc}</span>
+                  </li>
+                ))}
+              </ul>
               <div className="examples">
                 <p className="examples-label">이런 질문으로 시작해 보세요</p>
                 <div className="examples-grid">

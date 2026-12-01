@@ -18,11 +18,11 @@ import {
 
 export type Send = (question: string, selections?: Record<string, string>) => void;
 
-function KosisLink({ url, className = "" }: { url: string; className?: string }) {
+function KosisLink({ url }: { url: string }) {
   return (
-    <a className={`btn primary ${className}`.trim()} href={safeUrl(url)} target="_blank" rel="noopener">
+    <a className="btn kosis-link" href={safeUrl(url)} target="_blank" rel="noopener">
       KOSIS에서 보기
-      <Icon name="external" />
+      <Icon name="external" size={14} />
     </a>
   );
 }
@@ -44,6 +44,7 @@ type TopCardProps = { r: Recommendation; parsed?: Parsed; badge?: string };
 export function TopCard({ r, parsed, badge = "추천 통계표" }: TopCardProps) {
   const path = pathText(r);
   const others = otherVersions(r.family);
+  const hasChecks = Object.keys(r.checks ?? {}).length > 0;
   return (
     <article className="card">
       <div className="card-top">
@@ -53,13 +54,14 @@ export function TopCard({ r, parsed, badge = "추천 통계표" }: TopCardProps)
       <h3>{r.tbl_nm}</h3>
       <p className="card-meta">{metaLine(r)}</p>
       {path && <p className="card-path">{path}</p>}
-      <div className="pills">
-        <span className="pill on">{`제공 기간  ${r.period}년`}</span>
-        <CheckPills r={r} parsed={parsed} />
-      </div>
+      {hasChecks && (
+        <div className="pills">
+          <CheckPills r={r} parsed={parsed} />
+        </div>
+      )}
       {others && <p className="card-versions">{others}</p>}
       {r.basis && <p className="card-versions">{`기준: ${r.basis}`}</p>}
-      <KosisLink url={r.url} className="card-link" />
+      <KosisLink url={r.url} />
     </article>
   );
 }
@@ -69,7 +71,7 @@ export function AltCard({ r, parsed }: { r: Recommendation; parsed?: Parsed }) {
   return (
     <article className="alt-card">
       <h3>{r.tbl_nm}</h3>
-      <p className="card-meta">{metaLine(r, " · ")}</p>
+      <p className="card-meta">{metaLine(r)}</p>
       {hasChecks && (
         <div className="pills">
           <CheckPills r={r} parsed={parsed} />

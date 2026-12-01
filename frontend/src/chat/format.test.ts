@@ -37,11 +37,16 @@ function response(extra: Partial<SearchResponse>): SearchResponse {
 }
 
 describe("표 카드 글자", () => {
-  it("기관 · 조사 · 기간을 잇는다", () => {
-    expect(metaLine(rec, " · ")).toBe("국가데이터처 · 인구동향조사 · 1991~2025년");
+  it("기관 · 조사 · 제공 기간을 잇는다", () => {
+    expect(metaLine(rec)).toBe("국가데이터처 · 인구동향조사 · 제공 기간 1991~2025년");
   });
-  it("경로 끝이 표 이름이면 뺀다", () => {
-    expect(pathText(rec)).toBe("주제별통계  ›  인구  ›  인구동향조사");
+  it("경로는 조사 이름 뒤만 보이고, 끝이 표 이름이면 뺀다", () => {
+    const deep = { ...rec, path: "주제별통계 > 인구 > 인구동향조사 > 출생 > 시도별 > 시도/출생장소별 출생" };
+    expect(pathText(deep)).toBe("출생  ›  시도별");
+    // 조사 이름까지만 있으면 기관 · 조사 줄과 같아서 보이지 않는다
+    expect(pathText(rec)).toBeNull();
+    // 조사 이름이 경로에 없으면 그대로
+    expect(pathText({ ...rec, survey_nm: "다른 조사" })).toBe("주제별통계  ›  인구  ›  인구동향조사");
     expect(pathText({ ...rec, path: null })).toBeNull();
   });
   it("조건 이름: 질문의 연도·지역 수준을 그대로 보여 준다", () => {
