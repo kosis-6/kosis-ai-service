@@ -114,6 +114,19 @@ def _decimals(text: str) -> int:
     return len(text.split(".")[1]) if "." in text else 0
 
 
+def _is_date(raw: str, after: str) -> bool:
+    """'2025년' · '12월' · '31일' 같은 날짜 숫자. 값으로 세면 '12월 31일 기준'의 12가
+    정답 12.0과 맞아 버린다 (12/01: 총인구로 답했는데 인구이동률 12.0%로 채점)"""
+    if not re.fullmatch(r"\d+", raw):
+        return False
+    n = int(raw)
+    return bool(
+        (1900 <= n <= 2099 and re.match(r"\s*년", after))
+        or (1 <= n <= 12 and re.match(r"\s*월", after))
+        or (1 <= n <= 31 and re.match(r"\s*일", after))
+    )
+
+
 def numbers(text: str) -> list[Num]:
     blank = lambda m: " " * len(m.group(0))  # noqa: E731  (위치를 원문과 맞춘다)
     clean = TABLE_ID.sub(blank, URL.sub(blank, text))
@@ -121,6 +134,8 @@ def numbers(text: str) -> list[Num]:
     for m in NUMBER.finditer(clean):
         raw, unit = m.group(1), m.group(2)
         after = clean[m.end() : m.end() + 3]
+        if not unit and _is_date(raw, clean[m.end(1) : m.end(1) + 3]):
+            continue
         if unit and re.match(r"\s*명당", after):
             unit = None
         scale = UNIT_SCALE.get(unit, 1)
@@ -468,6 +483,8 @@ def grade(row: dict[str, str], first: dict, final: dict | None = None) -> Grade:
     exp = expected_numbers(row["질문 종류"], row["정답 수치"])
     if expected == ALTERNATIVE and not row["질문 종류"]:
         exp = alternative_numbers(row["정답 수치"])
+    if row["질문 종류"] == "비교" and only_ratio_asked(row.get("질문", "")):
+        exp = [e for e in exp if e.label != "차이"]
     nums = numbers(text)
     found = {e.label: find_number(e, nums, text) for e in exp}
     for alt in allowed_answers(row["정답 수치"]):
@@ -516,6 +533,16 @@ def grade(row: dict[str, str], first: dict, final: dict | None = None) -> Grade:
         if ok and not told:
             g.correct, g.reason = "X", "요약 (바꾼 조건 안 밝힘)"
     return g
+
+
+ASKS_RATIO = re.compile(r"몇\s*배")
+ASKS_DIFF = re.compile(r"차이|얼마나|어느\s*쪽|누가|더\s*(많|적|높|낮|크|작)")
+
+
+def only_ratio_asked(question: str) -> bool:
+    """'A가 B의 몇 배야?'처럼 배수만 물은 비교 질문. 골든셋 정답 칸의 '차이'는 참고 값이라
+    요구하지 않는다 (12/01: 3.48배를 맞게 답했는데 차이가 없다고 오답)"""
+    return bool(ASKS_RATIO.search(question)) and not ASKS_DIFF.search(question)
 
 
 def alternative_numbers(answer: str) -> list[Expect]:

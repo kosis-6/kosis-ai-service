@@ -59,7 +59,28 @@ def test_unitless_integer_in_answer_does_not_match_decimal():
     assert not dg.same_number(dg.numbers("1.17배")[0], dg.numbers("가임여성 1명당")[0])
     assert not dg.same_number(dg.numbers("1.39배")[0], dg.numbers("1세별 주민등록인구")[0])
     assert not dg.same_number(dg.numbers("5.2명")[0], dg.numbers("연령(5세)별 이동자수")[0])
-    assert not dg.same_number(dg.numbers("0.799")[0], dg.numbers("1월 1일")[0])
+    assert dg.numbers("1월 1일") == []  # 날짜 숫자는 값으로 세지 않는다
+
+
+def test_date_numbers_are_not_values():
+    text = "2025년 전국의 총인구는 51,117,378명입니다. (각 연도 12월 31일 기준)"
+    assert [n.value for n in dg.numbers(text)] == [51117378]
+    exp = dg.expected_numbers("인구 통계 지표", "인구이동률 12.0% (인구 100명당 이동자)")
+    assert not dg.find_number(exp[0], dg.numbers(text), text)
+    # 날짜가 아닌 '년 · 세' 단위 값은 그대로 센다
+    assert [n.value for n in dg.numbers("차이 5.8년, 중위연령 51.9세, 1년 미만 46,835명")] == [
+        5.8,
+        51.9,
+        1,
+        46835,
+    ]
+
+
+def test_only_ratio_asked():
+    assert dg.only_ratio_asked("2010년 서울 중구 낮 인구가 밤 인구의 몇 배였어?")
+    assert not dg.only_ratio_asked("출생아랑 사망자 중 어느 쪽이 몇 배 더 많아?")
+    assert not dg.only_ratio_asked("서울과 부산 인구 차이는 몇 명이고 몇 배야?")
+    assert not dg.only_ratio_asked("서울과 부산 인구 비교해줘")
 
 
 def test_ratio_not_found_from_source_text():
