@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import type { AskResponse, ChartView, ConversationRead, Parsed, Recommendation } from "../api/types";
 import { logout } from "../auth/client";
@@ -12,11 +12,11 @@ import { AltCard } from "../chat/Reply";
 import { ReportPreview, ReportSheet } from "../chat/ReportSheet";
 import type { Report } from "../chat/reports";
 import { Sheet } from "../chat/Sheet";
-import { clampWidth, readSidebar, saveSidebar, SIDEBAR, type SidebarState } from "../chat/sidebar";
 import { newProgressId, Waiting } from "../chat/Waiting";
 import { Brand } from "../components/Brand";
 import { Icon } from "../components/Icon";
 import { Mascot, MascotFace } from "../components/Mascot";
+import { SidebarClose, SidebarOpen, SidebarResize, useSidebar } from "../components/Sidebar";
 import { usePage } from "../components/usePage";
 import "../styles/chat.css";
 
@@ -69,7 +69,7 @@ export function ChatPage() {
   const [sheet, setSheet] = useState<SheetState | null>(null);
   const [history, setHistory] = useState<ConversationRead[] | null>(null);
   const [chartViews] = useState(createChartViewQueue);
-  const [side, setSide] = useState<SidebarState>(readSidebar);
+  const sidebar = useSidebar();
 
   const saved = user !== null;
 
@@ -79,17 +79,6 @@ export function ChatPage() {
   const busyRef = useRef(false);
   const logRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const sideCloseRef = useRef<HTMLButtonElement>(null);
-  const sideOpenRef = useRef<HTMLButtonElement>(null);
-  const sideToggled = useRef(false);
-
-  useEffect(() => saveSidebar(side), [side]);
-  // 닫기 · 열기 버튼은 누르면 사라지므로 반대쪽 버튼으로 초점을 옮긴다
-  useEffect(() => {
-    if (!sideToggled.current) return;
-    sideToggled.current = false;
-    (side.open ? sideCloseRef : sideOpenRef).current?.focus();
-  }, [side.open]);
 
   const inChat = messages.length > 0 || opening;
   const answers = messages.flatMap((m) => (m.kind === "answer" ? [m.data] : []));
@@ -255,47 +244,6 @@ export function ChatPage() {
     reset();
   }
 
-  function toggleSide(open: boolean) {
-    sideToggled.current = true;
-    setSide((s) => ({ ...s, open }));
-  }
-
-  /** 사이드바 오른쪽 가장자리를 끌어 너비를 바꾼다 (끄는 동안은 글자가 선택되지 않게) */
-  function startResize(e: PointerEvent<HTMLDivElement>) {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    const handle = e.currentTarget;
-    const startX = e.clientX;
-    const startWidth = side.width;
-    handle.setPointerCapture(e.pointerId);
-    document.body.classList.add("resizing");
-    const move = (ev: globalThis.PointerEvent) =>
-      setSide((s) => ({ ...s, width: clampWidth(startWidth + ev.clientX - startX) }));
-    const end = () => {
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", end);
-      handle.removeEventListener("pointercancel", end);
-      document.body.classList.remove("resizing");
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", end);
-    handle.addEventListener("pointercancel", end);
-  }
-
-  function resizeByKey(e: KeyboardEvent<HTMLDivElement>) {
-    const step = e.shiftKey ? SIDEBAR.step * 3 : SIDEBAR.step;
-    const next: Record<string, (w: number) => number> = {
-      ArrowLeft: (w) => w - step,
-      ArrowRight: (w) => w + step,
-      Home: () => SIDEBAR.min,
-      End: () => SIDEBAR.max,
-    };
-    const to = next[e.key];
-    if (!to) return;
-    e.preventDefault();
-    setSide((s) => ({ ...s, width: clampWidth(to(s.width)) }));
-  }
-
   function openFromList(id: string) {
     setSheet(null);
     if (id !== routeId) navigate(`/c/${id}`);
@@ -332,25 +280,14 @@ export function ChatPage() {
 
   return (
     <>
-      <aside className="sidebar" id="sidebar" style={{ width: side.width }} hidden={!side.open}>
+      <aside className="sidebar" id="sidebar" style={{ width: sidebar.side.width }} hidden={!sidebar.side.open}>
         <div className="side-top">
           <div className="side-head">
             <Link className="home-btn" to="/" aria-label="처음 화면으로" title="처음 화면으로" onClick={goHome}>
               <Icon name="home" size={20} />
             </Link>
             <span className="side-team">LIKE SNAKE</span>
-            <button
-              type="button"
-              className="side-toggle"
-              ref={sideCloseRef}
-              aria-label="사이드바 닫기"
-              title="사이드바 닫기"
-              aria-controls="sidebar"
-              aria-expanded={side.open}
-              onClick={() => toggleSide(false)}
-            >
-              <Icon name="panelClose" size={18} />
-            </button>
+            <SidebarClose sidebar={sidebar} />
           </div>
           <button type="button" className="btn primary block side-new" onClick={reset}>
             <Icon name="plus" size={14} />새 대화
@@ -388,40 +325,12 @@ export function ChatPage() {
           )}
         </div>
       </aside>
-      <div
-        className="side-resize only-wide"
-        role="separator"
-        aria-orientation="vertical"
-        aria-controls="sidebar"
-        aria-label="사이드바 너비 (좌우 화살표로 조절)"
-        aria-valuemin={SIDEBAR.min}
-        aria-valuemax={SIDEBAR.max}
-        aria-valuenow={side.width}
-        title="끌어서 너비 조절 · 두 번 누르면 처음 너비"
-        tabIndex={0}
-        hidden={!side.open}
-        onPointerDown={startResize}
-        onKeyDown={resizeByKey}
-        onDoubleClick={() => setSide((s) => ({ ...s, width: SIDEBAR.width }))}
-      />
+      <SidebarResize sidebar={sidebar} />
 
       <div className="main">
         <header className="head">
           <h1 className="sr-only">{text.title}</h1>
-          {!side.open && (
-            <button
-              type="button"
-              className="side-toggle only-wide"
-              ref={sideOpenRef}
-              aria-label="사이드바 열기"
-              title="사이드바 열기"
-              aria-controls="sidebar"
-              aria-expanded={side.open}
-              onClick={() => toggleSide(true)}
-            >
-              <Icon name="panelOpen" size={18} />
-            </button>
-          )}
+          <SidebarOpen sidebar={sidebar} />
           <Brand className="only-narrow" />
           <div className="head-actions">
             <p className="source only-wide">{text.source}</p>
