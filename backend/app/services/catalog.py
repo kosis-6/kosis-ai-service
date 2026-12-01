@@ -1,46 +1,4 @@
-import json
-import re
-
 from app.core.stats_db import rows as _rows
-
-
-def _norm(text):
-    return re.sub(r"\s+", "", str(text))
-
-
-def find_indicator(text):
-    key = _norm(text)
-    for ind in _rows("select * from indicator_dict"):
-        names = [ind["name"], *json.loads(ind["aliases"])]
-        if key in {_norm(n) for n in names}:
-            srcs = _rows(
-                """
-                select s.tbl_id, c.tbl_nm, s.item_ids, s.level, s.filters, s.start_year, s.end_year
-                from indicator_sources s join catalog c using (tbl_id)
-                where s.indicator = ? order by s.level desc nulls last
-            """,
-                [ind["name"]],
-            )
-            for s in srcs:
-                s["filters"] = json.loads(s["filters"])
-            return {
-                "status": "ok",
-                "name": ind["name"],
-                "unit": ind["unit"],
-                "method": ind["method"],
-                "note": ind["note"],
-                "sources": srcs,
-                "projection": (
-                    {"table": ind["projection_table"], "c3_id": ind["projection_c3"]}
-                    if ind["projection_table"]
-                    else None
-                ),
-            }
-    return {
-        "status": "unknown_indicator",
-        "indicator": text,
-        "supported": [r["name"] for r in _rows("select name from indicator_dict")],
-    }
 
 
 def table_info(tbl_id):

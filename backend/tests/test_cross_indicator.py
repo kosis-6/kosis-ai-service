@@ -132,6 +132,24 @@ def test_value_divides_and_shows_both_tables() -> None:
     assert [e["tbl_id"] for e in res["extra_sources"]] == ["T_세대수"]
 
 
+def test_qa_computes_the_explicit_ratio_of_two_years(no_db, monkeypatch) -> None:
+    question = "2016년 출생아 수는 2025년 출생아 수의 몇 배인가요?"
+    monkeypatch.setitem(VALUES, ("출생아 수", 2016), 91032)
+    inner = fake_run()
+
+    def read(q, spec, kind, regions, year, sex, ages):
+        return inner(q)
+
+    monkeypatch.setattr(qa.figures, "_compute_lookup", read)
+    parsed = qa.correct(question, {"type": "trend", "indicator": "출생아 수", "year": 2025})
+    result = qa.compute(parsed)
+
+    assert parsed["type"] == "value" and parsed["cross"]["operand_years"] == [2016, 2025]
+    assert inner.calls == [("출생아 수", 2016), ("출생아 수", 2025)]
+    assert (result["value"], result["unit"]) == (2, "배")
+    assert [op["label"] for op in result["operands"]] == ["2016년 출생아 수", "2025년 출생아 수"]
+
+
 def test_value_without_year_uses_a_year_both_have() -> None:
     run = fake_run(latest={"출생아 수": 2024, "세대수": 2025})
     res = x.compute(q_of("value"), run)
@@ -329,7 +347,7 @@ def test_cross_dynamic_divides(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dynamic_indicator, "cached_answer", cached)
     monkeypatch.setattr(table_guide, "find_tables", find)
     monkeypatch.setattr(dynamic_indicator, "compute_from_handoff", handoff)
-    monkeypatch.setattr(qa, "compute", compute)
+    monkeypatch.setattr(qa.computing, "compute", compute)
     monkeypatch.setattr(ask_session, "_attach_cards", cards)
     parsed = {"type": "value", "regions": ["서울특별시"], "year": 2020, "sex": "계",
               "cross": {"num": "1인 가구 수", "den": "총인구", "scale": 1000, "form": "per",
@@ -371,7 +389,7 @@ def test_cross_dynamic_trend_divides_each_year(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(dynamic_indicator, "cached_answer", cached)
     monkeypatch.setattr(table_guide, "find_tables", no_search)
-    monkeypatch.setattr(qa, "compute", compute)
+    monkeypatch.setattr(qa.computing, "compute", compute)
     monkeypatch.setattr(ask_session, "_attach_cards", cards)
     parsed = {"type": "trend", "regions": ["서울특별시"], "start_year": 2015, "end_year": 2020,
               "sex": "계", "cross": {"num": "1인 가구 수", "den": "총인구", "scale": 1000,

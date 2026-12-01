@@ -26,6 +26,13 @@ def search_llm_is_hcx(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_gemma_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """개발 .env 의 Gemma 주소로 실제 서버를 부르지 않는다 (답 판정 · 재계획 · 표 검토가 서버가
+    켜졌는지에 따라 결과가 달라진다). Gemma 경로를 보는 테스트는 주소를 직접 넣는다"""
+    monkeypatch.setattr(search_llm.get_settings(), "gemma_base_url", "", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def no_cell_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services import cell_pick
 
@@ -81,8 +88,8 @@ def no_recell_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def request_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(qa, "REQUEST_LOG", tmp_path / "requests.jsonl")
-    monkeypatch.setattr(qa, "MISSING_LOG", tmp_path / "missing.jsonl")
+    monkeypatch.setattr(qa.request_log, "REQUEST_LOG", tmp_path / "requests.jsonl")
+    monkeypatch.setattr(qa.request_log, "MISSING_LOG", tmp_path / "missing.jsonl")
     return tmp_path
 
 

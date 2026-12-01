@@ -416,17 +416,6 @@ async def remove_item(user_id: int, report_id: int, turn_id: int) -> dict:
         return await _full(conn, user_id, report_id)
 
 
-async def delete(user_id: int, report_id: int) -> bool:
-    from app.core.db import engine
-
-    async with engine.begin() as conn:
-        gone = await conn.execute(
-            text("delete from app.reports where id = :rid and user_id = :uid"),
-            {"rid": report_id, "uid": user_id},
-        )
-    return gone.rowcount > 0
-
-
 async def generate(
     user_id: int, report_id: int, style: str | None = None, *, shorten: bool = False
 ) -> dict:

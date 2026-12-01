@@ -121,7 +121,7 @@ def test_period_sum_over_several_regions_adds_every_region(
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(qa.indicators, "spec", lambda name: {"name": name, "method": "lookup"})
     monkeypatch.setattr(
-        qa, "_compute_lookup", lambda q, sp, kind, rs, *a: _period_sum(rs[0], sums[rs[0]])
+        qa.figures, "_compute_lookup", lambda q, sp, kind, rs, *a: _period_sum(rs[0], sums[rs[0]])
     )
     q = {
         "type": "trend",
@@ -141,7 +141,7 @@ def test_period_without_sum_per_region_is_shown_per_region(
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(qa.indicators, "spec", lambda name: {"name": name, "method": "lookup"})
     monkeypatch.setattr(
-        qa, "_compute_lookup", lambda q, sp, kind, rs, *a: _region_trend(rs[0], [10, 9])
+        qa.figures, "_compute_lookup", lambda q, sp, kind, rs, *a: _region_trend(rs[0], [10, 9])
     )
     q = {"type": "trend", "indicator": "출생아 수", "regions": ["서울", "인천"], "aggregate": "sum"}
     r = qa.compute(q)

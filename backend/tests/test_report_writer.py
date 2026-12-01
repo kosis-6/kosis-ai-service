@@ -207,7 +207,8 @@ def test_years_in_labels_are_allowed():
 def test_not_comparable_pair_sentence_dropped():
     its = items(fig("a", 1, population="전체"), fig("b", 2, population="20세 이상"))
     cmp = rc.compare(its)
-    out = {"summary": [s("{r1.value}입니다.", ["r1"]), s("{r1.value}와 {r2.value}입니다.", [])]}
+    both = "{r1.subject}는 {r1.value}, {r2.subject}는 {r2.value}입니다."
+    out = {"summary": [s("{r1.value}입니다.", ["r1"]), s(both, [])]}
     kept, problems, dropped = w.check(out, its, cmp, w._allowed_numbers("t", None, its, cmp))
     assert only_sentences(problems) == [] and len(kept["summary"]) == 1
     assert dropped[0]["why"].startswith("비교할 수 없는")
@@ -620,7 +621,11 @@ def test_series_sentence_with_a_gap_keeps_the_usual_checks():
     kept, _, _ = w.check(
         {"summary": [s(text, ["r1", "r2", gap])]}, its, cmp, w._allowed_numbers("t", None, its, cmp)
     )
-    assert kept["summary"][0]["text"] == text
+    # 차이 문장은 코드가 쓴다 (어느 쪽이 큰지를 LLM이 글로 묶지 않게)
+    assert kept["summary"][0]["text"] == (
+        f"2017년 인구는 서울특별시가 부산광역시보다 {{{gap}.value}} 많습니다 "
+        "(서울특별시 {r1.value}, 부산광역시 {r2.value})."
+    )
 
 
 # ---- 숫자 검증 우회 막기 (11/29 PR 검토 #256) ----------------------------------------------
@@ -651,8 +656,10 @@ def test_title_numbers_other_than_years_are_not_allowed() -> None:
 def test_multiples_in_words_are_rejected(text) -> None:
     its, cmp = two_regions()
     allowed = w._allowed_numbers("t", None, its, cmp)
-    _, problems, _ = w.check({"summary": [s(text, ["r1", "r2", "c1"])]}, its, cmp, allowed)
+    _, problems, _ = w.check({"summary": [s(text, ["r1", "r2"])]}, its, cmp, allowed)
     assert any("배수" in p or "숫자를 직접" in p for p in problems)
+    kept, _, _ = w.check({"summary": [s(text, ["r1", "r2", "c1"])]}, its, cmp, allowed)
+    assert "배" not in kept["summary"][0]["text"]  # 차이를 단 문장은 코드가 쓴 차이 문장
 
 
 @pytest.mark.parametrize(
@@ -672,6 +679,142 @@ def test_placeholder_sentence_must_match_its_result(text, ok) -> None:
     assert bool(kept["summary"]) is ok
     if not ok:
         assert any("근거 결과" in p for p in problems)
+
+
+def test_single_result_rejects_a_geography_absent_from_the_report(monkeypatch) -> None:
+    monkeypatch.setattr(w.indicators, "find_regions", lambda text: [])
+    its = items(fig("2020년 서울특별시 총인구", 100, unit="명", ind="총인구"))
+    cmp = rc.compare(its)
+    kept, problems, _ = w.check(
+        {"summary": [s("제주특별자치도 총인구는 {r1.value}입니다.", ["r1"])]}, its, cmp, set()
+    )
+    assert not kept["summary"]
+    assert any("근거 결과" in problem and "제주" in problem for problem in problems)
+
+
+@pytest.mark.parametrize(("name", "said"), [("서울특별시", "서울시"), ("경기도 하남시", "하남")])
+def test_report_accepts_the_grounded_regional_alias(monkeypatch, name, said) -> None:
+    monkeypatch.setattr(w.indicators, "find_regions", lambda text: [said] if said in text else [])
+    its = items(fig(f"2020년 {name} 총인구", 100, region=name, unit="명", ind="총인구"))
+    cmp = rc.compare(its)
+    kept, problems, _ = w.check(
+        {"summary": [s(f"{said} 총인구는 {{r1.value}}입니다.", ["r1"])]}, its, cmp, set()
+    )
+    assert kept["summary"] and not problems
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("{r1.subject}는 {r1.value}, {r2.subject}는 {r2.value}입니다.", None),
+        ("{r1.subject}는 {r2.value}, {r2.subject}는 {r1.value}입니다.", "{r2.subject}"),
+        ("{r1.value}로 {r1.subject}가 많고 {r2.subject}는 {r2.value}입니다.", "{r1.subject}"),
+        # 결과가 둘인 문장에 글로 쓴 지역 · 연도는 어느 값의 것인지 코드가 알 수 없다
+        ("2020년 서울특별시 1인가구는 {r1.value}, 부산광역시는 {r2.value}였습니다.", "글로"),
+        ("2020년 1인가구는 {r1.value}(서울특별시), {r2.value}(부산광역시)였습니다.", "글로"),
+        ("{r1.value}로 서울특별시였고 {r2.value}로 부산광역시였습니다.", "글로"),
+    ],
+)
+def test_values_of_two_results_are_bound_by_subject_placeholders(text, why) -> None:
+    """결과가 둘 이상 걸린 문장은 값마다 같은 번호의 주어 자리표시자 뒤에 쓴다:
+    지역 · 연도와 값을 코드가 묶는다 ('{r1.value}(부산), {r2.value}(서울)'처럼 바꿔 붙일 수 없다)"""
+    its, cmp = two_regions()
+    allowed = w._allowed_numbers("t", None, its, cmp)
+    kept, problems, _ = w.check({"summary": [s(text, ["r1", "r2"])]}, its, cmp, allowed)
+    assert bool(kept["summary"]) is (why is None), problems
+    if why:
+        assert any(why in p for p in problems), problems
+
+
+def test_subject_placeholder_is_filled_with_its_result_and_josa() -> None:
+    its, cmp = two_regions()
+    subjects = {it["id"]: w.subject_of(it) for it in its}
+    assert subjects == {"r1": "2020년 서울특별시 1인가구", "r2": "2020년 부산광역시 1인가구"}
+    text = "{r1.subject}는 {r1.value}, {r2.subject}가 {r2.value}입니다."
+    assert w.fill(text, {"r1": "100가구", "r2": "80가구"}, None, subjects) == (
+        "2020년 서울특별시 1인가구는 100가구, 2020년 부산광역시 1인가구가 80가구입니다."
+    )
+    ratio = {"r1": "2024년 서울특별시 고령인구 비율"}
+    assert w.fill("{r1.subject}는", {}, None, ratio) == "2024년 서울특별시 고령인구 비율은"
+
+
+def test_gap_sentence_is_written_by_code() -> None:
+    """지역 차이는 어느 쪽이 큰지를 LLM이 글로 쓰면 바꿔 쓸 수 있다: 코드가 쓴 문장으로 바꾼다"""
+    its, cmp = two_regions()
+    allowed = w._allowed_numbers("t", None, its, cmp)
+    wrong = s("{r2.subject}가 {r1.subject}보다 {c1.value} 많습니다.", ["c1"])
+    kept, problems, _ = w.check({"summary": [wrong]}, its, cmp, allowed)
+    assert kept["summary"][0]["text"] == (
+        "2020년 1인가구는 서울특별시가 부산광역시보다 {c1.value} 많습니다 "
+        "(서울특별시 {r1.value}, 부산광역시 {r2.value})."
+    )
+
+
+def test_gap_between_total_and_one_sex_is_written_with_named_sides() -> None:
+    its = items(fig("전체 인구", 100, ind="총인구"), fig("여성 인구", 50, ind="총인구", sex="여"))
+    cmp = rc.compare(its)
+    kept, problems, _ = w.check({"summary": [{"text": "{c1.statement}"}]}, its, cmp, set())
+    assert not problems
+    assert "전체가 여성보다" in kept["summary"][0]["text"]
+
+
+def test_two_years_in_words_are_not_bound_to_values() -> None:
+    its = items(
+        fig("2020년 서울특별시 1인가구", 100, period="2020년"),
+        fig("2025년 부산광역시 1인가구", 80, region="부산광역시", period="2025년"),
+    )
+    cmp = rc.compare(its)
+    allowed = w._allowed_numbers("t", None, its, cmp)
+    text = "1인가구는 2025년 {r1.value}, 2020년 {r2.value}였습니다."
+    _, problems, _ = w.check({"summary": [s(text, ["r1", "r2"])]}, its, cmp, allowed)
+    assert any("글로 썼습니다" in p for p in problems), problems
+
+
+def test_a_base_year_sentence_is_the_code_change_statement() -> None:
+    """'2025년 서울특별시 인구는 2020년보다 줄어든 {r2.value}': 두 결과를 근거로 달면 코드가 쓴
+    변화 문장이 되고, 한 결과만 달면 근거에 없는 연도로 걸린다 (값을 다른 해에 붙일 수 없다)"""
+    its = items(
+        fig("2020년 서울특별시 인구", 120, "명", ind="인구", period="2020년"),
+        fig("2025년 서울특별시 인구", 100, "명", ind="인구", period="2025년"),
+    )
+    cmp = rc.compare(its)
+    allowed = w._allowed_numbers("t", None, its, cmp)
+    text = "2025년 서울특별시 인구는 2020년보다 줄어든 {r2.value}입니다."
+    kept, _, _ = w.check({"summary": [s(text, ["r1", "r2"])]}, its, cmp, allowed)
+    assert kept["summary"][0]["text"].startswith("서울특별시 인구는 2020년({r1.value})에서")
+    _, problems, _ = w.check({"summary": [s(text, ["r2"])]}, its, cmp, allowed)
+    assert any("근거 결과에 없는 연도(2020)" in p for p in problems), problems
+
+
+def test_a_series_and_a_single_year_are_not_a_change_between_two_points() -> None:
+    """같은 지표 · 지역의 한 해 값과 추이(2021년~2025년)는 두 시점의 변화가 아니다
+    (추이의 마지막 값과 한 해 값을 견주면 '2024년에서 2021년~2025년으로 증가'가 된다)"""
+    rows = [
+        {"label": f"{y}년", "value": v} for y, v in ((2021, 14446), (2024, 13063), (2025, 14010))
+    ]
+    its = items(
+        fig("2024년 부산 출생아 수", 13063, "명", ind="출생아 수", region="부산", period="2024년"),
+        fig("부산 출생아 수 추이", 14010, "명", ind="출생아 수", region="부산",
+            period="2021년~2025년", kind="series", rows=rows),
+    )  # fmt: skip
+    cmp = rc.compare(its)
+    assert not [d for d in cmp["derived"] if d["kind"] == "change" and set(d["of"]) == {"r1", "r2"}]
+
+
+def test_same_month_spans_of_two_years_are_a_change() -> None:
+    """'2024년 1~3월'과 '2025년 1~3월'은 같은 모양의 두 시점이다: 변화를 계산한다.
+    달 범위가 다르면('1~3월' · '1~6월') 견주지 않는다"""
+
+    def two(second: str) -> list:
+        return items(
+            fig("2024년 1~3월 서울 출생아 수", 100, "명", ind="출생아 수", period="2024년 1~3월"),
+            fig("서울 출생아 수", 120, "명", ind="출생아 수", period=second),
+        )
+
+    changes = [d for d in rc.compare(two("2025년 1~3월"))["derived"] if d["kind"] == "change"]
+    assert changes and changes[0]["value"] == 20 and changes[0]["direction"] == "증가"
+    other = rc.compare(two("2025년 1~6월"))["derived"]
+    assert not [d for d in other if d["kind"] == "change"]
 
 
 def test_answer_with_two_indicators_is_two_results_without_repeating_its_headline():

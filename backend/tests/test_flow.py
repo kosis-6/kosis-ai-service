@@ -64,9 +64,9 @@ def hcx(monkeypatch):
     def correct(question, parsed):
         return {**parsed, "corrections": ["year: 2023 → 2024 ('작년')"]}
 
-    monkeypatch.setattr(qa, "_chat", chat)
+    monkeypatch.setattr(qa.understanding, "_chat", chat)
     monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
-    monkeypatch.setattr(qa, "correct", correct)
+    monkeypatch.setattr(qa.correction, "correct", correct)
     monkeypatch.setattr(get_settings(), "question_cache", True)
     qa.UNDERSTAND_CACHE.clear()
     yield
@@ -75,7 +75,9 @@ def hcx(monkeypatch):
 
 def test_understanding_is_recorded_with_code_fixes(hcx) -> None:
     steps = flow.start()
-    asyncio.run(qa.understand("작년 서울 인구"))
+    trace: dict = {}
+    parsed = asyncio.run(qa.understand("작년 서울 인구", trace))
+    qa.finish_understand_cache({"trace": trace, "parsed": parsed}, accepted=True)
     asyncio.run(qa.understand("작년 서울 인구"))
     assert [s["result"] for s in steps] == ["HCX", "캐시"]
     assert "지표=총인구" in steps[0]["detail"] and "지역=서울" in steps[0]["detail"]

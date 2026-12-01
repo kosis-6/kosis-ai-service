@@ -1,7 +1,9 @@
 """통합 보고서 생성: 비교 검사 → LLM 문장 → 검증 → 자리표시자 채우기 (명세서 5장)
 
-LLM은 수치 자리에 {r1.value} 같은 자리표시자를 쓴다. 두 시점의 변화는 {c1.statement}를
-선택하면 코드가 시점, 값, 방향을 한 문장으로 채운다. LLM을 부르지 못하면 코드가 보고서를 쓴다.
+LLM은 수치 자리에 {r1.value} 같은 자리표시자를 쓴다. 결과가 둘 이상 걸린 문장은 그 값의 시점 ·
+지역 · 지표도 {r1.subject}로 쓰고 코드가 채운다 (값과 지역 · 연도를 코드가 묶는다). 두 시점의
+변화는 {c1.statement}를 선택하면 코드가 시점, 값, 방향을 한 문장으로 채운다.
+LLM을 부르지 못하면 코드가 보고서를 쓴다.
 """
 
 import json
@@ -9,17 +11,29 @@ import logging
 import re
 from typing import Any
 
+from psycopg import OperationalError
+
 from app.core.config import get_settings
+from app.core.stats_db import StatsNotLoadedError
 from app.prompts import report as prompt
-from app.services import llm_calls, llm_json, report_compare, search_llm
+from app.services import figure as figure_mod
+from app.services import indicators, llm_calls, llm_json, report_compare, search_llm
 from app.services.hcx_client import HcxClient
-from app.services.josa import josa
+from app.services.josa import josa, ro
 
 logger = logging.getLogger(__name__)
 
 MODEL = "HCX-007"
 MAX_TOKENS = 1500
 PLACEHOLDER = re.compile(r"\{([rc]\d+)\.value\}")
+SUBJECT_PLACEHOLDER = re.compile(r"\{(r\d+)\.subject\}")
+# 값 · 주어 자리표시자를 쓴 순서 ('{r1.subject}는 {r1.value}'): 값마다 바로 앞 주어가 그 결과인가
+BOUND_PLACEHOLDER = re.compile(r"\{(r\d+)\.(subject|value)\}")
+ANY_PLACEHOLDER = re.compile(r"\{[rc]\d+\.\w+\}")
+# 주어 자리표시자 뒤 조사: 채운 말의 받침에 맞춘다
+SUBJECT_JOSA = re.compile(r"\{(r\d+)\.subject\}(은|는|이|가|을|를|과|와|으로|로)?")
+JOSA_PAIRS = {"은": "은는", "는": "은는", "이": "이가", "가": "이가", "을": "을를", "를": "을를",
+              "과": "과와", "와": "과와"}  # fmt: skip
 DIRECTION_PLACEHOLDER = re.compile(r"\{(c\d+)\.direction\}")
 STATEMENT_PLACEHOLDER = re.compile(r"\{(c\d+)\.statement\}")
 NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
@@ -42,6 +56,18 @@ MULTIPLE = re.compile(
 YEAR_WORD = re.compile(r"((?:19|20)\d{2})\s*년")
 YEAR_ONLY = re.compile(r"(?:19|20)\d{2}")
 REGION_TAIL = re.compile(r"(특별자치시|특별자치도|특별시|광역시|도)$")
+METRO_SHORT = re.compile(r"^(서울|부산|대구|인천|대전|울산|세종)시$")
+PROVINCE_NAME = re.compile(
+    r"(?<![가-힣])(?:서울(?:특별시|시)?|(?:부산|대구|인천|대전|울산)(?:광역시|시)?|광주(?:광역시)?"
+    r"|세종(?:특별자치시|시)?|경기(?:도)?|강원(?:특별자치도|도)?|제주(?:특별자치도|도)?"
+    r"|전북(?:특별자치도)?|(?:충청|전라|경상)[남북]도|충북|충남|전남|경북|경남|전국)"
+    r"(?=(?:은|는|이|가|의|을|를|과|와|에(?:서)?|도)?(?:[^가-힣]|$))"
+)
+# 코드가 문장을 쓰는 비교: 두 시점 변화 · 추이 · 지역 · 성별 차이 (어느 쪽이 큰지 · 어느 값이
+# 어느 시점 · 지역의 것인지를 LLM이 글로 묶지 않게)
+STATED = ("change", "series_change", "gap")
+# 차이를 '많습니다'로 말하는 단위 (그 밖은 '높습니다')
+COUNT_UNITS = ("명", "가구", "건", "개", "곳", "세대", "호")
 # 추이 문장에 중간 시점 값을 모두 적는 최대 시점 수 (넘으면 처음 · 끝만, 시점별 값은 보고서 그림에)
 MAX_LISTED_ROWS = 6
 
@@ -59,6 +85,7 @@ def llm_input(title: str, purpose: str | None, items: list[dict], cmp: dict) -> 
                 "kind": it["figure"].get("kind"),
                 "unit": it["figure"].get("unit"),
                 "value": None if it["figure"].get("value") is None else f"{{{it['id']}.value}}",
+                "subject": f"{{{it['id']}.subject}}",
                 "conditions": it["figure"].get("conditions"),
                 "projection": bool(it["figure"].get("is_projection")),
             }
@@ -73,7 +100,7 @@ def llm_input(title: str, purpose: str | None, items: list[dict], cmp: dict) -> 
                 # 추이 결과의 변화도 코드가 문장을 쓴다
                 **(
                     {"statement": f"{{{d['id']}.statement}}"}
-                    if d["kind"] in ("change", "series_change")
+                    if d["kind"] in STATED
                     else {"direction": d["direction"]}
                 ),
                 **({"steady": d["steady"]} if "steady" in d else {}),
@@ -138,6 +165,41 @@ def _series_statement(it: dict, d: dict) -> dict | None:
     return {"text": text, "refs": sorted([it["id"], d["id"]])}
 
 
+def _gap_statement(by_id: dict, d: dict) -> dict:
+    """지역 · 성별 하나만 다른 두 결과의 차이: 어느 쪽이 큰지와 두 값을 코드가 쓴다
+    ('2024년 총인구는 서울특별시가 부산광역시보다 6,097,447명 많습니다 (서울특별시 …, 부산 …)')"""
+    a, b = (by_id[i] for i in d["of"])
+    ca, cb = a["figure"].get("conditions") or {}, b["figure"].get("conditions") or {}
+    key = "region" if ca.get("region") != cb.get("region") else "sex"
+
+    def side(it: dict) -> str:
+        return report_compare.gap_side(it, key)
+
+    common = figure_mod.name_of(
+        ca.get("period"),
+        None if key == "region" else ca.get("region"),
+        None if key == "sex" else ca.get("sex"),
+        ca.get("ages"),
+        a["figure"].get("indicator") or "",
+    )
+    refs = sorted([*d["of"], d["id"]])
+    if not d.get("larger"):
+        text = (
+            f"{josa(common, '은는')} {josa(side(a), '과와')} {josa(side(b), '이가')} 같습니다 "
+            f"({side(a)} {{{a['id']}.value}}, {side(b)} {{{b['id']}.value}})."
+        )
+        return {"text": text, "refs": refs}
+    big, small = (a, b) if d["larger"] == a["id"] else (b, a)
+    big_name, small_name = side(big), side(small)
+    more = "많습니다" if (a["figure"].get("unit") or "") in COUNT_UNITS else "높습니다"
+    text = (
+        f"{josa(common, '은는')} {josa(big_name, '이가')} {small_name}보다 "
+        f"{{{d['id']}.value}} {more} ({big_name} {{{big['id']}.value}}, "
+        f"{small_name} {{{small['id']}.value}})."
+    )
+    return {"text": text, "refs": refs}
+
+
 def _change_statements(items: list[dict], cmp: dict) -> dict[str, dict]:
     """두 시점과 해당 수치, 증감 방향을 한 단위로 렌더링한다. 추이 결과 하나의 변화도 같다"""
     figures = {it["id"]: it["figure"] for it in items}
@@ -147,6 +209,9 @@ def _change_statements(items: list[dict], cmp: dict) -> dict[str, dict]:
         if d["kind"] == "series_change":
             if line := _series_statement(by_id[d["of"][0]], d):
                 statements[d["id"]] = line
+            continue
+        if d["kind"] == "gap":
+            statements[d["id"]] = _gap_statement(by_id, d)
             continue
         if d["kind"] != "change":
             continue
@@ -214,13 +279,15 @@ def check(
             text = " ".join(s["text"].split())
             direction_refs = DIRECTION_PLACEHOLDER.findall(text)
             used = PLACEHOLDER.findall(text)
+            subjects = SUBJECT_PLACEHOLDER.findall(text)
             refs = {r for r in s.get("refs") or [] if isinstance(r, str)} | set(
-                used + direction_refs
+                used + direction_refs + subjects
             )
             statement_ids = set(STATEMENT_PLACEHOLDER.findall(text)) | (refs & statements.keys())
             statement_ids.update(key for key, pair in change_pairs.items() if pair <= refs)
             # 추이 결과를 근거로 단 문장 (지역 · 성별 차이(gap)를 함께 단 문장은 원래 검사로)
-            if not refs & (known - set(by_id) - statements.keys()):
+            gaps = {d["id"] for d in cmp["derived"] if d["kind"] == "gap"}
+            if not refs & (known - set(by_id) - (statements.keys() - gaps)):
                 statement_ids.update(series_of[r] for r in refs if r in series_of)
             if statement_ids:
                 if len(statement_ids) != 1 or not statement_ids <= statements.keys():
@@ -236,16 +303,20 @@ def check(
                 bad(text, "계산된 증감 방향이 없는 자리표시자를 썼습니다.")
                 continue
             text = DIRECTION_PLACEHOLDER.sub(lambda match: directions[match[1]], text)
-            if unknown := [u for u in used if u not in valued]:
+            if unknown := [u for u in used if u not in valued] + [
+                u for u in subjects if u not in by_id
+            ]:
                 bad(text, f"없는 자리표시자를 썼습니다: {', '.join(sorted(set(unknown)))}")
                 continue
-            if stray := [n for n in NUMBER.findall(PLACEHOLDER.sub("", text)) if n not in allowed]:
+            if stray := [
+                n for n in NUMBER.findall(ANY_PLACEHOLDER.sub("", text)) if n not in allowed
+            ]:
                 bad(text, f"숫자를 직접 썼습니다 ({', '.join(stray)}). 자리표시자를 쓰세요.")
                 continue
             if MULTIPLE.search(PLACEHOLDER.sub("", text)):
                 bad(text, f"배수 · 절반을 말로 썼습니다. 계산된 값만 자리표시자로 쓰세요: {text}")
                 continue
-            if why := _other_result(text, refs, by_id, cmp):
+            if why := _other_result(text, refs, by_id, cmp) or _misbound(text, refs, by_id, cmp):
                 bad(text, f"{why}: {text}")
                 continue
             if any(w in text for w in CAUSAL):
@@ -291,7 +362,25 @@ def check(
 
 
 def _region_stem(name: str | None) -> str:
-    return REGION_TAIL.sub("", (name or "").split()[-1] if name else "")
+    stem = REGION_TAIL.sub("", (name or "").split()[-1] if name else "")
+    stem = METRO_SHORT.sub(r"\1", stem)
+    return {
+        "전라북": "전북",
+        "전라남": "전남",
+        "충청북": "충북",
+        "충청남": "충남",
+        "경상북": "경북",
+        "경상남": "경남",
+    }.get(stem, stem)
+
+
+def _named_regions(text: str) -> set[str]:
+    places = set(PROVINCE_NAME.findall(text))
+    try:
+        places.update(indicators.find_regions(text))
+    except (StatsNotLoadedError, OperationalError):
+        pass
+    return {_region_stem(p) for p in places}
 
 
 def _other_result(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | None:
@@ -304,6 +393,7 @@ def _other_result(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | No
     mine_words = " ".join(
         [f.get("label") or "" for f in mine]
         + [str((f.get("conditions") or {}).get("period") or "") for f in mine]
+        + [str((f.get("conditions") or {}).get("region") or "") for f in mine]
         + [r.get("label") or "" for f in mine for r in f.get("rows") or []]
         + [d["meaning"] for d in cmp["derived"] if d["id"] in refs]
     )
@@ -311,13 +401,49 @@ def _other_result(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | No
     if wrong := [y for y in YEAR_WORD.findall(PLACEHOLDER.sub("", text)) if y not in years]:
         return f"근거 결과에 없는 연도({', '.join(wrong)})를 썼습니다"
     own = {_region_stem((f.get("conditions") or {}).get("region")) for f in mine}
+    own.update(_named_regions(mine_words))
     others = {
         _region_stem((it["figure"].get("conditions") or {}).get("region"))
         for i, it in by_id.items()
         if i not in refs
     }
-    if wrong := sorted(s for s in others - own if len(s) >= 2 and s in text):
+    mentioned = _named_regions(ANY_PLACEHOLDER.sub(" ", text))
+    mentioned.update(s for s in others if len(s) >= 2 and s in text)
+    if wrong := sorted(
+        place
+        for place in mentioned - own
+        if not any(place + suffix in own for suffix in ("시", "군", "구"))
+    ):
         return f"근거 결과가 아닌 다른 결과의 지역({', '.join(wrong)})을 썼습니다"
+    return None
+
+
+def _misbound(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | None:
+    """결과가 둘 이상 걸린 문장에서 값마다 그 결과의 시점 · 지역을 붙였는가. 글로 쓴 지역 · 연도는
+    어느 값의 것인지 코드가 알 수 없어 ('서울 {r2.value}, 부산 {r1.value}') 쓰지 않고,
+    값은 같은 번호의 주어 자리표시자 뒤에 쓴다 ('{r1.subject}는 {r1.value}, {r2.subject}는
+    {r2.value}'). 결과가 하나뿐인 문장은 _other_result 가 그 결과의 지역 · 연도인지 본다"""
+    of = {d["id"]: set(d["of"]) for d in cmp["derived"]}
+    results = {r for r in refs if r in by_id} | {r for c in refs & of.keys() for r in of[c]}
+    if len(results) < 2 or not PLACEHOLDER.search(text):
+        return None
+    plain = ANY_PLACEHOLDER.sub(" ", text)
+    stems = {
+        _region_stem((it["figure"].get("conditions") or {}).get("region")) for it in by_id.values()
+    }
+    said = sorted(s for s in stems if len(s) >= 2 and s in plain) + YEAR_WORD.findall(plain)
+    if said:
+        return (
+            f"결과가 둘 이상인 문장에 시점 · 지역({', '.join(said)})을 글로 썼습니다. "
+            "값마다 {rN.subject}로 쓰세요"
+        )
+    last = None
+    for m in BOUND_PLACEHOLDER.finditer(text):
+        rid, kind = m.group(1), m.group(2)
+        if kind == "subject":
+            last = rid
+        elif rid in by_id and last != rid:
+            return f"{{{rid}.value}} 바로 앞에 같은 결과의 {{{rid}.subject}}를 쓰세요"
     return None
 
 
@@ -343,13 +469,39 @@ def unvalued(kept: dict[str, list[dict]], items: list[dict]) -> list[str]:
     ]
 
 
-def fill(text: str, values: dict[str, str], units: dict[str, str] | None = None) -> str:
-    """자리표시자를 값으로 바꾼다. 값에 단위가 들어 있으니 바로 뒤에 LLM이 다시 쓴 단위는 지운다"""
+def fill(
+    text: str,
+    values: dict[str, str],
+    units: dict[str, str] | None = None,
+    subjects: dict[str, str] | None = None,
+) -> str:
+    """자리표시자를 값으로 바꾼다. 값에 단위가 들어 있으니 바로 뒤에 LLM이 다시 쓴 단위는 지운다.
+    주어 자리표시자 뒤 조사는 채운 말의 받침에 맞춘다"""
     for key, unit in (units or {}).items():
         if unit:
             pattern = r"(\{" + key + r"\.value\})\s*" + re.escape(unit)
             text = re.sub(pattern, r"\1", text)
+
+    def subject(m: re.Match) -> str:
+        word = (subjects or {}).get(m.group(1), "")
+        if not m.group(2):
+            return word
+        return ro(word) if m.group(2) in ("으로", "로") else josa(word, JOSA_PAIRS[m.group(2)])
+
+    text = SUBJECT_JOSA.sub(subject, text)
     return PLACEHOLDER.sub(lambda m: values[m.group(1)], text)
+
+
+def subject_of(it: dict) -> str:
+    """값의 시점 · 지역 · 지표 ('2024년 서울특별시 총인구'). 추이 결과의 값은 마지막 시점 값"""
+    f = it["figure"]
+    cond = f.get("conditions") or {}
+    when = cond.get("period")
+    if f.get("kind") == "series" and f.get("rows"):
+        when = f["rows"][-1].get("label") or when
+    return figure_mod.name_of(
+        when, cond.get("region"), cond.get("sex"), cond.get("ages"), f.get("indicator") or ""
+    )
 
 
 @llm_calls.staged("report_write")
@@ -481,12 +633,17 @@ async def write(
     values |= {d["id"]: report_compare.value_text(d) for d in cmp["derived"]}
     units = {it["id"]: it["figure"].get("unit") or "" for it in items}
     units |= {d["id"]: d.get("unit") or "" for d in cmp["derived"]}
+    subjects = {it["id"]: subject_of(it) for it in items}
     return {
         "title": title,
         "purpose": purpose,
         "generated_by": how,
-        "summary": [{**s, "text": fill(s["text"], values, units)} for s in sections["summary"]],
-        "analysis": [{**s, "text": fill(s["text"], values, units)} for s in sections["analysis"]],
+        "summary": [
+            {**s, "text": fill(s["text"], values, units, subjects)} for s in sections["summary"]
+        ],
+        "analysis": [
+            {**s, "text": fill(s["text"], values, units, subjects)} for s in sections["analysis"]
+        ],
         "limits": cmp["limits"],
         "items": [
             {

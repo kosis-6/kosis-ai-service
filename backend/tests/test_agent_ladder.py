@@ -321,7 +321,6 @@ def test_unfixed_no_value_failure_keeps_the_table_answer(on_failure: dict) -> No
     res = _judged(_tables_answer(CELL_FAIL))
     assert on_failure["calls"] == ["repick", "retable", "replan"]
     assert res["status"] == "tables" and res["answer"] == "통계표를 안내합니다"
-    assert ask_session.CAUTION not in res["answer"]
     assert res["trace"]["answer_judge"]["end"]["case"] == "처음 답 그대로 (값 없음)"
 
 

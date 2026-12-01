@@ -69,6 +69,18 @@ def test_class_pick_replaces_total_and_ranks() -> None:
     assert {(x.by, x.dim) for x in fix.binding.bound} == {("dim", 1), ("value", 0)}
 
 
+def test_class_pick_for_a_topic_word_is_the_whole_table() -> None:
+    """나눠 볼 분류는 '무엇별'로 물은 분류 말(class=)뿐이다. 대상 말('인구')을 분류 전체에 이으면
+    그 분류의 칸끼리 견주는 답이 된다 ('A가 B보다 많습니다'): 표 전체의 말로 본다"""
+    b = Binding("DT_Z", unbound=[Unbound("topic", "인구", "질문의 말과 맞는 칸이 없음")])
+    conds = recell.conditions(b, FOREIGNER, None)
+    raw = {"picks": [_pick(1, prompt.CLASS, 0, broader=True)]}
+    fix = recell.apply(b, conds, raw, FOREIGNER, None, "주민등록연앙인구")
+    assert fix is not None and not any(x.by == "dim" for x in fix.binding.bound)
+    assert binding.retry_plan(fix.binding, "2024년 3월 서울 인구", {}).multi is None
+    assert "'항목'" not in (fix.notice or "")
+
+
 def test_broader_cell_is_allowed_with_a_notice() -> None:
     b = Binding("DT_Z", unbound=[Unbound("item", "농업", "맞는 칸 없음")])
     conds = recell.conditions(b, FOREIGNER, None)

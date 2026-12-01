@@ -129,7 +129,7 @@ def test_new_question_skips_understanding(monkeypatch, question) -> None:
     async def never(*args, **kwargs):
         raise AssertionError("질문 이해(HCX)를 부르면 안 된다")
 
-    monkeypatch.setattr(qa, "ask", never)
+    monkeypatch.setattr(qa.service, "ask", never)
     res, sources, notice = asyncio.run(ask_session._new(question, None))
     assert res["status"] == "out_of_scope" and res["request_type"] == ask_session.NEW
     assert sources == {} and notice is None
