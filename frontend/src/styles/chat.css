@@ -35,6 +35,19 @@ body[data-page="chat"] {
   overflow-y: auto;
 }
 .side-top { display: flex; flex-direction: column; gap: 20px; }
+.home-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin: -4px 0 -8px;
+  border-radius: 10px;
+  color: var(--ink);
+  transition: background-color var(--fast) var(--ease);
+}
+.home-btn:hover { background: var(--accent-soft); }
 .side-new { height: 44px; }
 .side-label { margin-bottom: -12px; color: var(--muted); font-size: 12px; font-weight: 500; line-height: 16px; }
 .made-by { color: var(--muted); font-size: 12px; line-height: 16px; }

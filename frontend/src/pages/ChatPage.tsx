@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import type { AskResponse, ChartView, ConversationRead, Parsed, Recommendation } from "../api/types";
 import { logout } from "../auth/client";
@@ -226,6 +226,14 @@ export function ChatPage() {
     inputRef.current?.focus();
   }
 
+  /** 로그인하지 않은 대화는 주소가 계속 '/'라 링크만으로는 처음 화면으로 돌아가지 않는다:
+   *  새 탭으로 여는 클릭이 아니면 '새 대화'처럼 비운다 */
+  function goHome(e: MouseEvent<HTMLAnchorElement>) {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    reset();
+  }
+
   function openFromList(id: string) {
     setSheet(null);
     if (id !== routeId) navigate(`/c/${id}`);
@@ -264,7 +272,9 @@ export function ChatPage() {
     <>
       <aside className="sidebar">
         <div className="side-top">
-          <Brand />
+          <Link className="home-btn" to="/" aria-label="처음 화면으로" title="처음 화면으로" onClick={goHome}>
+            <Icon name="home" size={20} />
+          </Link>
           <button type="button" className="btn primary block side-new" onClick={reset}>
             <Icon name="plus" />새 대화
           </button>
