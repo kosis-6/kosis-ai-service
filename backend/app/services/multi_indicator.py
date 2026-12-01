@@ -443,7 +443,12 @@ def event_ratio_note(num_name: str, den_name: str, num: dict, den: dict) -> str 
     같은 해 이혼 ÷ 같은 해 혼인은 혼인한 사람을 따라가 센 이혼 비율이 아니다"""
     if num.get("unit") != "건" or den.get("unit") != "건":
         return None
-    head = f"같은 해 {josa(num_name, '을를')} 같은 해 {ro(den_name)} 나눈 값으로"
+    ny, dy = num.get("year"), den.get("year")
+    if ny and dy and ny != dy:
+        # 두 연도의 값을 나눈 비율(#292)은 '같은 해'가 아니다: 실제 연도를 적는다
+        head = f"{ny}년 {josa(num_name, '을를')} {dy}년 {ro(den_name)} 나눈 값으로"
+    else:
+        head = f"같은 해 {josa(num_name, '을를')} 같은 해 {ro(den_name)} 나눈 값으로"
     if "이혼" in num_name and "혼인" in den_name:
         return f"{head}, 혼인한 사람 중 이혼한 비율과는 다릅니다"
     return f"{head}, 같은 대상을 따라가며 센 비율과는 다릅니다"

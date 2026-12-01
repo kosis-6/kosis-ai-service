@@ -226,6 +226,17 @@ def test_event_ratio_note(num_name, den_name, units, note) -> None:
     assert multi_indicator.event_ratio_note(num_name, den_name, num, den) == note
 
 
+def test_event_ratio_note_names_the_years_when_they_differ() -> None:
+    """두 연도의 값을 나눈 비율은 '같은 해'라고 적지 않고 실제 연도를 적는다 (#297 리뷰)"""
+    num, den = {"unit": "건", "year": 2025}, {"unit": "건", "year": 2024}
+    note = multi_indicator.event_ratio_note("이혼 건수", "혼인 건수", num, den)
+    assert note == (
+        "2025년 이혼 건수를 2024년 혼인 건수로 나눈 값으로, 혼인한 사람 중 이혼한 비율과는 다릅니다"
+    )
+    same = multi_indicator.event_ratio_note("이혼 건수", "혼인 건수", num, {**den, "year": 2025})
+    assert same.startswith("같은 해 이혼 건수를 같은 해 혼인 건수로 나눈 값으로")
+
+
 def _named(span, search=None, tbl_nm=None):
     cands = [{"tbl_id": f"T_{span}", "tbl_nm": tbl_nm, "checks": {}}] if tbl_nm else []
     return {**_target(span), "search": search, "candidates": cands}

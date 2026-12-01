@@ -369,9 +369,12 @@ def _agg(how: str, xs: list[float]) -> float:
     return {"sum": sum, "max": max, "min": min}[how](xs)
 
 
-def aggregate(t: Table, how: str, over: str = "regions") -> Table:
+def aggregate(t: Table, how: str, over: str = "regions", asked: list[str] | None = None) -> Table:
     """값 여럿을 하나로. regions: 지역들(전국 빼고)의 값을 하나로 → 행 하나.
-    years: 지역마다 시점들을 하나로 → 시점 이름 '첫해~끝해' (한 해라도 비면 그 지역은 값 없음)"""
+    years: 지역마다 시점들을 하나로 → 시점 이름 '첫해~끝해' (한 해라도 비면 그 지역은 값 없음).
+    asked: 모으려고 가져온 지역이 정해져 있을 때(이름을 댄 지역 · 앞 step 이 고른 지역) 그 목록.
+    그중 하나라도 값이 없으면 모으지 않는다 ('서울 · 부산 합'에 서울 값만 내지 않는다).
+    전체 지역("all")을 모을 때는 값이 없는 지역을 빼고 모으되 뺀 지역을 meta 에 남긴다"""
     if over == "years":
         ps = t.periods()
         if len(ps) < 2:
@@ -388,6 +391,13 @@ def aggregate(t: Table, how: str, over: str = "regions") -> Table:
     members = [r for r in t.regions() if r != NATION and t.single(r) is not None]
     if not members:
         raise PlanError("missing_data", None, "모을 값이 없음")
+    if asked is not None:
+        absent = [r for r in asked if r != NATION and r not in members]
+        if absent:
+            raise PlanError(
+                "missing_data", None, f"{'·'.join(absent)} 자료가 없어 {AGG_KO[how]}을 낼 수 없음"
+            )
+    skipped = [r for r in t.regions() if r != NATION and r not in members]
     # 셋까지는 이름을, 그보다 많으면 개수만 ('17곳 평균'): 이름이 길어 문장이 읽히지 않는다
     shown = "·".join(members) if len(members) <= 3 else f"{len(members)}곳"
     key = f"{shown} {AGG_KO[how]}"
@@ -395,6 +405,8 @@ def aggregate(t: Table, how: str, over: str = "regions") -> Table:
     label = f"{t.label or t.indicator or ''} {AGG_KO[how]}".strip()
     out = Table({key: {t.last_period(): value}}, t.indicator, t.unit, label)
     out.meta["agg"] = {"how": how, "over": over, "members": members}
+    if skipped:
+        out.meta["agg"]["skipped"] = skipped
     return out
 
 
@@ -585,6 +597,25 @@ def _feeds(steps: list[dict], i: int) -> set[int]:
     return set().union(*(_feeds(steps, r) for r in refs)) if refs else set()
 
 
+def _asked_regions(
+    steps: list[dict], i: int, asked: dict[int, list[str] | None]
+) -> list[str] | None:
+    """step i 의 표에 있어야 할 지역 목록. get 이 지역을 정해 가져왔고(이름 목록 · 앞 step 이
+    고른 지역) 그 뒤로 지역을 줄이는 step(순위 · 걸러내기 · 고르기)이 없을 때만 안다.
+    전체 지역("all")을 가져왔거나 중간에 지역이 줄었으면 None"""
+    s = steps[i]
+    if s["op"] == "get":
+        return asked.get(i)
+    if s["op"] == "change":
+        return _asked_regions(steps, s["of"], asked)
+    if s["op"] == "combine":
+        sides = [_asked_regions(steps, s[k], asked) for k in ("a", "b")]
+        known = [x for x in sides if x is not None]
+        # 한쪽이 지역 하나(기준 값)인 계산은 다른 쪽의 지역이 남는다
+        return max(known, key=len) if len(known) == len(sides) else None
+    return None
+
+
 def _relative(years: list[str]) -> bool:
     return all(str(y).startswith("latest") for y in years)
 
@@ -651,6 +682,7 @@ async def _run(
     if problems:
         raise PlanError("bad_plan", None, " · ".join(problems))
     results: list[Table] = []
+    asked: dict[int, list[str] | None] = {}  # get step → 정해서 가져온 지역 목록 (전체면 None)
     log: list[dict] = []
     if trace is not None:
         trace["plan_exec"] = log
@@ -665,6 +697,7 @@ async def _run(
                     regs = results[regs["from_step"]].regions()
                     if not regs:
                         raise PlanError("missing_data", i, "앞 step 이 남긴 지역이 없음")
+                asked[i] = list(regs) if isinstance(regs, list) else None
                 t = await get(s["indicator"], regs, expand_years(list(s["years"])), s.get("sex"))
                 if not t.rows:
                     raise PlanError("missing_data", i, "가져온 값이 없음")
@@ -687,7 +720,12 @@ async def _run(
                 ref = results[base["from_step"]] if isinstance(base, dict) else None
                 t = filter_(results[s["of"]], s["cond"], bool(s.get("every")), ref)
             elif op == "aggregate":
-                t = aggregate(results[s["of"]], s["how"], s.get("over", "regions"))
+                t = aggregate(
+                    results[s["of"]],
+                    s["how"],
+                    s.get("over", "regions"),
+                    _asked_regions(steps, s["of"], asked),
+                )
             elif op == "parent":
                 t = parent(results[s["of"]], up)
             else:

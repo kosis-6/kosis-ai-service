@@ -501,6 +501,34 @@ def test_same_numbers_again_is_not_judged_again(monkeypatch: pytest.MonkeyPatch)
     assert not ask_session.same_numbers(first["result"], other)
 
 
+def test_same_numbers_from_another_table_are_judged_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """숫자가 같아도 값을 읽은 통계표가 바뀌었으면 다른 답이다: 건너뛰지 않고 다시 판정해,
+    통과하면 그 답으로 바꾼다 (틀린 표의 추이를 맞는 표에서 다시 계산한 경우, #297 리뷰)"""
+    verdicts = iter([RETRY, OK])
+    calls: list[str] = []
+
+    async def verdict(question, parsed, result):
+        calls.append(result.get("tbl_id"))
+        return next(verdicts)
+
+    monkeypatch.setattr(answer_judge, "enabled", lambda: True)
+    monkeypatch.setattr(answer_judge, "verdict", verdict)
+    _actions(monkeypatch, agent_action.RETABLE)
+    series = [{"year": 2020, "value": 5}, {"year": 2021, "value": 7}]
+    result = {"status": "ok", "unit": "건", "series": series, "tbl_id": "DT_WRONG"}
+    first = {**_first_answer(), "result": result}
+    again = {**first, "answer": "맞는 표의 답", "result": {**result, "tbl_id": "DT_RIGHT"}}
+    _retry(monkeypatch, (again, "다음 후보 표", None))
+    res = _run(first)
+    assert calls == ["DT_WRONG", "DT_RIGHT"]  # 다시 한 답도 판정했다
+    assert res["answer"] == "맞는 표의 답"
+    assert "same" not in res["trace"]["answer_judge"]["attempts"][0]
+    right = {**result, "tbl_id": "DT_RIGHT"}
+    assert ask_session.same_numbers(result, right)
+    assert not ask_session.same_answer(result, right)
+    assert ask_session.same_answer(result, dict(result))
+
+
 def test_judge_asking_for_the_absent_region_is_a_disclosed_change() -> None:
     """그 해에 없던 지역을 빼고 밝힌 답에 판정이 그 지역 · 비교를 걸면 밝힌 대안으로 본다"""
     from app.services import ask_session

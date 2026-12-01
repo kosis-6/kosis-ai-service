@@ -4521,9 +4521,10 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
                 continue
             flow.add("다시 계산", "실패", f"{how}: 계산하지 못함 → 다음 행동")
             continue
-        if not no_value and same_numbers(cur.get("result"), again.get("result")):
-            # 다른 칸 · 표 · 계획으로 다시 했는데 숫자가 지금 답과 같다: 판정을 다시 부르지 않고
-            # 다음 행동으로 (같은 숫자를 다른 표에서 다시 가져온 경우)
+        if not no_value and same_answer(cur.get("result"), again.get("result")):
+            # 다른 칸 · 계획으로 다시 했는데 숫자도 출처 표도 지금 답과 같다: 판정을 다시 부르지
+            # 않고 다음 행동으로. 숫자가 같아도 출처 표가 바뀌었으면 다른 답이라 아래에서 다시
+            # 판정한다 (틀린 표의 답을 맞는 표에서 다시 계산한 답이 버려졌다, #297 리뷰)
             flow.add("다시 계산", "같은 답", f"{how}: 숫자가 지금 답과 같음 → 다음 행동")
             attempt["same"] = True
             continue
@@ -5003,6 +5004,20 @@ def same_numbers(a: dict | None, b: dict | None) -> bool:
         return True
     na, nb = _numbers(a), _numbers(b)
     return na is not None and na == nb
+
+
+def _source_tables(result: dict | None) -> frozenset:
+    """결과가 값을 읽은 통계표들 (지표 · 지역마다 나눈 답은 부분마다)"""
+    return frozenset(
+        str(p.get("tbl_id") or p.get("source"))
+        for p in answer_judge.leaves(result or {})
+        if p.get("tbl_id") or p.get("source")
+    )
+
+
+def same_answer(a: dict | None, b: dict | None) -> bool:
+    """다시 계산한 답이 지금 답과 같은 답인가: 숫자가 같고 값을 읽은 통계표도 같다"""
+    return same_numbers(a, b) and _source_tables(a) == _source_tables(b)
 
 
 def _one_indicator(computed: dict | None) -> bool:
