@@ -285,6 +285,7 @@ def test_answer_runs_plan_and_falls_back_to_none_on_failure(monkeypatch) -> None
 
     monkeypatch.setattr(composite, "plan", fake_plan)
     monkeypatch.setattr(composite, "Getter", FakeGetter)
+    monkeypatch.setattr(composite, "_is_sido", lambda name: True)  # 지역 마스터(DB) 없이
     trace = {}
     out = asyncio.run(composite.answer("상위 1개 시도의 B 비중", {"level": "시도"}, found, trace))
     assert (
@@ -478,6 +479,7 @@ def test_change_plan_gets_the_measure_before_the_change(monkeypatch) -> None:
 
     monkeypatch.setattr(composite, "plan", fake_plan)
     monkeypatch.setattr(composite, "Getter", FakeGetter)
+    monkeypatch.setattr(composite, "_is_sido", lambda name: True)  # 지역 마스터(DB) 없이
     trace = {}
     out = asyncio.run(composite.answer(q, {"level": "시도"}, found, trace))
     assert (seen[0]["span"], seen[0]["dict"]) == ("인구", "총인구")

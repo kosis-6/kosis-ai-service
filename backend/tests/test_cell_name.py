@@ -64,6 +64,12 @@ def test_llm_is_asked_only_for_joined_names_or_role_axes(monkeypatch: pytest.Mon
 AGES = {"T1": "남편의 연령-총계", "T2": "20 - 24세", "T3": "25 - 29세", "T4": "30 - 34세"}
 
 
+@pytest.fixture
+def no_region_lookup(monkeypatch):
+    """이름 짓기가 지표 말이 지역 이름인지 보는 조회(지역 마스터 DB)를 빈 결과로"""
+    monkeypatch.setattr(d.indicators, "find_regions", lambda *a, **k: [])
+
+
 def _divorce_name(nat_name: str, question: str) -> str:
     dims = [d.Dim(0, "항목", AGES), d.Dim(1, nat_name, {"0": "계", "1": "중국", "2": "일본"})]
     plan = d.Plan(pick={0: "T1", 1: "0"}, matched={0: "T1", 1: "0"})
@@ -80,6 +86,7 @@ def _divorce_name(nat_name: str, question: str) -> str:
     return name
 
 
+@pytest.mark.usefixtures("no_region_lookup")
 def test_age_total_is_not_a_condition_and_the_asked_axis_names_the_total() -> None:
     # 연령 축의 '-총계'는 모든 연령: 이름에 '남편의 연령'이 남지 않는다.
     # 질문의 말이 든 축('외국인 남편의 국적별')의 '계'는 그 축이 말하는 대상을 이름에 넣는다
@@ -89,6 +96,7 @@ def test_age_total_is_not_a_condition_and_the_asked_axis_names_the_total() -> No
     )
 
 
+@pytest.mark.usefixtures("no_region_lookup")
 def test_axis_head_needs_the_question_words_and_more_than_one_word() -> None:
     assert _divorce_name("외국인 남편의 국적별", "이혼 건수") == "이혼 건수"
     assert _divorce_name("남편의 국적별", "남편과의 이혼 건수") == "이혼 건수"
