@@ -18,6 +18,20 @@ export function splitAnswer(answer: string): { lead: string; detail: string } {
   return { lead, detail };
 }
 
+/** 답 글에서 '※'로 시작하는 줄(기준 · 정의 · 자료 시점 안내)을 떼어 낸다. 본문과 같은 글자로
+ *  이어 붙이면 답과 안내가 섞여 읽혔다 */
+export function splitNotes(text: string): { body: string; notes: string[] } {
+  const body: string[] = [];
+  const notes: string[] = [];
+  for (const line of text.split("\n")) {
+    const note = /^\s*※\s*(.*)$/.exec(line);
+    if (note) {
+      if (note[1]) notes.push(note[1]);
+    } else body.push(line);
+  }
+  return { body: body.join("\n").trim(), notes };
+}
+
 function Linked({ text }: { text: string }) {
   return (
     <>
@@ -29,6 +43,25 @@ function Linked({ text }: { text: string }) {
         ) : (
           part.text
         ),
+      )}
+    </>
+  );
+}
+
+/** 본문 아래에 ※ 안내를 구분선 · 작은 글자로 따로 둔다 */
+function AnswerText({ text }: { text: string }) {
+  const { body, notes } = splitNotes(text);
+  return (
+    <>
+      {body && <Linked text={body} />}
+      {notes.length > 0 && (
+        <ul className="answer-notes">
+          {notes.map((note, i) => (
+            <li key={i}>
+              <Linked text={note} />
+            </li>
+          ))}
+        </ul>
       )}
     </>
   );
@@ -172,7 +205,7 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
       <>
         {notice}
         <div className="bubble">
-          <Linked text={data.answer} />
+          <AnswerText text={data.answer} />
         </div>
         {reportButton}
         {clarification && options.length > 0 && (
@@ -205,7 +238,7 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
     <>
       {notice}
       <div className="bubble">
-        <Linked text={lead} />
+        <AnswerText text={lead} />
       </div>
       <Conditions applied={data.applied ?? []} />
       {reportButton}
@@ -218,9 +251,9 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
       {detail && data.request_type !== "chart" && data.request_type !== "summary" && (
         <details className="answer-detail" open={!data.chart || data.request_type === "detail"}>
           <summary>수치와 계산식 보기</summary>
-          <p>
-            <Linked text={detail} />
-          </p>
+          <div className="answer-detail-body">
+            <AnswerText text={detail} />
+          </div>
         </details>
       )}
       {cards.length > 0 && <TopCard r={cards[0]} badge="이 수치의 통계표" />}

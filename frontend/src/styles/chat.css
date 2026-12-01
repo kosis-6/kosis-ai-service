@@ -501,9 +501,26 @@ body[data-page="chat"] {
   transition: transform var(--mid) var(--ease);
 }
 .answer-detail[open] summary::before { transform: translateY(-2px) rotate(45deg); }
-.answer-detail[open] p { animation: fade var(--mid) var(--ease) both; }
-.answer-detail p { margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 20px; white-space: pre-wrap; }
+.answer-detail[open] .answer-detail-body { animation: fade var(--mid) var(--ease) both; }
+.answer-detail-body { margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 20px; white-space: pre-wrap; }
 .answer-detail a { color: var(--ok); }
+/* ※ 안내: 본문 아래 구분선 뒤에 작은 글자로. ※는 줄 앞에 매달아 여러 줄이어도 글자가 맞춰진다 */
+.answer-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 12px 0 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+  list-style: none;
+  white-space: normal;
+}
+.answer-notes li { position: relative; padding-left: 16px; }
+.answer-notes li::before { content: "※"; position: absolute; left: 0; }
+.answer-detail-body .answer-notes { border-top-color: var(--accent-mid); }
 
 .sources { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .sources li {

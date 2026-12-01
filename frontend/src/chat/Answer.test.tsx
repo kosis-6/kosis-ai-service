@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AskResponse } from "../api/types";
-import { Answer } from "./Answer";
+import { Answer, splitNotes } from "./Answer";
 
 function render(data: AskResponse, busy = false) {
   return renderToStaticMarkup(
@@ -110,5 +110,24 @@ describe("보고서 제안 칩 · 에이전트가 만든 보고서", () => {
     expect(html).toContain("앞에서 본 내용입니다.");
     expect(html).toContain("읍면동 단위");
     expect(html).toContain("보고서 보기");
+  });
+});
+
+describe("※ 안내는 답 본문과 떼어 따로 보여 준다", () => {
+  it("※ 줄만 안내 목록으로 옮기고 본문은 그대로 둔다", () => {
+    expect(splitNotes("부산 인구는 줄었습니다.\n- 매년 감소\n※ 주민등록 기준입니다.\n※ 2025년이 최근입니다.")).toEqual({
+      body: "부산 인구는 줄었습니다.\n- 매년 감소",
+      notes: ["주민등록 기준입니다.", "2025년이 최근입니다."],
+    });
+    expect(splitNotes("※ 안내만 있음")).toEqual({ body: "", notes: ["안내만 있음"] });
+  });
+
+  it("요약 답의 ※ 안내가 말풍선 본문이 아니라 안내 목록에 들어간다", () => {
+    const html = render({
+      status: "ok", request_type: "summary", parsed: {}, result: {}, sources: [],
+      answer: "부산광역시의 총인구는 감소했습니다.\n※ 총인구는 주민등록에 올라 있는 내국인 수입니다.",
+    });
+    expect(html).toContain('<ul class="answer-notes"><li>총인구는 주민등록에 올라 있는 내국인 수입니다.</li></ul>');
+    expect(html).not.toContain("※");
   });
 });
