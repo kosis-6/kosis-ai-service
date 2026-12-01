@@ -45,6 +45,7 @@ PROJECTION_NOTE = "장래추계 표의 추계값입니다(실적 아님). 다음
 PROJECTION_ANSWER = "장래추계에 따른 예상값으로, 실제 통계가 아닙니다."
 TOTAL_NAMES = {"계", "합계", "전체", "총계", "소계", "총", "전국"}
 SEX_NAMES = {"남": {"남자", "남", "남성", "남편"}, "여": {"여자", "여", "여성", "아내"}}
+TOTAL_HEADS = ("총", "전체")
 COUNT_UNITS = {"명", "가구", "건", "개", "세대", "호", "곳", "개소", "천명", "천가구"}
 SAME_WORDS = {
     "출퇴근": "통근", "출근": "통근",
@@ -123,6 +124,14 @@ class Dim:
     def sex_codes(self) -> dict[str, str]:
         out = {}
         groups = {_norm(_label_name(n)) for n in self.codes.values() if is_subtotal(n)}
+        normed = {c: _norm(n) for c, n in self.codes.items()}
+        # 성별이 항목 이름 앞에 붙은 칸: '총인구수' 옆의 '남자인구수' · '여자인구수'
+        stems = {
+            n[len(head) :]
+            for n in normed.values()
+            for head in TOTAL_HEADS
+            if n.startswith(head) and len(n) > len(head)
+        }
         for sex, names in SEX_NAMES.items():
             hits = [c for c, n in self.codes.items() if _norm(n) in names]
             if not hits and groups:
@@ -132,6 +141,12 @@ class Dim:
                     if len(part := re.split(r"[_\-]", n.strip())) >= 2
                     and _norm(part[-1]) in names
                     and _norm(" ".join(part[:-1])) in groups
+                ]
+            if not hits and stems:
+                hits = [
+                    c
+                    for c, n in normed.items()
+                    if any(n.startswith(w) and n[len(w) :] in stems for w in names)
                 ]
             if len(hits) == 1:
                 out[sex] = hits[0]
@@ -3711,6 +3726,8 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         "region": first.get("region"),
         "value": value,
         "categories": rows,
+        # 구분들로 무엇을 냈는가 (합 · 비교 · 순위): 판정이 '합계'를 '구분별 값'으로 읽지 않게
+        "categories_op": op["op"],
         **{k: first.get(k) for k in ("source", "basis", "tbl_id", "url", "is_projection")},
     }
     if cells and all(cells):

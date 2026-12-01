@@ -2016,6 +2016,24 @@ def test_group_named_sex_cells_are_a_sex_dimension() -> None:
     assert loose.sex_codes() == {}
 
 
+SEXED_ITEMS = [
+    d.Dim(0, "항목", {"T20": "총인구수", "T21": "남자인구수", "T22": "여자인구수"}),
+    d.Dim(1, "행정구역(시군구)별", {"00": "전국", "11": "서울특별시"}),
+]
+
+
+def test_sex_written_before_the_item_name_is_a_sex_dimension(fake_table) -> None:
+    """'행정구역(시군구)별, 성별 인구수'는 성별이 항목 이름 앞에 붙어 있다 ('남자인구수')"""
+    assert SEXED_ITEMS[0].sex_codes() == {"남": "T21", "여": "T22"}
+    assert d.Dim(0, "항목", {"A": "남자인구수", "B": "여자가구수"}).sex_codes() == {}
+    fake_table["tables"]["SEXED"] = (SEXED_ITEMS, 1, "시도")
+    fake_table["units"]["SEXED"] = ("명", True)
+    parsed = {**BASE, "indicator": "", "term": "남자 인구", "sex": "남"}
+    spec, why = d.build("SEXED", "2025년 서울 남자 인구", parsed)
+    assert spec is not None, why
+    assert spec["sources"][0]["by_sex"]["남"] == {"item_id": "T21"}
+
+
 @pytest.mark.parametrize(
     ("question", "sex", "item"),
     [

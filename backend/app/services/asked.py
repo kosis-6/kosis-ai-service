@@ -85,7 +85,7 @@ def _without_conditions(span: str | None) -> str:
 def targets(p: dict[str, Any] | None, parsed: dict[str, Any]) -> list[dict[str, Any]]:
     """물은 대상. 계획이 있으면 계획의 지표 (범위 밖 포함), 없으면 질문 이해가 찾은 사전 지표"""
     if p and p.get("indicators"):
-        return [
+        out = [
             {
                 "name": _name(i),
                 "span": i.get("span") or i.get("search") or "",
@@ -95,6 +95,18 @@ def targets(p: dict[str, Any] | None, parsed: dict[str, Any]) -> list[dict[str, 
             }
             for i in p["indicators"]
         ]
+        # 질문 이해가 같은 구절(term)을 사전 지표로 읽었으면 그 지표다: '남자 인구'는 총인구에
+        # 성별 조건이 붙은 것이라 구절만으로는 사전 이름이 되지 않는다
+        term, indicator = parsed.get("term"), parsed.get("indicator")
+        if term and indicator:
+            said = indicators._norm(term)
+            for t in out:
+                if not t["name"] and said in (
+                    indicators._norm(t["span"]),
+                    indicators._norm(_without_conditions(t["span"])),
+                ):
+                    t["name"] = indicator
+        return out
     names = parsed.get("indicators") or [parsed.get("indicator")]
     return [
         {"name": n, "span": n, "scope": "in", "override": {}, "from": "parsed"} for n in names if n

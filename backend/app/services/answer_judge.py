@@ -67,9 +67,13 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         shown = top or len(p["ranking"])
         names = ", ".join(str(x.get("region")) for x in p["ranking"][:3])
         tied = [x for x in p["ranking"] if x.get("rank") == 1]
+        order = p.get("order") or "높은 순"
+        # 낮은 순 순위의 앞 N곳은 하위 N곳이다. '상위'로 적으면 판정이 "하위를 물었는데 상위를
+        # 답함"으로 막는다
+        end = "하위" if "낮은" in order else "상위"
         line = (
-            f"형태: {p.get('level') or ''} 순위 ({p.get('order') or '높은 순'}), "
-            f"전체 {p.get('total_regions')}곳 중 상위 {shown}곳을 답함 (위에서부터 {names})"
+            f"형태: {p.get('level') or ''} 순위 ({order}), "
+            f"전체 {p.get('total_regions')}곳 중 {end} {shown}곳을 답함 (위에서부터 {names})"
         )
         if len(tied) > 1:
             # 값이 같아 공동 1위인 지역들: "하나를 물었는데 둘을 답함"으로 막지 않게
@@ -102,7 +106,12 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         shown = ", ".join(f"{x.get('label')} {x.get('share')}%" for x in parts[:8])
         more = f" 외 {len(parts) - 8}개" if len(parts) > 8 else ""
         return [f"형태: 구성비 — 전체를 {len(parts)}개 항목으로 나눈 비중 ({shown}{more})"]
-    if cats := p.get("categories"):
+    if (cats := p.get("categories")) and p.get("categories_op") == "sum":
+        # 구분 여럿을 더한 한 값 ('개 보유 가구' = 단일-개 + 복합-개+고양이 + …): '구분별 값'으로
+        # 적으면 판정이 "구분을 합산해야 함"으로 막는다
+        labels = ", ".join(str(c.get("label")) for c in cats)
+        return [f"형태: 합계 — {len(cats)}개 구분({labels})의 값을 모두 더한 값"]
+    if cats:
         # 값이 큰 순으로 보여 준다: 분류 순위("어느 나라 사람이 제일 많아")의 답은 categories 에
         # 모든 구분이 표 순서대로 들어 있어, 앞 다섯 개만 보이면 판정이 순위를 못 뽑았다고 봤다
         with_value = [c for c in cats if isinstance(c.get("value"), (int, float))]

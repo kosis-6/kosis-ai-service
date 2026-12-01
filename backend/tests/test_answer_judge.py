@@ -39,8 +39,11 @@ def test_describe_ranking_says_how_many_are_shown() -> None:
         "year": 2024,
     }
     text = answer_judge.describe(result, {"top": 3})
-    assert "시도 순위 (낮은 순), 전체 17곳 중 상위 3곳을 답함 (위에서부터 세종, 제주, 울산)" in text
+    # 낮은 순의 앞 세 곳은 하위 3곳이다 ('상위'로 적으면 판정이 하위를 물은 답을 막는다)
+    assert "시도 순위 (낮은 순), 전체 17곳 중 하위 3곳을 답함 (위에서부터 세종, 제주, 울산)" in text
     assert "연도: 2024년" in text
+    high = answer_judge.describe({**result, "order": "높은 순"}, {"top": 3})
+    assert "전체 17곳 중 상위 3곳을 답함" in high
 
 
 def test_describe_split_answer_and_single_value() -> None:
@@ -336,3 +339,25 @@ def test_describe_does_not_call_a_measured_value_a_projection() -> None:
         {**base, "year": 2040, "value": 8000000, "scenario": "중위", "notes": []}
     )
     assert projected and "장래추계 통계표의 추계값" in projected
+
+
+def test_describe_says_the_categories_were_summed() -> None:
+    """'개 보유 가구'는 단일-개 · 복합-개+고양이 … 칸을 더한 한 값이다. '구분별 값'으로 적으면
+    판정이 "가구 유형을 합산해야 함"으로 막는다"""
+    cells = ["단일-개", "복합-개+고양이", "복합-개+기타"]
+    result = {
+        "status": "ok",
+        "indicator": "개 보유 가구",
+        "region": "서울특별시",
+        "year": 2020,
+        "value": 362646,
+        "unit": "가구",
+        "categories": [{"label": c, "value": 1} for c in cells],
+        "categories_op": "sum",
+    }
+    text = answer_judge.describe(result)
+    assert (
+        "형태: 합계 — 3개 구분(단일-개, 복합-개+고양이, 복합-개+기타)의 값을 모두 더한 값" in text
+    )
+    listed = answer_judge.describe({**result, "categories_op": "top"})
+    assert "형태: 구분별 값" in listed

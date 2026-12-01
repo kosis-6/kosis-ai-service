@@ -207,3 +207,38 @@ def test_rank_keeps_ties_at_the_cut() -> None:
     assert out.order == ["전북", "전남"] and out.meta["total_regions"] == 3
     assert pe.rank(t, top=2).order == ["전북", "전남"]
     assert pe.rank(t, top=1, ascending=True).order == ["충남"]
+
+
+def test_steps_are_described_from_what_the_code_ran() -> None:
+    """판정에 보이는 계산 순서는 계획이 적은 설명(why)이 아니라 실행한 step 이다. 계획이
+    '인구 증가율의 변화'라고 적어도 실제 계산은 두 시점 값의 증감률이다"""
+    plan = {
+        "indicators": [{}],
+        "steps": [
+            {
+                "op": "get",
+                "indicator": 0,
+                "regions": "all",
+                "years": ["2019", "2024"],
+                "why": "증가율 두 시점",
+            },
+            {
+                "op": "change",
+                "of": 0,
+                "from": "2019",
+                "to": "2024",
+                "how": "rate",
+                "why": "증가율의 변화",
+            },
+            {"op": "rank", "of": 1, "top": 2, "ascending": True, "why": "증가율 변화 하위"},
+            {"op": "filter", "of": 1, "cond": {"gt": 0}},
+        ],
+        "answer": {"step": 2},
+    }
+    _, all_, _ = _run(plan)
+    text = pe.describe_steps(plan["steps"], all_)
+    assert text == (
+        "1. 지표0 (2019 · 2024) → 2. 지표0 증감률 (2019→2024) → "
+        "3. 지표0 증감률 낮은 순 하위 2곳 → 4. 지표0 증감률이 0보다 큰 지역"
+    )
+    assert "변화" not in text

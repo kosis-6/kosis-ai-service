@@ -278,7 +278,9 @@ def test_answer_runs_plan_and_falls_back_to_none_on_failure(monkeypatch) -> None
         and out["result"]["value"] == 1.0
         and out["result"]["region"] == "서울"
     )
-    assert "상위 1: 서울" in out["answer"] and out["parsed"]["composite"] is True
+    # 앞 단계 결과는 계획의 설명(why)이 아니라 실행한 계산으로 적는다
+    assert "지표0 변화 높은 순 상위 1곳: 서울" in out["answer"]
+    assert out["parsed"]["composite"] is True
     assert [s["tbl_id"] for s in out["sources"]] == ["DT_0", "DT_1"]
     assert trace["composite"]["gets"] == 2
     assert asyncio.run(composite.answer("하위 1개 시도의 B 비중", {}, found, {})) is None

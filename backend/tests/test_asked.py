@@ -184,6 +184,19 @@ def test_gap_checks_the_indicator_not_the_count(monkeypatch):
     assert need["missing"] == ["1인 가구 수"] and need["extra"] == ["사망자 수"]
 
 
+def test_gap_reads_the_target_through_the_understood_term(monkeypatch):
+    """'2025년 서울 남자 인구': 계획의 구절('남자 인구')은 사전 이름이 아니지만 질문 이해가 같은
+    구절을 총인구(성별 남)로 읽었다. 빠졌다고 보면 표를 다시 찾아 다른 지표를 덧붙인다"""
+    male = {"span": "남자 인구", "search": "시군구별 성별 인구", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(male)))
+    parsed = {"indicator": "총인구", "term": "남자 인구", "sex": "남"}
+    result = {"status": "ok", "indicator": "총인구", "sex": "남", "value": 4481099}
+    assert asyncio.run(asked.gap("q", parsed, result))["missing"] == []
+    # 질문 이해가 다른 구절을 읽었으면 그 대응을 쓰지 않는다
+    other = {**parsed, "term": "인구"}
+    assert asyncio.run(asked.gap("q", other, result))["missing"] == ["남자 인구"]
+
+
 def test_gap_leaves_other_combines_and_no_plan_to_the_current_path(monkeypatch):
     one = {"status": "ok", "indicator": "출생아 수", "value": 1}
     monkeypatch.setattr(asked, "plan", _fixed(_plan_with(BIRTH, HOME, op="ratio")))

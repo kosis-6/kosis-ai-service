@@ -409,7 +409,7 @@ def _lead(all_tables: list[Table], steps: list[dict], with_: list[int]) -> list[
         regs = t.regions()
         if not regs:
             continue
-        what = s.get("why") or f"{s.get('op')} 결과"
+        what = plan_exec.describe_step(s, t)
         shown = ", ".join(f"{r}({_cell(t, r)})" for r in regs[:10])
         out.append(f"{what}: {shown}")
     return out
@@ -521,9 +521,7 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         leads.append(f"값이 없어 순위에서 뺀 곳: {', '.join(unranked)}")
     result["notes"] = [*leads, "질문을 계산 순서로 나눠 차례로 계산했습니다"]
     # 답 판정이 "걸러내기 · 변화량이 빠졌다"고 틀리게 걸지 않도록 계산 순서를 결과에 남긴다
-    result["steps_text"] = " → ".join(
-        f"{i + 1}. {s.get('why') or s['op']}" for i, s in enumerate(p["steps"])
-    )
+    result["steps_text"] = plan_exec.describe_steps(p["steps"], all_)
     flow.add("복합 계산", "ok", f"get {getter.calls}회 · step {len(p['steps'])}")
     text = f"{qa.summary(result)}\n\n{qa.render(result)}".strip()
     return {
