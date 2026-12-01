@@ -1692,6 +1692,9 @@ def build(
         named = any(_norm(w.word) in _norm(n) for d in dims for n in d.codes.values())
         if not named and not any(_norm(w.word) in _norm(label) for _, label in bands.values()):
             return None, f"질문의 '{w.word}'({w.range})를 이 표의 칸으로 만들 수 없음"
+    # 숫자 구간('3kg 이상')도 정의어처럼 조건이다: 그 단위의 축이 없는 표는 조건을 버린 값을 낸다
+    if unplaced := band.unplaced_asks(" ".join([question, *items]), dims, region_dim):
+        return None, f"질문의 '{unplaced[0]}'을 이 표의 칸으로 만들 수 없음"
     plan, why = choose(
         question, parsed, dims, region_dim, forced, tbl_nm, couple, multi, quiet, bands or None
     )

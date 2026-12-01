@@ -2916,10 +2916,11 @@ def test_band_answer_names_the_band_and_lists_every_cell(fake_table: dict) -> No
     spec = build("2023년 동거기간 20년 이상 이혼 건수", indicator="이혼 건수")
     assert spec["name"] == "동거기간 20년 이상 이혼 건수"
     weight_table(fake_table)
+    fake_table["tables"]["DT_1PL1502"][0][-1].codes["4"] = "3.5㎏이상"
     fake_table["units"]["DT_1PL1502"] = ("명", True)
     spec = build("2024년 3kg 이상 출생아 수", indicator="출생아 수")
     assert spec["name"] == "출생시 체중 3kg 이상 출생아 수"
-    assert "출생시 체중별 3.0 - 3.4㎏ (3kg 이상)" in spec["formula"]
+    assert "출생시 체중별 3.0 - 3.4㎏ + 3.5㎏이상 (3kg 이상)" in spec["formula"]
 
 
 @pytest.mark.parametrize(
@@ -2937,6 +2938,7 @@ def test_class_narrowed_by_a_band_is_not_a_split_view(
     '나눠 보기'로 거절하지 않고 구간의 칸을 더한다"""
     if "kg" in question:
         weight_table(fake_table)
+        fake_table["tables"]["DT_1PL1502"][0][-1].codes["4"] = "3.5㎏이상"
         fake_table["units"]["DT_1PL1502"] = ("명", True)
         over = {"indicator": "출생아 수"}
     else:
@@ -2953,6 +2955,22 @@ def test_class_narrowed_by_a_band_is_not_a_split_view(
     assert not spec.get("parts_op") or spec["parts_op"]["op"] != "compare"
 
 
+def test_numeric_range_needs_an_axis_in_its_unit(fake_table: dict) -> None:
+    """'3kg 이상'을 kg 축이 없는 표(출생아수 · 합계출산율)에서 계산하면 조건을 버린 전체 출생아
+    수가 된다: 정의어처럼 그 표로는 내지 않는다"""
+    items = d.Dim(0, "항목", {"T1": "출생아수(명)", "T2": "합계출산율"})
+    fake_table["tables"]["DT_1PL1502"] = ([items, ONE_PERSON[1]], 1, "시도")
+    fake_table["units"]["DT_1PL1502"] = ("명", True)
+    spec, why = d.build(
+        "DT_1PL1502", "2024년 3kg 이상 출생아 수", {**BASE, "indicator": "출생아 수"}
+    )
+    assert spec is None and why == "질문의 '3kg 이상'을 이 표의 칸으로 만들 수 없음"
+    spec, why = d.build(
+        "DT_1PL1502", "2024년 3kg 이상 출생아 수", {**BASE, "indicator": "출생아 수"}, {0: "T1"}
+    )
+    assert spec is None, "칸을 정해 줘도(칸 고르기 LLM) 조건을 버린 값은 내지 않는다"
+
+
 def test_definition_word_needs_its_cells(fake_table: dict, monkeypatch) -> None:
     """정의어('고령산모' = 모의 연령 35세 이상)를 칸으로 만들지 못하는 표는 조건을 버린 전체 값을
     내지 않는다. 항목 축에 연령 칸이 있는 표는 표 이름의 축 이름으로 잇는다"""
@@ -2967,11 +2985,18 @@ def test_definition_word_needs_its_cells(fake_table: dict, monkeypatch) -> None:
     fake_table["tables"]["DT_1PL1502"] = ([d.Dim(0, "항목", ages), ONE_PERSON[1]], 1, "시도")
     title = "시군구/ 모의 평균 출산연령, 모의 연령별(5세간격) 출생"
     monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": title})
+    # 맨 위 칸이 닫혀 있으면('40-44세') 35세 이상을 다 덮지 못해 그 표로 내지 않는다
+    spec, why = d.build(
+        "DT_1PL1502", "2024년 고령산모 출생아 수", {**BASE, "indicator": "출생아 수"}
+    )
+    assert spec is None and "'고령산모'" in why
+    ages["T8"] = "45세이상(명)"
+    fake_table["tables"]["DT_1PL1502"] = ([d.Dim(0, "항목", ages), ONE_PERSON[1]], 1, "시도")
     spec = build("2024년 고령산모 출생아 수", indicator="출생아 수")
     assert spec["name"] == "고령산모(35세 이상) 출생아 수"
-    assert "항목 35-39세(명) + 40-44세(명)" in spec["formula"]
+    assert "항목 35-39세(명) + 40-44세(명) + 45세이상(명)" in spec["formula"]
     # 항목 축 구간은 칸 모두를 더한다 (첫 칸 하나만 세지 않는다)
-    assert spec["sources"][0]["item_id"] == ["T6", "T7"]
+    assert spec["sources"][0]["item_id"] == ["T6", "T7", "T8"]
     # 비율의 분모는 물은 측정과 이름이 같은 항목 칸 ('출생아수(명)')
     ratio = build("2024년 고령산모 출생아 비율", indicator="출생아 수")
     assert ratio["kind"] == "ratio" and "÷ 출생아수(명)" in ratio["formula"]
@@ -2990,7 +3015,7 @@ def test_ratio_whole_is_the_one_item_holding_the_band(fake_table: dict, monkeypa
     """물은 측정의 이름이 항목 칸 이름과 달라도('고령산모 비율') 구간 칸을 모두 품는 칸이 하나뿐이면
     그 칸이 분모다 (값으로 확인). 구간 칸을 품지 못하는 칸('평균 출산연령')은 분모가 아니다"""
     items = {"T1": "출생아수(명)", "T5": "30-34세(명)", "T6": "35-39세(명)",
-             "T7": "40-44세(명)", "T9": "모의 평균 출산연령(세)"}  # fmt: skip
+             "T7": "40-44세(명)", "T8": "45세이상(명)", "T9": "모의 평균 출산연령(세)"}  # fmt: skip
     fake_table["tables"]["DT_1PL1502"] = ([d.Dim(0, "항목", items), ONE_PERSON[1]], 1, "시도")
     title = "시군구/ 모의 평균 출산연령, 모의 연령별(5세간격) 출생"
     monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": title})

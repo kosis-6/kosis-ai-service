@@ -2781,6 +2781,17 @@ async def _turn(
                 # 답한다: 새 질문으로 읽고 지역 · 기간만 이어받는다
                 flow.add("후속 질문", NEW, "지표와 보는 방식을 함께 말함 → 새 질문")
                 delta["request_type"] = NEW
+            changes = delta.get("changes") or {}
+            if (
+                delta["request_type"] == CHANGE
+                and (changes.get("type") or state["conditions"].get("type")) == "rank"
+                and (low := qa.said_order(question)) is not None
+                and changes.get("ascending") is not low
+            ):
+                # 새 질문처럼 순서는 질문 말로 정한다: 변경 추출이 순서를 빼면 앞 질문의 순서가
+                # 남는다 ('하위 3곳' 뒤 '상위 5곳은?')
+                delta["changes"] = {**changes, "ascending": low}
+                flow.add("후속 질문", "순위 순서", "낮은 순" if low else "높은 순")
         recent = None
         if delta["request_type"] != NEW and not names_indicator(question, {}):
             anchor = next((r for r in timeref.find(question) if r["kind"] == "span_until"), None)

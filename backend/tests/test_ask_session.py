@@ -1635,6 +1635,18 @@ def test_rank_follow_ups_change_scope_and_order_without_llm(talk: Talk) -> None:
     assert talk.answered[-1]["sido"] == "서울" and talk.answered[-1].get("top") is None
 
 
+def test_rank_follow_up_reads_the_order_from_the_question(talk: Talk) -> None:
+    """'하위 3곳' 뒤 '상위 5곳은?': 변경 추출이 순서를 빼도 질문 말대로 높은 순이다"""
+    talk.parsed = {**BASE, "type": "rank", "regions": [], "start_year": None, "end_year": None}
+    talk.say("2024년 시도별 혼인 건수 순위")
+    talk.say("하위 3곳은?", request_type="change", changes={"top": 3, "ascending": True})
+    assert talk.answered[-1]["ascending"] is True
+    talk.say("상위 5곳은?", request_type="change", changes={"top": 5})
+    assert talk.answered[-1]["ascending"] is False and talk.answered[-1]["top"] == 5
+    talk.say("2023년은?", request_type="change", changes={"year": 2023})
+    assert talk.answered[-1]["ascending"] is False
+
+
 def test_period_length_follow_up_keeps_conditions_without_llm(talk: Talk) -> None:
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.fail_when = lambda p: bool((p.get("asked") or {}).get("recent"))
