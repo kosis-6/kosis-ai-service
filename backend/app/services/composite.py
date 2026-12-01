@@ -19,6 +19,7 @@ from typing import Any
 from app.agent import plan_steps
 from app.prompts import composite as prompt
 from app.services import flow, llm_calls, plan_exec, prefetch, progress, search_llm
+from app.services.hcx_client import HcxError
 from app.services.plan_exec import PlanError, Table
 
 logger = logging.getLogger(__name__)
@@ -75,12 +76,20 @@ async def is_composite(question: str, trace: dict | None = None) -> bool:
         if out is None:
             out = await _gate(question)
     except Exception as e:
+        if busy(e):
+            raise
         if trace is not None:
             trace["composite_gate"] = {"error": f"{type(e).__name__}: {e}"[:160]}
         return False
     if trace is not None:
         trace["composite_gate"] = out
     return bool(out and out.get("composite"))
+
+
+def busy(e: BaseException) -> bool:
+    """HCX 호출 제한. 복합인지 · 어떻게 계산할지 모르는 채로 지금 경로의 답(복합이 아닌 다른 모양의
+    답)을 내지 않고 그대로 올려 '잠시 후 다시'로 답한다 (api/routes/ask.py 가 429 로 바꾼다)"""
+    return isinstance(e, HcxError) and e.is_rate_limit
 
 
 def begin(question: str) -> None:
@@ -458,6 +467,8 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     try:
         p = await plan(question, spans, record)
     except Exception as e:  # LLM 실패
+        if busy(e):
+            raise
         record["error"] = f"{type(e).__name__}: {e}"[:200]
         flow.add("복합 계획", "실패", record["error"])
         return None
@@ -493,7 +504,9 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         record["failed"] = {"step": e.step, "code": e.code, "why": e.why}
         flow.add("복합 계산", e.code, f"step {e.step}: {e.why}"[:200])
         return None
-    except Exception:
+    except Exception as e:
+        if busy(e):
+            raise
         logger.exception("복합 계산 실패")
         return None
     record["gets"] = getter.calls

@@ -3467,6 +3467,25 @@ def _split(*names: str) -> dict:
     return {"status": "ok", "result": {"status": "ok", "split_by": "indicator", "split": parts}}
 
 
+def test_composite_rate_limit_is_not_replaced_by_the_dictionary_answer(monkeypatch) -> None:
+    """복합 계산이 HCX 호출 제한에 걸리면 사전 답(다른 모양의 답)으로 내려가지 않고 올린다:
+    api 가 '잠시 후 다시'(429)로 답한다"""
+    from app.services import composite
+    from app.services.hcx_client import RATE_LIMIT_CODE, HcxError
+
+    async def found(*args, **kwargs):
+        return {}
+
+    async def limited(*args, **kwargs):
+        raise HcxError(RATE_LIMIT_CODE, "Too many requests", 429)
+
+    monkeypatch.setattr(table_guide, "find_tables", found)
+    monkeypatch.setattr(composite, "answer", limited)
+    res = {"status": "ok", "parsed": {}, "trace": {}}
+    with pytest.raises(HcxError):
+        asyncio.run(s._composite("고령인구 비율이 전국보다 높은 시도는?", res, None))
+
+
 def test_composite_answer_that_drops_an_indicator_keeps_the_dictionary() -> None:
     """11/27 PR 2: '출생아 수와 사망자 수 상위 5개 시도'를 사전이 지표마다 목록으로 냈는데
     복합 계획이 마지막 단계(사망자 수)만 남겼다"""

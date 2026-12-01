@@ -2235,7 +2235,9 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     try:
         found = _keep(await table_guide.find_tables(question, sid, None, None))
         alt = await composite.answer(question, parsed, found, trace)
-    except Exception:
+    except Exception as e:
+        if composite.busy(e):
+            raise
         logger.exception("복합 질문 계산 실패")
         alt = None
     if alt is None and filter_scope and not ranked_scope:

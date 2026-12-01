@@ -24,6 +24,54 @@ def test_gate_reads_the_llm_verdict_and_fails_closed(monkeypatch) -> None:
     assert "error" in trace["composite_gate"]
 
 
+def test_rate_limit_is_raised_instead_of_answering_another_shape(monkeypatch) -> None:
+    """HCX 호출 제한이면 복합인지 · 어떻게 계산할지 모르는 채로 지금 경로의 답을 내지 않고 올린다.
+    다른 실패(응답 오류 등)는 지금처럼 복합이 아니라고 보거나 None"""
+    from app.services.hcx_client import RATE_LIMIT_CODE, HcxError
+
+    def limited():
+        return HcxError(RATE_LIMIT_CODE, "Too many requests", 429, retry_after=3)
+
+    async def gate_limited(question):
+        raise limited()
+
+    monkeypatch.setattr(composite, "_gate", gate_limited)
+    with pytest.raises(HcxError):
+        asyncio.run(composite.is_composite("질문", {}))
+
+    found = {"handoff": {"status": "ok", "targets": [{"span": "인구", "scope": "in"}]}}
+
+    async def plan_limited(question, spans, record):
+        raise limited()
+
+    async def plan_broken(question, spans, record):
+        raise HcxError("50000", "server error", 500)
+
+    monkeypatch.setattr(composite, "plan", plan_limited)
+    with pytest.raises(HcxError):
+        asyncio.run(composite.answer("인구 증가율 상위 3개 시군구", {}, found, {}))
+    monkeypatch.setattr(composite, "plan", plan_broken)
+    assert asyncio.run(composite.answer("인구 증가율 상위 3개 시군구", {}, found, {})) is None
+
+    async def two_steps(question, spans, record):
+        return {
+            "steps": [
+                {"op": "get", "indicator": 0, "regions": "all", "years": ["2025"]},
+                {"op": "filter", "of": 0, "cond": {"above": "전국"}},
+            ],
+            "answer": {"step": 1},
+        }
+
+    class LimitedGetter(composite.Getter):
+        async def __call__(self, ind, regions, years, sex=None):
+            raise limited()
+
+    monkeypatch.setattr(composite, "plan", two_steps)
+    monkeypatch.setattr(composite, "Getter", LimitedGetter)
+    with pytest.raises(HcxError):
+        asyncio.run(composite.answer("인구가 전국보다 높은 시도는?", {}, found, {}))
+
+
 def test_simple_plan_goes_back_to_the_usual_path() -> None:
     one_sum = [
         {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
