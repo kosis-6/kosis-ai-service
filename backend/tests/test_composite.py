@@ -460,6 +460,7 @@ def test_answer_without_a_year_says_it_used_the_latest_data(monkeypatch) -> None
 
     monkeypatch.setattr(composite, "plan", fake_plan)
     monkeypatch.setattr(composite, "Getter", FakeGetter)
+    monkeypatch.setattr(composite, "_is_sido", lambda name: True)  # 지역 마스터(DB) 없이
     note = "가장 최근 자료인 2025년 기준으로 답했습니다"
     q = "고령인구 비율이 전국보다 높은 시도는?"
     out = asyncio.run(composite.answer(q, {"level": "시도"}, found, {}))
