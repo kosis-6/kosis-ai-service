@@ -124,13 +124,24 @@ def _years(ind: dict[str, Any]) -> tuple[Any, Any]:
 MERGE_OPS = ("ratio", "diff", "sum")
 
 
-def merge_same(inds: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[list[str]]]:
+def merge_same(
+    inds: list[dict[str, Any]], combine: dict[str, Any] | None = None
+) -> tuple[list[dict[str, Any]], list[list[str]]]:
+    """1위 표 묶음이 같은 지표는 하나로 합친다 (같은 통계를 두 번 찾지 않게).
+    combine 의 num · den 두 지표(비율 · 차이의 두 쪽)는 합치지 않는다: 한 표의 칸 둘일 수는 있어도
+    같은 값은 아니다. 합치면 지표가 하나가 되어 질문 전체 검토만 남고, 검토가 '비율을 바로 주는
+    표가 없음'으로 거르면 계산이 시작되지 않는다 ('외국인 아내와 결혼한 사람 중 이혼한 사람의 비율',
+    11/30 세진). 한 표 비율은 multi_indicator.answer 의 joint_candidates 가 따로 본다"""
+    combine = combine or {}
+    sides = {combine.get("num"), combine.get("den")} - {None, ""}
     kept: list[dict[str, Any]] = []
     by_family: dict[str, dict[str, Any]] = {}
     for ind in inds:
         top = (ind.get("candidates") or [{}])[0].get("family_id")
         first = by_family.get(top) if top else None
         if first is not None and _years(first) != _years(ind):
+            first = None
+        if first is not None and len(sides) == 2 and {first.get("span"), ind.get("span")} == sides:
             first = None
         if first is None:
             if top and top not in by_family:
@@ -151,8 +162,9 @@ async def handoff(s: State, config: RunnableConfig) -> dict[str, Any]:
     if (p.get("combine") or {}).get("op") in MERGE_OPS:
         # 두 값으로 한 값을 계산하는 질문(비율 · 차이 · 합)만 1위 표가 같은 지표를 합친다 (한 표에서
         # 함께 계산). 나란히 놓거나 견주는 질문은 지표마다 값이 있어야 한다: 합치면 질문 전체로
-        # 그 표에서 값 하나만 낸다 ('강아지 키우는 집과 고양이 키우는 집 비교' → 개 보유 가구만)
-        inds, merged = merge_same(inds)
+        # 그 표에서 값 하나만 낸다 ('강아지 키우는 집과 고양이 키우는 집 비교' → 개 보유 가구만).
+        # 비율 · 차이의 분자 · 분모 두 쪽은 merge_same 이 합치지 않는다
+        inds, merged = merge_same(inds, p.get("combine"))
     is_multi = len(inds) >= 2
     whole: list[dict[str, Any]] = []
     if s.get("slots"):

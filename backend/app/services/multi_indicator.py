@@ -520,8 +520,9 @@ def _two(op: str, question: str, parsed: dict, ok, trace: dict, combine=None) ->
         # 39.13%(외국인 아내의 이혼 건수 ÷ 외국인 아내의 혼인 건수 × 100)입니다')
         result["indicator"] = rate_title(_span(tn))
         result["formula_inline"] = c.formula
-        if note := event_ratio_note(c.num, c.den, num, den):
-            result["notes"] = [note, *(result.get("notes") or [])]
+    if op == "ratio" and (note := event_ratio_note(c.num, c.den, num, den)):
+        # 건 ÷ 건이면 이름을 바꾸지 않았어도 늘 붙인다 (11/30 세진: 지연님 방식 + 항상)
+        result["notes"] = [note, *(result.get("notes") or [])]
     return _response(question, parsed, result, trace, (), [c.num, c.den])
 
 
@@ -760,8 +761,9 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     verdict = None
     if op in ("compare", "which_larger") and not gap and (line := _compare_line(ok)):
         notes.append(line)
-        if op == "which_larger":
-            verdict = _larger(ok)
+        # (12/01) compare 도 큰 쪽 · 차이 · 몇 배를 첫 줄에 낸다: 두 값을 나란히만 적고 차이는
+        # 끝의 ※ 줄에, 몇 배는 없던 답이 '어느 쪽이 더 많아'에 대한 답으로 읽히지 않았다
+        verdict = _larger(ok)
     out = _side_by_side(question, parsed, ok, failed, trace, notes)
     if verdict:
         # 큰 쪽 판정: 결과에 남겨 답 판정이 "비교해야 함"으로 보지 않게 하고, 답 첫 줄로 올린다

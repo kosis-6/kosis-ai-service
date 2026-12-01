@@ -536,6 +536,16 @@ POPULATION_PARTICLE = re.compile(r"(의|은|는|이|가|에서|에|별)$")
 MAX_INDICATORS = 3
 
 
+# '나라 두 곳' · '시도 세 군데': 한글 수로 말한 개수 ('한 곳씩' · '두 곳 중'은 개수가 아님).
+# 하나('한 곳')는 읽지 않는다: '제일 많이 한 지역'의 '한'(했다)과 글자로는 가를 수 없어, 여러
+# 곳을 물은 질문을 상위 1곳으로 줄였다 (12/01). 한 곳만 묻는 말은 질문 이해가 읽는다
+_NATIVE_MANY = [w for w, n in agegroup.NATIVE_UNITS.items() if n >= 2]
+NATIVE_TOP_N = re.compile(
+    rf"(?<![가-힣])({'|'.join(sorted(_NATIVE_MANY, key=len, reverse=True))})\s*"
+    r"(곳|군데|개|나라|지역|도시)(?![가-힣]*씩)(?!\s*\S*\s*중)"
+)
+
+
 MONTH_SPAN = re.compile(
     r"(?<!\d)(\d{1,2})\s*(?:월\s*(?:부터|에서(?:부터)?)|(?:월\s*)?[~\-–∼])\s*(\d{1,2})\s*월"
 )

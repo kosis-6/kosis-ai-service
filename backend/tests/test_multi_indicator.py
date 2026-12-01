@@ -451,6 +451,14 @@ def test_compare_same_unit_adds_gap_line(world) -> None:
     assert "가가 나보다 180명 많습니다" in res["answer"]
 
 
+def test_compare_leads_with_larger_side_gap_and_times(world) -> None:
+    """(12/01) compare 도 큰 쪽 · 차이 · 몇 배를 첫 줄에 (which_larger 와 같은 한 줄)"""
+    world["values"] = {"가": _value("가", 300, "명"), "나": _value("나", 120, "명")}
+    res, _ = run("질문", _found([_target("가"), _target("나")], "compare"))
+    assert res["answer"].splitlines()[0] == "가가 나보다 많습니다 (차이 180명, 2.5배)"
+    assert res["result"]["verdict"]["larger"] == "가"
+
+
 def test_filter_then_lookup_uses_top_region(world) -> None:
     world["values"] = {
         "인구": lambda p: _rank("인구", ["경기도", "서울특별시"]),
@@ -769,6 +777,32 @@ def test_split_table_answer_keeps_each_measure_for_follow_ups() -> None:
     res = multi_indicator._side_by_side("q", parsed, ok, [], {})
     assert res["parsed"]["type"] == "value"
     assert list(res["parsed"]["measure_conditions"]) == ["강아지 키우는 집", "고양이 키우는 집"]
+
+
+def test_ratio_of_two_yearly_counts_says_it_is_not_a_cohort_ratio() -> None:
+    def res(value, tbl):
+        return {
+            "status": "ok",
+            "result": {
+                "status": "ok",
+                "value": value,
+                "unit": "건",
+                "year": 2025,
+                "region": "전국",
+                "source": "국가데이터처",
+                "basis": "KOSIS 공표 값",
+                "tbl_id": tbl,
+                "url": "u",
+            },
+        }
+
+    q = "외국인 아내와 결혼한 사람 중 이혼한 사람의 비율"
+    ok = [({"span": "결혼한 사람"}, res(15610, "M")), ({"span": "이혼한 사람"}, res(4461, "D"))]
+    combine = {"op": "ratio", "num": "이혼한 사람", "den": "결혼한 사람"}
+    out = multi_indicator._two("ratio", q, {}, ok, {}, combine)
+    assert out and "28.58%" in out["answer"]
+    # 건 ÷ 건 안내는 지연님 event_ratio_note 하나로, 이름을 바꾸지 않아도 늘 (한 번만)
+    assert out["answer"].count("같은 대상을 따라가며 센 비율과는 다릅니다") == 1
 
 
 def _measure(span: str, value: int, spec: dict | None) -> tuple[dict, dict]:

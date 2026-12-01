@@ -3,6 +3,7 @@
 import re
 
 from app.services import (
+    agegroup,
     ask_followup,
     indicators,
     lookup,
@@ -22,6 +23,7 @@ from app.services.qa.patterns import (
     LATEST,
     LATEST_KINDS,
     LEVEL_CITY,
+    NATIVE_TOP_N,
     PCT_ASK,
     PER_YEAR,
     PREDICT,
@@ -245,9 +247,14 @@ def _read_question(question, parsed, fix):
         fix("top", None, "가장 높은 곳과 낮은 곳을 함께 물음")
         if parsed.get("ascending"):
             fix("ascending", False, "높은 순으로 보여줌")
-    if (m := TOP_N.search(question)) and parsed.get("type") in ("rank", "composition", "trend"):
-        n = int(m[2] or m[3])
-        if parsed.get("top") != n and n < 50:
+    if parsed.get("type") in ("rank", "composition", "trend"):
+        if m := TOP_N.search(question):
+            n = int(m[2] or m[3])
+        elif m := NATIVE_TOP_N.search(question):
+            n = agegroup.NATIVE_UNITS[m[1]]
+        else:
+            n = None
+        if n is not None and parsed.get("top") != n and n < 50:
             fix("top", n, "질문의 개수")
 
     if parsed.get("type") == "compare" and "전국" in question:

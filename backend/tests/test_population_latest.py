@@ -255,3 +255,25 @@ def test_month_range_follow_up_is_each_month_end(march: list) -> None:
     r = qa.compute(q)
     assert [x.get("as_of") for x in qa._leaves(r)][-1] == f"{hi}년 3월 말"
     assert not any("여러 달" in n for x in qa._leaves(r) for n in x.get("notes") or [])
+
+
+def test_latest_year_is_the_latest_year_all_regions_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    """연도 없는 비교: 올해 월별 값이 있는 지역과 지난해 통합 · 폐지된 지역을 견주면 둘이 함께 있는
+    마지막 해로 본다 (첫 지역만 보고 올해로 정하면 '그해에 없는 지역'으로 거절된다)"""
+    from app.services import indicators, population_latest
+
+    regions = {
+        "서울": {"status": "ok", "region_code": "11", "valid_to": None},
+        "통합된 도": {"status": "ok", "region_code": "46", "valid_to": 2025},
+    }
+    monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
+    monkeypatch.setattr(
+        indicators, "resolve_region", lambda name, year=None, sigungu=False: regions[name]
+    )
+    monkeypatch.setattr(
+        population_latest, "components", lambda code, sex="계": {"year": 2026, "month": 10}
+    )
+    assert indicators.latest_year(["서울"]) == 2026
+    assert indicators.latest_year(["서울", "통합된 도"]) == 2025
+    assert indicators.latest_year(["통합된 도", "서울"]) == 2025
+    assert indicators.latest_year([]) == 2026

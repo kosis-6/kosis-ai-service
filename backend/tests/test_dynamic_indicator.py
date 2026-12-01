@@ -252,6 +252,16 @@ def test_name_ignores_terms_with_years_or_regions(monkeypatch, term: str) -> Non
     assert spec["name"] == "1인가구 수"
 
 
+def test_ratio_dictionary_name_is_not_given_to_a_count_cell(monkeypatch) -> None:
+    """사전의 비율 지표 이름이 칸 이름을 품어도 고른 칸이 사람 수면 그 이름을 안 쓴다"""
+    real = indicators.spec
+    monkeypatch.setattr(
+        indicators, "spec", lambda n: {"unit": "%"} if "비율" in str(n) else real(n)
+    )
+    spec = build("2020년 서울 1인 가구 어느 정도야", indicator="1인 가구 비율")
+    assert spec["kind"] == "count" and spec["name"] == "1인가구 수"
+
+
 def test_dynamic_spec_is_reused_only_when_fixed_conditions_match() -> None:
     spec = build("서울 1인 가구 중 여성 비율", indicator="1인 가구 중 여성 비율", sex="여")
     q = {"indicator": spec["name"], "sex": "여", "dynamic_spec": spec}
@@ -684,7 +694,7 @@ def test_sum_of_two_cells_and_all_leaves_means_total() -> None:
         "2010년 전국의 걸어서·자전거 통근 통학 인구는 합해서 8명입니다."
     )
     assert res["parsed"]["dynamic_spec"]["sources"][0]["filters"]["c2_id"] == "0"
-    assert res["result"]["parts_op"] == "sum"
+    assert res["result"]["parts_op"]["op"] == "sum"
 
 
 @pytest.mark.usefixtures("commute")
@@ -711,7 +721,7 @@ def test_list_shows_every_cell_and_drops_empty_same_name() -> None:
     assert "- 걸어서: 7명" in res["answer"] and "- 자전거: 1명" in res["answer"]
     assert "보다" not in res["answer"] and "자료 없음" not in res["answer"]
     # 대표 값은 두지 않는다 (#291 리뷰: 가장 큰 칸이 보고서에 칸 이름 없이 전체 값처럼 들어갔다)
-    assert res["result"]["parts_op"] == "list" and res["result"]["value"] is None
+    assert res["result"]["parts_op"]["op"] == "list" and res["result"]["value"] is None
     assert d.has_values(res["result"])
     assert [c["label"] for c in res["result"]["categories"]] == ["걸어서", "자전거"]
 
@@ -833,6 +843,49 @@ def test_rank_within_classification_skips_totals() -> None:
     res = answer_for("2010년 가장 많이 이용한 교통수단 top2는?", type="other")
     assert "교통수단 가운데" in res["answer"]
     assert "가장 많은 2개는 승용차 소형 승합차(9명), 걸어서(7명)입니다" in res["answer"]
+
+
+@pytest.mark.parametrize(
+    ("question", "over", "shape"),
+    [
+        (
+            "2010년 걸어서나 자전거로 출퇴근 통학한 사람은 몇 명이야?",
+            {},
+            "형태: 합계 — 걸어서, 자전거를 더한 값",
+        ),
+        (
+            "2010년 걸어서 통근한 사람과 자전거로 한 사람 차이는?",
+            {},
+            "형태: 두 구분 비교 — 걸어서가 자전거보다 6명 많음, 7.0배",
+        ),
+        (
+            "2010년 가장 많이 이용한 교통수단 top2는?",
+            {"type": "other"},
+            "구분별 순위 (값이 큰 순)",
+        ),
+    ],
+)
+@pytest.mark.usefixtures("commute")
+def test_judge_summary_says_which_parts_calculation(question, over, shape) -> None:
+    """구분 합 · 비교 · 순위 답을 판정이 '구분별 값'으로 보지 않는다 (11/27 거짓 거절 10건)"""
+    from app.services import answer_judge
+
+    res = answer_for(question, **over)
+    text = answer_judge.describe(res["result"], res["parsed"])
+    assert shape in text and "형태: 구분별 값" not in text
+
+
+@pytest.mark.usefixtures("commute")
+def test_sum_over_years_shows_the_period_not_one_year() -> None:
+    from app.services import answer_judge
+
+    res = answer_for(
+        "2005~2010년 걸어서나 자전거로 출퇴근 통학한 사람은 모두 몇 명이야?",
+        start_year=2005,
+        end_year=2010,
+    )
+    text = answer_judge.describe(res["result"], res["parsed"])
+    assert "기간: 2005~2010년의 값을 모두 더함" in text and "연도: 2010년" not in text
 
 
 @pytest.mark.usefixtures("commute")
@@ -1647,6 +1700,27 @@ def test_no_year_question_skips_old_tables(computed, monkeypatch) -> None:
     assert "1980년까지인 표" in trace["dynamic"][0]["skip"]
 
 
+def test_only_old_tables_answer_with_their_last_year_disclosed(computed, monkeypatch) -> None:
+    # 최근 표가 계산하지 못하고 옛 표만 남았다: 옛 표의 마지막 해로 답하고 첫 문장에 밝힌다
+    monkeypatch.setattr(d, "_recent_floor", lambda: 2020)
+    u = _understanding()
+    u["conditions"]["year"] = None
+    cands = [
+        _cand("OLD", 1, picked=True, checks={"region_level": True}, years=(1970, 1980)),
+        _cand("NEW", 2, checks={"region_level": False}, years=(1990, 2025)),
+    ]
+    trace: dict = {}
+    parsed = {k: v for k, v in BASE.items() if k != "year"}
+    res = asyncio.run(
+        d.compute_from_handoff("지금 서울 1인 가구 수", parsed, _found(cands, u), trace)
+    )
+    assert res["status"] == "ok" and trace["handoff"]["used"]["tbl_id"] == "OLD"
+    cc = res["result"]["changed_condition"]
+    assert (cc["name"], cc["from"], cc["to"]) == ("연도", "지금", "1980년")
+    assert res["answer"].startswith("'") and "1980년 값으로 답합니다" in res["answer"]
+    assert trace["dynamic"][0][d.OLD_SKIP] is True
+
+
 def test_word_inside_cell_name() -> None:
     names = {"T": "통근·통학 인구(12세 이상)", "A": "시내·좌석·마을 버스", "B": "전철 지하철",
              "C": "고속 시외 버스", "D": "통근·통학버스"}  # fmt: skip
@@ -2284,6 +2358,23 @@ def test_couple_counted_sex_dimension_uses_male_cell() -> None:
     assert why is None and not plan.couple
 
 
+def test_couple_table_sex_cell_named_as_people() -> None:
+    """부부 단위 표에서 한쪽 성별을 고른 건수는 그 성별의 사람 수 ('혼인한 남자 수')"""
+    items = d.Dim(0, "항목", {"T3": "혼인"})
+    region = d.Dim(1, "시도별", {"00": "전국", "21": "부산광역시"})
+    sex = d.Dim(2, "성별", {"1": "남자", "2": "여자"})
+    title = "시도/성별 혼인"
+    plan, _ = d.choose("부산 혼인한 남자", {"sex": "남"}, [items, region, sex], 1, couple=True)
+    dims = [items, region, sex]
+    assert d._name({}, dims, plan, True, unit="건", tbl_nm=title) == "혼인한 남자 수"
+    # 질문 이해가 지표 이름을 냈어도(사전 이름 후보를 보다 분류 목록을 덮어써 오류 나던 것)
+    said = {"indicator": "혼인 건수"}
+    assert d._name(said, dims, plan, True, unit="건", tbl_nm=title) == "혼인한 남자 수"
+    # 성별을 묻지 않아 기본으로 남편 칸을 쓴 건수는 그대로 건수
+    plan, _ = d.choose("부산 혼인 건수", {"sex": "계"}, [items, region, sex], 1, couple=True)
+    assert d._name({}, dims, plan, True, unit="건", tbl_nm=title) != "혼인한 남자 수"
+
+
 def test_no_sex_total_split_builds_sexes_without_total(monkeypatch) -> None:
     items = d.Dim(0, "항목", {"1": "남자", "2": "여자"})
     region = d.Dim(1, "시도별", {"00": "전국", "11": "서울특별시"})
@@ -2887,6 +2978,41 @@ def test_word_in_several_leaf_cells_sums_them(pet_table, question, cells, name) 
     assert spec["name"] == name and spec["parts_op"]["word"] == name.split()[0]
 
 
+PET_EITHER = ["T31", "T32", "T40", "T41", "T42", "T43"]
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["개나 고양이 기르는 가구 수", "반려견 또는 반려묘 있는 가구는", "고양이나 개 키우는 가구"],
+)
+def test_either_word_sums_both_cells_once(pet_table, question) -> None:
+    """'A나 B': 두 말이 든 끝 칸의 합집합 (둘 다 든 칸은 한 번)"""
+    spec, why = _pet(pet_table, question)
+    assert spec is not None, why
+    assert spec["parts_op"]["op"] == "sum" and spec["parts_op"]["codes"] == PET_EITHER
+    assert "또는" in spec["name"]
+
+
+def test_either_needs_the_joining_word() -> None:
+    assert {"개", "고양이"} & d._or_joined("강아지나 고양이 키우는 집")
+    assert "고양이" in d._or_joined("고양이나 개")
+    assert d._or_joined("개와 고양이 키우는 집") == set()
+    assert "얼마" in d._or_joined("개 키우는 집 얼마나 돼")  # 칸이 없는 말이라 쓰이지 않는다
+
+
+def test_either_items_bind_to_one_cell_group(pet_table) -> None:
+    """칸 잇기: '강아지' · '고양이' 조건을 칸 묶음 하나로 (따로 이어 같은 분류가 갈리지 않게)"""
+    from app.services import binding
+
+    q = "개나 고양이 기르는 가구 수"
+    parsed = {**BASE, "indicator": q, "regions": [], "year": None}
+    slots = {"conditions": {"items": ["강아지", "고양이"], "classes": []}}
+    b = binding.bind(pet_table, q, parsed, slots)
+    assert b.status == binding.BOUND, b.to_dict()
+    group = [x for x in b.bound if x.cond == "item"]
+    assert len(group) == 1 and group[0].codes == PET_EITHER
+
+
 def test_everyday_condition_word_is_checked_in_table_words(pet_table) -> None:
     """조건 뽑기가 일상어('강아지')를 조건으로 남겨도 표의 말('개')로 고른 칸에 들어 있으면
     반영한 조건이다 ('질문의 조건 '강아지'을 표의 칸에 반영할 수 없음'으로 거절하지 않는다)"""
@@ -2970,6 +3096,64 @@ def test_settle_without_total_answers_first_candidate() -> None:
     assert why is None and plan.pick[1] == "1"
     assert plan.settled[1] == [("1", "10~15년"), ("2", "15~20년"), ("3", "20년 이상")]
     assert "첫 후보" in plan.defaults[-1] and "10~15년" in plan.defaults[-1]
+
+
+def test_age_limited_title_but_cells_below_the_age_are_not_limited(monkeypatch) -> None:
+    """이름은 '고령자(65세이상) 가구'여도 '65세이상 없음' 칸이 있으면 65세 미만까지 센 표"""
+    items = {"T0": "일반가구_계", "T1": "가구원 모두 65세이상", "T3": "가구원 65세이상 없음"}
+    dims = [d.Dim(0, "항목", items), d.Dim(1, "행정구역별", {"00": "전국"})]
+    monkeypatch.setattr(d, "schema", lambda tbl_id: (dims, 1, "시군구"))
+    assert d.counts_below_age("DT_X", "65세이상")
+    only = [d.Dim(0, "항목", {"T1": "가구원 모두 65세이상"}), dims[1]]
+    monkeypatch.setattr(d, "schema", lambda tbl_id: (only, 1, "시군구"))
+    assert not d.counts_below_age("DT_X", "65세이상")
+
+
+def test_ratio_name_drops_every_word_of_a_multiword_part() -> None:
+    name = d._ratio_name("가구원 모두 65세이상", "가구원 모두 65세이상", "일반가구")
+    assert name == "일반가구 중 가구원 모두 65세이상 비율"
+    assert d._ratio_name("서울 1인가구 수", "1인가구", "일반가구") == "서울 중 1인가구 비율"
+
+
+def test_longer_overlap_points_at_one_cell_not_a_sum() -> None:
+    """'외국인 아내와의 이혼'의 '외국인'은 두 칸에 있지만 질문은 '외국인 아내'까지 겹치는 칸 하나를
+    가리킨다: 두 칸을 더하지 않는다. 겹침이 낱말뿐이면(고양이) 지금처럼 더한다"""
+    names = ["외국인 아내의 이혼", "외국인 남편의 이혼"]
+    assert d._points_fewer("외국인 아내와의 이혼 건수", "외국인", names)
+    assert not d._points_fewer("외국인과의 이혼 건수", "외국인", names)
+    cats = ["단일-고양이", "복합-개+고양이", "복합-고양이+기타"]
+    assert not d._points_fewer("고양이 키우는 가구 수", "고양이", cats)
+    items = {"T10": "외국인 아내의 이혼", "T20": "외국인 남편의 이혼"}
+    dims = [d.Dim(0, "항목", items), d.Dim(1, "이혼종류별", {"00": "계", "10": "협의이혼"})]
+    q = "외국인 아내와의 이혼 건수"
+    assert d._category_words(q, dims, set(), "이혼종류별 외국인과의 이혼") is None
+
+
+def _name(dims: list, matched: dict, tbl_nm: str, parsed: dict | None = None) -> str:
+    plan = d.Plan(pick=dict(matched), matched=dict(matched))
+    return d._plain_name(parsed or {}, dims, dims, plan, True, False, "건", "", False, tbl_nm)[0]
+
+
+def test_grand_total_cell_is_not_a_name() -> None:
+    """항목 분류가 연령인 표의 '아내의 연령-총계'는 그 분류 전체다: 이름에 넣지 않는다"""
+    dims = [
+        d.Dim(0, "항목", {"T01": "아내의 연령-총계", "T02": "15세 미만"}),
+        d.Dim(1, "외국인 아내의 국적별", {"0000": "계", "1151": "베트남"}),
+    ]
+    tbl = "연령(5세)/외국인 아내의 국적별 이혼"
+    assert "연령" not in _name(dims, {0: "T01", 1: "0000"}, tbl)
+    assert _name(dims, {0: "T01", 1: "0000"}, tbl, {"indicator": "이혼 건수"}) == "이혼 건수"
+
+
+def test_count_name_does_not_repeat_the_event() -> None:
+    """칸 이름이 이미 그 일('외국인 아내의 이혼')로 끝나면 표 대상('외국인과의 이혼')을 또 붙이지
+    않는다"""
+    dims = [
+        d.Dim(0, "항목", {"T10": "외국인 아내의 이혼", "T20": "외국인 남편의 이혼"}),
+        d.Dim(1, "이혼종류별", {"00": "계", "10": "협의이혼"}),
+    ]
+    name = _name(dims, {0: "T10", 1: "00"}, "이혼종류별 외국인과의 이혼")
+    assert name == "외국인 아내의 이혼 건수"
 
 
 def test_numbers_are_not_split_to_match_a_cell() -> None:
@@ -3153,3 +3337,58 @@ def test_unit_from_item_name_when_no_unit_is_loaded(fake_table: dict, monkeypatc
     monkeypatch.setattr(d, "_rows", lambda sql, params: [{"whole": True}])
     assert d._item_unit("DT_1PL1502", "T6") == ("명", True)
     assert d._item_unit("DT_1PL1502", "T0") is None  # '세'는 세는 단위가 아니다
+
+
+def test_population_ratio_keeps_the_denominator_name_for_age_cells() -> None:
+    """모집단을 연령으로 좁힌 비율: 분모가 연령 칸 목록이어도 모집단 이름이 분모 이름이다"""
+    whole = {"T1": "총인구", "65": "65-69세"}
+    assert d._whole_name("65세 이상", whole, ["65", "70", "75"]) == "65세 이상"
+    assert d._whole_name(None, whole, ["65", "70"]) == ""
+    assert d._whole_name(None, whole, "T1") == "총인구"
+    assert d._whole_name("65세 이상", whole, "T1") == "65세 이상"
+
+
+def test_sex_pair_on_the_item_axis_uses_the_group_total_not_a_sum() -> None:
+    """(12/01) 항목 축이 '○○_계 · ○○_남자 · ○○_여자'인 표: 남 · 여 두 칸은 더할 갈래가 아니라
+    성별로 나뉜 한 대상이다. 합으로 만들지 않고 묶음의 계 칸을 쓴다 (연령 조건이 실린다)"""
+    items = d.Dim(0, "항목", {"T1": "등록 인구_계", "T2": "등록 인구_남자", "T3": "등록 인구_여자"})
+    ages = d.Dim(2, "연령별", {"000": "합계", "A1": "0~4세", "A2": "5~9세", "A3": "10~14세"})
+    assert d._sex_group_total(items) == "T1"
+    assert (
+        d._category_sum("등록 인구 몇 명", [items, ages], set(), "연령 및 성별 등록 인구") is None
+    )
+    plain = d.Dim(3, "성별", {"0": "계", "1": "남자", "2": "여자"})
+    assert d._sex_group_total(plain) is None  # 이름이 묶음 꼴이 아니면 해당 없음
+
+
+def test_all_members_of_a_group_read_the_group_total() -> None:
+    """(12/01) 한 묶음의 갈래 칸 전부는 더하지 않고 묶음의 계 칸을 읽는다. 묶음이 여럿인 축이나
+    갈래 일부만 고른 경우는 해당 없음"""
+    one = d.Dim(0, "항목", {"T1": "등록 인구_계", "T2": "등록 인구_갑", "T3": "등록 인구_을"})
+    assert d._group_total(one, ["T2", "T3"]) == "T1"
+    assert d._group_total(one, ["T2"]) is None
+    assert d._named_subtotal(one, "등록 인구 추이") == "T1"
+    assert d._named_subtotal(one, "전입 인구 추이") == "T1"  # '인구'가 묶음 이름의 낱말
+    assert d._named_subtotal(one, "가구 수 추이") is None
+    two = d.Dim(
+        0,
+        "항목",
+        {"A0": "가_계", "A1": "가_갑", "A2": "가_을", "B0": "나_계", "B1": "나_갑", "B2": "나_을"},
+    )
+    assert d._named_subtotal(two, "가 추이") is None  # 묶음이 여럿이면 칸 고르기가 정한다
+    assert d._group_total(two, ["A1", "A2"]) == "A0"
+    assert d._group_total(two, ["A1", "B1"]) is None
+
+
+def test_binding_that_only_names_the_counted_unit_is_not_an_answer() -> None:
+    """(12/01) 잇기가 표가 세는 대상의 합계 칸('가구-계')만 이었으면 조건을 이은 것이 아니다:
+    그 칸으로 답하지 않고 칸 고르기로 넘긴다. 다른 칸을 이었으면 그대로 쓴다"""
+    from app.services.binding import Binding, Bound
+
+    name = "가구원수별/동물 보유 유형별가구-시도"
+    unit = Bound("word", "가구-계", "value", 0, ["T00"], ["가구-계"])
+    total = Bound("가구원수", "계", "total", 2, ["000"], ["계"])
+    cell = Bound("word", "보유가구-계", "value", 0, ["T20"], ["보유가구-계"])
+    assert d.only_counted_unit(Binding("T", bound=[unit, total]), name)
+    assert not d.only_counted_unit(Binding("T", bound=[cell, total]), name)
+    assert not d.only_counted_unit(Binding("T", bound=[total]), name)  # 이은 말이 없으면 해당 없음

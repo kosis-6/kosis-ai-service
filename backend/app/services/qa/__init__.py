@@ -44,6 +44,8 @@ _EXPORTS = {
         "understand",
     ),
     "patterns": (
+        "NOW_WORD",
+        "NATIVE_TOP_N",
         "ASCENDING",
         "BIRTH_PAIR_NOTE",
         "BIRTH_RATIO_COUNT",
@@ -95,6 +97,7 @@ _EXPORTS = {
         "without_survey",
     ),
     "correction": (
+        "_one_region_years",
         "_cross",
         "_mean_of_regions",
         "_placed_sub_area",
@@ -139,6 +142,7 @@ _EXPORTS = {
         "months_asked",
     ),
     "figures": (
+        "_period_tail",
         "_add_trend_facts",
         "_add_yearly_change",
         "_cohort_trend",

@@ -133,8 +133,21 @@ def _in(column, tbl_id, dim_no, codes):
 
 @lru_cache
 def _projection(tbl_id):
+    # 사전 지표의 추계 출처(projection_sources)로 적은 표는 catalog 에 추계표 표시가 없어도 추계표다
+    # (장래 인구변동요인 표 등). 추계표는 추계 당시 행정구역 기준이라 지역 유효 연도를 보지 않는다
+    if tbl_id in _spec_projection_tables():
+        return True
     r = _rows("select is_projection_table from catalog where tbl_id = ?", [tbl_id])
     return bool(r and r[0]["is_projection_table"])
+
+
+@lru_cache
+def _spec_projection_tables():
+    return frozenset(
+        src["table"]
+        for spec in ind_mod.specs().values()
+        for src in spec.get("projection_sources") or []
+    )
 
 
 def _region_dim(tbl_id):
@@ -989,6 +1002,7 @@ TABLE_CACHES = (
     _tbl_key,
     _codes_db,
     _projection,
+    _spec_projection_tables,
     _region_dim_db,
     _item_years_db,
     _dim_labels_db,
@@ -1174,3 +1188,68 @@ def month_sum(spec, region, year, m0, m1, sex="계", *, ages=None, end_year=None
         formula=f"{span} 월별 값의 합",
         notes=[*notes, f"{span} 합계입니다 (월별 자료)"],
     )
+
+
+def year_to_date(spec, region, year, sex="계", ages=None):
+    """그해 1월부터 월별 자료의 마지막 달까지의 합과 전년 같은 기간의 합 (건수 지표).
+    연간 자료가 아직 없는 올해 값을 기간 추이에 따로 붙일 때 쓴다 (qa._period_tail).
+    월별 출처가 없거나 그해 월별 값이 아직 없으면 None"""
+    if kind_of(spec) != "count" or not spec.get("monthly_sources"):
+        return None
+    regs = _resolve(spec, [region], year)
+    if isinstance(regs, dict):
+        return None
+    src = _pick_monthly(spec, _level(regs), sex)
+    if src is None:
+        return None
+    _, last = _month_range(src["table"], _items(src))
+    if last is None or last // 100 != year:
+        return None
+    m = last % 100
+    cur = month_sum(spec, region, year, 1, m, sex, ages=ages)
+    if not cur or cur.get("status") != "ok":
+        return None
+    out = {
+        "year": year,
+        "months": [1, m],
+        "label": cur["period_label"],
+        "value": cur["value"],
+        **{k: cur[k] for k in ("source", "basis", "tbl_id", "url") if cur.get(k)},
+    }
+    prev = month_sum(spec, region, year - 1, 1, m, sex, ages=ages)
+    if prev and prev.get("status") == "ok" and prev.get("value"):
+        out["prev_value"] = prev["value"]
+        out["diff"] = _round(cur["value"] - prev["value"], spec)
+        out["rate"] = round(analysis.growth_rate(prev["value"], cur["value"]), 2)
+    return out
+
+
+def projection_values(spec, region, y0, y1):
+    """사전 지표의 장래추계 값 (projection_sources). {"values": {연도: 값}, 시나리오 · 출처}.
+    추계 출처가 없거나 그 지역 단위의 추계표가 없으면 None. 추계표가 천 명 단위면 scale 로 명으로"""
+    sources = spec.get("projection_sources") or []
+    if not sources:
+        return None
+    regs = _resolve(spec, [region], y0)
+    if isinstance(regs, dict):
+        return None
+    level, code = _level(regs), regs[0]["region_code"]
+    for src in sources:
+        if src.get("national_only") and level != "전국":
+            continue
+        if LEVELS[src["level"]] < LEVELS[level]:
+            continue
+        got = _fetch(src, [code], y0, y1)
+        scale = src.get("scale", 1)
+        values = {y: _round(v * scale, spec) for (y, _), v in sorted(got.items()) if v is not None}
+        if values:
+            info = _source_info(src)
+            if src.get("basis"):
+                info["basis"] = src["basis"]
+            return {
+                "values": values,
+                "scenario": src.get("scenario") or "중위 추계",
+                "rounded": src.get("rounded"),
+                **info,
+            }
+    return None

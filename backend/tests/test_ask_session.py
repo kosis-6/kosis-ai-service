@@ -3896,6 +3896,60 @@ def test_age_change_drops_the_birth_year() -> None:
     assert out["ages"] == [[20, 29]] and "born" not in out and "ages" in changed
 
 
+def _gate_answer(talk: Talk, monkeypatch: pytest.MonkeyPatch, blocked_word: str) -> list:
+    """사전 게이트 흉내: 넘겨받은 말에 사전 표가 담지 못한 낱말이 있으면 gate_reasons 를 단다"""
+    seen: list = []
+
+    async def answer(parsed, trace=None, question=""):
+        seen.append((question, dict(parsed)))
+        res = talk._result(parsed)
+        if blocked_word in question:
+            res["parsed"] = {**parsed, "grounded": False, "gate_reasons": ["사전 표에 없음"]}
+        return res
+
+    monkeypatch.setattr(qa.service, "answer", answer)
+    spec = indicators.spec
+    monkeypatch.setattr(
+        indicators, "spec", lambda name: {"name": name} if name == "조이혼율" else spec(name)
+    )
+    return seen
+
+
+def _after_table_path(talk: Talk) -> None:
+    """앞 질문이 표 경로로 답했다: 조건에 근거 없음 · 게이트 사유 · 표 계산 명세가 남아 있다"""
+    talk.say("2025년 외국인 아내와 이혼한 건 수")
+    talk.store[talk.sid][0]["conditions"].update(
+        grounded=False, gate_reasons=["질문의 '외국인'이 사전 지표 표의 칸에 없음"],
+        dynamic_spec={"name": "외국인 아내 이혼 건수"},
+    )  # fmt: skip
+    talk.asked.clear()
+
+
+def test_follow_up_swapped_to_a_dictionary_indicator_goes_through_the_dictionary_gate(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """변경 추출이 비슷한 사전 지표로 바꿔 넣었는데 말에 그 지표가 담지 못한 조건이 있으면
+    사전 답을 버리고 말 그대로 새 질문 경로로 (11/30 D안)"""
+    _after_table_path(talk)
+    seen = _gate_answer(talk, monkeypatch, "외국인")
+    said = "전체 이혼 수 중 외국인 아내와 이혼한 수의 비율"
+    res = talk.say(said, request_type="change", changes={"indicator": "조이혼율"})
+    assert seen[0][0] == said  # 사용자의 말로 게이트를 돌렸다
+    assert talk.asked == [said] and res["request_type"] == s.NEW
+
+
+def test_follow_up_dictionary_swap_that_passes_the_gate_stays_a_change(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """앞 지표의 게이트 사유를 물려받아 넘기지 않는다: 바뀐 사전 지표로 게이트를 새로 본다"""
+    _after_table_path(talk)
+    seen = _gate_answer(talk, monkeypatch, "외국인")
+    res = talk.say("조이혼율은?", request_type="change", changes={"indicator": "조이혼율"})
+    assert res["request_type"] == s.CHANGE and talk.asked == []
+    carried = seen[0][1]
+    assert not {"grounded", "gate_reasons", "dynamic_spec"} & set(carried)
+
+
 def _shape_turn(monkeypatch, kind: str, read: str | None) -> None:
     """_turn 은 꺾은선 답을, 판정 고리는 다시 계산한 꺾은선 답(모양 없음)으로 바꾼다"""
 

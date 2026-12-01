@@ -38,10 +38,17 @@ class Settings(BaseSettings):
     # 기본은 켬 (AGENT_ON_FAILURE=false 로 끈다). 값이 비공개 · 결측뿐인 실패는 들이지 않는다
     # (실패 종류 skip_kind 로 행동을 나눈다)
     agent_on_failure: bool = True
+    # 표 경로 지표 이름: 칸 이름을 이어 붙인 이름이 뜻이 어긋나기 쉬우면 HCX-DASH-002 가 다시
+    # 짓는다 (app/services/cell_name.py, 11/30 시험). 끄면 규칙 이름만
+    cell_name_llm: bool = False
     # 질문 분해가 찾은 '빠진 대상'을 통계표로 채울 때 한 질문에 계산하는 최대 개수 (대상마다
     # 표 찾기 · LLM 호출이 든다). 3이면 지표 3개까지 물은 질문은 사전 답이 모두 놓쳐도 다 채운다.
     # 넘친 대상은 계산하지 않고 답 끝에 알린다 (ASKED_FILL_MAX)
     asked_fill_max: int = 3
+    # 답 판정 입력에 "고른 항목이 그 표의 합계 칸일 때 같은 축의 다른 칸 이름"을 더한다. 판정은 고른
+    # 칸 이름만 봐서, 조건을 버린 전체 값('가구-계')을 표 제목만 보고 통과시켰다
+    # (JUDGE_SIBLING_CELLS)
+    judge_sibling_cells: bool = True
     # 이어 묻는 말 판단을 LLM이 먼저: 직전 질문 · 조건 · 답을 주고
     # followup / new / unclear 와 혼자 서는 완전한 질문 한 문장을 받아 새 질문 경로에 넣는다.
     # 켜지면 ratio_followup 부터 뒤의 코드 규칙(비율 후속 · 지역만 바꾸기 · 구별로 · 구성비로 ·

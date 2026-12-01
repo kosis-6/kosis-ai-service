@@ -370,6 +370,21 @@ def correct(question, parsed, today=None):
         year = years.pop()
         if parsed.get("year") != year:
             fix("year", year, "질문의 연도")
+    if (
+        parsed.get("type") == "compare"
+        and not by_region_change
+        and not (parsed.get("start_year") and parsed.get("end_year"))
+        and (m := SPAN.search(question))
+        and int(m[1]) != int(m[3])
+    ):
+        # (12/01) 'A년과 B년 비교'인데 질문 이해가 연도 하나만 준 경우: 두 연도는 질문에 글자로
+        # 있으니 코드가 읽는다. 같은 질문에 질문 이해가 한 번은 기간으로, 한 번은 연도 하나로 읽어
+        # 답이 '한 해 값'으로 흔들렸다. 뒤의 _one_region_years 가 추이(두 시점 비교)로 바꾼다
+        y0, y1 = sorted((int(m[1]), int(m[3])))
+        fix("start_year", y0, "질문의 두 연도")
+        fix("end_year", y1, "질문의 두 연도")
+        if parsed.get("year") != y1:
+            fix("year", y1, "질문의 두 연도 (끝 해)")
 
     if (
         not by_region_change

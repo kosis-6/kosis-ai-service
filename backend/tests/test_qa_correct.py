@@ -2189,6 +2189,95 @@ def test_region_founded_later_starts_at_its_founding(monkeypatch) -> None:
     assert "세종특별자치시는 2012년에 생겨 2012년부터 봤습니다" in sejong["notes"]
 
 
+def test_compare_answers_regions_that_existed_and_says_when_all_can_be_compared(
+    monkeypatch,
+) -> None:
+    """한 해 비교에 그 해에 없던 지역(2010년 세종)이 있으면 있는 지역만 답하고, 없던 지역과
+    함께 비교할 수 있는 해를 밝힌다 (전체를 거절하지 않는다)"""
+    seen = []
+
+    def fake(q, ind, kind, regions, year, sex, ages, hi):
+        seen.append((kind, regions))
+        if "세종" in regions:
+            return {
+                "status": "region_not_in_year",
+                "region": "세종특별자치시",
+                "available_from": 2012,
+            }
+        return {"status": "ok", "region": regions[0], "value": 1503664, "notes": []}
+
+    monkeypatch.setattr(qa.figures, "_compute_population", fake)
+    q = {"type": "compare", "indicator": "총인구", "regions": ["세종", "대전"], "year": 2010}
+    r = qa.compute(q)
+    assert r["status"] == "ok" and r["region"] == "대전"
+    assert r["notes"][:2] == [
+        "세종특별자치시는 2012년에 생겨 2010년 값이 없습니다",
+        "2012년부터는 2곳을 함께 비교할 수 있습니다",
+    ]
+    assert r["absent_regions"] == [{"region": "세종특별자치시", "born": 2012}]
+    assert seen[0] == ("compare", ["세종", "대전"]) and ("value", ["대전"]) in seen
+
+
+def test_remaining_region_before_the_data_uses_the_year_alternative(monkeypatch) -> None:
+    """'1990년 세종이랑 대전': 세종은 그 해에 없고 대전도 자료가 2008년부터면 대전만 2008년 값으로
+    답하고(연도 대안), 세종은 1990년 값이 없다고 밝힌다 (11/30 세진: 대전만 답하고 세종 안내)"""
+    monkeypatch.setattr(
+        qa.computing, "get_settings", lambda: type("S", (), {"alternative_answer": True})()
+    )
+
+    def fake(q, ind, kind, regions, year, sex, ages, hi):
+        if "세종" in regions:
+            return {
+                "status": "region_not_in_year",
+                "region": "세종특별자치시",
+                "available_from": 2012,
+            }
+        if year < 2008:
+            return {
+                "status": "out_of_range",
+                "indicator": "총인구",
+                "available_years": [2008, 2025],
+            }
+        return {"status": "ok", "region": regions[0], "value": 1480895, "notes": []}
+
+    monkeypatch.setattr(qa.figures, "_compute_population", fake)
+    q = {"type": "compare", "indicator": "총인구", "regions": ["세종", "대전"], "year": 1990}
+    r = qa.compute(q)
+    assert r["status"] == "ok" and r["value"] == 1480895
+    assert r["changed_condition"]["to"] == "2008년"
+    assert "세종특별자치시는 2012년에 생겨 1990년 값이 없습니다" in r["notes"]
+    assert r["absent_regions"] == [{"region": "세종특별자치시", "born": 2012}]
+
+
+@pytest.mark.parametrize(
+    ("question", "top"),
+    [
+        ("등록외국인 많은 나라 두 곳만", 2),
+        ("출생아가 제일 적은 시도 네 군데", 4),
+        ("사망자 많은 시군구 상위 5개", 5),
+        ("고령인구 비율 높은 도시 다섯 곳 알려줘", 5),
+    ],
+)
+def test_count_said_in_native_words_sets_top(question: str, top: int) -> None:
+    """'두 곳' · '네 군데'처럼 한글 수로 말한 순위 개수 (11/30)"""
+    p = qa.correct(question, parsed(type="rank", top=3), TODAY)
+    assert p["top"] == top
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "두 곳 중 어디가 인구가 더 많아?",
+        "한 곳씩 순위 보여줘",
+        "이사 제일 많이 한 지역 순서대로",  # '한'은 했다는 말이지 한 곳이 아니다 (12/01)
+        "전입이 많이 늘어난 도시 순위에서 이사 한 곳",
+    ],
+)
+def test_native_count_words_that_are_not_a_top(question: str) -> None:
+    p = qa.correct(question, parsed(type="rank", top=3), TODAY)
+    assert p["top"] == 3
+
+
 @pytest.mark.parametrize(
     ("question", "given"),
     [
@@ -2240,3 +2329,29 @@ def test_two_year_compare_marks_two_points(monkeypatch) -> None:
         TODAY,
     )
     assert "two_points" not in p
+
+
+def test_two_said_years_are_read_when_understanding_gave_one() -> None:
+    """(12/01) 'A년과 B년 비교'에 질문 이해가 연도 하나만 줘도 두 연도를 질문에서 읽는다"""
+    q = "부산 사망자 수 1985년과 1995년 비교해줘"
+    p = qa.correct(q, parsed(type="compare", regions=["부산"], year=1985), TODAY)
+    assert (p["start_year"], p["end_year"], p["type"]) == (1985, 1995, "trend")
+    assert p["two_points"] == [1985, 1995]
+    # 질문 이해가 이미 기간을 줬으면 그대로
+    given = parsed(type="compare", regions=["부산"], start_year=1985, end_year=1995)
+    p = qa.correct(q, given, TODAY)
+    assert (p["start_year"], p["end_year"]) == (1985, 1995)
+
+
+def test_qualified_population_phrase_is_not_total_population() -> None:
+    """(12/01) '○○ 인구'처럼 인구 앞에 다른 집단을 가리키는 말이 있으면 총인구로 바꾸지 않는다.
+    범위 · 꾸밈 말('전체 인구')이나 변화를 묻는 말('인구 증감률')만 붙으면 그대로 총인구"""
+    from app.services.qa import grounding
+
+    def other(phrase: str) -> bool:
+        q = f"{phrase} 최근 3년 동안 어떻게 변했어?"
+        return grounding._says_other_indicator(q, {"term": phrase, "indicator": phrase})
+
+    assert other("참전유공자 인구")
+    assert not other("전체 인구")
+    assert not other("인구 증감률")

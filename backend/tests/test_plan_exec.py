@@ -207,3 +207,194 @@ def test_rank_keeps_ties_at_the_cut() -> None:
     assert out.order == ["전북", "전남"] and out.meta["total_regions"] == 3
     assert pe.rank(t, top=2).order == ["전북", "전남"]
     assert pe.rank(t, top=1, ascending=True).order == ["충남"]
+
+
+def test_aggregate_regions_then_combine_with_one_region() -> None:
+    """'상위 2곳 평균 − 가장 낮은 곳': 값 하나끼리는 지역이 달라도 계산한다"""
+    plan = {
+        "indicators": [{}, {}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "rank", "of": 0, "top": 2},
+            {"op": "aggregate", "of": 1, "how": "mean", "over": "regions"},
+            {"op": "rank", "of": 0, "top": 1, "ascending": True},
+            {"op": "combine", "a": 2, "b": 3, "how": "diff"},
+        ],
+    }
+    out, all_, _ = _run(plan)
+    assert all_[2].rows == {"서울·부산 평균": {"2024": 37.5}}
+    assert out.rows == {"서울·부산 평균 − 인천": {"2024": 11.5}}
+    assert out.meta["scalar"]["a"] == ("서울·부산 평균", 37.5)
+    assert out.meta["scalar"]["b"] == ("인천", 26.0)
+
+
+def test_aggregate_years_and_every_year_filter_on_a_year_range() -> None:
+    """구간 years 는 그 사이 모든 해를 가져오고, over years 는 지역마다 합, every 는 매년 조건"""
+    data = {
+        "가": {"2022": 3.0, "2023": 4.0, "2024": 5.0},
+        "나": {"2022": 6.0, "2023": 1.0, "2024": 7.0},
+        "전국": {"2022": 4.0, "2023": 4.0, "2024": 4.0},
+    }
+    seen = []
+
+    async def get(ind, regions, years, sex=None):
+        seen.append(years)
+        ys = [str(2024 - int(y.split("-")[1])) if "-" in y else "2024" for y in years]
+        return Table({r: {y: v[y] for y in ys} for r, v in data.items()}, unit="명")
+
+    steps = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest-2~latest"]},
+        {"op": "aggregate", "of": 0, "how": "sum", "over": "years"},
+        {"op": "filter", "of": 0, "cond": {"ge": 3}, "every": True},
+    ]
+    out, all_ = asyncio.run(pe.run({"indicators": [{}], "steps": steps}, get))
+    assert seen == [["latest-2", "latest-1", "latest"]]
+    assert all_[1].rows["가"] == {"2022~2024": 12.0} and all_[1].rows["나"] == {"2022~2024": 14.0}
+    assert out.regions() == ["가"] and out.meta["every"] is True
+
+
+def test_filter_above_a_value_from_an_earlier_step() -> None:
+    """기준이 앞 step 의 값 하나 ({"from_step": k}): '지역 평균보다 높은 곳'"""
+    plan = {
+        "indicators": [{}, {}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "aggregate", "of": 0, "how": "mean", "over": "regions"},
+            {"op": "filter", "of": 0, "cond": {"above": {"from_step": 1}}},
+        ],
+    }
+    out, _, _ = _run(plan)
+    assert out.regions() == ["서울", "부산"]  # 평균 33.5 보다 높은 곳 (전국 빼고)
+    assert out.meta["base"] == ("4곳 평균", 33.5)
+
+
+def test_validation_of_new_ops_and_year_ranges() -> None:
+    assert pe.expand_years(["2016~2018", "latest"]) == ["2016", "2017", "2018", "latest"]
+    assert pe.expand_years(["latest-2~latest"]) == ["latest-2", "latest-1", "latest"]
+    bad = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest-20~latest"]},
+        {"op": "aggregate", "of": 0, "how": "median"},
+        {"op": "filter", "of": 0, "cond": {"ge": {"from_step": 1}}},
+    ]
+    problems = " / ".join(pe.validate(bad, 1))
+    assert "구간은 11개 해까지" in problems and "aggregate.how" in problems
+    assert "기준 from_step" in problems
+
+
+def _two_tables(newer_has_old_year: bool = True):
+    """지표 0: 2020 · 2025 (최신 2025). 지표 1: 2020 까지만 (최신 2020)"""
+    data = {
+        0: {"서울": {"2020": 90.0, "2025": 100.0}, "부산": {"2020": 45.0, "2025": 50.0}},
+        1: {"서울": {"2020": 1000.0}, "부산": {"2020": 800.0}},
+    }
+    if not newer_has_old_year:
+        data[0] = {r: {"2025": v["2025"]} for r, v in data[0].items()}
+    asked: list[tuple] = []
+
+    async def get(ind, regions, years, sex=None):
+        asked.append((ind, tuple(years)))
+        src = data[ind]
+        rows = {}
+        for e in years:
+            last = max(y for r in src.values() for y in r)
+            y = last if e == "latest" else e
+            if not any(y in v for v in src.values()):
+                raise PlanError("out_of_range", None, f"{y} 없음")
+            for r, v in src.items():
+                rows.setdefault(r, {})[y] = v.get(y)
+        return Table(rows, f"지표{ind}", "명", f"지표{ind}")
+
+    return get, asked
+
+
+def test_combine_aligns_two_latest_years_to_the_common_year() -> None:
+    """같은 '최신'을 물었는데 끝 해가 다르면(2025 · 2020) 함께 있는 2020년으로 다시 계산한다"""
+    get, asked = _two_tables()
+    plan = {
+        "indicators": [0, 1],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "get", "indicator": 1, "regions": "all", "years": ["latest"]},
+            {"op": "combine", "a": 0, "b": 1, "how": "ratio", "scale": 100},
+        ],
+    }
+    out, _ = asyncio.run(pe.run(plan, get))
+    assert out.rows["서울"] == {"2020": 9.0}  # 2020년 90 ÷ 2020년 1000 (2025년 100 이 아니라)
+    assert out.meta["aligned"] == {"year": 2020, "latest": {"지표0": 2025, "지표1": 2020}}
+    assert asked[-2:] == [(0, ("2020",)), (1, ("2020",))]
+
+
+def test_combine_keeps_mixed_years_and_says_so_when_no_common_year() -> None:
+    """함께 있는 해가 없으면 처음 계산대로 두고 각 해를 밝힌다 (B)"""
+    get, _ = _two_tables(newer_has_old_year=False)
+    plan = {
+        "indicators": [0, 1],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "get", "indicator": 1, "regions": "all", "years": ["latest"]},
+            {"op": "combine", "a": 0, "b": 1, "how": "diff"},
+        ],
+    }
+    out, _ = asyncio.run(pe.run(plan, get))
+    assert out.meta["mixed"] == {"지표0": 2025, "지표1": 2020}
+    assert "aligned" not in out.meta
+
+
+def test_combine_leaves_years_the_plan_chose_on_purpose() -> None:
+    """질문이 연도를 정했거나 일부러 다른 시점(latest · latest-5)이면 맞추지 않는다"""
+    get, asked = _two_tables()
+    plan = {
+        "indicators": [0, 1],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest-5"]},
+            {"op": "combine", "a": 0, "b": 1, "how": "diff"},
+        ],
+    }
+    get0, _ = _two_tables()
+
+    async def by_offset(ind, regions, years, sex=None):
+        return await get0(ind, regions, ["2020"] if years == ["latest-5"] else years, sex)
+
+    out, _ = asyncio.run(pe.run(plan, by_offset))
+    assert out.rows["서울"] == {"2025": 10.0} and not out.meta
+
+
+def test_pin_years_keeps_offsets_and_ranges() -> None:
+    assert pe._pin_years(["latest", "latest-2"], 2020) == ["2020", "2018"]
+    assert pe._pin_years(["latest-2~latest"], 2020) == ["2018~2020"]
+    assert pe._year_of("2026.10") == 2026 and pe._year_of("2021~2025") == 2025
+
+
+def test_parent_moves_districts_to_their_sido_and_next_get_uses_them() -> None:
+    """'출생아 수 상위 시군구가 속한 시도의 …'
+    시군구 → 속한 시도(겹치면 한 번) → 그 시도들로 get"""
+    data = {
+        0: {"수원시": {"2024": 9.0}, "화성시": {"2024": 8.0}, "강남구": {"2024": 7.0}},
+        1: {"경기도": {"2024": 0.8}, "서울": {"2024": 0.6}, "부산": {"2024": 0.7}},
+    }
+    asked = []
+
+    async def get(ind, regions, years, sex=None):
+        asked.append((ind, regions))
+        src = data[ind]
+        regs = list(src) if regions == "all" else [r for r in regions if r in src]
+        return Table({r: dict(src[r]) for r in regs})
+
+    up = {"수원시": "경기도", "화성시": "경기도", "강남구": "서울"}.get
+    plan = {
+        "indicators": [{}, {}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "rank", "of": 0, "top": 3},
+            {"op": "parent", "of": 1},
+            {"op": "get", "indicator": 1, "regions": {"from_step": 2}, "years": ["latest"]},
+        ],
+    }
+    out, all_ = asyncio.run(pe.run(plan, get, {}, up=up))
+    assert all_[2].regions() == ["경기도", "서울"]
+    assert all_[2].meta["parent"] == {"경기도": ["수원시", "화성시"], "서울": ["강남구"]}
+    assert asked[-1] == (1, ["경기도", "서울"]) and set(out.rows) == {"경기도", "서울"}
+    with pytest.raises(PlanError):
+        asyncio.run(pe.run(plan, get, {}))  # 상위 지역을 알려 줄 up 이 없으면 실패
+    assert pe.validate([{"op": "parent"}], 1)  # of 가 없으면 검증에서 걸린다

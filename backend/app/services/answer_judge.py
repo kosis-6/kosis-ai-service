@@ -63,6 +63,13 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
             f"형태: 조건 걸러내기 — {cond} {p.get('level') or ''} 전부 "
             f"({f.get('count')}곳, 전체 {f.get('total')}곳 중). 순위가 아님"
         ]
+    if (picked := p.get("listed")) and p.get("ranking"):
+        # 복합 질문에서 앞 단계가 고른 지역들의 값 ('상위 시군구가 속한 시도의 합계출산율')
+        names = ", ".join(str(x.get("region")) for x in p["ranking"][:5])
+        return [
+            f"형태: 고른 지역들의 값 — {picked.get('by')} {picked.get('count')}곳의 값 "
+            f"({names}). 순위가 아님 · 질문에 평균 · 합 같은 모으는 말이 없으면 지역마다 값이 답"
+        ]
     if p.get("ranking"):
         shown = top or len(p["ranking"])
         names = ", ".join(str(x.get("region")) for x in p["ranking"][:3])
@@ -74,13 +81,20 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         if len(tied) > 1:
             # 값이 같아 공동 1위인 지역들: "하나를 물었는데 둘을 답함"으로 막지 않게
             line += f" — 1위 {len(tied)}곳은 값이 같은 공동 1위"
+        if (start := p.get("change_from")) and p.get("year"):
+            # 변화량 순위 (qa._rank_by_change): '연도: 2025년'만 보이면 판정이 "최근 5년을 물었으나
+            # 한 해 기준으로 답함"으로 막는다. 두 해의 차이로 매긴 순위라는 것을 적는다 (11/30)
+            return [line, f"기간: {start}년 → {p['year']}년 변화량(두 해 값의 차이)으로 매긴 순위"]
         return [line]
     if p.get("series"):
         years = [x["year"] for x in p["series"]]
         rate = " · 증감률" if "rate" in (p.get("change") or {}) else ""
         this_year = " (올해 값은 월별 최신 달)" if years[-1] >= date.today().year else ""
+        # 처음 해와 끝 해의 값 · 그 사이 변화량이 답에 있다는 것을 적는다: '1970년이랑 1980년
+        # 비교'를 "두 시점이 아니라 전체 기간으로 읽음"으로 막지 않게 (11/30)
         return [
-            f"형태: 연도별 값과 처음 → 끝 변화량{rate}",
+            f"형태: {years[0]}년 값과 {years[-1]}년 값, 그 사이 변화량{rate} "
+            "(사이 연도의 값도 함께 보임)",
             f"기간: {years[0]}~{years[-1]}년 ({len(years)}개 연도){this_year}",
         ]
     if p.get("values") and p.get("highest"):
@@ -96,23 +110,14 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
             # 묶음 합계 vs 지역 (qa._group_vs): 묶음을 더해 한 값으로 견줬다는 것을 적는다
             line += f" — {summed}"
         return [line]
+    if done := p.get("parts_op"):
+        return _parts_shape(done)
     if parts := p.get("parts"):
         # 구성비 (indicators.composition · lookup.composition): 항목마다 비중을 냈다. 이 칸이 없으면
         # '형태: 값 하나'로 보여 판정이 "구성비를 물었으나 값 하나로 답함"으로 막는다
         shown = ", ".join(f"{x.get('label')} {x.get('share')}%" for x in parts[:8])
         more = f" 외 {len(parts) - 8}개" if len(parts) > 8 else ""
         return [f"형태: 구성비 — 전체를 {len(parts)}개 항목으로 나눈 비중 ({shown}{more})"]
-    if (cats := p.get("categories")) and p.get("parts_op") == "sum":
-        # 표의 칸 여럿을 더한 답 (dynamic_indicator.parts_answer): '구분별 값'으로만 적으면
-        # 판정이 "합산해야 함"으로 막는다 (11/30 S-16 걸어서 · 자전거)
-        # 값이 없는 칸은 더하지 않았다: 더한 칸만 적고 빠진 칸을 밝힌다 (#291 리뷰)
-        added = [c for c in cats if isinstance(c.get("value"), (int, float))]
-        names = ", ".join(str(c.get("label")) for c in added[:6])
-        more = f" 외 {len(added) - 6}개" if len(added) > 6 else ""
-        line = f"형태: 합계 — {names}{more}를 더한 값 ({len(added)}개)"
-        if missing := [str(c.get("label")) for c in cats if c not in added]:
-            line += f". {', '.join(missing)}은(는) 자료가 없어 더하지 않음"
-        return [line]
     if cats := p.get("categories"):
         # 값이 큰 순으로 보여 준다: 분류 순위("어느 나라 사람이 제일 많아")의 답은 categories 에
         # 모든 구분이 표 순서대로 들어 있어, 앞 다섯 개만 보이면 판정이 순위를 못 뽑았다고 봤다
@@ -142,31 +147,95 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     return ["형태: 값 하나"]
 
 
+def _parts_shape(done: dict[str, Any]) -> list[str]:
+    """표 경로의 구분 계산(dynamic_indicator.parts_answer): 합 · 두 구분 비교 · 구분별 순위"""
+    years = done.get("years")
+    period = [f"기간: {years[0]}~{years[1]}년의 값을 모두 더함"] if years else []
+    if done["op"] == "sum":
+        # 값이 없는 칸은 더하지 않았다: 더한 칸만 적고 빠진 칸을 밝힌다 (11/30 S-16 · #291 리뷰)
+        names = ", ".join(str(x) for x in done.get("labels") or [])
+        line = f"형태: 합계 — {names}를 더한 값"
+        if missing := done.get("missing"):
+            line += f". {', '.join(str(x) for x in missing)}은(는) 자료가 없어 더하지 않음"
+        return [line, *period]
+    if done["op"] == "list":
+        # 분류를 통째로 물은 답 ('국적별 이혼 통계', 11/30 S-40): 비교 · 순위가 아니다
+        names = ", ".join(str(x) for x in (done.get("labels") or [])[:8])
+        dim = f"{done['dim']} " if done.get("dim") else ""
+        return [f"형태: {dim}구분별 값(목록) — {names}. 비교 · 순위가 아님", *period]
+    if done["op"] == "compare":
+        times = f", {done['times']}배" if done.get("times") is not None else ""
+        return [
+            f"형태: 두 구분 비교 — {done['higher']}가 {done['lower']}보다 "
+            f"{done['diff']} 많음{times}",
+            *period,
+        ]
+    shown = ", ".join(str(x) for x in done.get("labels") or [])
+    dim = f"{done['dim']} " if done.get("dim") else ""
+    return [
+        f"형태: {dim}구분별 순위 (값이 큰 순), {done.get('of')}개 중 상위 {done.get('top')}개를 "
+        f"답함 ({shown})",
+        *period,
+    ]
+
+
 def _part(p: dict[str, Any], top: int | None) -> str:
     one = [f"지표: {p.get('indicator')}"]
     if p.get("source"):
         one.append(f"통계표: {p['source']}")
-    if p.get("formula"):
-        one.append(f"계산: {p['formula']}")
+    notes = " ".join(str(n) for n in p.get("notes") or [])
+    formula = str(p.get("formula") or "")
+    if "부부 단위" in notes:
+        # 성별 '계'가 없는 혼인 · 이혼 표의 한쪽 성별 칸 = 전체 건수. '(성별 남자)' 계산 줄을 그대로
+        # 두고 '참고'를 끝에 붙이면 판정이 "남자 값만 사용함"으로 막아 계산 줄 자체를 바꾼다 (11/29)
+        side = "여자" if "성별 여자" in formula else "남자"
+        one.append(
+            f"계산: 전체 {p.get('indicator')} "
+            f"(부부 단위 표라 {side} 칸이 곧 전체 건수, 성별 구분 아님)"
+        )
+    elif formula:
+        one.append(f"계산: {formula}")
     if p.get("region"):
         one.append(f"지역: {p['region']}")
     one += _shape(p, top)
-    if not p.get("series") and p.get("year"):
+    # 물은 기간이 연간 자료 끝 뒤로 넘는 추이 (qa._period_tail): 그 뒤 해를 무엇으로 채웠는지
+    # 적는다. 없으면 '기간: …~(연간 끝)년'만 보여 판정이 "물은 기간보다 짧음"으로 막는다
+    if ytd := p.get("this_year"):
+        line = (
+            f"올해 값: {ytd.get('label')} 합계 {ytd.get('value')} "
+            "(월별 자료, 연간 값이 아니라 따로 적음"
+        )
+        line += ", 전년 같은 기간과 견줌)" if "diff" in ytd else ")"
+        one.append(line)
+    if proj := p.get("projection"):
+        years = [x["year"] for x in proj.get("series") or []]
+        if years:
+            one.append(
+                f"추계: {years[0]}~{years[-1]}년은 실적이 없어 장래인구추계 "
+                f"{proj.get('scenario')} 값을 따로 적음 (실적 아님을 답 첫 문장에 밝힘)"
+            )
+    if (
+        not p.get("series")
+        and p.get("year")
+        and not (p.get("parts_op") or {}).get("years")
+        and not (p.get("ranking") and p.get("change_from"))
+    ):
         one.append(f"연도: {p['year']}년" + (f" ({p['as_of']})" if p.get("as_of") else ""))
     if p.get("sex") and p["sex"] != "계":
         one.append(f"성별: {p['sex']}")
     if p.get("ages"):
         one.append(f"연령: {p['ages']}")
+    elif cells := p.get("age_cells"):
+        # 표 경로가 연령 구간 칸을 묶어 더한 답 (dynamic_indicator): 계산 줄에는 안 나온다
+        lo, hi = (cells.get("band") or [None, None])[:2]
+        band = f"{lo}세 이상" if hi is None or hi >= 120 else f"{lo}~{hi}세"
+        one.append(f"연령: {band} (연령 칸 {cells.get('count')}개를 더함)")
     if share := p.get("share"):
         # 'A 중 B 비율' (qa._share_of · _share_in): 값과 함께 그 비율을 냈다
         one.append(f"계산: {share.get('base')} 값으로 나눈 비율 {share.get('value')}%")
     if p.get("unit"):
         one.append(f"단위: {p['unit']}")
-    notes = " ".join(str(n) for n in p.get("notes") or [])
-    formula = str(p.get("formula") or "")
-    if "부부 단위" in notes:
-        one.append("참고: 부부 단위 건수라 남자 칸 값이 전체 건수와 같음")
-    elif "남편" in formula and "아내" in formula:
+    if "부부 단위" not in notes and "남편" in formula and "아내" in formula:
         # 표 경로가 부부 혼인 · 이혼 표에서 남편 쪽 · 아내 쪽 총계 칸을 함께 고른 답: 판정이
         # "둘 중 하나를 고르거나 합쳐야 함"으로 막지 않게. 둘은 같은 전체 건수다
         one.append("참고: 부부 단위 표라 남편 쪽과 아내 쪽 총계는 같은 전체 건수 (더하지 않음)")
@@ -183,21 +252,9 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         return None
     parts = leaves(result)
     top = (parsed or {}).get("top")
-    spec = (parsed or {}).get("dynamic_spec") or {}
-    parts_op = spec.get("parts_op") or {}
-    categories = result.get("categories") or []
-    if parts_op.get("op") == "sum" and categories and result.get("value") is not None:
-        # parts_answer 는 질문에 포함된 하위 칸들을 더해 단일 총계를 만든다. 결과에도 원천
-        # 구분값이 categories 로 남아 있지만 이를 순위/구분별 답으로 요약하면, 총계를 물은
-        # 질문이 형태 불일치로 잘못 거부된다.
-        labels = ", ".join(str(c.get("label")) for c in categories[:8])
-        more = f" 외 {len(categories) - 8}개" if len(categories) > 8 else ""
-        lines = [
-            f"형태: 합계 — {spec.get('name') or result.get('indicator')}의 "
-            f"{len(categories)}개 하위 구분({labels}{more}) 값을 더해 총계 하나로 답함"
-        ]
-    else:
-        lines = [_part(p, top) for p in parts[:MAX_PARTS]]
+    # 칸을 더한 답(parts_answer)의 '형태: 합계 — …를 더한 값'은 _part 가 결과의 parts_op 로 쓴다
+    # (#292 의 합계 블록과 같은 일이라 하나만 둔다)
+    lines = [_part(p, top) for p in parts[:MAX_PARTS]]
     tables = list(
         dict.fromkeys(
             str(p.get("source") or p.get("tbl_id"))
@@ -213,6 +270,14 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         lines.insert(0, f"계산 순서(코드가 차례로 계산함): {result['steps_text']}")
         for n in [str(x) for x in result.get("notes") or []][:3]:
             lines.insert(1, f"앞 단계 결과: {n}")
+    for t in result.get("times") or []:
+        # 두 지표의 최신 해가 달라 같은 해로 맞춘 답: 최신 해가 아니어도 시점 오류가 아니다
+        lines.insert(0, f"시점: {t} (질문의 '최신'을 두 자료가 함께 있는 해로 맞춤 · 답에 밝힘)")
+    for a in result.get("assumed") or []:
+        # '많은 편 · 높은 지역들': 기준 숫자가 없는 말을 3곳으로 정하고 답에 밝혔다
+        lines.insert(
+            0, f"정한 기준: {a} (질문에 숫자 기준이 없음 · 답에 밝힘, 조건 누락 · 임의 해석 아님)"
+        )
     ends = {(p["series"][0]["year"], p["series"][-1]["year"]) for p in parts if p.get("series")}
     if (two := (parsed or {}).get("two_points")) and tuple(two) in ends:
         # 이어 묻기가 앞 질문의 two_points 를 물려받아도 실제 추이의 처음 · 끝과 같을 때만 적는다
@@ -228,6 +293,14 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
         lines.append(
             f"바꾼 조건: {cc.get('name')} {cc.get('from')} → {cc.get('to')} "
             "(물은 조건의 자료가 없어 바꾸고 답 첫 문장에 밝힘)"
+        )
+    for gone in result.get("absent_regions") or []:
+        # 그 해에 아직 없던 지역(1990년 세종)은 빼고 답하고 답에 밝혔다: 조건 누락으로 보지 않게
+        born = f"{gone['born']}년에 생겨 " if gone.get("born") else ""
+        lines.append(
+            f"자료 없는 지역: {gone.get('region')} — {born}{result.get('year')}년 값이 없어 "
+            "그 해에는 비교할 수 없음. 있는 지역 값만 답하고 그 사실과 비교 가능한 해를 답에 밝힘 "
+            "(조건 누락 · 형태 오류 아님)"
         )
     for st in result.get("settled") or []:
         # 칸을 정하지 못해 합계 · 첫 후보로 답한 분류: 판정이 어느 칸이어야 하는지 짚을 수 있게
@@ -336,7 +409,45 @@ def user_text(
     if used := data_used(result):
         lines.append(f"실제로 쓴 자료 시점: {used}")
     lines += ["결과: 답함", summary]
+    if get_settings().judge_sibling_cells and (cells := total_cell_siblings(result)):
+        lines.append(cells)
     return "\n".join(lines)
+
+
+MAX_SIBLINGS = 8
+
+
+def total_cell_siblings(result: dict[str, Any] | None) -> str:
+    """표에서 바로 계산한 답이 항목 축의 합계 칸('가구-계')을 골랐을 때, 같은 축의 다른 칸 이름.
+    판정은 고른 칸 이름만 보므로 그 칸이 '조건을 걸지 않은 전체'인지, 질문의 조건에 맞는 칸이
+    따로 있는지 알 수 없었다. 합계 칸이 아니거나 다른 칸이 없으면 빈 문자열"""
+    from app.services import dynamic_indicator as di
+
+    said: list[str] = []
+    for p in leaves(result or {}):
+        cell = p.get("source_cell") or {}
+        picked = (cell.get("filters") or {}).get("item_key") or []
+        if p.get("method") != "dynamic" or not cell.get("table") or len(picked) != 1:
+            continue
+        try:
+            dims = di.schema(cell["table"])[0]
+        except Exception:
+            continue
+        axis = next((d for d in dims if d.no == 0), None)
+        if axis is None or picked[0] not in axis.codes:
+            continue
+        name = axis.codes[picked[0]]
+        others = [n for c, n in axis.codes.items() if c != picked[0]]
+        if not di.is_subtotal(name) or len(others) < 2:
+            continue
+        more = " 등" if len(others) > MAX_SIBLINGS else ""
+        line = (
+            f"고른 항목 '{name}'은(는) 이 통계표 항목 가운데 전체를 합친 칸입니다. "
+            f"같은 통계표의 다른 항목: {', '.join(others[:MAX_SIBLINGS])}{more}"
+        )
+        if line not in said:
+            said.append(line)
+    return "\n".join(said)
 
 
 # 답의 안내 문장 중 자료 시점을 밝히는 것 (qa._add_latest_note · _add_data_end_note 가 붙인다)

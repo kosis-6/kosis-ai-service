@@ -371,6 +371,9 @@ def _substituted(q, result):
         # 혼자 조건을 바꿔 '성공'이 된다. 표 경로는 후보를 모두 정확히 계산해 본 뒤 자기 대안
         # 단계(dynamic_indicator._substituted)로 간다
         return result
+    if rest := result.get("rest_regions"):
+        # 여러 지역 중 그해에 없던 지역을 빼고 남은 한 지역 (calc_existing): 그 지역의 값 질문으로
+        q = {**q, "regions": rest, "type": "value"}
     swap = substitute.plan(q, result, _dong_labels)
     if swap is None:
         return result
@@ -387,6 +390,11 @@ def _substituted(q, result):
         return result
     flow.add("대안 답변", "ok", f"{swap.name} {swap.before} → {swap.after}")
     marked = substitute.mark(again, swap)
+    if rest:
+        # 뺀 지역 안내(물은 해 기준)와 판정 요약의 '자료 없는 지역'을 바꾼 답에도 남긴다
+        absent = [n for n in result.get("notes") or [] if n not in (marked.get("notes") or [])]
+        marked["notes"] = [*absent, *(marked.get("notes") or [])]
+        marked["absent_regions"] = result.get("absent_regions")
     if (swap.name == "연도" and result.get("status") == "out_of_range") or swap.name == "연령":
         # 사전 표에 물은 해 · 연령 구간이 없을 뿐, 다른 통계표에는 있을 수 있다.
         # 대안을 내기 전에 통계표를 먼저 찾는다 (ask_session._table_for_asked_year)
@@ -704,17 +712,17 @@ def _compute(q):
         if kind not in ("value", "trend", "compare", "rank"):
             kind = "value"
 
-    def calc(rs, at=None):
-        at = at or q
+    def calc(rs, at=None, how=None):
+        at, how = at or q, how or kind
         if sp["method"] == "lookup":
-            return figures._compute_lookup(at, sp, kind, rs, year, sex, ages)
+            return figures._compute_lookup(at, sp, how, rs, year, sex, ages)
         months = at.get("months")
         token = None
         if months and lookup.MONTHS.get() is None and not at.get("start_year"):
             # 인구는 한 시점의 값: 물은 달이면 KOSIS 월별 자료의 그달 말 값으로 계산한다
             token = lookup.MONTHS.set((months[0], months[1]))
         try:
-            result = figures._compute_population(at, sp["name"], kind, rs, year, sex, ages, hi)
+            result = figures._compute_population(at, sp["name"], how, rs, year, sex, ages, hi)
         finally:
             if token is not None:
                 lookup.MONTHS.reset(token)
@@ -723,6 +731,50 @@ def _compute(q):
                 if r.get("year") and not r.get("as_of"):
                     _annual_note(r, sp["name"], months)
         return result
+
+    def calc_existing(rs):
+        """여러 지역 한 해 값 · 비교: 그 해에 아직 없던 지역(1990년 세종)이 있으면 있는 지역만
+        답하고, 없던 지역은 생긴 해를 밝히며 그 해부터 함께 볼 수 있다고 안내한다"""
+        whole = calc(rs)
+        if whole.get("status") != "region_not_in_year" or len(rs) < 2:
+            return whole
+        parts = {r: calc([r], how="value") for r in rs}
+        gone = {r: p for r, p in parts.items() if p.get("status") == "region_not_in_year"}
+        rest = [r for r in rs if r not in gone]
+        if not gone or not rest:
+            return whole
+        again = calc(rest) if len(rest) > 1 else parts[rest[0]]
+        if again.get("status") != "ok":
+            if len(rest) > 1 or again.get("status") != "out_of_range":
+                return whole
+            # 남은 지역도 그해 자료가 없다 ('1990년 세종 · 대전': 총인구는 2008년부터). 남은 지역의
+            # 결과로 넘겨 연도 대안이 남은 지역 하나의 값으로 바꿔 답하게 한다 (_substituted 가
+            # rest_regions 를 본다). 세종은 자료가 없다고 밝힌다 (11/30 세진)
+            again["rest_regions"] = rest
+        notes = []
+        for r, p in gone.items():
+            where = p.get("region") or r
+            born = p.get("available_from") or indicators.FOUNDED.get(where)
+            notes.append(
+                f"{josa(where, '은는')} {born}년에 생겨 {year}년 값이 없습니다"
+                if born
+                else f"{josa(where, '은는')} {year}년 값이 없습니다"
+            )
+        if borns := [
+            b
+            for p in gone.values()
+            if (b := p.get("available_from") or indicators.FOUNDED.get(p.get("region")))
+        ]:
+            notes.append(f"{max(borns)}년부터는 {len(rs)}곳을 함께 비교할 수 있습니다")
+        again["notes"] = [*notes, *(again.get("notes") or [])]
+        again["absent_regions"] = [
+            {
+                "region": p.get("region") or r,
+                "born": p.get("available_from") or indicators.FOUNDED.get(p.get("region")),
+            }
+            for r, p in gone.items()
+        ]
+        return again
 
     def calc_since(r):
         """지역마다 추이: 시작 해에 아직 없던 지역(세종 등)은 생긴 해부터 보고 그렇게 밝힌다.
@@ -750,6 +802,8 @@ def _compute(q):
                 )
         elif kind == "trend" and len(regions) > 1:
             result = figures._sum_region_periods([calc([r]) for r in regions], q)
+        elif kind in ("value", "compare") and len(regions) > 1:
+            result = calc_existing(regions)
         else:
             result = calc(regions)
     except StatsTableMissing as e:

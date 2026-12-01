@@ -96,6 +96,31 @@ def test_combine_how_reads_a_plus_formula_as_sum() -> None:
     assert ps._combine_how("두 값의 차이") == "diff"
 
 
+def test_normalize_keeps_aggregate_every_and_step_base() -> None:
+    raw = [
+        {"op": "get", "indicator": 0, "years": ["latest-4~latest"], "why": "5년"},
+        {"op": "aggregate", "of": 0, "how": "sum", "over": None, "why": "합"},
+        {"op": "filter", "of": 0, "cond": {"above": {"from_step": 1}}, "every": False, "why": "x"},
+        {"op": "filter", "of": 0, "cond": {"ge": 3}, "every": True, "why": "매년"},
+    ]
+    steps, problems = ps.normalize(raw, 1, {"step": 3, "with": []})
+    assert problems == []
+    assert steps[1] == {"op": "aggregate", "of": 0, "how": "sum", "over": "regions", "why": "합"}
+    assert "every" not in steps[2] and steps[3]["every"] is True
+    assert steps[2]["cond"] == {"above": {"from_step": 1}}
+
+
+def test_normalize_keeps_assumed_only_when_true() -> None:
+    raw = [
+        {"op": "get", "indicator": 0, "years": ["latest"], "why": "x"},
+        {"op": "rank", "of": 0, "top": 3, "assumed": True, "why": "많은 편"},
+        {"op": "rank", "of": 0, "top": 3, "assumed": False, "why": "상위 3"},
+    ]
+    steps, problems = ps.normalize(raw, 1, {"step": 1, "with": []})
+    assert problems == []
+    assert steps[1]["assumed"] is True and "assumed" not in steps[2]
+
+
 def test_combine_follows_the_operation_the_question_states(monkeypatch) -> None:
     """계획기가 how 를 비워 이유 글('…대비 사망자 수 비율')로 비율이 됐어도, 질문이 '차이'라고
     했으면 차이로 계산한다. 지표 이름 속의 말('합계출산율'의 합계)은 연산이 아니다"""

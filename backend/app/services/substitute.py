@@ -222,7 +222,9 @@ def region_swap(q: dict, result: dict, labels: list[tuple[str, str]]) -> Swap | 
         return None
     name = str(result.get("region") or "")
     regions = q.get("regions") or []
-    if name not in regions or len(regions) != 1:
+    # 질문 이해가 그 동 하나를 뽑았거나, 지역을 비워 두고 계산이 질문 글에서 그 동을 찾았을 때
+    # ('광교 인구'에서 HCX 가 지역을 비우면 대안 없이 "시군구로 다시 질문해 주세요"로 끝났다)
+    if not name or (regions != [name] and regions):
         return None
     parent = result.get("alternative") if q.get("sub_area") else dong_parent(name, labels)
     if not parent or "," in parent:
