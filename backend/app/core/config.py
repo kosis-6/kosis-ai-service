@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     # 칸 이름만 봐서, 조건을 버린 전체 값('가구-계')을 표 제목만 보고 통과시켰다
     # (JUDGE_SIBLING_CELLS)
     judge_sibling_cells: bool = True
+    # 답 판정 입력에 "표에서 바로 계산한 답이 쓴 통계표의 집계 대상(통계표 주석)"을 더한다. 판정은
+    # 표 이름만 봐서, 질문의 기준('90일 초과')과 표의 기준('1년 초과')이 다른 답을 통과시켰다
+    # (JUDGE_TABLE_SCOPE)
+    judge_table_scope: bool = True
     # 이어 묻는 말 판단을 LLM이 먼저: 직전 질문 · 조건 · 답을 주고
     # followup / new / unclear 와 혼자 서는 완전한 질문 한 문장을 받아 새 질문 경로에 넣는다.
     # 켜지면 ratio_followup 부터 뒤의 코드 규칙(비율 후속 · 지역만 바꾸기 · 구별로 · 구성비로 ·
