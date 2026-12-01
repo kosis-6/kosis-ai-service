@@ -268,18 +268,14 @@ export function ChatPage() {
           <button type="button" className="btn primary block side-new" onClick={reset}>
             <Icon name="plus" />새 대화
           </button>
-          <nav className="menu" aria-label="메뉴">
-            <div className="menu-item" aria-current="page">
-              <Icon name="search" size={18} />
-              통계 찾기
-            </div>
-            {user?.admin && (
+          {user?.admin && (
+            <nav className="menu" aria-label="메뉴">
               <Link className="menu-item" to="/admin">
                 <Icon name="chart" size={18} />
                 사용 기록
               </Link>
-            )}
-          </nav>
+            </nav>
+          )}
         </div>
         {saved && (
           <section className="history" aria-labelledby="history-title">
