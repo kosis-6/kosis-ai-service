@@ -179,7 +179,7 @@ body[data-page="chat"] {
 .service { display: flex; flex-direction: column; white-space: nowrap; }
 .service-tag { color: var(--muted); font-size: 12px; line-height: 16px; }
 .service-name { font-size: 18px; font-weight: 600; line-height: 28px; }
-.head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-left: auto; }
 .head-btn { height: 40px; }
 .source { color: var(--muted); font-size: 12px; line-height: 16px; white-space: pre; }
 .head-name { font-size: 13px; font-weight: 500; line-height: 20px; white-space: nowrap; }

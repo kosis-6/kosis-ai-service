@@ -340,9 +340,7 @@ export function ChatPage() {
 
       <div className="main">
         <header className="head">
-          <div className="service only-wide">
-            <h1 className="service-name">{text.title}</h1>
-          </div>
+          <h1 className="sr-only">{text.title}</h1>
           <Brand className="only-narrow" />
           <div className="head-actions">
             <p className="source only-wide">{text.source}</p>
