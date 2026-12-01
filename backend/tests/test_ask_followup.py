@@ -117,10 +117,10 @@ def ask_env(monkeypatch: pytest.MonkeyPatch) -> dict:
         state["queued"].append((tbl_id, reason))
         return {"id": 1, "status": "queued"}
 
-    monkeypatch.setattr(qa, "understand", understand)
-    monkeypatch.setattr(qa, "_compute_fetching", compute_fetching)
-    monkeypatch.setattr(qa, "summary", lambda r: "요약")
-    monkeypatch.setattr(qa, "render", lambda r: "")
+    monkeypatch.setattr(qa.understanding, "understand", understand)
+    monkeypatch.setattr(qa.service, "_compute_fetching", compute_fetching)
+    monkeypatch.setattr(qa.wording, "summary", lambda r: "요약")
+    monkeypatch.setattr(qa.wording, "render", lambda r: "")
     monkeypatch.setattr(load_queue, "table_info", table_info)
     monkeypatch.setattr(load_queue, "enqueue", enqueue)
     monkeypatch.setattr(table_cache, "refresh_if_stale", refresh)
@@ -140,7 +140,7 @@ def test_unknown_indicator_is_not_asked_back(ask_env, monkeypatch) -> None:
     async def understand(question, trace=None):
         return {"type": "compare", "indicator": "반려동물 수", "regions": ["전국"]}
 
-    monkeypatch.setattr(qa, "understand", understand)
+    monkeypatch.setattr(qa.understanding, "understand", understand)
     asyncio.run(qa.ask("과거와 최근 반려동물 수 비교해줘"))
     assert ask_env["computed"] == 1
 
@@ -168,7 +168,7 @@ def test_computed_indicator_is_not_refreshed(ask_env, monkeypatch) -> None:
     async def understand(question, trace=None):
         return {"type": "value", "indicator": "총인구", "regions": ["전국"]}
 
-    monkeypatch.setattr(qa, "understand", understand)
+    monkeypatch.setattr(qa.understanding, "understand", understand)
     asyncio.run(qa.ask("최근 인구수"))
     assert ask_env["refresh"] == []
 

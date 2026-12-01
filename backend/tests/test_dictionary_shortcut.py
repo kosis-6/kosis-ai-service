@@ -39,10 +39,10 @@ def _answer(monkeypatch, parsed, decision, *, settings_gate=True):
         calls.append(question)
         return {"decision": decision, "reasons": ["x"] if decision == dict_binding.HAND_OFF else []}
 
-    monkeypatch.setattr(qa, "_compute_fetching", compute)
-    monkeypatch.setattr(qa, "summary", lambda r: "")
-    monkeypatch.setattr(qa, "render", lambda r: "")
-    monkeypatch.setattr(qa, "sources", lambda r: [])
+    monkeypatch.setattr(qa.service, "_compute_fetching", compute)
+    monkeypatch.setattr(qa.wording, "summary", lambda r: "")
+    monkeypatch.setattr(qa.wording, "render", lambda r: "")
+    monkeypatch.setattr(qa.wording, "sources", lambda r: [])
     monkeypatch.setattr(dict_binding, "shadow", shadow)
     monkeypatch.setattr(qa.ask_followup, "needs_year", lambda q: False)
     settings = qa.get_settings()
