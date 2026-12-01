@@ -140,7 +140,7 @@ def test_api_tells_how_long_to_wait(monkeypatch) -> None:
     async def fail(question: str, adjust=None) -> dict:
         raise HcxError("42901", "Too many requests", 429, retry_after=23.2)
 
-    monkeypatch.setattr(qa, "ask", fail)
+    monkeypatch.setattr(qa.service, "ask", fail)
     r = TestClient(app).post("/ask", json={"question": "서울 인구"})
     assert r.status_code == 429 and r.headers["Retry-After"] == "24"
     assert "약 24초 뒤" in r.json()["detail"]

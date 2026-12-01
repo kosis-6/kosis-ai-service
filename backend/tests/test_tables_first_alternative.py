@@ -120,7 +120,7 @@ def test_dictionary_age_alternative_also_looks_at_tables_first(
     monkeypatch.setattr(get_settings(), "alternative_answer", True)
     miss = {"status": "band_mismatch", "available_band_ranges": [[20, 24], [25, 29]]}
     monkeypatch.setattr(
-        qa, "compute", lambda q: {"status": "ok", "value": 5, "indicator": "사망자 수"}
+        qa.computing, "compute", lambda q: {"status": "ok", "value": 5, "indicator": "사망자 수"}
     )
     q = {"type": "value", "indicator": "사망자 수", "ages": [[23, 27]], "year": 2023}
     marked = qa._substituted(q, miss)
