@@ -73,13 +73,26 @@ def _name(ind: dict[str, Any]) -> str | None:
 
 
 SPAN_YEAR = re.compile(r"(?:19|20)\d{2}\s*년도?")
+SEX_WORD = re.compile(r"(?:남녀|남여|남자|여자|남성|여성|성)별?")
+JOINED = re.compile(r"(?<=\S)(?:와|과|이랑|랑|하고)\s+|\s*(?:및|,)\s*")
 
 
 def _without_conditions(span: str | None) -> str:
-    """대상 구절에서 연도 · 지역 말을 뗀 것 ('2020년 서울 인구' → '인구'). 계획은 그 조건을 따로
-    적는다 (override · search): 구절째로는 사전 이름이 되지 않아 답의 지표와 같은지 못 본다"""
-    words = SPAN_YEAR.sub(" ", span or "").split()
-    return " ".join(w for w in words if not indicators.find_regions(w))
+    """대상 구절에서 연도 · 지역 · 성별 말을 뗀 것 ('2020년 서울 남녀 인구' → '인구'). 계획은 그
+    조건을 따로 적는다 (override · search): 구절째로는 사전 이름이 되지 않아 답의 지표와 같은지
+    못 본다. 조건만 다른 구절을 이은 것('남자 인구와 여자 인구')은 그 하나의 지표다"""
+    pieces = [p for p in JOINED.split(span or "") if p.strip()]
+    bare = {_bare(p) for p in pieces}
+    if len(pieces) > 1 and len(bare) == 1:
+        return bare.pop()
+    return _bare(span or "")
+
+
+def _bare(span: str) -> str:
+    words = SPAN_YEAR.sub(" ", span).split()
+    return " ".join(
+        w for w in words if not indicators.find_regions(w) and not SEX_WORD.fullmatch(w)
+    )
 
 
 def targets(p: dict[str, Any] | None, parsed: dict[str, Any]) -> list[dict[str, Any]]:
@@ -134,13 +147,13 @@ def match(
     pairs = []
     for part in parts:
         name = part.get("indicator") or part.get("subject")
-        hit = next(
-            (t for t in left if _same(t["name"], name) or _same(t["span"], name)),
-            None,
-        )
-        if hit is not None:
+        # 여러 지역을 함께 답한 값(비교 · 순위)은 지역마다 물은 대상을 채운다
+        # ('서울 인구와 부산 인구')
+        room = max(1, len(part.get("ranking") or part.get("values") or []))
+        hits = [t for t in left if _same(t["name"], name) or _same(t["span"], name)][:room]
+        for hit in hits:
             left.remove(hit)
-        pairs.append((part, hit))
+        pairs.append((part, hits[0] if hits else None))
     return pairs, left
 
 
@@ -157,7 +170,17 @@ def answered(result: dict[str, Any] | None) -> list[dict[str, Any]]:
         return []
     if r.get("split_by") in ("indicator", "pair"):
         return [p for p in r.get("split") or [] if p.get("status") == "ok"]
-    return [r] if r.get("indicator") or r.get("subject") else []
+    if r.get("indicator") or r.get("subject"):
+        return [r]
+    # 한 지표를 남 · 여나 지역으로 나눠 답한 것: 맨 위에 지표 이름이 없어도 그 지표를 답했다.
+    # 나눈 값마다 물은 대상 하나를 채운다 ('남자 인구와 여자 인구')
+    leaves = [p for p in _flat(r) if p.get("status") == "ok"]
+    names = {p.get("indicator") or p.get("subject") for p in leaves}
+    return leaves if len(names) == 1 and None not in names else []
+
+
+def _flat(r: dict[str, Any]) -> list[dict[str, Any]]:
+    return [x for p in r.get("split") or [] for x in (_flat(p) if p.get("split") else [p])]
 
 
 def said(term: str | None, spans: list[str]) -> str | None:

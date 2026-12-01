@@ -204,6 +204,10 @@ def _side_by_side(question, parsed, ok, failed, trace, notes=()):
     }
     if len(parts) == 1:
         result = parts[0]
+    if failed:
+        # 계산하지 못해 답 끝에 밝힌 지표: 판정이 그 지표가 빠졌다고 걸고 다시 계산도 못 하면
+        # 밝힌 답을 그대로 낸다 (ask_session._loop_end)
+        result = {**result, "missed": [_span(t) for t in failed]}
     notes = [*notes, *(_missed_note(t) for t in failed)]
     # 지표마다의 조건은 이번에 계산한 답에서만 남긴다: 넘겨받은 parsed 에 남은 것은 앞 턴의
     # 조건일 수 있어 새로 계산한 표 조건을 덮는다

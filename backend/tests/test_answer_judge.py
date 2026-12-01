@@ -55,6 +55,23 @@ def test_describe_split_answer_and_single_value() -> None:
     assert "성별: 남" in text
 
 
+def test_split_header_names_the_axis_the_values_differ_on() -> None:
+    """지표가 다른 두 값은 성별 칸이 '계'와 빈 값으로 달라도 남녀로 나눈 답이 아니다"""
+    birth = {"status": "ok", "indicator": "출생아 수", "sex": "계", "value": 47445, "unit": "명"}
+    dogs = {"status": "ok", "indicator": "개 보유 가구", "value": 362646, "unit": "가구"}
+    text = answer_judge.describe({"status": "ok", "split": [birth, dogs]})
+    assert text.startswith("(답을 지표마다 계산해 함께 보여 줌: 2개)")
+    seoul = {**birth, "region": "서울특별시"}
+    busan = {**birth, "region": "부산광역시"}
+    assert answer_judge.describe({"status": "ok", "split": [seoul, busan]}).startswith(
+        "(답을 지역마다 계산해"
+    )
+    both = [{**seoul, "sex": "남"}, {**seoul, "sex": "여"}, {**busan, "sex": "남"}]
+    assert answer_judge.describe({"status": "ok", "split": both}).startswith(
+        "(답을 지역 · 남 · 여마다 계산해"
+    )
+
+
 def test_describe_is_none_without_a_value_answer() -> None:
     assert answer_judge.describe(None) is None
     assert answer_judge.describe({"status": "out_of_range"}) is None
@@ -279,8 +296,9 @@ def test_describe_says_which_of_two_split_values_is_larger() -> None:
     # 남 · 여를 따로 계산한 답: 결과에 비교 줄이 없어도 요약이 큰 쪽과 차이를 적는다
     part = {"status": "ok", "indicator": "이혼 건수", "unit": "건", "year": 2025}
     split = [{**part, "sex": "남", "value": 120}, {**part, "sex": "여", "value": 300}]
-    assert "형태: 두 값 비교 — 큰 쪽 여성 (차이 180건)" in answer_judge.describe(
-        {"status": "ok", "split": split}
+    assert (
+        "형태: 두 값을 각각 답하고 비교도 덧붙임 — 큰 쪽 여성 (차이 180건)"
+        in answer_judge.describe({"status": "ok", "split": split})
     )
     split = [{**part, "region": "가", "value": 5}, {**part, "region": "나", "value": 5}]
     assert "가와 나가 같음" in answer_judge.describe({"status": "ok", "split": split})
@@ -300,7 +318,7 @@ def test_two_different_indicators_are_not_described_as_a_comparison():
             {**base, "indicator": "외국인주민 수", "value": 444443},
         ],
     }
-    assert "두 값 비교" not in answer_judge.describe(two)
+    assert answer_judge.BOTH_AND_COMPARE not in answer_judge.describe(two)
     sexes = {
         "status": "ok",
         "split": [
@@ -308,7 +326,10 @@ def test_two_different_indicators_are_not_described_as_a_comparison():
             {**base, "indicator": "출생아 수", "sex": "여", "value": 1},
         ],
     }
-    assert "형태: 두 값 비교 — 큰 쪽 남성 (차이 1명)" in answer_judge.describe(sexes)
+    assert (
+        "형태: 두 값을 각각 답하고 비교도 덧붙임 — 큰 쪽 남성 (차이 1명)"
+        in answer_judge.describe(sexes)
+    )
 
 
 def test_describe_explains_couple_table_totals() -> None:

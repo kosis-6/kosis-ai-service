@@ -3676,6 +3676,13 @@ def _disclosed_left_out(res: dict, verdict: dict) -> bool:
     return any(indicators._norm(s) and indicators._norm(s) in said for s in spans)
 
 
+def _disclosed_missed(res: dict, verdict: dict) -> bool:
+    """판정 '다시'가 짚은 빠진 것이 계산하지 못했다고 답 끝에 밝힌 지표인가"""
+    spans = (res.get("result") or {}).get("missed") or []
+    said = indicators._norm(f"{verdict.get('missing') or ''} {verdict.get('reason') or ''}")
+    return any(indicators._norm(s) and indicators._norm(s) in said for s in spans)
+
+
 def judgeable(res: dict) -> bool:
     """판정할 답: 새 질문 · 되묻기에 답해 완성된 질문 · 조건을 바꾼 이어 묻기에 값으로 답한 것.
     이어 묻기는 그 말만으로는 질문 전체를 알 수 없어 앞 질문과 함께 판정한다(judge_question)"""
@@ -4203,6 +4210,12 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
         res["request_type"], res["question"] = kind, asked
         res.setdefault("trace", {})["answer_judge"] = record
         return
+    if _disclosed_missed(res, record.get("first") or {}):
+        # 판정이 짚은 것은 계산하지 못했다고 이미 밝힌 지표다. 다시 계산해도 못 구했으니 답한
+        # 지표의 값과 그 안내를 버리지 않는다 (Gemma 판정이 없을 때 나가는 답과 같다)
+        record["end"] = {"how": how, "case": "처음 답 그대로 (밝히고 못 구한 지표)"}
+        flow.add("고리 끝", "처음 답 그대로", f"{how}: 판정이 짚은 지표는 못 구했다고 밝힌 지표")
+        return
     if real and not any(a.get("computed") for a in real):
         last = next((a.get("fail_status") for a in reversed(real) if a.get("fail_status")), None)
         code = last if last in refusal.TEMPLATES else "partial_match"
@@ -4403,6 +4416,10 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
     if res.get("request_type") == CHANGE:
         # 이어 묻기에서 재계산 하나의 '답할 수 없음' 판정은 고리 종료 사유가 아니다.
         # 다른 행동으로 검증된 대체 답을 찾되, 고리가 끝나면 아래에서 거부된 원래 값을 제거한다.
+        record["continue_after_refusal"] = True
+    if first["verdict"] == "retry" and _disclosed_missed(res, first):
+        # 못 구했다고 밝힌 지표를 다시 찾아 본다. 다시 찾은 것이 답변 불가로 끝나도 답한 지표를
+        # 버리지 않는다 (고리 끝에서 처음 답을 그대로 낸다)
         record["continue_after_refusal"] = True
     record["shown"] = shown  # 후보 칸 다시가 후보마다 같은 질문 글로 판정한다
     res.setdefault("trace", {})["answer_judge"] = record
