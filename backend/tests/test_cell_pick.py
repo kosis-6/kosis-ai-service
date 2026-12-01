@@ -91,7 +91,44 @@ def test_choose_records_and_survives_llm_errors(monkeypatch) -> None:
 
 def test_schema_puts_picks_last_and_lets_read_as_be_null() -> None:
     shape = prompt.schema({"항목": 2})
-    assert list(shape["properties"]) == ["fits", "reason", "read_as", "picks"]
-    assert shape["required"] == ["fits", "reason", "read_as", "picks"]
+    assert list(shape["properties"]) == ["fits", "reason", "read_as", "together", "picks"]
+    assert shape["required"] == ["fits", "reason", "read_as", "together", "picks"]
     assert {"type": "null"} in shape["properties"]["read_as"]["anyOf"]
     assert "null로 둔다" in prompt.SYSTEM
+
+
+DAY_NIGHT = [
+    Group(0, "항목", [("T00", "상주인구"), ("T30", "주간 인구"), ("T40", "주간 인구 지수")], 3)
+]
+
+
+def test_decide_reads_cells_used_together() -> None:
+    """한 분류의 칸 여럿을 함께 써야 하는 질문 ('낮 인구가 밤 인구의 몇 배'): 칸을 질문 순서대로"""
+    raw = {
+        "fits": "예",
+        "reason": "r",
+        "read_as": [{"질문": "낮 인구", "표": "주간 인구"}],
+        "together": {"분류": "항목", "칸": ["2", "1"]},
+        "picks": {"항목": "정할 수 없음"},
+    }
+    picked = cell_pick.decide(raw, DAY_NIGHT)
+    assert picked.together == (0, ["T30", "T00"])
+    assert picked.unsure == [] and picked.forced == {}
+    assert picked.read_as == [("낮 인구", "주간 인구")]
+    assert cell_pick.result_label(raw, picked) == {"0": ["T30", "T00"]}
+
+
+@pytest.mark.parametrize(
+    "together",
+    [
+        None,
+        {"분류": "항목", "칸": ["2"]},
+        {"분류": "항목", "칸": ["2", "2"]},
+        {"분류": "없는 분류", "칸": ["1", "2"]},
+        {"분류": "항목", "칸": ["2", "9"]},
+    ],
+)
+def test_decide_ignores_cells_together_unless_two_listed_cells(together) -> None:
+    raw = {"fits": "예", "reason": "r", "together": together, "picks": {"항목": "1"}}
+    picked = cell_pick.decide(raw, DAY_NIGHT)
+    assert picked.together is None and picked.forced == {0: "T00"}

@@ -678,16 +678,24 @@ JOINT_MAX = 3  # 한 표 비율로 시도할 표 수
 
 
 def joint_candidates(h: dict, targets: list[dict]) -> list[dict]:
-    """비율의 분자 · 분모를 한 표에서 낼 후보: 두 지표의 후보에 모두 있는 표 + 질문 전체 상위 표
-    (조건 확인에 ✘가 없는 것). 탐색이 고른 표가 앞에 온다"""
+    """비율의 분자 · 분모(또는 함께 만족할 조건들)를 한 표에서 낼 후보: 모든 지표의 후보에 있는
+    표 + 질문 전체 상위 표 (조건 확인에 ✘가 없는 것). 탐색이 고른 표가 앞에 온다"""
     if len(targets) < 2:
         return []
-    per = [{c.get("tbl_id"): c for c in t.get("candidates") or []} for t in targets[:2]]
-    both = [per[0][i] for i in per[0] if i in per[1]]
+    # 모든 지표의 후보에 있는 표: 지표가 셋이면 셋 다 (앞 둘만 보면 '농업 종사 남자' · '어업 종사
+    # 남자'처럼 후보가 같은 두 지표의 표가 질문 전체 상위 표를 밀어낸다)
+    per = [{c.get("tbl_id"): c for c in t.get("candidates") or []} for t in targets]
+    both = [per[0][i] for i in per[0] if all(i in other for other in per[1:])]
+    # 항목 조건(item:) ✘는 보지 않는다: 칸에 반영했는지는 계산이 확인한다
+    # (dynamic_indicator.skip_reason 과 같은 기준, '농업'을 '농림어업종사자' 칸으로)
     whole = [
         c
         for c in h.get("whole") or []
-        if not any(v is False for v in (c.get("checks") or {}).values())
+        if not any(
+            v is False
+            for k, v in (c.get("checks") or {}).items()
+            if not k.startswith(dynamic_indicator.ITEM_CHECK)
+        )
     ]
     out: list[dict] = []
     for c in sorted(both, key=lambda c: not c.get("picked")) + whole:
@@ -720,11 +728,13 @@ async def _one_table_ratio(
     }
     trace.setdefault("dynamic", []).extend(sub.get("dynamic") or [])
     r = (res or {}).get("result") or {}
+    # 한 분류의 두 칸을 견준 답('주간 인구가 상주인구보다 … 많습니다 (3.48배)')도 몇 배를 담았다
+    times = "times" in (r.get("parts_op") or {})
     if (
         res
         and res.get("status") == "ok"
         and not res.get("clarification")
-        and r.get("kind") == "ratio"
+        and (r.get("kind") == "ratio" or times)
     ):
         res.setdefault("trace", {})
         r.setdefault("notes", []).append("분자와 분모를 한 통계표에서 계산했습니다")

@@ -40,6 +40,8 @@ class Picked:
     unsure: list[Group] = field(default_factory=list)
     read_as: list[tuple[str, str]] = field(default_factory=list)
     reason: str = ""
+    # 한 분류의 칸 여럿을 함께 써야 하는 질문 (두 칸의 차이 · 몇 배, 칸들의 합): (분류, 칸 코드들)
+    together: tuple[int, list[str]] | None = None
 
     def notice(self) -> str | None:
         if not self.read_as:
@@ -106,8 +108,18 @@ def decide(raw: dict | None, groups: list[Group]) -> Picked | None:
             out.forced[g.no] = g.cells[int(value) - 1][0]
         else:
             out.unsure.append(g)
+    if (together := _together(raw.get("together"), groups)) is not None:
+        no, codes = together
+        out.together = together
+        out.forced.pop(no, None)
+        out.unsure = [g for g in out.unsure if g.no != no]
+    else:
+        codes = []
     chosen = [
-        _compact(name) for g in groups for code, name in g.cells if out.forced.get(g.no) == code
+        _compact(name)
+        for g in groups
+        for code, name in g.cells
+        if out.forced.get(g.no) == code or code in codes
     ]
     for pair in raw.get("read_as") or []:
         if not isinstance(pair, dict):
@@ -116,6 +128,27 @@ def decide(raw: dict | None, groups: list[Group]) -> Picked | None:
         if a and b and _compact(a) != _compact(b) and any(_compact(b) in n for n in chosen):
             out.read_as.append((a, b))
     return out
+
+
+MAX_TOGETHER = 8
+
+
+def _together(raw: Any, groups: list[Group]) -> tuple[int, list[str]] | None:
+    """together 응답 → (분류 번호, 칸 코드들). 목록에 있는 서로 다른 칸이 둘 이상일 때만"""
+    if not isinstance(raw, dict) or not isinstance(raw.get("칸"), list):
+        return None
+    key = str(raw.get("분류") or "").strip()
+    g = next((g for k, g in zip(keys_of(groups), groups, strict=True) if k == key), None)
+    if g is None:
+        return None
+    codes: list[str] = []
+    for value in raw["칸"]:
+        value = str(value).strip()
+        if value.isdigit() and 1 <= int(value) <= len(g.cells):
+            code = g.cells[int(value) - 1][0]
+            if code not in codes:
+                codes.append(code)
+    return (g.no, codes) if 2 <= len(codes) <= MAX_TOGETHER else None
 
 
 @llm_calls.staged("cell_pick")
@@ -174,7 +207,10 @@ def result_label(raw: dict | None, picked: Picked | None):
         if picked.unsure:
             cut = raw is not None and not isinstance(raw.get("picks"), dict)
             return UNSURE_CUT if cut else UNSURE
-        return {str(k): v for k, v in picked.forced.items()}
+        out: dict[str, Any] = {str(k): v for k, v in picked.forced.items()}
+        if picked.together:
+            out[str(picked.together[0])] = list(picked.together[1])
+        return out
     if raw and raw.get("fits") == prompt.NO:
         return "표에 없음"
     return "응답 해석 실패"

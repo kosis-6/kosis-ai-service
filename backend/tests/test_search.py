@@ -1559,3 +1559,26 @@ def test_spouse_condition_is_found_in_cells() -> None:
     )
     s = sl.correct("외국인 아내와의 이혼 건수", sl.empty_slots("외국인 아내와의 이혼 건수"))
     assert s["spouse"] == "외국인 아내" and se.check(t, s)["spouse"]
+
+
+def test_cells_split_by_sex_count_as_male_and_female_values() -> None:
+    """'기대수명 - 남' · '기대수명 - 여'처럼 한 값을 성별로 나눈 칸도 성별이 있는 표다"""
+    classes = [
+        {
+            "name": "기본항목별",
+            "sample_values": [
+                "사망자수(명)",
+                "기대수명(출생시 기대여명)",
+                "기대수명(출생시 기대여명) - 남",
+                "기대수명(출생시 기대여명) - 여",
+            ],
+        }
+    ]
+    t = se.prepare(
+        [_t("L", "사망자수, 조사망률, 기대수명", 1970, 2025, "FL", classifications=classes)]
+    )[0]
+    assert t["male_value"] and t["female_value"]
+    s = _slots("기대수명 여자가 남자보다 몇 년 길어", "기대수명", classes=["성별"])
+    assert se.check(t, s) == {"class:성별": True}
+    plain = se.prepare([_t("P", "남구 인구", 2010, 2020, "FP")])[0]
+    assert not plain["male_value"] and not plain["female_value"]

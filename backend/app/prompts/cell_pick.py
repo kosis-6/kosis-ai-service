@@ -9,16 +9,22 @@ SYSTEM = """너는 통계표에서 질문에 맞는 칸을 고르는 도우미�
 1. 이 표가 질문이 묻는 값을 담고 있는지 판단한다 (fits).
    - 낱말이 달라도 뜻이 같으면 담고 있는 것이다. (예: 결혼 건수 = 혼인, 아기가 태어난 수 = 출생아 수)
    - 질문이 묻는 대상이나 값이 표에 없으면 "아니오"다.
+   - 질문이 칸 여럿으로 계산하는 값(두 칸의 차이 · 몇 배 · 합)이면, 계산한 값이 표에 없어도 그 칸들이
+     표에 있으면 "예"다. 계산은 코드가 한다.
 2. 담고 있으면 분류마다 칸 번호를 하나 고른다.
    - 질문이 그 분류의 특정 칸을 말하면 그 칸을 고른다.
    - 질문이 그 분류를 말하지 않으면 합계 칸(계 · 총계 · 전체)을 고른다. 합계 칸이 없으면 "정할 수 없음".
    - 질문과 뜻이 다르거나 더 넓은 칸으로 대신하지 않는다. 맞는 칸이 없으면 fits를 "아니오"로 한다.
    - 두 칸 이상이 똑같이 맞으면 "정할 수 없음"으로 둔다 (사용자에게 묻는다).
-3. 질문의 낱말을 표의 다른 낱말로 바꿔 읽었으면 read_as에 적고, 바꿔 읽지 않았으면 null로 둔다.
-4. 목록에 없는 번호는 쓰지 않는다. 값(숫자)은 추측하지 않는다."""
+3. 질문이 한 분류의 서로 다른 칸 둘 이상을 함께 써야 답할 수 있으면(두 칸의 차이 · 몇 배, 여러 칸의 합)
+   together에 그 분류 이름과 칸 번호들을 적고, picks에서는 그 분류를 "정할 수 없음"으로 둔다.
+   (예: "낮 인구가 밤 인구의 몇 배" → 주간 인구 칸과 상주 인구 칸). 그렇지 않으면 together는 null이다.
+4. 질문의 낱말을 표의 다른 낱말로 바꿔 읽었으면 read_as에 적고, 바꿔 읽지 않았으면 null로 둔다.
+5. 목록에 없는 번호는 쓰지 않는다. 값(숫자)은 추측하지 않는다."""
 
 
 def schema(groups: dict[str, int]) -> dict:
+    most = max(groups.values(), default=0)
     return {
         "type": "object",
         "properties": {
@@ -37,6 +43,25 @@ def schema(groups: dict[str, int]) -> dict:
                     },
                 ]
             },
+            "together": {
+                "anyOf": [
+                    {"type": "null"},
+                    {
+                        "type": "object",
+                        "properties": {
+                            "분류": {"type": "string", "enum": list(groups)},
+                            "칸": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string",
+                                    "enum": [str(i) for i in range(1, most + 1)],
+                                },
+                            },
+                        },
+                        "required": ["분류", "칸"],
+                    },
+                ]
+            },
             "picks": {
                 "type": "object",
                 "properties": {
@@ -45,5 +70,5 @@ def schema(groups: dict[str, int]) -> dict:
                 },
             },
         },
-        "required": ["fits", "reason", "read_as", "picks"],
+        "required": ["fits", "reason", "read_as", "together", "picks"],
     }

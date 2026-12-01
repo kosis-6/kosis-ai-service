@@ -918,3 +918,59 @@ def test_each_value_needs_dictionary_indicators(world) -> None:
     found = _found([_target("농업 종사자"), _target("외국인 혼인")], "intersect")
     res, _ = run("농사짓는 남자가 외국 여자랑 결혼한 건수", found)
     assert res["status"] == "no_joint_table"
+
+
+def test_ratio_accepts_two_cells_compared_in_one_table(world) -> None:
+    """'낮 인구가 밤 인구의 몇 배': 한 표의 두 칸을 견준 답(차이 · 몇 배)이면 그 답을 쓴다"""
+
+    def one_table(parsed):
+        return {
+            "status": "ok",
+            "answer": "주간 인구가 상주인구보다 289,347명 많습니다 (3.48배).",
+            "result": {
+                "status": "ok",
+                "value": 289347,
+                "year": 2010,
+                "parts_op": {"op": "compare", "higher": "주간 인구", "times": 3.48},
+            },
+            "parsed": {},
+        }
+
+    q = "2010년 서울 중구 낮 인구가 밤 인구의 몇 배였어?"
+    world["values"] = {
+        q: one_table,
+        "낮 인구": _value("낮 인구", 1),
+        "밤 인구": _value("밤 인구", 3),
+    }
+    found = _found(
+        [_target("낮 인구", cands=("T1", "T9")), _target("밤 인구", cands=("T9", "T3"))], "ratio"
+    )
+    res, trace = run(q, found)
+    assert res["result"]["parts_op"]["times"] == 3.48
+    assert [a[0] for a in world["asked"]] == [q]
+
+
+def test_joint_candidates_ignore_item_checks() -> None:
+    """질문 전체 상위 표의 항목 조건(item:) ✘는 칸을 계산할 때 확인하므로 후보에서 빼지 않는다"""
+    h = {
+        "whole": [
+            {"tbl_id": "W1", "checks": {"year": True, "item:농업": False}},
+            {"tbl_id": "W2", "checks": {"year": False}},
+        ]
+    }
+    targets = [_target("농업 종사 남자", cands=("A",)), _target("외국인과 혼인", cands=("B",))]
+    assert [c["tbl_id"] for c in multi_indicator.joint_candidates(h, targets)] == ["W1"]
+
+
+def test_joint_candidates_need_every_target() -> None:
+    """지표가 셋이면 세 지표의 후보에 모두 있는 표만 '함께 있는 표'다: 후보가 같은 앞 두 지표의
+    표가 질문 전체 상위 표를 밀어내지 않는다"""
+    h = {"whole": [{"tbl_id": "W1", "checks": {"year": True}}]}
+    targets = [
+        _target("농업 종사 남자", cands=("A", "B", "C")),
+        _target("어업 종사 남자", cands=("A", "B", "C")),
+        _target("외국인과 혼인", cands=("D",)),
+    ]
+    assert [c["tbl_id"] for c in multi_indicator.joint_candidates(h, targets)] == ["W1"]
+    two = targets[:2]
+    assert [c["tbl_id"] for c in multi_indicator.joint_candidates(h, two)] == ["A", "B", "C"]
