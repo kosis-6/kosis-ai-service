@@ -299,17 +299,21 @@ body[data-page="chat"] {
 .notice-title { font-size: 16px; font-weight: 600; line-height: 24px; }
 .notice-text { color: var(--muted); line-height: 22px; white-space: pre-line; }
 
+/* 첫 줄 오른쪽에 KOSIS 링크를 두고 나머지 줄은 카드 너비를 다 쓴다 (링크는 읽는 순서상 맨 끝) */
 .card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 24px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 16px 20px;
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: 16px;
   background: var(--panel);
   box-shadow: 0 1px 2px rgb(0 0 0 / .04);
 }
+.card > * { grid-column: 1 / -1; }
+.card > .card-top { grid-column: 1; }
+.card > .kosis-link { grid-column: 2; grid-row: 1; justify-self: end; }
 .card-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .card-badge {
   padding: 2px 8px;
@@ -320,10 +324,24 @@ body[data-page="chat"] {
   font-weight: 500;
   line-height: 18px;
 }
-.card h3 { font-size: 18px; font-weight: 600; line-height: 28px; }
-.card-meta { color: var(--muted); font-size: 12px; line-height: 18px; white-space: pre-wrap; }
-.card-path, .card-versions { color: var(--muted); font-size: 12px; line-height: 16px; white-space: pre-wrap; }
+.card h3 { margin-top: 6px; font-size: 16px; font-weight: 600; line-height: 24px; }
+.card-meta { color: var(--muted); font-size: 13px; line-height: 20px; }
+.card-path, .card-versions { color: var(--muted); font-size: 12px; line-height: 18px; white-space: pre-wrap; }
+.card > .pills { gap: 6px; margin: 4px 0 2px; }
+.card .pill, .alt-card .pill { min-height: 24px; padding: 2px 8px; border-color: transparent; border-radius: 6px; background: var(--bad-soft); color: var(--bad); }
+.card .pill.on, .alt-card .pill.on { border-color: transparent; background: var(--accent-soft); color: var(--ok); }
 .card-link { height: 44px; }
+.btn.kosis-link {
+  height: 32px;
+  padding: 0 12px;
+  gap: 4px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  font-size: 13px;
+  line-height: 20px;
+}
+.btn.kosis-link:hover { background: #dcebd9; }
+.btn.kosis-link .icon { color: var(--sage); }
 .card-notes { margin: 0; padding-left: 16px; color: var(--muted); font-size: 12px; line-height: 18px; }
 
 .mode-tabs { gap: 4px; padding: 8px 20px; border-bottom: 1px solid var(--line); background: var(--sidebar); }
@@ -622,7 +640,6 @@ button.pill:active { transform: scale(0.97); }
   background: var(--panel);
 }
 .alt-card h3 { font-size: 16px; font-weight: 600; line-height: 24px; }
-.alt-card .btn { height: 40px; }
 .sheet-body > .btn.secondary { height: 52px; white-space: normal; }
 .report-picks { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .report-pick { display: flex; align-items: flex-start; gap: 12px; padding: 16px 20px; border-radius: 16px; background: var(--panel); cursor: pointer; }
@@ -673,7 +690,11 @@ button.pill:active { transform: scale(0.97); }
   .head-btn { height: 36px; padding: 0 12px; white-space: nowrap; }
   .log { padding: 20px; gap: 20px; }
   .msg.bot { gap: 8px; }
-  .card, .choices, .chart-card { padding: 20px; }
+  .choices, .chart-card { padding: 20px; }
+  .card { padding: 16px; }
+  /* 좁은 화면에서는 첫 줄이 좁아지므로 KOSIS 링크를 카드 끝으로 내린다 */
+  .card > .card-top { grid-column: 1 / -1; }
+  .card > .kosis-link { grid-column: 1 / -1; grid-row: auto; justify-self: start; margin-top: 6px; }
   .sources li { grid-template-columns: auto 1fr; }
   .source-link { grid-column: 2; grid-row: auto; }
   .card-link, .card .btn { max-width: 100%; }
