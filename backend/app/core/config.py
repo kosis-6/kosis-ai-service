@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     # 표 찾기 · LLM 호출이 든다). 3이면 지표 3개까지 물은 질문은 사전 답이 모두 놓쳐도 다 채운다.
     # 넘친 대상은 계산하지 않고 답 끝에 알린다 (ASKED_FILL_MAX)
     asked_fill_max: int = 3
+    # 답 판정 입력에 "고른 항목이 그 표의 합계 칸일 때 같은 축의 다른 칸 이름"을 더한다. 판정은 고른
+    # 칸 이름만 봐서, 조건을 버린 전체 값('가구-계')을 표 제목만 보고 통과시켰다
+    # (JUDGE_SIBLING_CELLS)
+    judge_sibling_cells: bool = True
     # 이어 묻는 말 판단을 LLM이 먼저: 직전 질문 · 조건 · 답을 주고
     # followup / new / unclear 와 혼자 서는 완전한 질문 한 문장을 받아 새 질문 경로에 넣는다.
     # 켜지면 ratio_followup 부터 뒤의 코드 규칙(비율 후속 · 지역만 바꾸기 · 구별로 · 구성비로 ·

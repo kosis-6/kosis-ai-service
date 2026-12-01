@@ -473,3 +473,25 @@ def test_two_points_line_needs_both_years_in_the_series() -> None:
     series = [{"year": 2011, "value": 10}, {"year": 2012, "value": 9}]
     res = {"status": "ok", "indicator": "총인구", "region": "서울특별시", "series": series}
     assert "형태 설명" not in answer_judge.describe(res, {"two_points": [2010, 2012]})
+
+
+def test_total_item_cell_shows_its_sibling_cells(monkeypatch) -> None:
+    """(12/01) 표에서 바로 계산한 답이 항목 축의 합계 칸을 골랐으면 판정 입력에 같은 축의 다른 칸
+    이름을 더한다 (조건을 버린 전체 값인지 판정이 알 수 있게). 합계 칸이 아니면 더하지 않는다"""
+    from app.services import dynamic_indicator as di
+
+    items = di.Dim(0, "항목", {"T0": "가구-계", "T1": "갑 보유가구-계", "T2": "갑 미보유가구-계"})
+    monkeypatch.setattr(di, "schema", lambda tbl_id: ([items], 1, "시도"))
+
+    def result(code: str) -> dict:
+        cell = {"table": "T", "filters": {"item_key": [code]}}
+        return {"status": "ok", "method": "dynamic", "value": 1, "source_cell": cell}
+
+    line = answer_judge.total_cell_siblings(result("T0"))
+    assert "'가구-계'" in line and "갑 보유가구-계, 갑 미보유가구-계" in line
+    plain = di.Dim(0, "항목", {"A": "총인구", "B": "남자", "C": "여자"})
+    monkeypatch.setattr(di, "schema", lambda tbl_id: ([plain], 1, "시도"))
+    assert answer_judge.total_cell_siblings(result("B")) == ""
+    assert (
+        answer_judge.total_cell_siblings({"status": "ok", "value": 1}) == ""
+    )  # 사전 답은 해당 없음

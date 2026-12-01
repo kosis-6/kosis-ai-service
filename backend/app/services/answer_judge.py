@@ -409,7 +409,45 @@ def user_text(
     if used := data_used(result):
         lines.append(f"실제로 쓴 자료 시점: {used}")
     lines += ["결과: 답함", summary]
+    if get_settings().judge_sibling_cells and (cells := total_cell_siblings(result)):
+        lines.append(cells)
     return "\n".join(lines)
+
+
+MAX_SIBLINGS = 8
+
+
+def total_cell_siblings(result: dict[str, Any] | None) -> str:
+    """표에서 바로 계산한 답이 항목 축의 합계 칸('가구-계')을 골랐을 때, 같은 축의 다른 칸 이름.
+    판정은 고른 칸 이름만 보므로 그 칸이 '조건을 걸지 않은 전체'인지, 질문의 조건에 맞는 칸이
+    따로 있는지 알 수 없었다. 합계 칸이 아니거나 다른 칸이 없으면 빈 문자열"""
+    from app.services import dynamic_indicator as di
+
+    said: list[str] = []
+    for p in leaves(result or {}):
+        cell = p.get("source_cell") or {}
+        picked = (cell.get("filters") or {}).get("item_key") or []
+        if p.get("method") != "dynamic" or not cell.get("table") or len(picked) != 1:
+            continue
+        try:
+            dims = di.schema(cell["table"])[0]
+        except Exception:
+            continue
+        axis = next((d for d in dims if d.no == 0), None)
+        if axis is None or picked[0] not in axis.codes:
+            continue
+        name = axis.codes[picked[0]]
+        others = [n for c, n in axis.codes.items() if c != picked[0]]
+        if not di.is_subtotal(name) or len(others) < 2:
+            continue
+        more = " 등" if len(others) > MAX_SIBLINGS else ""
+        line = (
+            f"고른 항목 '{name}'은(는) 이 통계표 항목 가운데 전체를 합친 칸입니다. "
+            f"같은 통계표의 다른 항목: {', '.join(others[:MAX_SIBLINGS])}{more}"
+        )
+        if line not in said:
+            said.append(line)
+    return "\n".join(said)
 
 
 # 답의 안내 문장 중 자료 시점을 밝히는 것 (qa._add_latest_note · _add_data_end_note 가 붙인다)
