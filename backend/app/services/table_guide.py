@@ -339,6 +339,53 @@ SEX_SAID = {
     "여": re.compile(r"여(자|성)|남녀|(?<![구특])성별"),
 }
 YEAR_SAID = re.compile(r"(?:19|20)\d{2}(?!\d|\s*세대)")
+REVIEW_COVERS = ("exact", "partial")
+# 계획이 지표를 나눠 계산하는 방법. 질문 전체를 바로 주는 표가 없어도 지표마다 표가 있으면 계산한다
+SPLIT_OPS = ("ratio", "diff", "sum", "compare", "which_larger")
+
+
+def review_split(
+    result: dict[str, Any], status: str | None, multi_result: dict[str, Any], plan: dict[str, Any]
+) -> bool:
+    """질문 전체 검토가 '맞는 표 없음'(match none)이지만 계획이 지표를 둘 이상으로 나눠 계산하는가.
+
+    검토는 질문 전체("외국인 아내와 결혼한 사람 중 이혼한 사람의 비율")를 바로 주는 표를 찾는다.
+    비율 · 차이를 바로 주는 표가 없으면 '없음'이라 하지만, 분자 · 분모는 지표마다 표가 있을 수
+    있다. 이때 지표별 후보를 버리면 계산이 시작되지 않는다 (11/30 세진).
+    검토가 아니라 범위 밖 낱말(off_domain)로 거른 것 · 두 조건을 함께 센 대상(intersect)은 그대로"""
+    if status != "out_of_scope" or multi_result.get("mode") != "multi":
+        return False
+    pick = result.get("llm_pick") or {}
+    if not pick.get("raw") or pick.get("off_domain"):
+        return False
+    if (pick["raw"] or {}).get("match") != "none":
+        return False
+    return (plan.get("combine") or {}).get("op") in SPLIT_OPS
+
+
+def plan_outside(
+    plan: dict[str, Any], result: dict[str, Any], status: str | None
+) -> tuple[list[str], list[str]]:
+    """계획기가 범위 밖으로 본 지표 (남길 것, 버린 것).
+
+    계획기는 카탈로그 설명만 보고 범위를 정하고, 표 찾기 검토(llm_pick)는 찾은 표를 보고 정한다.
+    계획이 지표를 모두 범위 밖으로 봤는데 검토가 질문 주제를 다루는 표를 골랐으면(match exact ·
+    partial) 두 판단이 맞선다: 표를 실제로 본 검토를 따르고 계획의 범위 밖은 버린다
+    ('개 키우는 가구'를 다른 부처 조사로 봤지만 인구총조사 표가 있는 경우).
+    범위 안 지표가 하나라도 있으면 검토가 고른 표는 그 지표의 표일 수 있어 계획을 그대로 둔다."""
+    outside = [str(o) for o in plan.get("out_of_scope") or []]
+    inds = plan.get("indicators") or []
+    if not outside or status not in COMPUTABLE:
+        return outside, []
+    if not inds or any(i.get("scope") != "out" for i in inds):
+        return outside, []
+    pick = result.get("llm_pick") or {}
+    picked = (result.get("table") or {}).get("tbl_id")
+    if not picked or pick.get("pick") != picked:
+        return outside, []
+    if (pick.get("raw") or {}).get("match") not in REVIEW_COVERS:
+        return outside, []
+    return [], outside
 
 
 def build_handoff(
@@ -369,13 +416,27 @@ def build_handoff(
             whole = _whole_candidates(result, by_id, families, slots, picked_id)
         else:
             targets = [_single_target(result, understanding, by_id, families, slots)]
+    split = not targets and review_split(result, status, multi_result, plan)
+    if split:
+        targets = [
+            _indicator_target(ind, understanding, by_id, families, "")
+            for ind in multi_result.get("indicators") or []
+        ]
+        split = any(t["candidates"] for t in targets)
+        if not split:
+            targets = []
 
     combine = plan.get("combine") or {}
     pick = result.get("llm_pick") or {}
+    outside, overruled = plan_outside(plan, result, status)
     return {
         "version": HANDOFF_VERSION,
         "question": question,
-        "status": status,
+        # 질문 전체 검토는 '없음'이지만 지표마다 계산할 수 있음 (review_split): 계산 쪽이 지표별
+        # 후보로 계산하게 partial_match 로 넘긴다. 응답(found)의 status 는 out_of_scope 그대로라
+        # 계산이 못 하면 지금처럼 거절로 끝난다
+        "status": "partial_match" if split else status,
+        **({"review_split": pick.get("raw", {}).get("reason")} if split else {}),
         "understanding": understanding,
         "targets": targets,
         "whole": whole,  # 지표가 여럿일 때 질문 전체로 찾은 상위 표 (한 표 비율 후보)
@@ -386,7 +447,9 @@ def build_handoff(
             "note": combine.get("note"),
             "num": combine.get("num") or None,
             "den": combine.get("den") or None,
-            "out_of_scope": list(plan.get("out_of_scope") or []),
+            "out_of_scope": outside,
+            # 계획은 범위 밖으로 봤지만 표 찾기 검토가 맞는 표를 골라 버린 것 (plan_outside)
+            **({"scope_overruled": overruled} if overruled else {}),
             # 재계획(agent/replan.py)이 내는 칸: which_larger의 pair, sum의 over, rank의 within·axis
             **{
                 k: combine.get(k)
@@ -639,6 +702,8 @@ def _indicator_target(
             break
     return {
         "span": ind.get("span"),
+        # 계획이 표 제목처럼 쓴 검색어 (비율 답의 이름이 구절로는 꼬일 때 씀: multi_indicator)
+        "search": ind.get("search"),
         "merged_spans": list(ind.get("merged_spans") or []),
         "scope": ind.get("scope") or "in",
         "role": ind.get("role"),

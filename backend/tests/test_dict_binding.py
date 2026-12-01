@@ -58,7 +58,7 @@ def test_unbound_condition_hands_off(monkeypatch) -> None:
         "spec",
         lambda n: {"sources": [{"table": "DT_X", "item_id": "T10"}]},
     )
-    monkeypatch.setattr("app.services.qa.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     u = {"topic": "출생아 수", "conditions": {"items": ["세쌍둥이 이상"], "classes": []}}
     rec = _run(
         monkeypatch,
@@ -79,7 +79,7 @@ def test_plain_question_keeps_the_answer(monkeypatch) -> None:
         "spec",
         lambda n: {"sources": [{"table": "DT_X", "item_id": "T10"}]},
     )
-    monkeypatch.setattr("app.services.qa.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     u = {
         "topic": "출생아 수",
         "conditions": {"items": [], "classes": ["성별"]},
@@ -115,7 +115,7 @@ def test_filter_cells_are_decided_by_the_dictionary(monkeypatch) -> None:
     items = Dim(0, "항목", {"H": "등록외국인"})
     nation = Dim(3, "국적별", {"B001": "계", "B002": "베트남", "B003": "중국"})
     monkeypatch.setattr(dict_binding.indicators, "spec", _spec({"c3_id": "B001"}))
-    monkeypatch.setattr("app.services.qa.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     u = {"topic": "등록외국인 수", "conditions": {"items": [], "classes": ["국적"]}}
     rec = _run(
         monkeypatch,
@@ -142,7 +142,7 @@ def test_filter_cells_are_decided_by_the_dictionary(monkeypatch) -> None:
 def test_period_and_grounded_topic_do_not_hand_off(monkeypatch) -> None:
     items = Dim(0, "항목", {"H": "등록외국인"})
     monkeypatch.setattr(dict_binding.indicators, "spec", _spec({}))
-    monkeypatch.setattr("app.services.qa.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     u = {"topic": "외국인 등록자", "conditions": {"items": [], "classes": [], "year": 2030}}
     parsed = {"indicator": "등록외국인 수", "grounded": True, "year": 2030}
     rec = _run(monkeypatch, "등록외국인 몇 명이야?", parsed, RESULT, [items], u)
@@ -170,7 +170,7 @@ def test_age_substitution_checks_remaining_conditions(monkeypatch, topic, condit
         "canonical_name",
         {"미혼": "미혼 비율", "미혼 비율": "미혼 비율", "등록외국인 수": "등록외국인 수"}.get,
     )
-    monkeypatch.setattr("app.services.qa.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     filters = ["33세 이상 38세 이하"] + ([condition] if condition else [])
     rec = _run(
         monkeypatch,
@@ -190,7 +190,7 @@ def test_age_substitution_checks_remaining_conditions(monkeypatch, topic, condit
 
 
 PET_DIMS = [Dim(0, "항목", {"T0": "일반가구", "T1": "1인"}), Dim(1, "시도", {"00": "전국"})]
-VOCAB = {"고양이", "단일고양이", "개", "아파트", "1인", "가구"}
+VOCAB = {"고양이", "단일고양이", "개", "아파트", "1인", "가구", "차이", "한국", "전부", "수도권"}
 
 
 @pytest.mark.parametrize(
@@ -201,6 +201,10 @@ VOCAB = {"고양이", "단일고양이", "개", "아파트", "1인", "가구"}
         ("강아지 키우는 1인 가구", ["개"]),  # 일상어는 표의 말로
         ("2020년 서울 1인 가구 수", []),  # 표의 칸 · 지표 이름 · 지역 · 연도는 조건이 아님
         ("1인 가구 비율 변화", []),  # 값의 종류 · 변화를 묻는 말
+        # (12/01) 관계 · 전국 · 더하기 · 권역의 말은 다른 표에 칸이 있어도 조건이 아님
+        ("서울이랑 부산 1인 가구 차이", []),
+        ("한국 인구 중 1인 가구", []),
+        ("수도권 1인 가구 전부 몇 가구", []),
     ],
 )
 def test_question_word_from_another_table_is_an_unreflected_condition(
@@ -234,7 +238,7 @@ def _pop_spec(monkeypatch, source=None):
         "spec",
         lambda n: {"name": "총인구", "sources": [source or {"table": "DT_X"}]},
     )
-    monkeypatch.setattr("app.services.qa.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
 
 
 def test_age_breakdown_asked_by_a_composition_split_by_age_keeps_the_answer(monkeypatch) -> None:

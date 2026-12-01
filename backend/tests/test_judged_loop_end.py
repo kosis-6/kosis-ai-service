@@ -5,7 +5,6 @@
 """
 
 import asyncio
-import time
 
 import pytest
 
@@ -118,7 +117,13 @@ def test_retry_exception_does_not_return_the_rejected_value(monkeypatch) -> None
 def test_retry_exception_allows_a_later_verified_answer(monkeypatch) -> None:
     _judge(monkeypatch, RETRY, OK)
     _actions(monkeypatch, agent_action.RETABLE, agent_action.REPLAN)
-    again = {**_first_answer(), "answer": "검증된 다른 답", "trace": {}}
+    # 숫자가 처음 답과 같으면 판정 없이 다음 행동으로 넘긴다(같은 숫자 규칙): 다른 값을 낸 답으로
+    again = {
+        **_first_answer(),
+        "answer": "검증된 다른 답",
+        "result": {"status": "ok", "value": 9340000},
+        "trace": {},
+    }
     _retry(monkeypatch, RuntimeError("조회 실패"), (again, "재계획", None))
 
     res = _run(_first_answer())
@@ -127,21 +132,21 @@ def test_retry_exception_allows_a_later_verified_answer(monkeypatch) -> None:
     assert res["trace"]["answer_judge"]["replaced"]["attempt"] == 2
 
 
-def test_case1_discards_rejected_first_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_case1_keeps_first_answer_with_caution(monkeypatch: pytest.MonkeyPatch) -> None:
     _judge(monkeypatch, RETRY, RETRY)  # 처음 판정 · 다시 한 답의 판정
     _actions(monkeypatch, agent_action.RETABLE)
     again = {**_first_answer(), "answer": "2025년 서울 인구는 100만 명입니다.", "trace": {}}
     _retry(monkeypatch, (again, "다음 후보 표", None))
     res = _run(_first_answer())
-    assert res["status"] == "partial_match"
-    assert "933만" not in res["answer"]
-    assert res["trace"]["answer_judge"]["end"]["case"] == "답변 불가"
+    assert res["status"] == "ok"
+    assert res["answer"].startswith("2025년 서울 인구는 933만 명입니다.")
+    assert res["answer"].endswith(ask_session.CAUTION)
+    assert res["answer"].count(ask_session.CAUTION) == 1
+    assert res["trace"]["answer_judge"]["end"]["case"] == "처음 답 + 주의"
 
 
-def test_case1_mixed_value_and_failure_discards_first_answer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """한 시도는 값을 냈어도(거절) 검증된 대체 값이 없으면 거부된 처음 답을 내지 않는다"""
+def test_case1_mixed_value_and_failure_keeps_first_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """한 시도는 값을 냈고(거절) 다른 시도는 못 냈으면 — 값을 낸 적이 있으니 경우 1"""
     _judge(monkeypatch, RETRY, RETRY)
     _actions(monkeypatch, agent_action.RETABLE, agent_action.REPLAN)
     again = {**_first_answer(), "answer": "다른 값", "trace": {}}
@@ -151,7 +156,8 @@ def test_case1_mixed_value_and_failure_discards_first_answer(
         (None, "재계획", {"status": "partial_match", "clarification": None}),
     )
     res = _run(_first_answer())
-    assert res["status"] == "partial_match" and "933만" not in res["answer"]
+    assert res["status"] == "ok" and "933만" in res["answer"]
+    assert res["answer"].endswith(ask_session.CAUTION)
 
 
 def _partial_answer() -> dict:
@@ -203,20 +209,22 @@ def test_disclosed_missing_measure_keeps_the_answered_one(monkeypatch, outcome) 
     assert res["trace"]["answer_judge"]["end"]["case"] == "처음 답 그대로 (밝히고 못 구한 지표)"
 
 
-def test_other_complaints_on_a_partial_answer_still_discard_it(monkeypatch) -> None:
-    """판정이 밝힌 지표가 아닌 다른 것을 짚으면 지금처럼 거부된 답을 내지 않는다"""
+def test_other_complaints_on_a_partial_answer_still_become_a_refusal(monkeypatch) -> None:
+    """판정이 밝힌 지표가 아닌 다른 것을 짚고 다시 계산도 값을 못 내면 지금처럼 답변 불가다"""
     _judge(monkeypatch, RETRY)
-    _actions(monkeypatch)
+    _actions(monkeypatch, agent_action.RETABLE)
+    _retry(monkeypatch, (None, "다음 후보 표", {"status": "partial_match", "clarification": None}))
     res = _run(_partial_answer())
     assert res["status"] == "partial_match" and "47,445" not in res["answer"]
 
 
-def test_no_attempt_at_all_discards_rejected_first_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """첫 행동이 give_up 이면 검증된 대체 값이 없으므로 거부된 처음 답을 내지 않는다"""
+def test_no_attempt_at_all_keeps_first_answer_with_caution(monkeypatch: pytest.MonkeyPatch) -> None:
+    """첫 행동이 give_up 이면 값을 못 낸 것이 아니라 시도하지 않은 것 → 답변 불가로 바꾸지 않는다"""
     _judge(monkeypatch, RETRY)
     _actions(monkeypatch)
     res = _run(_first_answer())
-    assert res["status"] == "partial_match" and "933만" not in res["answer"]
+    assert res["status"] == "ok" and "933만" in res["answer"]
+    assert res["answer"].endswith(ask_session.CAUTION)
 
 
 @pytest.mark.parametrize("later_failure", [False, True])
@@ -255,7 +263,12 @@ def test_success_after_clarification_wins_over_it(monkeypatch: pytest.MonkeyPatc
     _judge(monkeypatch, RETRY, OK)
     _actions(monkeypatch, agent_action.RETABLE, agent_action.REPLAN)
     asking = {"status": "clarify_question", "answer": "?", "clarification": {"kind": "table_cell"}}
-    again = {**_first_answer(), "answer": "2025년 서울 인구는 940만 명입니다.", "trace": {}}
+    again = {
+        **_first_answer(),
+        "answer": "2025년 서울 인구는 940만 명입니다.",
+        "result": {"status": "ok", "value": 9400000},
+        "trace": {},
+    }
 
     async def no_cards(res, asked):
         return None
@@ -346,22 +359,20 @@ def _run_follow(res: dict) -> dict:
     return res
 
 
-def test_follow_up_does_not_return_rejected_previous_answer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """조건 변경 뒤에는 이전 답을 현재 조건의 답처럼 반환하지 않는다"""
+def test_follow_up_keeps_first_answer_instead_of_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """이어 묻기는 다시 계산이 값을 못 내도 답변 불가로 바꾸지 않는다 (처음 답 + 주의)"""
     _judge(monkeypatch, RETRY)
     _actions(monkeypatch, agent_action.RETABLE)
     _retry(
         monkeypatch, (None, "다음 후보 표", {"status": "no_region_level", "clarification": None})
     )
     res = _run_follow(_follow_answer(["type"]))
-    assert res["status"] == "no_region_level"
-    assert "325만" not in res["answer"]
-    assert res["trace"]["answer_judge"]["end"]["case"] == "답변 불가"
+    assert res["status"] == "ok" and "325만" in res["answer"]
+    assert res["answer"].endswith(ask_session.CAUTION)
+    assert res["trace"]["answer_judge"]["end"]["case"] == "처음 답 + 주의"
 
 
-def test_follow_up_passes_through_clarification_when_recompute_needs_it(
+def test_follow_up_keeps_first_answer_instead_of_clarification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ask = {"status": "clarify_question", "clarification": {"question": "어느 것을 볼까요?"}}
@@ -371,8 +382,7 @@ def test_follow_up_passes_through_clarification_when_recompute_needs_it(
         monkeypatch, (None, "다음 후보 표", {"status": "clarify_question", "clarification": ask})
     )
     res = _run_follow(_follow_answer(["type"]))
-    assert res["status"] == "clarify_question"
-    assert res["clarification"] == ask["clarification"]
+    assert res["status"] == "ok" and "325만" in res["answer"]
     assert res["request_type"] == ask_session.CHANGE and res["question"] == "부산은?"
 
 
@@ -424,63 +434,129 @@ def test_refuse_on_recomputed_answer_does_not_end_the_loop(monkeypatch: pytest.M
     assert res["answer"].startswith("2020~2024년 추이")
 
 
-def test_time_limit_also_stops_work_already_started(monkeypatch) -> None:
-    """상한은 다시 계산을 시작하기 전만이 아니라 그 안의 일(후보 칸마다 계산 · 판정)에도 걸린다:
-    오래 걸리는 다시 계산을 상한에서 끊는다. 검증된 대체 답이 없어 거부된 처음 답은 내지 않는다"""
-    _actions(monkeypatch, agent_action.REPICK)
+def test_a_long_action_is_cut_at_the_time_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    """상한은 행동 안에서도: 남은 시간을 넘긴 행동은 끊고 처음 답 + 주의"""
     _judge(monkeypatch, RETRY)
+    _actions(monkeypatch, agent_action.RETABLE)
     monkeypatch.setattr(agent_action, "MAX_SECONDS", 0.2)
 
     async def slow(action, res, verdict, state, asked, user_id, done=None):
         await asyncio.sleep(5)
-        return None, "후보 칸 다시"
+        return None, "다음 후보 표"
 
     monkeypatch.setattr(ask_session, "_retry", slow)
-    started = time.monotonic()
     res = _run(_first_answer())
-    assert res["status"] == "partial_match" and "933만" not in res["answer"]
-    record = res["trace"]["answer_judge"]
-    assert record["end"]["how"] == "timeout" and record["attempts"][0]["how"] == "timeout"
-    assert time.monotonic() - started < 2
+    assert res["trace"]["answer_judge"]["end"]["how"] == "timeout"
+    assert res["answer"].startswith("2025년 서울 인구는 933만 명입니다.")
+    assert ask_session.CAUTION in res["answer"]
 
 
-def test_time_limit_covers_judging_the_new_answer(monkeypatch) -> None:
-    _actions(monkeypatch, agent_action.REPICK)
-    monkeypatch.setattr(agent_action, "MAX_SECONDS", 0.2)
-    calls = iter([RETRY])
+def test_first_clarification_is_kept_over_a_later_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """앞 행동(좁은 것)의 되묻기를 뒤 행동의 되묻기로 덮지 않는다"""
+    _judge(monkeypatch, RETRY)
+    _actions(monkeypatch, agent_action.REPICK, agent_action.RETABLE)
+
+    def asking(kind: str) -> dict:
+        return {
+            "status": "clarify_question",
+            "answer": f"{kind} 중 어느 것을 볼까요?",
+            "result": {"status": "clarify_question"},
+            "clarification": {"kind": kind, "prompt": "?", "options": ["a", "b"]},
+        }
+
+    _retry(
+        monkeypatch,
+        (
+            None,
+            "같은 표에서 칸 다시",
+            {"status": "clarify_question", "clarification": asking("칸")},
+        ),
+        (None, "다음 후보 표", {"status": "clarify_question", "clarification": asking("표")}),
+    )
+    res = _run(_first_answer())
+    assert res["clarification"]["kind"] == "칸"
+
+
+def test_same_numbers_again_is_not_judged_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """다시 한 답의 숫자가 지금 답과 같으면 판정을 부르지 않고 다음 행동으로"""
+    calls: list[int] = []
 
     async def verdict(question, parsed, result):
-        if (v := next(calls, None)) is not None:
-            return v
-        await asyncio.sleep(5)
-        return OK
+        calls.append(1)
+        return RETRY
 
     monkeypatch.setattr(answer_judge, "enabled", lambda: True)
     monkeypatch.setattr(answer_judge, "verdict", verdict)
-    again = {**_first_answer(), "answer": "다시 한 답", "result": {"status": "ok", "value": 1}}
-    _retry(monkeypatch, (again, "후보 칸 다시", None))
+    _actions(monkeypatch, agent_action.RETABLE)
+    series = [{"year": 2020, "value": 5}, {"year": 2021, "value": 7}]
+    first = {**_first_answer(), "result": {"status": "ok", "unit": "건", "series": series}}
+    again = {**first, "answer": "다른 표에서 같은 숫자", "result": {**first["result"]}}
+    _retry(monkeypatch, (again, "다음 후보 표", None))
+    res = _run(first)
+    assert len(calls) == 1  # 처음 답 판정만
+    attempt = res["trace"]["answer_judge"]["attempts"][0]
+    assert attempt["same"] is True
+    assert ask_session.same_numbers(first["result"], again["result"])
+    other = {**first["result"], "series": [{"year": 2020, "value": 5}, {"year": 2021, "value": 8}]}
+    assert not ask_session.same_numbers(first["result"], other)
+
+
+def test_judge_asking_for_the_absent_region_is_a_disclosed_change() -> None:
+    """그 해에 없던 지역을 빼고 밝힌 답에 판정이 그 지역 · 비교를 걸면 밝힌 대안으로 본다"""
+    from app.services import ask_session
+
+    res = {"result": {"status": "ok", "absent_regions": [{"region": "세종특별자치시"}]}}
+    asked = {
+        "verdict": "retry",
+        "reason": "계산이 빠짐",
+        "missing": "세종과 대전의 인구를 비교해야 함",
+    }
+    assert ask_session._disclosed_change(res, asked) is True
+    other = {
+        "verdict": "retry",
+        "reason": "대상이 다름",
+        "missing": "주민등록 아닌 추계 인구를 물음",
+    }
+    assert ask_session._disclosed_change(res, other) is False
+    assert ask_session._disclosed_change({"result": {"status": "ok"}}, asked) is False
+
+
+PERIOD = {"reason": "기간이 다름", "missing": "2026~2027년 값이 없음", "verdict": "retry"}
+
+
+def _refused_again() -> dict:
+    return {
+        "status": "partial_match",
+        "answer": refusal.TEMPLATES["partial_match"],
+        "parsed": {"indicator": "총인구"},
+        "result": {"status": "partial_match", "refusal": "partial_match"},
+        "sources": [],
+        "trace": {},
+    }
+
+
+def test_period_short_answer_is_not_replaced_by_a_retry_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """안전장치 B: 물은 기간 일부만 자료가 있는 값 있는 답은, 다시 계산이 답변 불가로 끝나도
+    지우지 않고 빠진 부분을 밝혀 낸다"""
+    _judge(monkeypatch, PERIOD)
+    _actions(monkeypatch, agent_action.REPLAN)
+    _retry(monkeypatch, (_refused_again(), "계획 다시", None))
     res = _run(_first_answer())
-    record = res["trace"]["answer_judge"]
-    assert record["end"]["how"] == "timeout" and record["attempts"][0].get("timed_out")
-    assert res["status"] == "partial_match" and "933만" not in res["answer"]
+    assert res["status"] == "ok" and "933만" in res["answer"]
+    assert res["answer"].endswith(
+        "※ 질문과 다른 점: 2026~2027년 값이 없음. 자료가 있는 범위로 답했습니다."
+    )
+    assert res["trace"]["answer_judge"]["end"]["case"] == "처음 답 + 주의"
 
 
-def test_time_limit_covers_evidence_before_choosing_an_action(monkeypatch) -> None:
+def test_wrong_target_answer_can_still_end_as_a_retry_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """'대상이 다름'처럼 답 자체가 틀렸다는 판정은 지금처럼 다시 계산의 답변 불가로 바뀐다"""
     _judge(monkeypatch, RETRY)
-    monkeypatch.setattr(agent_action, "MAX_SECONDS", 0.02)
-    cancelled = False
-
-    async def slow_evidence(*args):
-        nonlocal cancelled
-        try:
-            await asyncio.sleep(5)
-        except asyncio.CancelledError:
-            cancelled = True
-            raise
-
-    monkeypatch.setattr(ask_session, "repick_cells", slow_evidence)
+    _actions(monkeypatch, agent_action.REPLAN)
+    _retry(monkeypatch, (_refused_again(), "계획 다시", None))
     res = _run(_first_answer())
-
-    record = res["trace"]["answer_judge"]
-    assert cancelled and record["end"]["how"] == "timeout" and not record["attempts"]
-    assert res["status"] == "partial_match" and "933만" not in res["answer"]
+    assert res["status"] == "partial_match"

@@ -22,7 +22,7 @@ def test_ask(monkeypatch: pytest.MonkeyPatch) -> None:
             "sources": [{"name": "출처", "basis": "기준", "tbl_id": "DT_TEST", "url": None}],
         }
 
-    monkeypatch.setattr(qa, "ask", fake_ask)
+    monkeypatch.setattr(qa.service, "ask", fake_ask)
     response = client.post("/ask", json={"question": "서울 인구"})
     assert response.status_code == 200
     body = response.json()
@@ -48,7 +48,7 @@ def test_ask_errors(monkeypatch: pytest.MonkeyPatch, error: Exception, status_co
     async def fail(question: str, adjust=None) -> dict:
         raise error
 
-    monkeypatch.setattr(qa, "ask", fail)
+    monkeypatch.setattr(qa.service, "ask", fail)
     r = client.post("/ask", json={"question": "서울 인구"})
     assert r.status_code == status_code
     assert "DB 없음" not in r.text and "Unauthorized" not in r.text
@@ -62,7 +62,7 @@ def test_question_clarification_is_exposed_without_ai(monkeypatch):
     async def unexpected(*args, **kwargs):
         raise AssertionError("되묻기 전에 AI를 호출하면 안 된다")
 
-    monkeypatch.setattr(qa, "ask", unexpected)
+    monkeypatch.setattr(qa.service, "ask", unexpected)
     response = client.post("/ask", json={"question": "우리 동네 인구는?"})
     assert response.status_code == 200
     assert response.json()["clarification"]["kind"] == "local_region"
@@ -75,7 +75,7 @@ def test_ask_hcx_error_detail_hides_raw_message(monkeypatch: pytest.MonkeyPatch)
     async def fail(question: str, adjust=None) -> dict:
         raise HcxError("network", "HCX에 연결하지 못했습니다 (ConnectError)")
 
-    monkeypatch.setattr(qa, "ask", fail)
+    monkeypatch.setattr(qa.service, "ask", fail)
     detail = client.post("/ask", json={"question": "서울 인구"}).json()["detail"]
     assert "잠시 후 다시 질문해 주세요" in detail and "ConnectError" not in detail
 

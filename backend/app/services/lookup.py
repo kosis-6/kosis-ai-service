@@ -133,8 +133,21 @@ def _in(column, tbl_id, dim_no, codes):
 
 @lru_cache
 def _projection(tbl_id):
+    # 사전 지표의 추계 출처(projection_sources)로 적은 표는 catalog 에 추계표 표시가 없어도 추계표다
+    # (장래 인구변동요인 표 등). 추계표는 추계 당시 행정구역 기준이라 지역 유효 연도를 보지 않는다
+    if tbl_id in _spec_projection_tables():
+        return True
     r = _rows("select is_projection_table from catalog where tbl_id = ?", [tbl_id])
     return bool(r and r[0]["is_projection_table"])
+
+
+@lru_cache
+def _spec_projection_tables():
+    return frozenset(
+        src["table"]
+        for spec in ind_mod.specs().values()
+        for src in spec.get("projection_sources") or []
+    )
 
 
 def _region_dim(tbl_id):
@@ -365,8 +378,29 @@ def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, month
         return (r["year"], r["rc"], code_of[r["part"]]) if group_dim else (r["year"], r["rc"])
 
     if flags is not None:
-        flags += [r["flag"] for r in rows if not r["n"] and r.get("flag")]
+        flags += _empty_marks(rows, y0, y1, monthly, ("00",) if region_dim is None else codes)
     return {key(r): (r["v"] if r["n"] else None) for r in rows}
+
+
+def _asked_periods(y0, y1, monthly):
+    """_sum 이 물은 시점들. monthly 면 202511 → 202512 → 202601 처럼 달을 센다"""
+    if not monthly:
+        return list(range(y0, y1 + 1))
+    out, (y, m) = [], divmod(y0, 100)
+    while y * 100 + m <= y1:
+        out.append(y * 100 + m)
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def _empty_marks(rows, y0, y1, monthly, codes):
+    """값이 없는 칸마다 그 표시: 빈 행은 flag(X 등, 없으면 None), 물었는데 행이 아예 없는
+    (시점, 지역)은 None. 비공개 안내(qa._suppressed)는 이것이 모두 X 일 때만 낸다: 여러 칸을 나눠
+    계산할 때 X 칸과 그냥 빈 칸 · 없는 칸이 섞여도 전체를 비공개로 보지 않게 (11/30 #291 리뷰)"""
+    present = {(r["year"], str(r["rc"])) for r in rows}
+    marks = [r.get("flag") for r in rows if not r["n"]]
+    asked = [(p, str(c)) for p in _asked_periods(y0, y1, monthly) for c in codes]
+    return marks + [None for k in asked if k not in present]
 
 
 def _fetch(src, codes, y0, y1, age_codes=None, parts=None):
@@ -583,15 +617,88 @@ def _prepare(spec, names, y0, y1, sex, ages):
 # ---- 공개 함수 -------------------------------------------------------------------
 
 
-def _operands(src, num, den):
+OPERAND_UNITS = {"명", "천명", "건", "가구", "천가구", "세대", "개", "쌍", "호"}
+TOTAL_CELLS = {"계", "합계", "총계", "소계", "전체"}
+NAME_UNIT = re.compile(r"\s*\(([^()]*)\)\s*$")
+# 항목 이름 안의 구분 기호 ('내국인_미혼' · '내국인-미혼'). 숫자 사이('15-64세')는 그대로 둔다
+NAME_JOINER = re.compile(r"(?<=\D)[_-](?=\D)")
+FORMULA_TAIL = re.compile(r"\s*×\s*[\d,]+\s*$")
+
+
+def _formula_names(formula):
+    """지표 계산식의 분자 · 분모 이름 ('미혼 인구 ÷ 18세 이상 내국인 인구 × 100'
+    → '미혼 인구' · '18세 이상 내국인 인구'). 나누기가 하나가 아니면 쓰지 않는다"""
+    if not formula or formula.count("÷") != 1:
+        return None, None
+    num, den = (FORMULA_TAIL.sub("", NAME_UNIT.sub("", p)).strip() for p in formula.split("÷"))
+    return (num, den) if num and den else (None, None)
+
+
+def _cell_names(tbl_id, dim_no, codes):
+    known = _codes(tbl_id, dim_no)
+    codes = codes if isinstance(codes, list) else [codes]
+    return [known[str(c)][1] if str(c) in known else str(c) for c in codes]
+
+
+def _operand_name(name):
+    """표의 항목 이름을 답에 쓸 이름 · 단위로 ('이혼건수 (건)' → '이혼건수' · 건,
+    '내국인(18세이상)_계' → '내국인(18세이상)', '총계' → '전체')"""
+    unit = None
+    if (m := NAME_UNIT.search(name)) and m[1].strip() in OPERAND_UNITS:
+        unit, name = m[1].strip(), name[: m.start()]
+    words = NAME_JOINER.sub(" ", name).split()
+    if len(words) > 1 and words[-1] in TOTAL_CELLS:
+        words = words[:-1]
+    text = " ".join(words)
+    return ("전체" if text in TOTAL_CELLS else text), unit
+
+
+def _operand_side(src, item_key, filters, other_filters):
+    """분자 또는 분모 한쪽의 이름 · 단위. 항목 이름에, 다른 쪽과 다르게 고정한 분류 칸이 있으면
+    그 칸 이름을 괄호로 붙인다 (같은 '총인구' 항목을 65세 이상 ÷ 계로 나눈 표). 항목이 합계뿐이면
+    칸 이름만 쓴다 ('전체(3아, 4아)' 대신 '3아, 4아')"""
+    tbl = src["table"]
+    items = [_operand_name(n) for n in _cell_names(tbl, 0, src[item_key])]
+    name = " + ".join(n for n, _ in items)
+    unit = next((u for _, u in items if u), None)
+    narrowed = [
+        n
+        for col, codes in filters.items()
+        if other_filters.get(col) != codes
+        for n in _cell_names(tbl, _dim_no(col), codes)
+        if n not in TOTAL_CELLS
+    ]
+    if not narrowed:
+        return name, unit
+    return (", ".join(narrowed) if name == "전체" else f"{name}({', '.join(narrowed)})"), unit
+
+
+def _operands(src, num, den, formula=None):
     """두 칸을 나눈 사전 지표의 분자 · 분모 (qa._body가 "계산: A ÷ B × 100" 줄로 보여 준다).
-    이름은 출처의 num_label · den_label, 없으면 칸 코드"""
-    unit = src.get("operand_unit", "명")
-    num_label = src.get("num_label") or str(src.get("item_id"))
-    den_label = src.get("den_label") or str(src.get("den_item_id"))
+    이름은 출처의 num_label · den_label → 지표 계산식(formula) → 표의 항목 이름 순으로 정한다.
+    단위는 operand_unit, 없으면 항목 이름의 단위('이혼건수 (건)'). 항목 코드('T2 ÷ T1')를 그대로
+    보이면 사용자가 무엇을 나눴는지 알 수 없다"""
+    num_filters = src.get("filters", {})
+    den_filters = src.get("den_filters") or num_filters
+    given_unit = src.get("operand_unit")
+    written = _formula_names(formula)
+
+    def side(label, item_key, mine, other):
+        if label and given_unit:
+            return label, given_unit
+        try:
+            name, unit = _operand_side(src, item_key, mine, other)
+        except StatsTableMissing:
+            name, unit = str(src.get(item_key)), None
+        return label or name, given_unit or unit or "명"
+
+    (num_label, num_unit), (den_label, den_unit) = (
+        side(src.get("num_label") or written[0], "item_id", num_filters, den_filters),
+        side(src.get("den_label") or written[1], "den_item_id", den_filters, num_filters),
+    )
     return [
-        {"label": num_label, "value": ind_mod._operand(num), "unit": unit},
-        {"label": den_label, "value": ind_mod._operand(den), "unit": unit},
+        {"label": num_label, "value": ind_mod._operand(num), "unit": num_unit},
+        {"label": den_label, "value": ind_mod._operand(den), "unit": den_unit},
     ]
 
 
@@ -605,7 +712,12 @@ def value(spec, region, year, sex="계", ages=None):
     v = _fetch(src, [reg["region_code"]], year, year, age_codes, parts).get(key)
     extra = {}
     if v is not None and parts:  # 분자 ÷ 분모 지표 (den_item_id): 나눈 두 값을 답에 보여 준다
-        extra["operands"] = _operands(src, parts["num"].get(key), parts["den"].get(key))
+        num, den = parts["num"].get(key), parts["den"].get(key)
+        # 계산식은 첫 출처 기준으로 적혀 있다 (미혼 비율: 18세 이상 표). 옛 연도 표(15세 이상)는
+        # 표의 항목 이름으로 부른다
+        first = (spec.get("sources") or [{}])[0].get("table")
+        formula = spec.get("formula") if src.get("table") == first else None
+        extra["operands"] = _operands(src, num, den, formula)
         extra["scale"] = src.get("den_scale", 100)
     elif v is not None:
         extra["source_cell"] = _source_cell(src, reg["region_code"], year, year, age_codes)
@@ -968,6 +1080,7 @@ TABLE_CACHES = (
     _tbl_key,
     _codes_db,
     _projection,
+    _spec_projection_tables,
     _region_dim_db,
     _item_years_db,
     _dim_labels_db,
@@ -1153,3 +1266,68 @@ def month_sum(spec, region, year, m0, m1, sex="계", *, ages=None, end_year=None
         formula=f"{span} 월별 값의 합",
         notes=[*notes, f"{span} 합계입니다 (월별 자료)"],
     )
+
+
+def year_to_date(spec, region, year, sex="계", ages=None):
+    """그해 1월부터 월별 자료의 마지막 달까지의 합과 전년 같은 기간의 합 (건수 지표).
+    연간 자료가 아직 없는 올해 값을 기간 추이에 따로 붙일 때 쓴다 (qa._period_tail).
+    월별 출처가 없거나 그해 월별 값이 아직 없으면 None"""
+    if kind_of(spec) != "count" or not spec.get("monthly_sources"):
+        return None
+    regs = _resolve(spec, [region], year)
+    if isinstance(regs, dict):
+        return None
+    src = _pick_monthly(spec, _level(regs), sex)
+    if src is None:
+        return None
+    _, last = _month_range(src["table"], _items(src))
+    if last is None or last // 100 != year:
+        return None
+    m = last % 100
+    cur = month_sum(spec, region, year, 1, m, sex, ages=ages)
+    if not cur or cur.get("status") != "ok":
+        return None
+    out = {
+        "year": year,
+        "months": [1, m],
+        "label": cur["period_label"],
+        "value": cur["value"],
+        **{k: cur[k] for k in ("source", "basis", "tbl_id", "url") if cur.get(k)},
+    }
+    prev = month_sum(spec, region, year - 1, 1, m, sex, ages=ages)
+    if prev and prev.get("status") == "ok" and prev.get("value"):
+        out["prev_value"] = prev["value"]
+        out["diff"] = _round(cur["value"] - prev["value"], spec)
+        out["rate"] = round(analysis.growth_rate(prev["value"], cur["value"]), 2)
+    return out
+
+
+def projection_values(spec, region, y0, y1):
+    """사전 지표의 장래추계 값 (projection_sources). {"values": {연도: 값}, 시나리오 · 출처}.
+    추계 출처가 없거나 그 지역 단위의 추계표가 없으면 None. 추계표가 천 명 단위면 scale 로 명으로"""
+    sources = spec.get("projection_sources") or []
+    if not sources:
+        return None
+    regs = _resolve(spec, [region], y0)
+    if isinstance(regs, dict):
+        return None
+    level, code = _level(regs), regs[0]["region_code"]
+    for src in sources:
+        if src.get("national_only") and level != "전국":
+            continue
+        if LEVELS[src["level"]] < LEVELS[level]:
+            continue
+        got = _fetch(src, [code], y0, y1)
+        scale = src.get("scale", 1)
+        values = {y: _round(v * scale, spec) for (y, _), v in sorted(got.items()) if v is not None}
+        if values:
+            info = _source_info(src)
+            if src.get("basis"):
+                info["basis"] = src["basis"]
+            return {
+                "values": values,
+                "scenario": src.get("scenario") or "중위 추계",
+                "rounded": src.get("rounded"),
+                **info,
+            }
+    return None

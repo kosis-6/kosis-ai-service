@@ -78,7 +78,21 @@ def test_simple_plan_goes_back_to_the_usual_path() -> None:
         {"op": "get", "indicator": 1, "regions": "all", "years": ["latest"]},
         {"op": "combine", "a": 0, "b": 1, "how": "sum"},
     ]
-    assert composite.simple_plan(one_sum) is True
+    # 서로 다른 두 지표 합치기는 지금 경로가 못 한다 ('주민에 등록외국인까지 더하면')
+    assert composite.simple_plan(one_sum) is False
+    same = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest-1"]},
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+        {"op": "combine", "a": 0, "b": 1, "how": "sum"},
+    ]
+    assert composite.simple_plan(same) is True  # 같은 지표 합 (3년치 · 부울경 합)
+    ranked = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+        {"op": "rank", "of": 0, "top": 3},
+    ]
+    assert composite.simple_plan(ranked) is True
+    above = [ranked[0], {"op": "filter", "of": 0, "cond": {"above": "전국"}}]
+    assert composite.simple_plan(above) is False  # '전국보다 높은 시도'
     two = one_sum + [{"op": "rank", "of": 2, "top": 3}]
     assert composite.simple_plan(two) is False
     back = [
@@ -141,10 +155,10 @@ def test_getter_keeps_zero_and_omits_a_missing_national_value(
     monkeypatch, rank_value, lookup_value
 ) -> None:
     getter = composite.Getter("질문", {}, {}, [{"span": "지표"}], {})
-    getter.with_nation = True
+    getter.need_nation = True
     calls = []
 
-    async def rank(ind, year, sex):
+    async def rank(ind, year, sex=None, level=None):
         return {
             "year": year,
             "national": rank_value,
@@ -319,6 +333,7 @@ def test_answer_runs_plan_and_falls_back_to_none_on_failure(monkeypatch) -> None
 
     monkeypatch.setattr(composite, "plan", fake_plan)
     monkeypatch.setattr(composite, "Getter", FakeGetter)
+    monkeypatch.setattr(composite, "_is_sido", lambda name: True)  # 지역 마스터(DB) 없이
     trace = {}
     out = asyncio.run(composite.answer("상위 1개 시도의 B 비중", {"level": "시도"}, found, trace))
     assert (
@@ -550,9 +565,162 @@ def test_change_plan_gets_the_measure_before_the_change(monkeypatch) -> None:
 
     monkeypatch.setattr(composite, "plan", fake_plan)
     monkeypatch.setattr(composite, "Getter", FakeGetter)
+    monkeypatch.setattr(composite, "_is_sido", lambda name: True)  # 지역 마스터(DB) 없이
     trace = {}
     out = asyncio.run(composite.answer(q, {"level": "시도"}, found, trace))
     assert (seen[0]["span"], seen[0]["dict"]) == ("인구", "총인구")
     assert "증가율" not in seen[0]["question"]
     assert out["status"] == "ok" and "서울" in out["answer"]
     assert trace["composite"]["fixed"] == ["get 측정 '인구 증가율' → '인구'"]
+
+
+def test_filter_above_nation_names_the_base_value() -> None:
+    """'전국보다 높은 시도': 기준인 전국 값을 문장에 밝히고 '높은인'이 되지 않는다"""
+    from app.services import plan_exec
+
+    class G:
+        sources = []
+
+    t = Table({"전남": {"2025": 28.5}, "서울": {"2025": 20.4}, "전국": {"2025": 22.2}}, unit="%")
+    t.label = "고령인구 비율"
+    out = plan_exec.filter_(t, {"above": "전국"})
+    r = composite._result(out, G(), "시도")
+    text = qa.summary(r)
+    assert "고령인구 비율이 전국(22.20%)보다 높은 시도는 전체 2곳 중 1곳입니다" in text
+    assert "전남(28.5%)" in text and "높은인" not in text and "이(가)" not in text
+
+
+def test_getter_fetches_nation_and_asked_regions_without_the_question_change(monkeypatch) -> None:
+    """get 은 그 해 값만: 질문 전체의 변화량 순위(rank_by · change_from) · 지역 평균
+    (region_mean)을 물려받지 않는다.
+    걸러내기 기준 전국 값은 따로, 질문이 정한 지역(춘천시)은 지역 값으로 가져온다"""
+    from app.services import multi_indicator
+
+    seen: list[tuple] = []
+
+    async def one(asked, p, found, target, kind=None):
+        seen.append((kind, p.get("regions"), p.get("rank_by") or p.get("region_mean")))
+        if kind == "rank":
+            ranking = [{"region": "서울", "value": 20.0}, {"region": "전남", "value": 28.0}]
+            result = {"status": "ok", "year": 2025, "unit": "%", "ranking": ranking}
+        else:
+            region = p["regions"][0]
+            value = 22.0 if region == "전국" else 5637
+            result = {"status": "ok", "year": 2025, "unit": "%", "region": region, "value": value}
+        return {"status": "ok", "result": result}, {"dynamic": []}
+
+    monkeypatch.setattr(multi_indicator, "_one", one)
+    targets = [{"span": "고령인구 비율", "question": "고령인구 비율", "conditions": {}}]
+    parsed = {"rank_by": "increase", "change_from": 2021, "region_mean": True}
+    getter = composite.Getter("질문", parsed, {}, targets, {})
+    getter.need_nation = True
+    t = asyncio.run(getter(0, "all", ["latest"]))
+    assert t.single("전국") == 22.0 and t.single("전남") == 28.0
+    assert seen == [("rank", [], False), ("value", ["전국"], False)]
+    seen.clear()
+    getter.pinned = ["춘천시"]
+    t = asyncio.run(getter(0, ["춘천시"], ["latest"]))
+    assert t.regions() == ["춘천시"] and seen == [("value", ["춘천시"], False)]
+
+
+def test_single_target_without_span_uses_the_dictionary_indicator(monkeypatch) -> None:
+    """지표 하나짜리 꾸러미(질문 전체가 지표 글)는 질문 이해의 사전 지표 이름으로 가져온다"""
+    seen = {}
+
+    async def fake_plan(question, spans, record):
+        seen["spans"] = spans
+        return None
+
+    monkeypatch.setattr(composite, "plan", fake_plan)
+    q = "최근 5년 인구 증가폭이 가장 큰 시도 상위 3곳"
+    found = {"handoff": {"status": "ok", "targets": [{"question": q}]}}
+    asyncio.run(composite.answer(q, {"indicator": "총인구"}, found, {}))
+    assert seen["spans"] == ["총인구"]
+    asyncio.run(composite.answer(q, {"indicator": "없는 지표"}, found, {}))
+    assert seen["spans"] == [q]
+
+
+def test_vague_threshold_is_disclosed_and_kept_on_the_plan_path() -> None:
+    """'많은 편'처럼 기준 숫자가 없는 말: 3곳으로 정한 계획은 지금 경로로 돌려보내지 않고,
+    정한 기준(몇 곳 중 몇 곳)을 답에 밝힌다"""
+    steps = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+        {"op": "rank", "of": 0, "top": 3, "ascending": True, "assumed": True},
+    ]
+    assert composite.simple_plan(steps) is False  # 정한 기준을 밝혀야 해서 계획 경로로
+    ranked = Table({"가": {"2025": 1.0}, "나": {"2025": 2.0}}, None, "건", "x")
+    ranked.meta["total_regions"] = 7
+    notes = composite._assumed(steps, [Table({}, None, None, None), ranked])
+    assert notes == ["질문에 정해진 기준이 없어 7곳 중 값이 적은 2곳으로 보았습니다"]
+    # 질문에 개수가 있으면(assumed 없음) 밝히지 않는다
+    assert composite._assumed([steps[0], {**steps[1], "assumed": None}], [ranked, ranked]) == []
+
+
+def test_times_note_says_the_aligned_or_mixed_years() -> None:
+    aligned = Table({"서울": {"2020": 9.0}}, None, "%", "x")
+    aligned.meta["aligned"] = {"year": 2020, "latest": {"등록외국인 수": 2025, "1인 가구 수": 2020}}
+    mixed = Table({"서울": {"2025": 1.0}}, None, "명", "y")
+    mixed.meta["mixed"] = {"등록외국인 수": 2025, "1인 가구 수": 2020}
+    assert composite._times([aligned]) == [
+        "두 자료가 함께 있는 가장 최근 해인 2020년 값으로 맞춰 계산했습니다 "
+        "(가장 최근 자료: 등록외국인 수 2025년, 1인 가구 수 2020년)"
+    ]
+    assert composite._times([mixed]) == [
+        "두 자료에 함께 있는 해가 없어 "
+        "등록외국인 수는 2025년, 1인 가구 수는 2020년 값으로 계산했습니다"
+    ]
+
+
+def test_parent_note_and_leads_skip_the_parent_step() -> None:
+    from app.services.plan_exec import Table
+
+    t = Table({"경기도": {}, "서울": {}}, order=["경기도", "서울"])
+    t.meta["parent"] = {"경기도": ["수원시", "화성시"], "서울": ["강남구"]}
+    assert composite._parents([t]) == ["속한 시도: 경기도(수원시 · 화성시), 서울(강남구)"]
+    assert composite._lead([t], [{"op": "parent", "why": "속한 시도"}], [0]) == []
+
+
+def test_answer_from_parent_regions_is_a_value_list_not_a_ranking() -> None:
+    from app.services import answer_judge
+
+    steps = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"], "why": "사망자 수"},
+        {"op": "rank", "of": 0, "top": 5, "why": "사망자 수 상위 5개 시군구"},
+        {"op": "parent", "of": 1, "why": "속한 시도"},
+        {"op": "get", "indicator": 1, "regions": {"from_step": 2}, "years": ["latest"]},
+    ]
+    assert composite._listed(steps, 3) == {"by": "사망자 수 상위 5개 시군구가 속한 시도"}
+    assert composite._listed(steps[:2], 1) is None  # 순위 답은 그대로
+    r = {
+        "status": "ok",
+        "indicator": "합계출산율",
+        "unit": "명",
+        "year": 2025,
+        "level": "시도",
+        "ranking": [{"rank": 1, "region": "충청북도", "value": 0.96}],
+        "listed": {"by": "사망자 수 상위 5개 시군구가 속한 시도", "count": 1},
+    }
+    assert "순위가 아님" in answer_judge._shape(r, None)[0]
+    assert qa._rank_text(r).startswith(
+        "2025년 사망자 수 상위 5개 시군구가 속한 시도의 합계출산율은"
+    )
+
+
+def test_filter_phrase_is_left_to_the_gate_when_meaning_check_agreed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(12/01) 뜻 대조가 사전 지표와 같은 통계라고 한 질문은 '…보다 많은 시도'라는 글자만으로
+    복합으로 보내지 않는다: 판별(LLM)이 단순이라 하면 사전 답이 그대로다"""
+    from app.services import ask_session
+
+    asked: list[str] = []
+
+    async def gate(question, trace):
+        asked.append(question)
+        return False
+
+    monkeypatch.setattr(composite, "is_composite", gate)
+    q = "전입이 전출보다 많은 시도는?"
+    res = {"status": "ok", "parsed": {}, "trace": {"dict_meaning": {"same": True, "why": ""}}}
+    assert asyncio.run(ask_session._composite(q, res, None)) is None
+    assert asked == [q]

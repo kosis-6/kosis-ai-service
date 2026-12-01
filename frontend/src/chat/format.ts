@@ -29,15 +29,18 @@ export function checkPills(r: Recommendation, parsed?: Parsed): [string, boolean
   return Object.entries(r.checks ?? {}).map(([k, ok]) => [`${checkLabel(k, parsed)}  ${ok ? "✓" : "✕"}`, ok]);
 }
 
-export function metaLine(r: Recommendation, gap = "  ·  "): string {
-  return [r.org_nm, r.survey_nm, `${r.period}년`].join(gap);
+export function metaLine(r: Recommendation): string {
+  return [r.org_nm, r.survey_nm, `제공 기간 ${r.period}년`].join(" · ");
 }
 
+/** 표의 KOSIS 목록 경로. 조사 이름까지는 기관 · 조사 줄과 겹쳐서 그 뒤만 보인다 */
 export function pathText(r: Recommendation): string | null {
   if (!r.path) return null;
-  const parts = r.path.split(" > ");
+  let parts = r.path.split(" > ");
   if (parts[parts.length - 1] === r.tbl_nm) parts.pop();
-  return parts.join("  ›  ");
+  const survey = parts.indexOf(r.survey_nm);
+  if (survey >= 0) parts = parts.slice(survey + 1);
+  return parts.length ? parts.join("  ›  ") : null;
 }
 
 export function defaultOption(a: Axis): string | undefined {

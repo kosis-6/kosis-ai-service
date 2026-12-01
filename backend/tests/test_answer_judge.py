@@ -23,7 +23,10 @@ def trend(first: int, last: int) -> dict:
 
 def test_describe_tells_the_shape_of_a_trend() -> None:
     text = answer_judge.describe(trend(2019, 2023))
-    assert "형태: 연도별 값과 처음 → 끝 변화량 · 증감률" in text
+    # 처음 · 끝 해의 값과 변화량이 답에 있다는 것: '두 해 비교'를 추이로 답해도 막지 않게
+    assert (
+        "형태: 2019년 값과 2023년 값, 그 사이 변화량 · 증감률 (사이 연도의 값도 함께 보임)" in text
+    )
     assert "기간: 2019~2023년 (5개 연도)" in text
     assert "연도:" not in text
 
@@ -258,6 +261,23 @@ def test_describe_orders_categories_by_value_and_says_top_n() -> None:
     assert "값이 큰 순으로 (나, 다, 가)" in answer_judge.describe(res)
 
 
+def test_describe_says_cells_were_summed() -> None:
+    # 11/30 S-16: 걸어서 + 자전거를 더한 답이 '구분별 값'으로 보여 판정이 "합산해야 함"으로 막았다
+    res = {
+        "status": "ok",
+        "indicator": "통근 통학 인구",
+        "value": 7525077,
+        "parts_op": {"op": "sum", "labels": ["걸어서", "자전거"]},
+        "categories": [
+            {"label": "걸어서", "value": 7083654},
+            {"label": "자전거", "value": 441423},
+        ],
+    }
+    text = answer_judge.describe(res)
+    assert "형태: 합계 — 걸어서, 자전거를 더한 값" in text
+    assert "구분별 값" not in text
+
+
 def test_describe_composition_lists_its_parts_not_one_value() -> None:
     # 11/29 점검: 구성비 답이 '형태: 값 하나'로 보여 판정이 "값 하나로 답함"으로 막았다
     res = {
@@ -362,23 +382,140 @@ def test_describe_does_not_call_a_measured_value_a_projection() -> None:
     assert projected and "장래추계 통계표의 추계값" in projected
 
 
-def test_describe_says_the_categories_were_summed() -> None:
-    """'개 보유 가구'는 단일-개 · 복합-개+고양이 … 칸을 더한 한 값이다. '구분별 값'으로 적으면
-    판정이 "가구 유형을 합산해야 함"으로 막는다"""
-    cells = ["단일-개", "복합-개+고양이", "복합-개+기타"]
-    result = {
+def test_describe_couple_count_rewrites_the_sex_formula() -> None:
+    """성별 '계'가 없는 부부 단위 표의 남자 칸: 계산 줄 자체가 전체 건수라고 말한다 (11/29)"""
+    note = "말하지 않은 구분은 합계·기본값으로 계산했습니다 (성별: 남자 기준 (부부 단위 건수))"
+    res = {
         "status": "ok",
-        "indicator": "개 보유 가구",
-        "region": "서울특별시",
-        "year": 2020,
-        "value": 362646,
-        "unit": "가구",
-        "categories": [{"label": c, "value": 1} for c in cells],
-        "categories_op": "sum",
+        "indicator": "이혼 건수",
+        "formula": "KOSIS 공표 값 (성별 남자)",
+        "notes": [note],
+        "value": 10,
+        "unit": "건",
+        "year": 2021,
     }
-    text = answer_judge.describe(result)
+    text = answer_judge.describe(res)
+    assert "계산: 전체 이혼 건수 (부부 단위 표라 남자 칸이 곧 전체 건수, 성별 구분 아님)" in text
+    assert "(성별 남자)" not in text and "참고: 부부" not in text
+
+
+def test_describe_change_ranking_names_its_two_years() -> None:
+    """변화량 순위: '연도: 끝 해' 대신 두 해의 차이로 매긴 순위라는 것"""
+    res = {
+        "status": "ok",
+        "indicator": "총인구 변화량",
+        "level": "시도",
+        "order": "증가 폭이 큰 순",
+        "total_regions": 17,
+        "year": 2024,
+        "change_from": 2019,
+        "unit": "명",
+        "ranking": [
+            {"region": "가", "rank": 1, "value": 5},
+            {"region": "나", "rank": 2, "value": 3},
+        ],
+    }
+    text = answer_judge.describe(res)
+    assert "기간: 2019년 → 2024년 변화량(두 해 값의 차이)으로 매긴 순위" in text
+    assert "연도: 2024년" not in text
+    plain = {k: v for k, v in res.items() if k != "change_from"}
+    assert "연도: 2024년" in answer_judge.describe(plain)
+
+
+def test_describe_says_the_region_that_did_not_exist_that_year() -> None:
+    """그 해에 없던 지역을 빼고 답한 것: 판정이 조건 누락으로 보지 않게 요약에 밝힌다"""
+    result = {
+        "status": "ok", "indicator": "총인구", "region": "대전광역시", "value": 1503664,
+        "year": 2010, "unit": "명", "absent_regions": [{"region": "세종특별자치시", "born": 2012}],
+    }  # fmt: skip
+    text = answer_judge.describe(result, {"type": "compare"})
+    assert "자료 없는 지역: 세종특별자치시 — 2012년에 생겨 2010년 값이 없어" in text
+
+
+def test_describe_shows_the_age_band_the_table_path_summed() -> None:
+    """표 경로가 연령 칸을 묶어 더한 답: 계산 줄에 연령이 없어도 요약에 연령 줄을 적는다"""
+    result = {
+        "status": "ok", "indicator": "30대 혼인한 남자 수", "region": "전국", "value": 65458,
+        "year": 1978, "sex": "남", "unit": "건", "formula": "KOSIS 공표 값 (성별 남자)",
+        "age_cells": {"band": [30, 39], "count": 10},
+    }  # fmt: skip
+    text = answer_judge.describe(result, {"type": "value"})
+    assert "연령: 30~39세 (연령 칸 10개를 더함)" in text
+    older = {**result, "age_cells": {"band": [65, None], "count": 4}}
+    assert "연령: 65세 이상 (연령 칸 4개를 더함)" in answer_judge.describe(older, {})
+
+
+def test_describe_shows_the_threshold_the_plan_chose() -> None:
+    """'많은 편': 기준이 없어 3곳으로 정한 답은 판정이 조건 누락 · 임의 해석으로 걸지 않게"""
+    result = {
+        "status": "ok", "indicator": "출생아 수", "region": "경기도", "value": 76309,
+        "year": 2025, "unit": "명",
+        "assumed": ["질문에 정해진 기준이 없어 17곳 중 값이 많은 3곳으로 보았습니다"],
+    }  # fmt: skip
+    text = answer_judge.describe(result, {"type": "rank"})
+    assert "정한 기준: 질문에 정해진 기준이 없어 17곳 중 값이 많은 3곳" in text
+
+
+def test_describe_says_the_years_were_aligned() -> None:
+    note = "두 자료가 함께 있는 가장 최근 해인 2020년 값으로 맞춰 계산했습니다"
+    result = {
+        "status": "ok", "indicator": "x", "region": "서울", "value": 9.0, "year": 2020,
+        "unit": "%", "times": [note],
+    }  # fmt: skip
+    assert f"시점: {note}" in answer_judge.describe(result, {"type": "rank"})
+
+
+def test_describe_says_two_year_compare_is_answered_as_trend() -> None:
+    # 11/30 S-50: "2010년과 2025년 비교"를 추이로 답했는데 판정이 "기간이 다름"으로 막았다
+    series = [{"year": y, "value": 10 - (y - 2010)} for y in range(2010, 2026)]
+    res = {"status": "ok", "indicator": "총인구", "region": "서울특별시", "series": series}
+    text = answer_judge.describe(res, {"two_points": [2010, 2025]})
+    assert "2010년과 2025년 두 시점을 견준 질문은 그 사이 연도를 함께 보여 주는 추이로" in text
+    assert "형태 설명" not in answer_judge.describe(res, {})
+    assert "형태 설명" not in answer_judge.describe(res, {"two_points": [2015, 2025]})
+
+
+def test_describe_sum_names_only_the_cells_it_added() -> None:
+    # #291 리뷰: 한 칸이 비어도 '걸어서, 자전거를 더한 값'으로 적었다
+    res = {
+        "status": "ok",
+        "indicator": "통근 통학 인구",
+        "value": 7083654,
+        "parts_op": {"op": "sum", "labels": ["걸어서"], "missing": ["자전거"]},
+        "categories": [
+            {"label": "걸어서", "value": 7083654},
+            {"label": "자전거", "value": None},
+        ],
+    }
+    text = answer_judge.describe(res)
+    assert "형태: 합계 — 걸어서를 더한 값. 자전거은(는) 자료가 없어 더하지 않음" in text
+
+
+def test_two_points_line_needs_both_years_in_the_series() -> None:
+    # #291 리뷰: 첫해(2010)가 비어 실제로는 2011 → 2012 를 계산했는데 2010 → 2012 로 전하면 안 된다.
+    # 추이는 빈 해를 series 에 넣지 않으므로 처음 해가 달라 설명 줄을 붙이지 않는다
+    series = [{"year": 2011, "value": 10}, {"year": 2012, "value": 9}]
+    res = {"status": "ok", "indicator": "총인구", "region": "서울특별시", "series": series}
+    assert "형태 설명" not in answer_judge.describe(res, {"two_points": [2010, 2012]})
+
+
+def test_total_item_cell_shows_its_sibling_cells(monkeypatch) -> None:
+    """(12/01) 표에서 바로 계산한 답이 항목 축의 합계 칸을 골랐으면 판정 입력에 같은 축의 다른 칸
+    이름을 더한다 (조건을 버린 전체 값인지 판정이 알 수 있게). 합계 칸이 아니면 더하지 않는다"""
+    from app.services import dynamic_indicator as di
+
+    items = di.Dim(0, "항목", {"T0": "가구-계", "T1": "갑 보유가구-계", "T2": "갑 미보유가구-계"})
+    monkeypatch.setattr(di, "schema", lambda tbl_id: ([items], 1, "시도"))
+
+    def result(code: str) -> dict:
+        cell = {"table": "T", "filters": {"item_key": [code]}}
+        return {"status": "ok", "method": "dynamic", "value": 1, "source_cell": cell}
+
+    line = answer_judge.total_cell_siblings(result("T0"))
+    assert "'가구-계'" in line and "갑 보유가구-계, 갑 미보유가구-계" in line
+    plain = di.Dim(0, "항목", {"A": "총인구", "B": "남자", "C": "여자"})
+    monkeypatch.setattr(di, "schema", lambda tbl_id: ([plain], 1, "시도"))
+    assert answer_judge.total_cell_siblings(result("B")) == ""
     assert (
-        "형태: 합계 — 3개 구분(단일-개, 복합-개+고양이, 복합-개+기타)의 값을 모두 더한 값" in text
-    )
-    listed = answer_judge.describe({**result, "categories_op": "top"})
-    assert "형태: 구분별 값" in listed
+        answer_judge.total_cell_siblings({"status": "ok", "value": 1}) == ""
+    )  # 사전 답은 해당 없음

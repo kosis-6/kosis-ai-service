@@ -97,17 +97,15 @@ def test_second_round_fixes_the_answer_the_judge_just_rejected(loop: dict) -> No
     assert FIRST in record["tried_tables"]
 
 
-def test_all_failing_does_not_return_the_rejected_answer(loop: dict) -> None:
-    """두 회차 모두 판정에 걸리면 검증된 대체 답이 없다: 거부된 처음 답(값 100)을 내지 않는다"""
+def test_all_failing_keeps_the_first_answer(loop: dict) -> None:
     loop["verdicts"] = [retry("대상이 다름"), retry("조건이 빠짐", "여자"), retry("조건이 빠짐")]
     loop["results"] = {
         "retable": _answer(SECOND, 200, "남자"),
         "repick": _answer(SECOND, 90, "여자"),
     }
     res = _judged(_first())
-    assert loop["calls"] == ["retable", "repick"]
-    assert res["status"] == "partial_match" and "value" not in (res.get("result") or {})
-    assert res["trace"]["answer_judge"]["end"]["case"] == "답변 불가"
+    assert res["result"]["value"] == 100 and res["sources"][0]["tbl_id"] == FIRST
+    assert ask_session.CAUTION in res["answer"]
 
 
 def test_tables_of_rejected_answers_are_not_picked_again() -> None:

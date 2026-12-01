@@ -160,13 +160,22 @@ CHILD_COUNT_AXES = re.compile(r"자녀|아이|자식")
 CHILD_PRESENCE = re.compile(r"(?:자녀|아이|자식)(?:가|이|는|를)?[-_:]*없")
 
 
+# '한 명도 안 낳은' · '하나도 없는': 하나를 센 것이 아니라 없다는 말이다 (0명)
+NOT_EVEN_ONE = re.compile(r"(?:한\s*명|하나|1\s*명)\s*도\s*(?:안|못|없)")
+
+
 def child_counts(text: str, *, child_axis: bool = False) -> set[tuple[int, int | None]]:
     # 자녀 수는 사람의 나이·집계 인원과 다른 분류다. 숫자와 범위 경계를 함께 보존한다.
+    none_at_all = bool(NOT_EVEN_ONE.search(text)) and bool(
+        child_axis or re.search(CHILD_WORD, text)
+    )
+    if none_at_all:
+        text = NOT_EVEN_ONE.sub(" ", text)  # '한 명'을 1명으로 세지 않는다
     text = COUNT_BEFORE_UNIT.sub(lambda m: str(NATIVE_COUNT[m[1]]), text)
     text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
     out = (
         {(0, 0)}
-        if CHILD_PRESENCE.search(text) or (child_axis and text in ("없음", "무"))
+        if none_at_all or CHILD_PRESENCE.search(text) or (child_axis and text in ("없음", "무"))
         else set()
     )
     for match in COUNT_RANGE.finditer(text):

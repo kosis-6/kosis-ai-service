@@ -60,6 +60,28 @@ def run(coro):
         ("응 넣어", {"turn_no": 3, "report_agent": {"pending": {"question": "담을까요?"}}}, True),
         ("응 만들어줘", {"turn_no": 3, "report_agent": {"offer_turn": 3}}, True),
         ("응 만들어줘", {"turn_no": 4, "report_agent": {"offer_turn": 3}}, False),
+        # '레포트' · 'PDF'도 보고서 말, '보고서 말고'는 아니다 (11/30 PR 검토)
+        ("지금까지 본 거 레포트로 만들어줘", None, True),
+        ("지금까지 본 거 PDF로 뽑아줘", None, True),
+        ("보고서 말고 요약만 해줘", None, False),
+        ("리포트 대신 글로 정리해줘", None, False),
+        ("기존 보고서 말고 새 보고서로 만들어줘", None, True),
+        # 동사 뒤의 부정도 보고서가 아니다. 거기서 끝나는 거절은 에이전트가 받는다
+        ("보고서 만들지 말고 요약해줘", None, False),
+        ("보고서는 만들지 말고 글로 정리해줘", None, False),
+        ("보고서 작성하지 말고 요약만", None, False),
+        ("보고서 안 만들고 요약만 해줘", None, False),
+        ("리포트로 만들 필요 없이 요약해줘", None, False),
+        ("PDF 뽑지 말고 정리해줘", None, False),
+        ("보고서 만들지 마", None, True),
+        ("보고서 만들지 말고 기존 보고서에 서울 담아줘", None, True),
+        # PDF는 결과물로 달라고 할 때만 보고서 말. 출처로 말한 PDF는 통계 질문 (#290)
+        ("KOSIS PDF 자료 기준으로 2024년 전국 출생아 수 알려줘", None, False),
+        ("PDF에 나온 서울 인구 알려줘", None, False),
+        ("통계표 PDF 있어?", None, False),
+        ("PDF 파일로 저장해줘", None, True),
+        ("지금까지 본 거 pdf로 받고 싶어", None, True),
+        ("PDF 파일로 만들지 말고 요약해줘", None, False),
     ],
 )
 def test_router(q, state, expected):
@@ -400,6 +422,33 @@ def test_handle_report_without_login_says_login_only(ask_sessions):
     assert res["request_type"] == "report" and res["session_id"] == "G_1"
     assert res["answer"] == tools.REFUSE_WHY["login"]
     assert ask_sessions["sessions"]["G_1"]["turn_no"] == 3
+
+
+def test_handle_pdf_as_source_is_a_statistics_question(ask_sessions, monkeypatch):
+    """출처로 'PDF'를 말한 통계 질문은 보고서 에이전트로 가지 않고 통계를 조회한다 (#290 검토:
+    비로그인이면 조회 없이 보고서 로그인 안내가 나갔다)"""
+    from app.services import ask_session as s
+
+    asked: list = []
+
+    async def turn(state, question, selections=None, user_id=None):
+        asked.append(question)
+        res = {"status": "ok", "answer": "조회함", "request_type": s.NEW, "parsed": {}}
+        return res, {}, None
+
+    async def agent_turn(*a, **k):
+        raise AssertionError("보고서 에이전트로 갔다")
+
+    async def no_tables(*a, **k):
+        return None
+
+    monkeypatch.setattr(s, "_turn", turn)
+    monkeypatch.setattr(s, "_agent_turn", agent_turn)
+    monkeypatch.setattr(s, "_attach_tables", no_tables)
+    monkeypatch.setattr(s, "_judged", no_tables)
+    q = "KOSIS PDF 자료 기준으로 2024년 전국 출생아 수 알려줘"
+    res = asyncio.run(s.handle(None, q, None))
+    assert asked == [q] and res["answer"] != tools.REFUSE_WHY["login"]
 
 
 # ---- 보고서 제안 칩 (PR 6) ----------------------------------------------------------------

@@ -50,7 +50,7 @@ status: unknown_indicator 28 / not_supported_question 18 / ok 10 / out_of_range 
 `indicator_dict`의 lookup 지표 14개를 `facts`에서 꺼내 답하게 한다. 데이터·사전은 준비돼 있고 서비스 코드만 없음.
 
 - [ ] `indicators._get_indicator`가 lookup 지표도 돌려주게 ([app/services/indicators.py](../app/services/indicators.py) `_get_indicator`)
-- [ ] `qa.compute`의 `unknown_indicator` 판정이 lookup 지표를 막지 않게 ([app/services/qa.py](../app/services/qa.py))
+- [ ] `qa.compute`의 `unknown_indicator` 판정이 lookup 지표를 막지 않게 ([app/services/qa/computing.py](../app/services/qa/computing.py))
 - [ ] 조회 함수: (지표, 지역, 연도, 성별) → `indicator_sources`의 tbl_id·item_ids·filters로 `facts` 조회
 - [ ] value / trend / compare / rank 가 lookup 지표면 조회 함수를 쓰게 분기
 - [ ] 표 고르기: 지역 단위로 표 선택 (합계출산율 시도 DT_1B8000H, 시군구 DT_1B81A23)

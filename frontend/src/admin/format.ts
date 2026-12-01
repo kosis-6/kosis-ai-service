@@ -52,8 +52,14 @@ const STATUS: Record<string, Label> = {
   unknown_indicator: { text: "사전에 없는 지표", tone: "bad" },
   not_supported_question: { text: "지원하지 않는 질문", tone: "bad" },
   rate_limited: { text: "요청 한도 초과", tone: "bad" },
+  causal_question: { text: "원인 · 예측 질문", tone: "bad" },
+  prediction_question: { text: "원인 · 예측 질문", tone: "bad" },
+  not_collected_item: { text: "집계되지 않는 값", tone: "bad" },
+  report: { text: "보고서", tone: "plain" },
 };
 
+/** localizeUnknown: 이름이 없는 값도 우리말로 보이되 코드를 붙인다. 이름 없는 값이 여럿이면
+ *  모두 '분류되지 않은 상태'로 나와 어느 것인지 구분할 수 없었다 */
 export function statusLabel(
   status: string | null | undefined,
   search = false,
@@ -61,7 +67,7 @@ export function statusLabel(
 ): Label {
   if (!status) return { text: "기록 없음", tone: "plain" };
   if (search && status === "ok") return { text: "찾음", tone: "good" };
-  return STATUS[status] ?? { text: localizeUnknown ? "분류되지 않은 상태" : status, tone: "plain" };
+  return STATUS[status] ?? { text: localizeUnknown ? `분류되지 않은 상태 (${status})` : status, tone: "plain" };
 }
 
 const REQUEST: Record<string, string> = {
@@ -74,6 +80,7 @@ const REQUEST: Record<string, string> = {
   reply: "되묻기 답",
   chat: "인사",
   unclear: "되물음",
+  report: "보고서",
 };
 
 const FLOW_RESULT: Record<string, Label> = {
@@ -106,7 +113,7 @@ export function stuckStep<T extends Step>(flow: T[] | null | undefined): T | nul
 }
 
 export function requestLabel(type: string | null | undefined, localizeUnknown = false): string {
-  return type ? (REQUEST[type] ?? (localizeUnknown ? "분류되지 않은 요청" : type)) : "";
+  return type ? (REQUEST[type] ?? (localizeUnknown ? `분류되지 않은 요청 (${type})` : type)) : "";
 }
 
 type Person = { user_id?: number | null; user_email?: string | null; user_nickname?: string | null };
@@ -181,6 +188,30 @@ export function conditionLine(after: Conditions): string {
   if (typeof after.type === "string") parts.push(show("type", after.type));
   return parts.join(" · ");
 }
+
+const SLOT: Record<string, string> = {
+  topic: "주제",
+  search_query: "검색어",
+  target: "대상",
+  exclude: "제외",
+  year: "연도",
+  year_end: "끝 연도",
+  region: "지역",
+  region_level: "지역 수준",
+  sex: "성별",
+  classes: "분류",
+  items: "항목",
+  age: "나이",
+  projection: "장래 추계",
+  spouse: "배우자",
+  time_ref: "때",
+  decades: "연대",
+  birth_years: "출생 연도",
+  query_type: "질문 종류",
+};
+
+/** 읽은 조건 · 고친 것의 키를 우리말로 ('search_query' → '검색어'). 모르는 키는 그대로 */
+export const slotLabel = (key: string): string => SLOT[key] ?? key;
 
 export function filled(conditions: unknown): [string, string][] {
   if (!isRecord(conditions)) return [];

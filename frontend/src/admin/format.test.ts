@@ -8,6 +8,7 @@ import {
   flowLabel,
   person,
   requestLabel,
+  slotLabel,
   seconds,
   statusLabel,
   stuckStep,
@@ -39,6 +40,19 @@ describe("이름 붙이기", () => {
     expect(statusLabel("ambiguous", true).text).toBe("되묻기");
     expect(requestLabel("change")).toBe("조건 변경");
     expect(requestLabel("later")).toBe("later");
+  });
+  it("이름 없는 값도 우리말로 보일 때는 코드를 붙여 서로 구분한다", () => {
+    expect(statusLabel("brand_new", false, true).text).toBe("분류되지 않은 상태 (brand_new)");
+    expect(statusLabel("other_new", false, true).text).not.toBe(statusLabel("brand_new", false, true).text);
+    expect(requestLabel("later", true)).toBe("분류되지 않은 요청 (later)");
+    expect(statusLabel("causal_question", false, true)).toEqual({ text: "원인 · 예측 질문", tone: "bad" });
+    expect(statusLabel("not_collected_item").text).toBe("집계되지 않는 값");
+    expect(requestLabel("report")).toBe("보고서");
+  });
+  it("읽은 조건의 키는 우리말로, 모르는 키는 그대로", () => {
+    expect(slotLabel("search_query")).toBe("검색어");
+    expect(slotLabel("region_level")).toBe("지역 수준");
+    expect(slotLabel("brand_new")).toBe("brand_new");
   });
   it("누가 남겼는지: 닉네임 → 이메일 → 비로그인 사용자", () => {
     expect(person({ user_id: 3, user_email: "a@b.co", user_nickname: "통계왕" })).toBe("통계왕");

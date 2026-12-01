@@ -5,6 +5,7 @@ import { logout } from "../auth/client";
 import { useUser } from "../auth/useUser";
 import { Brand } from "../components/Brand";
 import { Icon } from "../components/Icon";
+import { SidebarClose, SidebarOpen, SidebarResize, useSidebar } from "../components/Sidebar";
 import { usePage } from "../components/usePage";
 import "../styles/chat.css";
 import "../styles/admin.css";
@@ -17,6 +18,7 @@ const VIEWS = {
 export function AdminPage({ view }: { view: keyof typeof VIEWS }) {
   usePage("admin", VIEWS[view].title);
   const user = useUser();
+  const sidebar = useSidebar();
 
   const links = Object.values(VIEWS).map((v) => (
     <NavLink key={v.to} className="menu-item" to={v.to} end>
@@ -27,9 +29,15 @@ export function AdminPage({ view }: { view: keyof typeof VIEWS }) {
 
   return (
     <>
-      <aside className="sidebar">
+      <aside className="sidebar" id="sidebar" style={{ width: sidebar.side.width }} hidden={!sidebar.side.open}>
         <div className="side-top">
-          <Brand />
+          <div className="side-head">
+            <Link className="home-btn" to="/" aria-label="통계 찾기 첫 화면으로" title="통계 찾기 첫 화면으로">
+              <Icon name="home" size={20} />
+            </Link>
+            <span className="side-team">LIKE SNAKE</span>
+            <SidebarClose sidebar={sidebar} />
+          </div>
           <p className="side-label">관리자</p>
           <nav className="menu" aria-label="관리자 메뉴">
             {links}
@@ -52,9 +60,11 @@ export function AdminPage({ view }: { view: keyof typeof VIEWS }) {
           )}
         </div>
       </aside>
+      <SidebarResize sidebar={sidebar} />
 
       <div className="main admin">
         <header className="head">
+          <SidebarOpen sidebar={sidebar} />
           <div className="service only-wide">
             <p className="service-tag">관리자</p>
             <h1 className="service-name">{VIEWS[view].title}</h1>

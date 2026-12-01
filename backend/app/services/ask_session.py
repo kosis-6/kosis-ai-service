@@ -1443,15 +1443,6 @@ def in_scope(fig: dict, scope: dict[str, set]) -> bool:
     return True
 
 
-def scoped_turns(turns: list[dict], question: str) -> tuple[list[dict], dict[str, set]]:
-    """정리할 답을 질문이 말한 범위로 거른다. 범위를 말하지 않았으면 그대로"""
-    scope = talk_scope(question)
-    if not any(scope.values()):
-        return turns, scope
-    kept = [t for t in turns if in_scope((t.get("response") or {}).get("figure") or {}, scope)]
-    return kept, scope
-
-
 TALK_MAX_CHARS = 100
 TALK_KINDS = ("summary", "question")
 
@@ -1497,12 +1488,10 @@ async def split_talk(question: str, trace: dict) -> list[dict] | None:
 
 
 async def _talk_summary(state: dict, question: str, user_id: int | None):
-    """대화 정리: 로그인 사용자는 대화 보고서(_report_turn), 담을 답이 없거나 로그인하지 않았으면
-    대화 전체 요약 글"""
-    if user_id is not None:
-        res, sources, notice = await _report_turn(state, question, user_id)
-        if res.get("answer") != REPORT_NO_TURNS:
-            return res, sources, notice
+    """대화 정리: 차트 없는 대화 전체 요약 글. 보고서(차트를 담은 PDF)는 '보고서'라고 했을 때
+    보고서 에이전트가 만든다 (handle 의 report_router.wants → _agent_turn. 11/30 기능 정의)"""
+    if not state.get("last"):
+        return _nothing_to_summarize(), state.get("sources") or {}, None
     said = state.get("history") or [answer_line(state["last"])]
     if any((scope := talk_scope(question)).values()):
         # 범위를 말한 정리 ('지금까지 물어본 서울 인구'): 그 범위의 답만
@@ -1893,7 +1882,7 @@ async def _restated(
         return None
     if outcome == REPORT:
         flow.add("이어 묻기 판단", REPORT, r.get("why") or "지금까지의 답을 묶어 달라는 말")
-        return await _report_turn(state, question, user_id)
+        return await _talk_summary(state, question, user_id)
     if outcome == "unclear":
         r = {**r, "relation": "unclear"}
     relation, restored, note = verify_restate(r, state["conditions"], question)
@@ -2018,8 +2007,12 @@ def _nothing_to_summarize() -> dict:
     }
 
 
-async def _answer(conditions: dict, trace: dict | None = None) -> dict:
-    res = await qa.answer(conditions, trace if trace is not None else {})
+async def _answer(conditions: dict, trace: dict | None = None, question: str = "") -> dict:
+    """question 을 주면 사전 답에 사전 게이트를 돌린다 (qa.answer)"""
+    trace = trace if trace is not None else {}
+    res = await (
+        qa.answer(conditions, trace, question) if question else qa.answer(conditions, trace)
+    )
     res["chart"] = charts.build(res.get("result"))
     return res
 
@@ -2225,6 +2218,11 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     # 값의 조건을 만족하는 지역을 묻는 말('…보다 많은 시도는')은 판별 LLM 없이 복합으로 본다:
     # 사전 경로는 지역 하나(전국)의 값이나 전체 순위로 답해 조건을 거르지 않는다
     filter_scope = composite.FILTER_SCOPE.search(question)
+    if filter_scope and (trace.get("dict_meaning") or {}).get("same") is True:
+        # (12/01) 뜻 대조가 질문 전체를 사전 지표와 같은 통계라고 했다: '…보다 많은'이 그
+        # 지표의 정의에 든 말일 수 있다 ('전입이 전출보다 많은' = 순이동). 글자만으로 복합이라
+        # 정하지 않고 아래 판별(LLM)에 맡긴다. 맞는 사전 순위 답을 버리고 같은 칸끼리 빼 0 을 냈다
+        filter_scope = None
     gated = ranked_scope or filter_scope
     if not gated and not await composite.is_composite(question, trace):
         return None
@@ -2240,6 +2238,20 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
             raise
         logger.exception("복합 질문 계산 실패")
         alt = None
+    steps = (trace.get("composite") or {}).get("steps")
+    if (
+        alt is None
+        and filter_scope
+        and not ranked_scope
+        and parsed.get("dictionary_shortcut")
+        and steps
+        and composite.simple_plan(steps)
+    ):
+        # (12/01) 계획기가 '연산 하나뿐인 단순 질문'이라 했고, 사전 답은 게이트가 질문의 조건을
+        # 모두 담았다고 본 답이다: '…보다 많은'은 걸러 낼 조건이 아니라 그 지표의 뜻이었다
+        # ('전입이 전출보다 많은' = 순이동). 글자만 보고 거절하지 않고 사전 답을 둔다
+        flow.add("복합 계산", "사전 답 유지", "계획이 단순 · 사전 답이 조건을 모두 담음")
+        return None
     if alt is None and filter_scope and not ranked_scope:
         flow.add("복합 계산", "답변 불가", "조건을 만족하는 지역을 고르지 못함")
         return {
@@ -2770,7 +2782,7 @@ async def _turn(
                 delta["request_type"] = NEW
             if delta["request_type"] == REPORT and has_last:
                 flow.add("후속 질문", REPORT, "지금까지의 답을 묶어 달라는 말")
-                return await _report_turn(state, question, user_id)
+                return await _talk_summary(state, question, user_id)
             if (
                 delta["request_type"] == CHANGE
                 and "indicator" not in delta["changes"]
@@ -2838,7 +2850,26 @@ async def _turn(
                     res = await _measures_apart(question, asks, state, user_id)
                 else:
                     if res is None:
-                        res = await _answer(conditions, trace)
+                        gated = _dict_swap(delta.get("changes") or {}, conditions)
+                        if gated:
+                            # 앞 지표(표 경로)의 게이트 사유 · 근거 없음 · 표 계산 명세를 물려받으면
+                            # 게이트가 돌지 않거나 앞 사유로 넘긴다: 바뀐 사전 지표로 새로 본다
+                            conditions = {
+                                k: v for k, v in conditions.items() if k not in PREV_ROUTE
+                            }
+                        res = await _answer(conditions, trace, question if gated else "")
+                        if gated and (res.get("parsed") or {}).get("gate_reasons"):
+                            # 변경 추출이 사전 지표로 바꿔 넣었는데 사용자의 말에 그 지표가
+                            # 담지 못한 조건이 있다 ('전체 이혼 수 중 외국인 아내와 이혼한 수의
+                            # 비율' → '혼인 대비 이혼 건수 비율'). 새 질문과 같은 게이트로 걸러
+                            # 말 그대로 새 질문 경로로 보낸다 (11/30 D안)
+                            why = " · ".join(res["parsed"]["gate_reasons"])
+                            flow.add(
+                                "이어 묻기 지표",
+                                "사전 지표 버림",
+                                f"{conditions['indicator']}: {why}"[:200],
+                            )
+                            return await _new(question, state)
                     status = res.get("status")
                     retry_region = (
                         status in REGION_RETRY_STATUSES
@@ -2856,7 +2887,8 @@ async def _turn(
                 res["changed"] = changed_for_judge(
                     state["conditions"], conditions, changed, delta.get("changes") or {}
                 )
-                return res, sources, with_asked_shape(res, question, delta.get("chart"))
+                res[CHART_READ] = delta.get("chart")  # 말한 모양은 handle 이 마지막에 붙인다
+                return res, sources, None
             delta["request_type"] = NEW
         if delta["request_type"] == CHART:
             view = delta["chart"]
@@ -2880,6 +2912,20 @@ async def _turn(
         flow.add("다른 지표 후속 질문", "직전 지역 · 기간을 붙임", asked)
         return await _new(asked, state, said_alone=question)
     return await _new(question, state)
+
+
+PREV_ROUTE = ("grounded", "ungrounded_by", "gate_reasons", "dynamic_spec")
+
+
+def _dict_swap(changes: dict, conditions: dict) -> bool:
+    """변경 추출이 지표를 사전 지표로 바꿨나: 사전 게이트로 사용자의 말을 다시 볼 대상"""
+    name = str(changes.get("indicator") or "").strip()
+    return bool(name) and indicators.spec(conditions.get("indicator") or "") is not None
+
+
+# 변경 추출이 읽은 차트 모양: _turn 이 답에 남기고 handle 이 꺼내 마지막에 붙인다
+CHART_READ = "_chart_read"
+SHAPED_KINDS = (NEW, CHANGE)
 
 
 def with_asked_shape(res: dict, question: str, read: str | None) -> str | None:
@@ -2909,39 +2955,6 @@ def other_subject_question(question: str, conditions: dict) -> str | None:
     return f"{lead} {question.strip()}" if lead else None
 
 
-REPORT_NO_TURNS = (
-    "이 대화에는 아직 보고서로 묶을 수 있는 답이 없습니다."
-    " 통계 수치를 물어본 뒤 다시 말씀해 주세요."
-)
-REPORT_LOGIN = (
-    "보고서는 로그인한 사용자만 만들 수 있습니다."
-    " 로그인하면 이 내용을 보고서로 저장하고 분석 문장까지 만들어 드립니다."
-)
-
-
-async def _session_turns(session_id: str, user_id: int | None) -> list[dict]:
-    """이 대화에서 보고서에 담을 수 있는 답(reportable · figure) → [{id, question, response}].
-    순서대로, 최근 reports.MAX_ITEMS 개"""
-    from app.core.db import engine
-
-    owner = "user_id = :uid" if user_id is not None else "user_id is null"
-    async with engine.begin() as conn:
-        rows = await conn.execute(
-            text(
-                "select id, message as question, response from app.chat_turns"
-                f" where session_id = :sid and {owner} order by turn_no, id"
-            ),
-            {"sid": session_id, "uid": user_id},
-        )
-        turns = [dict(r) for r in rows.mappings()]
-    kept = [
-        t
-        for t in turns
-        if (t["response"] or {}).get("reportable") and figure.figures(t["response"])
-    ]
-    return kept[-reports.MAX_ITEMS :]
-
-
 def report_text(content: dict) -> str:
     """보고서 content(report_writer.write)를 답 글로"""
     lines = [content.get("title") or reports.DEFAULT_TITLE]
@@ -2952,16 +2965,6 @@ def report_text(content: dict) -> str:
         lines += ["", "한계", *[f"- {x}" for x in limits]]
     lines += [f"※ {w}" for w in content.get("warnings") or []]
     return "\n".join(lines)
-
-
-def headlines_text(turns: list[dict]) -> str:
-    """로그인하지 않은 대화: 각 답의 요약 첫 문장을 차례로 (코드가 만든 문장이라 숫자가 그대로)"""
-    lines = ["지금까지의 답을 정리했습니다."]
-    for t in turns:
-        response = t["response"] or {}
-        head = ((response.get("summary") or {}).get("headline") or "").strip()
-        lines.append(f"- {head or lead(response.get('answer') or '')}")
-    return "\n".join([*lines, "", REPORT_LOGIN])
 
 
 async def _talk_and_ask(
@@ -2995,66 +2998,7 @@ async def _talk_and_ask(
         "request_type": summary_res.get("request_type"),
         "asked": asked,
     }
-    if report := summary_res.get("report_ref"):
-        res["report_ref"] = report
     return res, sources, notice
-
-
-async def _report_turn(
-    state: dict, question: str, user_id: int | None
-) -> tuple[dict, dict, str | None]:
-    """'지금까지 물어본 거 정리해줘': 이 대화의 답을 모아 보고서로 (변경 추출 · 이어 묻기 복원의
-    report 선택지). 로그인 사용자는 보고서를 만들어 저장하고 문장을 만든다(reports.create ·
-    generate, 화면 [보고서] 버튼과 같은 함수). 로그인하지 않았으면 저장 없이 요약 문장을 모은다"""
-    progress.now(progress.REPORT)
-    sid = _session_now.get()
-    turns = await _session_turns(sid, user_id) if sid else []
-    res = {
-        "status": "ok",
-        "answer": REPORT_NO_TURNS,
-        "parsed": state["conditions"],
-        "result": {"status": "ok", "reused": True, "report": None},
-        "sources": [],
-        "chart": None,
-        "summary": None,
-        "request_type": REPORT,
-        "trace": {},
-    }
-    if not turns:
-        flow.add("대화 보고서", "담을 답 없음", "")
-        return res, state["sources"], None
-    kept, scope = scoped_turns(turns, question)
-    if any(scope.values()):
-        # '지금까지 물어본 서울 인구를 보고서로': 말한 범위의 답만 담는다
-        flow.add("대화 보고서", "범위", f"{scope_text(scope)}: 답 {len(kept)}/{len(turns)}개")
-        if not kept:
-            res["answer"] = talk_scope_missing(scope)
-            return res, state["sources"], None
-        turns = kept
-    if user_id is None:
-        res["answer"] = headlines_text(turns)
-        flow.add("대화 보고서", "요약 모음", f"답 {len(turns)}개 (로그인 안 함)")
-        return res, state["sources"], None
-    try:
-        made = await reports.create(user_id, turn_ids=[t["id"] for t in turns], session_id=sid)
-        done = await asyncio.wait_for(
-            reports.generate(user_id, made["id"]), timeout=get_settings().report_timeout
-        )
-    except reports.ReportError as e:
-        res["answer"] = e.message
-        flow.add("대화 보고서", "실패", e.message)
-        return res, state["sources"], None
-    except TimeoutError:
-        res["answer"] = headlines_text(turns).replace(
-            REPORT_LOGIN, "보고서 문장을 만드는 데 시간이 오래 걸려 각 답의 요약만 보여 드립니다."
-        )
-        res["report_ref"] = res["result"]["report"] = {"id": made["id"], "status": "draft"}
-        flow.add("대화 보고서", "시간 초과", f"보고서 {made['id']} 초안만 저장")
-        return res, state["sources"], None
-    res["answer"] = report_text(done.get("content") or {})
-    res["report_ref"] = res["result"]["report"] = {"id": done["id"], "status": done["status"]}
-    flow.add("대화 보고서", done.get("status"), f"보고서 {done['id']} · 답 {len(turns)}개")
-    return res, state["sources"], None
 
 
 def next_state(state: dict | None, question: str, res: dict, sources: dict) -> dict:
@@ -3090,11 +3034,6 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
     if res.get("request_type") in (CHART, SUMMARY, DETAIL, SOURCE):
         last = {**prev["last"], "chart": res.get("chart") or prev["last"].get("chart")}
         return {**prev, "last": last, "recent": recent, "turn_no": turn_no}
-    if res.get("request_type") == REPORT:
-        # 대화 보고서('지금까지 정리해줘', 로그인)는 앞 답들을 묶은 글이다: 직전 통계 답 · 답 기록 ·
-        # 조건을 그대로 둬 다음 '막대로' · '자세히'가 그 통계 답을 가리킨다
-        # (보고서 에이전트 길 _agent_turn 과 같다)
-        return {**prev, "recent": recent, "turn_no": turn_no}
     if res.get(ASK_INDICATOR):
         pending = {"missing": "indicator", "place": res[ASK_INDICATOR]}
         return {**prev, "pending": pending, "recent": recent, "turn_no": turn_no}
@@ -3638,15 +3577,17 @@ DICTIONARY_ANSWERED = (
 
 # 이 턴의 통계표 찾기 결과 (답 판정이 다시 계산할 때 다시 찾지 않게). handle 이 턴마다 비운다
 _found_now: ContextVar[dict | None] = ContextVar("ask_found_now", default=None)
-# 지금 대화의 session_id: 대화 보고서(_report_turn)가 이 대화의 답을 모을 때 쓴다
-_session_now: ContextVar[str | None] = ContextVar("ask_session_now", default=None)
 # 다시 계산이 값을 못 냈을 때 그 이유 (status · 되묻기).
 # _retable · _repick_compute · _replan_compute 가 두고 _judged 가 읽는다
 _retry_outcome: ContextVar[dict | None] = ContextVar("ask_retry_outcome", default=None)
 # 다시 계산이 새로 찾은 꾸러미 (replan 의 새 계획으로 찾은 것). 그 답을 다음 회차에 고칠 때
 # _now_fixing 이 이 턴의 꾸러미로 삼는다 (repick 이 옛 꾸러미의 1위 표로 가지 않게)
 _retry_found: ContextVar[dict | None] = ContextVar("ask_retry_found", default=None)
+# 고리 끝 경우 1 (값은 냈는데 판정이 거절, 처음 답 유지)에 붙이는 한 줄
+CAUTION = "※ 이 답은 질문의 조건과 다를 수 있습니다."
 NO_VALUE_ENTRY = "값 없음"  # 판정 고리에 값 없는 실패로 들어온 답 (record["entry"])
+# 물은 것의 일부만 모자란 판정 이유: 처음 답을 답변 불가로 덮지 않는다 (안전장치 B)
+PARTIAL_REASONS = {"기간이 다름"}
 
 
 def _keep(found: dict) -> dict:
@@ -3659,6 +3600,8 @@ CHANGE_REASONS = {
     "연도": {"기간이 다름"},
     "연령": {"조건이 빠짐", "대상이 다름"},
     "지역": {"조건이 빠짐", "대상이 다름"},
+    # 배우자를 물었는데 아내 · 남편 한쪽 표로 답하고 첫 줄에 밝힘 (dynamic_indicator._spouse_side)
+    "배우자": {"조건이 빠짐", "대상이 다름"},
 }
 
 
@@ -3666,7 +3609,23 @@ def _disclosed_change(res: dict, verdict: dict) -> bool:
     """판정 '다시'의 이유가 대안 답변에서 밝히고 바꾼 조건에 관한 것인가. 지표 여럿 · 남녀 따로로
     나눈 답은 값마다 같은 조건을 바꿨을 때 (substitute.common_change)"""
     cc = substitute.common_change(res.get("result")) or {}
-    return verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set())
+    if verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set()):
+        return True
+    # 물은 기간의 끝이 연간 자료 뒤라 올해 월별 합 · 장래추계로 따로 채우고 첫 문장에 밝혔다
+    # (qa._period_tail): 판정이 "실적 기간과 다르다"고 거는 것은 밝힌 대안이다
+    filled = any(
+        p.get("this_year") or p.get("projection") for p in qa._leaves(res.get("result") or {})
+    )
+    if filled and verdict.get("reason") in CHANGE_REASONS["연도"]:
+        return True
+    # 그 해에 아직 없던 지역(2010년 세종)을 빼고 있는 지역만 답하고 밝혔다: 판정이 그 지역이
+    # 빠졌다 · 비교가 빠졌다고 거는 것은 밝힌 대안이다 (판정 이유에 그 지역이 나올 때만)
+    said = f"{verdict.get('missing') or ''} {verdict.get('reason') or ''}"
+    return any(
+        str(gone.get("region") or "")[:2] in said
+        for gone in (res.get("result") or {}).get("absent_regions") or []
+        if gone.get("region")
+    )
 
 
 def _disclosed_left_out(res: dict, verdict: dict) -> bool:
@@ -4191,11 +4150,15 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
       경우 3  다시 계산이 되묻기를 냈다           → 그 되묻기를 전달
       경우 2  어느 시도도 대신 낼 값을 못 냈다    → 답변 불가 (마지막 실패 사유, 없으면
                                                  partial_match)
-      경우 1  값은 냈는데 그 값도 판정에 걸렸다   → 그 값을 버리고 답변 불가
-    판정에서 거부된 수치는 조건 변경 질문의 이전 답도 현재 질문의 답으로 재사용하지 않는다."""
+      경우 1  값은 냈는데 그 값도 판정에 걸렸다   → 처음 답 그대로 + 주의 한 줄 (판정이 맞는
+                                                 답을 걸 수도 있어 지우지 않는다)
+    시도가 하나도 없었으면(첫 행동이 give_up) 경우 1처럼 둔다. 예외로 끝난 고리는 부르지 않는다.
+    (#292 의 '거부된 값은 답변 불가'는 받지 않음 — 11/30 세진: 안전장치 B · keep_first 유지)"""
     attempts = record.get("attempts") or []
     real = [a for a in attempts if a.get("how") not in (None, "give_up", "timeout")]
     kind = res.get("request_type")
+    if record.get("keep_first"):
+        asked_back, real = None, []  # 되묻기 · 답변 불가로 바꾸지 않고 아래 '처음 답 + 주의'로
     if record.get("entry") == NO_VALUE_ENTRY and asked_back is None:
         # 값 없는 실패로 들어왔다: 처음 답(통계표 안내 · 사유)을 그대로 낸다. 주의 문구 · 다른
         # 답변 불가로 바꾸지 않는다
@@ -4229,21 +4192,22 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
         res.clear()
         res.update(again)
         res["request_type"], res["question"] = kind, asked
-        res["trace"]["answer_judge"] = record
+        res.setdefault("trace", {})["answer_judge"] = record
         return
-    code = "partial_match"
-    record["end"] = {"how": how, "case": "답변 불가", "code": code}
-    flow.add(
-        "고리 끝",
-        "답변 불가",
-        f"{how}: 질문에 맞는 것으로 판정된 대체 값이 없어 거부된 수치를 답에서 제외",
-    )
-    why = f"답 판정에서 거부된 값을 대체할 검증된 답이 없음 ({how})"
-    again = _refusal_answer(res, code, why)
-    res.clear()
-    res.update(again)
-    res["request_type"], res["question"] = kind, asked
-    res["trace"]["answer_judge"] = record
+    record["end"] = {"how": how, "case": "처음 답 + 주의"}
+    flow.add("고리 끝", "처음 답 + 주의", f"{how}: 다시 한 답이 판정을 통과하지 못함")
+    answer = res.get("answer") or ""
+    caution = _partial_caution(record) if record.get("keep_partial") else CAUTION
+    if caution not in answer:
+        res["answer"] = f"{answer}\n\n{caution}".strip()
+
+
+def _partial_caution(record: dict) -> str:
+    """안전장치 B 로 지킨 처음 답의 주의: 무엇이 빠졌는지(판정의 missing)를 밝힌다"""
+    missing = str((record.get("first") or {}).get("missing") or "").strip().rstrip(".")
+    if not missing:
+        return CAUTION
+    return f"※ 질문과 다른 점: {missing}. 자료가 있는 범위로 답했습니다."
 
 
 def _refusal_answer(res: dict, code: str, why: str) -> dict:
@@ -4314,7 +4278,8 @@ async def _retry(
         return None, how
     if again is None:
         last = _retry_outcome.get() or first
-        if first.get("clarification") and not last.get("clarification"):
+        if first.get("clarification"):
+            # 앞 행동(더 좁은 것)의 되묻기를 남긴다: 대체 행동의 되묻기로 덮지 않는다
             last = {**last, "clarification": first["clarification"]}
         _retry_outcome.set(last)
     return again, how
@@ -4385,9 +4350,14 @@ def _failure_missing(res: dict) -> str:
 
 
 async def _judged(res: dict, state: dict | None, question: str, user_id: int | None) -> None:
-    """답 판정 (ANSWER_JUDGE=true): 맞지 않는 답은 다시 계산하고, 대체 답이 검증되지 않으면
-    내지 않는다. 답할 수 없다는 판정은 숫자 답변을 제거하고 답변 불가 안내로 바꾼다.
-    판정 내용은 trace에 기록한다."""
+    """답 판정 (ANSWER_JUDGE=true): 이 답이 질문에 맞는지 Gemma 가 보고, 틀렸다고 보면 행동을 골라
+    다시 계산한다 (값 없는 실패는 판정 없이 실패 이유로 행동을 고른다, AGENT_ON_FAILURE).
+    다시 한 답이 판정을 통과하면 그 답으로 바꾼다. 통과하지 못하고 끝나면 _loop_end 가 정한다:
+    다시 계산이 되묻기를 냈으면 되묻기, 어느 시도도 값을 못 냈으면 답변 불가, 값은 냈지만 판정에
+    걸렸으면 처음 답 + 주의 한 줄. 이어 묻기(CHANGE)는 되묻기 · 답변 불가로 바꾸지 않고 처음 답
+    + 주의 (keep_first). 값 있는 처음 답을 판정이 '기간이 다름'으로 걸었으면(안전장치 B,
+    PARTIAL_REASONS) 다시 계산이 답변 불가로 끝나도 처음 답 + 빠진 부분 주의 (keep_partial).
+    판정 내용은 trace["answer_judge"]"""
     judging = answer_judge.enabled()
     failure = None
     if not (judging and judgeable(res)):
@@ -4414,13 +4384,18 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         record = {"first": first, "entry": NO_VALUE_ENTRY}
         flow.add("값 없는 실패", failure, first["missing"] or "-")
     if res.get("request_type") == CHANGE:
-        # 이어 묻기에서 재계산 하나의 '답할 수 없음' 판정은 고리 종료 사유가 아니다.
-        # 다른 행동으로 검증된 대체 답을 찾되, 고리가 끝나면 아래에서 거부된 원래 값을 제거한다.
-        record["continue_after_refusal"] = True
+        # 이어 묻기: 판정이 걸어도 처음 답을 버리지 않는다 (고친 값이 판정을 통과할 때만 바꾼다)
+        record["keep_first"] = True
+    elif failure is None and first["verdict"] == "retry" and first.get("reason") in PARTIAL_REASONS:
+        # 안전장치 B (11/30): 값이 있는 처음 답을 판정이 '기간이 다름'(물은 기간 일부만 자료가
+        # 있음)으로 걸었다. 다시 계산이 답변 불가로 끝나도 처음 답을 지우지 않고, 고리 끝에 빠진
+        # 부분을 밝혀 대안으로 낸다 ('2018년부터 10년간 출생아수 변화'가 replan 답변 불가로
+        # 덮이던 것). 지표 · 표가 틀렸다는 이유는 지금처럼 답변 불가로 바뀔 수 있다
+        record["keep_first"] = record["keep_partial"] = True
     if first["verdict"] == "retry" and _disclosed_missed(res, first):
         # 못 구했다고 밝힌 지표를 다시 찾아 본다. 다시 찾은 것이 답변 불가로 끝나도 답한 지표를
         # 버리지 않는다 (고리 끝에서 처음 답을 그대로 낸다)
-        record["continue_after_refusal"] = True
+        record["keep_first"] = True
     record["shown"] = shown  # 후보 칸 다시가 후보마다 같은 질문 글로 판정한다
     res.setdefault("trace", {})["answer_judge"] = record
     qa.finish_understand_cache(res, first["verdict"] == "ok" if failure is None else None)
@@ -4512,6 +4487,8 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         tried += 1
         _retry_outcome.set(None)
         _retry_found.set(None)
+        # 행동 하나에 남은 시간만 준다: 상한 확인이 행동을 시작할 때만이면, 시작한 행동(표 여러 개를
+        # 새로 불러오는 retable 등)이 몇 분을 써도 끊기지 않는다 (11/30: 한 행동이 250초)
         try:
             # 상한은 시작 전에만 보면 그 안의 일(후보 칸마다 계산 · 판정)이 상한을 넘긴다
             async with asyncio.timeout(left()):
@@ -4536,11 +4513,19 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             if outcome.get("status"):
                 attempt["fail_status"] = outcome["status"]
             if outcome.get("clarification"):
-                asked_back = outcome["clarification"]  # 뒤에 성공한 답이 없으면 이 되묻기를 낸다
+                # 뒤에 성공한 답이 없으면 이 되묻기를 낸다. 먼저 나온(더 좁은 행동의) 되묻기를
+                # 뒤 행동의 되묻기로 덮지 않는다
+                asked_back = asked_back or outcome["clarification"]
                 attempt["clarification"] = True
                 flow.add("다시 계산", "되묻기", f"{how}: 되물어야 함 → 다음 행동, 없으면 전달")
                 continue
             flow.add("다시 계산", "실패", f"{how}: 계산하지 못함 → 다음 행동")
+            continue
+        if not no_value and same_numbers(cur.get("result"), again.get("result")):
+            # 다른 칸 · 표 · 계획으로 다시 했는데 숫자가 지금 답과 같다: 판정을 다시 부르지 않고
+            # 다음 행동으로 (같은 숫자를 다른 표에서 다시 가져온 경우)
+            flow.add("다시 계산", "같은 답", f"{how}: 숫자가 지금 답과 같음 → 다음 행동")
+            attempt["same"] = True
             continue
         if no_value and again.get("status") != "ok":
             # 값 없는 실패를 다른 답변 불가 · 값 없는 답으로 바꾸지 않는다 (처음 답이 이미 표 안내)
@@ -4548,7 +4533,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             attempt["fail_status"] = again.get("status")
             continue
         if again.get("status") in REFUSAL_ENDS:
-            if no_value or record.get("continue_after_refusal"):
+            if no_value or record.get("keep_first"):
                 # 값 없는 실패를 다른 답변 불가로 바꾸지 않는다 (처음 답이 이미 표 안내 · 사유)
                 flow.add(
                     "다시 계산", "실패", f"{how}: 답변 불가 사유 {again['status']} → 다음 행동"
@@ -4609,7 +4594,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         kind = res.get("request_type")
         res.clear()
         res.update(again)
-        res["trace"]["answer_judge"] = record
+        res.setdefault("trace", {})["answer_judge"] = record
         res["chart"] = charts.build(res.get("result"))
         await _attach_cards(res, asked)
         res["request_type"], res["question"] = kind, original
@@ -4816,10 +4801,15 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
     # 질문 이해가 '함께 물은 지표'로 읽은 낱말이 범위 밖 대상이면 표를 찾지 않는다
     if also and asked_mod.said(also, need["out"]):
         parsed["also_asked"] = None
-    if need["missing"] or need.get("extra"):
-        await _fill_missing(
-            res, parsed, asked, sid, user_id, trace, need["missing"][:2], need.get("extra") or []
-        )
+    limit = max(0, get_settings().asked_fill_max)
+    spans, over = need["missing"][:limit], need["missing"][limit:]
+    if spans or need.get("extra"):
+        await _fill_missing(res, parsed, asked, sid, user_id, trace, spans, need.get("extra") or [])
+    if over:
+        # 한도를 넘은 대상은 계산하지 않는다. 말없이 빠지지 않게 알린다
+        trace["asked_over"] = over
+        res["answer"] = f"{res.get('answer') or ''}\n※ {_over_limit_note(over, limit)}"
+        res["also_missing"] = res.get("also_missing") or over[0]
     if need["out"]:
         res["answer"] = f"{res.get('answer') or ''}\n※ {asked_mod.out_note(need['out'])}"
         if isinstance(res.get("result"), dict):
@@ -4899,6 +4889,14 @@ async def _fill_missing(
         res["also_missing"] = res.get("also_missing") or span
 
 
+def _over_limit_note(spans: list[str], limit: int) -> str:
+    said = josa(", ".join(f"'{s}'" for s in spans), "은는")
+    return (
+        f"함께 물은 {said} 이번 답에 넣지 못했습니다 "
+        f"(빠진 지표는 한 번에 {limit}개까지 계산합니다). 따로 물어봐 주세요."
+    )
+
+
 def _also_asked_note(also: str, found: dict | None) -> str:
     said = josa(f"'{also}'", "은는")
     recs = (found or {}).get("recommendations") or []
@@ -4956,6 +4954,28 @@ def same_number(a: dict | None, b: dict | None) -> bool:
     if a.get("unit") != b.get("unit") or a.get("year") != b.get("year"):
         return False
     return abs(float(va) - float(vb)) <= max(1e-9, 1e-6 * abs(float(va)))
+
+
+def _numbers(result: dict | None) -> tuple | None:
+    """결과의 숫자 모양: 값 하나 · 연도별 값 · 지역 순위 · 지역 비교 (단위 · 연도 포함)"""
+    if not result or result.get("status") != "ok":
+        return None
+    head = (result.get("unit"), result.get("year"))
+    if series := result.get("series"):
+        return ("series", head, tuple((x.get("year"), x.get("value")) for x in series))
+    if ranking := result.get("ranking"):
+        return ("ranking", head, tuple((x.get("region"), x.get("value")) for x in ranking))
+    if isinstance(values := result.get("values"), list) and values:
+        return ("values", head, tuple((x.get("region"), x.get("value")) for x in values))
+    return None
+
+
+def same_numbers(a: dict | None, b: dict | None) -> bool:
+    """두 결과의 숫자가 같은가: 값 하나, 연도별 값 · 순위 · 지역 비교는 숫자 줄 전체"""
+    if same_number(a, b):
+        return True
+    na, nb = _numbers(a), _numbers(b)
+    return na is not None and na == nb
 
 
 def _one_indicator(computed: dict | None) -> bool:
@@ -5039,7 +5059,7 @@ async def handle(
             # 로그인하지 않은 대화는 보기를 저장할 곳이 없어 화면이 질문과 함께 보낸다.
             # 없으면 막대로 바꾼 뒤 '자세히 말해줘'가 처음 모양(꺾은선)으로 돌아갔다
             _show_chart_as(state, chart_view)
-        # 보고서 말은 에이전트로 ('정리해줘' 보고서는 _turn 안에서 따로 간다)
+        # 보고서 말은 에이전트로 (보고서를 만드는 길은 여기 하나). 정리 · 요약은 _turn 에서 글로
         if listed and report_router.wants(question, state):
             standalone_stat = bool(
                 report_router.STAT_REQUEST.search(question)
@@ -5052,16 +5072,10 @@ async def handle(
             if state and (agent := report_router.agent_state(state)).get("pending"):
                 state = {**state, "report_agent": {**agent, "pending": None, "candidates": []}}
         _found_now.set(None)
-        _session_now.set(sid)
         res, sources, notice = await _turn(state, question, selections, user_id)
         talk = res.get("talk_summary")
-        report_ref = res.get("report_ref")
         asked = talk["asked"] if talk else question
-        if res.get("request_type") == NEW:
-            # 새 질문도 함께 말한 차트 모양으로 ('부산 출생아 수 최근 5년 막대그래프로').
-            # 새 질문 경로는 여러 곳에서 나가 여기서 한 번 붙인다 (조건 변경은 _turn이 붙인다)
-            told = with_asked_shape(res, asked, None)
-            notice = " ".join(filter(None, [notice, told])) or None
+        read = res.pop(CHART_READ, None)
         await _attach_tables(res, state, asked, user_id)
         await refusal.finalize(res, asked)
         await _judged(res, state, asked, user_id)
@@ -5074,6 +5088,11 @@ async def handle(
                     429,
                     retry_after=limited.get("retry_after"),
                 )
+        if res.get("request_type") in SHAPED_KINDS:
+            # 함께 말한 차트 모양 ('부산 출생아 수 최근 5년 막대그래프로', '남자만 막대로').
+            # 답이 _attach_tables · _judged 에서 바뀔 수 있어 마지막 답에 한 번 붙인다
+            told = with_asked_shape(res, asked, read)
+            notice = " ".join(filter(None, [notice, told])) or None
         progress.now(progress.WRAP_UP)
         if "summary" not in res:  # 직전 답을 다시 쓴 응답(_reuse)은 그 요약을 이미 들고 있다
             res["summary"] = _summary(res.get("result"))
@@ -5100,8 +5119,6 @@ async def handle(
                 parts.reverse()
             res["answer"] = "\n\n".join(p for p in parts if p).strip()
             res["talk_summary"] = talk
-        if report_ref:
-            res["report_ref"] = report_ref
         res.setdefault("question", question)
         res["session_id"] = sid
         res["applied"] = (
