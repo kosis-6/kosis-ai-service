@@ -373,6 +373,42 @@ def test_filter_result_is_a_condition_list_not_a_ranking() -> None:
     assert "latest" not in qa.summary(r0)
 
 
+def test_answer_without_a_year_says_it_used_the_latest_data(monkeypatch) -> None:
+    """연도를 말하지 않은 질문은 단순 답처럼 가장 최근 자료로 답했다고 밝히고, 판정도 그 시점을
+    본다"""
+    from app.services import answer_judge
+
+    found = {"handoff": {"status": "ok", "targets": [{"span": "고령인구 비율", "scope": "in"}]}}
+
+    async def fake_plan(question, spans, record):
+        return {
+            "steps": [
+                {"op": "get", "indicator": 0, "regions": "all", "years": ["2025"]},
+                {"op": "filter", "of": 0, "cond": {"above": "전국"}},
+            ],
+            "answer": {"step": 1},
+        }
+
+    class FakeGetter(composite.Getter):
+        async def __call__(self, ind, regions, years, sex=None):
+            self.calls += 1
+            rows = {"전남": {"2025": 28.46}, "서울": {"2025": 19.4}, "전국": {"2025": 21.21}}
+            return Table(rows, unit="%", label="고령인구 비율")
+
+    monkeypatch.setattr(composite, "plan", fake_plan)
+    monkeypatch.setattr(composite, "Getter", FakeGetter)
+    note = "가장 최근 자료인 2025년 기준으로 답했습니다"
+    q = "고령인구 비율이 전국보다 높은 시도는?"
+    out = asyncio.run(composite.answer(q, {"level": "시도"}, found, {}))
+    assert note in out["result"]["notes"] and note in out["answer"]
+    judged = answer_judge.user_text(q, {}, out["result"])
+    assert f"실제로 쓴 자료 시점: {note}" in judged
+
+    said = "2025년 고령인구 비율이 전국보다 높은 시도는?"
+    out = asyncio.run(composite.answer(said, {"level": "시도", "year": 2025}, found, {}))
+    assert note not in out["result"]["notes"]
+
+
 def test_filter_question_is_recognized_without_the_gate() -> None:
     """값의 조건을 만족하는 지역을 묻는 말은 판별 LLM 없이 복합으로 본다"""
     for q in (

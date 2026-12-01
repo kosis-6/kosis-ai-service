@@ -522,6 +522,10 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     result["notes"] = [*leads, "질문을 계산 순서로 나눠 차례로 계산했습니다"]
     # 답 판정이 "걸러내기 · 변화량이 빠졌다"고 틀리게 걸지 않도록 계산 순서를 결과에 남긴다
     result["steps_text"] = plan_exec.describe_steps(p["steps"], all_)
+    if result.get("year") and not qa._says_year(question):
+        # 단순 답처럼 연도를 말하지 않은 질문은 가장 최근 자료로 답했다고 밝힌다: 이 안내가 없으면
+        # 판정이 답의 연도를 올해와 견주어 '기간이 다름'으로 막는다
+        qa._add_latest_note(parsed, result)
     flow.add("복합 계산", "ok", f"get {getter.calls}회 · step {len(p['steps'])}")
     text = f"{qa.summary(result)}\n\n{qa.render(result)}".strip()
     return {
