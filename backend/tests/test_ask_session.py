@@ -3894,3 +3894,47 @@ def test_age_change_drops_the_birth_year() -> None:
     base = {"type": "value", "indicator": "총인구", "ages": [[33, 33]], "born": born}
     out, changed = s.apply_changes(base, {"ages": [[20, 29]]})
     assert out["ages"] == [[20, 29]] and "born" not in out and "ages" in changed
+
+
+def _shape_turn(monkeypatch, kind: str, read: str | None) -> None:
+    """_turn 은 꺾은선 답을, 판정 고리는 다시 계산한 꺾은선 답(모양 없음)으로 바꾼다"""
+
+    def line() -> dict:
+        return {"type": "line", "series": [{"name": "부산", "points": []}]}
+
+    async def turn(state, question, selections=None, user_id=None):
+        res = {"status": "ok", "answer": "처음 답", "request_type": kind, "trace": {},
+               "chart": line()}  # fmt: skip
+        if read:
+            res[s.CHART_READ] = read
+        return res, {}, None
+
+    async def judged(res, state, question, user_id):
+        kept = res.get("request_type")
+        res.clear()
+        res.update({"status": "ok", "answer": "다시 한 답", "trace": {}, "chart": line()})
+        res["request_type"] = kept
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(s, "_turn", turn)
+    monkeypatch.setattr(s, "_judged", judged)
+    monkeypatch.setattr(s, "_attach_tables", nothing)
+    monkeypatch.setattr(s.refusal, "finalize", nothing)
+
+
+def test_asked_shape_survives_a_judge_replacement(monkeypatch, ask_sessions) -> None:
+    """'부산 출생아 수 최근 5년 막대그래프로': 판정 고리가 답을 바꿔도 말한 모양(막대)으로.
+    전에는 모양을 붙인 뒤에 답이 바뀌어 기본 모양(꺾은선)으로 돌아갔다"""
+    _shape_turn(monkeypatch, s.NEW, None)
+    res = asyncio.run(s.handle(None, "부산 출생아 수 최근 5년 막대그래프로"))
+    assert res["answer"].startswith("다시 한 답") and res["chart"]["view"] == "bar"
+    assert s.CHART_READ not in res
+
+
+def test_change_shape_read_by_extraction_is_kept_to_the_end(monkeypatch, ask_sessions) -> None:
+    """조건 변경에서 변경 추출이 읽은 모양('그래프로'처럼 정하지 않은 말)도 마지막 답에 붙인다"""
+    _shape_turn(monkeypatch, s.CHANGE, "bar")
+    res = asyncio.run(s.handle(None, "남자만 그래프로"))
+    assert res["chart"]["view"] == "bar" and s.CHART_READ not in res
