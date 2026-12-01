@@ -21,11 +21,7 @@ from app.services import (
     table_cache,
 )
 from app.services.qa import computing, correction, figures, parsing, understanding, wording
-from app.services.qa.patterns import (
-    PERIOD_KINDS,
-    SUPPRESSED_GUIDE,
-    SUPPRESSED_WHY,
-)
+from app.services.qa.patterns import PERIOD_KINDS, SUPPRESSED_GUIDE, SUPPRESSED_WHY
 
 RECENT_WORDS = re.compile(r"최근|최신|현재|요즘|요새|지금|올해|금년")
 

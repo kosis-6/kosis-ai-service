@@ -1,7 +1,6 @@
 """LLM이 읽은 조건을 질문 문장에 맞춰 바로잡는 단계(correct)."""
 
 import re
-import unicodedata
 from datetime import date
 
 from app.services import (
@@ -14,9 +13,8 @@ from app.services import (
     substitute,
     timeref,
 )
-from app.services import band as unit_band
 from app.services.josa import josa
-from app.services.qa import computing, grounding, measures, parsing, reading
+from app.services.qa import computing, grounding, measures, parsing, patterns, reading
 from app.services.qa.patterns import (
     AXIS_REGION,
     BABIES_BORN,
@@ -41,7 +39,6 @@ from app.services.qa.patterns import (
     GENDER_WORDS,
     HOUSEHOLD_MEMBER_GENDER,
     INDICATOR_PATTERNS,
-    LATEST,
     MORE_SPECIFIC,
     MOVE_OTHER_TOPIC,
     MOVE_REASON,
@@ -58,7 +55,6 @@ from app.services.qa.patterns import (
     PCT_ASK,
     PEOPLE_COUNT,
     PER_WOMAN_BIRTH,
-    POPULATION_PARTICLE,
     REVERSE_BIRTH_SEX_RATIO,
     SEX_IMPLIED,
     SEX_SPLIT,
@@ -68,13 +64,9 @@ from app.services.qa.patterns import (
     SPAN,
     STATS_WORDS,
     UNIT_SUFFIX,
-    UNSUPPORTED_MEASURE,
     WHY_WORDS,
     YEAR,
     YEAR_ASKED,
-    _says_year,
-    find_sub_area,
-    housing_population_condition,
 )
 
 
@@ -130,53 +122,6 @@ def _placed_sub_area(question, area, mapped):
         return [area, mapped, []]  # 고정한 곳을 품는 지역을 말했다 ('경기 광교')
     others = [label for code, label in places if home and not code.startswith(home)]
     return [area, mapped, others]
-
-
-def unsplit_condition(question):
-    """사전 지표가 나눠 두지 않은 조건 (체중 · 임신 주수 · 혼인 기간 · '5년 미만' 같은 단위 구간,
-    '고령산모' · '저체중아' 같은 구간 정의어). 사전으로는 그 값을 낼 수 없어 그 조건으로 나뉜
-    통계표를 찾는다. 기간을 말한 '년' 구간('2015~2024년' · '23~24년' · '최근 5년 넘게')은 뺀다"""
-    if words := unit_band.asked_words([question]):
-        return words[0].word
-    if m := UNSUPPORTED_MEASURE.search(question):
-        return m[0].strip()
-    for b, shown in unit_band.parse_ask(question):
-        if not _period_band(question, b, shown):
-            return shown
-    return None
-
-
-def _period_band(question, band, shown):
-    """'년' 구간이 조건이 아니라 기간인가. 그 길이를 가진 대상을 바로 앞에 말했으면 조건이다
-    ('혼인 지속기간 5년 미만' · '결혼 5년 미만' · '동거기간 20~24년'). 대상 없이 말한 두 해
-    사이('23~24년'), 때를 말하는 말 뒤('최근 5년 넘게'), 뒤에 변화를 묻는 말('5년 넘게 인구가
-    줄어든')은 기간이다. 연도('2015~2024년')는 언제나 기간"""
-    if band.unit != "년":
-        return False
-    if any(v is not None and v >= 1900 for v in (band.lo, band.hi)):
-        return True
-    text = unicodedata.normalize("NFKC", question)
-    at = text.find(shown)
-    if at < 0:
-        return False
-    before = text[:at].split()
-    word = POPULATION_PARTICLE.sub("", before[-1]) if before else ""
-    timed = bool(word) and (bool(LATEST.fullmatch(word)) or measures._time_word(word))
-    if word and not timed and not indicators.find_regions(word):
-        return False  # 앞의 말이 그 길이를 가진 대상이다
-    if timed or (band.lo is not None and band.hi is not None):
-        return True
-    return bool(CHANGE_ASK.search(text[at + len(shown) :]))
-
-
-def _unsplit(indicator, cond):
-    """사전으로 답하지 않고 그 조건으로 나뉜 통계표를 찾는다 (unknown_indicator → 통계표 찾기)"""
-    return {
-        "status": "unknown_indicator",
-        "indicator": indicator,
-        "reason": f"{indicator} 자료는 '{cond}' 조건으로 나뉘어 있지 않아 "
-        "그 조건으로 나뉜 통계표를 찾아야 합니다.",
-    }
 
 
 def correct(question, parsed, today=None):
@@ -239,7 +184,7 @@ def correct(question, parsed, today=None):
         fix("sex", "계", "성별 값 정리")
     if parsed.get("level") in ("구", "시군구별", "구별", "군", "시군"):
         fix("level", "시군구", "지역 수준 정리")
-    if sub := find_sub_area(question):
+    if sub := patterns.find_sub_area(question):
         parsed["sub_area"] = _placed_sub_area(question, *sub)
     merged = grounding._merge_regions(parsed.get("regions") or [], question)
     if merged != (parsed.get("regions") or []):
@@ -489,7 +434,7 @@ def correct(question, parsed, today=None):
         not by_region_change
         and not born_keys
         and not has_abs_year
-        and not _says_year(question)
+        and not patterns._says_year(question)
         and parsed.get("year")
     ):
         fix("year", None, "연도를 말하지 않음 → 자료 마지막 해")
@@ -558,7 +503,7 @@ def correct(question, parsed, today=None):
     if parsed.get("type") == "rank" and other_axis:
         parsed["rank_axis"] = OTHER_AXIS.search(question)[1]
         _hard_ungrounded(parsed, "순위 축이 지역이 아님")
-    if housing := housing_population_condition(question):
+    if housing := patterns.housing_population_condition(question):
         parsed["housing_condition"] = housing
     _one_region_years(parsed, fix)
     measures._scope_pairs(question, parsed, fix)

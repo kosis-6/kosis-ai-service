@@ -9,7 +9,7 @@ from app.services import (
     lookup,
     timeref,
 )
-from app.services.qa import correction, grounding, parsing
+from app.services.qa import grounding, measures, parsing, patterns
 from app.services.qa.patterns import (
     ASCENDING,
     BOTH_ENDS,
@@ -42,8 +42,6 @@ from app.services.qa.patterns import (
     UNTIL,
     YEAR,
     YEAR_EXTREME,
-    _says_year,
-    asks_guess,
 )
 
 
@@ -64,9 +62,9 @@ def _read_question(question, parsed, fix):
     if CAUSAL.search(question) and kind not in ("causal", "composition", "other"):
         fix("type", "causal", "원인·효과를 묻는 질문")
         kind = "causal"
-    if kind not in ("other", "parse_error") and (cond := correction.unsplit_condition(question)):
+    if kind not in ("other", "parse_error") and (cond := measures.unsplit_condition(question)):
         parsed["unsupported_condition"] = cond
-    guess = asks_guess(question)
+    guess = patterns.asks_guess(question)
     if guess:
         parsed["guess"] = True
     predicts = PREDICT.search(question) or PREDICT_GUESS.search(question)
@@ -133,7 +131,7 @@ def _read_question(question, parsed, fix):
         kind in LATEST_KINDS
         and not by_year
         and not YEAR.search(question)
-        and not _says_year(question)
+        and not patterns._says_year(question)
         and not timeref.resolve(question)
         and not SPAN.search(question)
         and not SINCE.search(question)
@@ -143,7 +141,7 @@ def _read_question(question, parsed, fix):
     elif (
         kind == "trend"
         and not by_year
-        and not _says_year(question)
+        and not patterns._says_year(question)
         and not SPAN.search(question)
         and not SINCE.search(question)
         and not ask_followup.FROM_PAST.search(question)

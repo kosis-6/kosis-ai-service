@@ -915,19 +915,6 @@ def test_compare_times_against_nation_is_region_over_nation() -> None:
     assert qa._times({"region": "A", "value": 0}, {"region": "B", "value": 3}) == ""
 
 
-def test_unpublished_month_names_the_latest_month() -> None:
-    """월별 자료는 있는데 물은 달이 아직 없으면 연간 범위가 아니라 마지막 달로 안내한다"""
-    r = {
-        "status": "out_of_range",
-        "indicator": "출생아 수",
-        "reason": "출생아 수 월별 자료는 2026년 9월까지 있습니다.",
-        "available_years": [1981, 2025],
-        "latest_month": [2026, 9],
-    }
-    text = qa.summary(r)
-    assert "2026년 9월로 다시 질문해 주세요" in text and "1981~2025년" not in text
-
-
 def _empty_cell(flag):
     async def compute(parsed, trace):
         from app.services import lookup
@@ -1008,3 +995,16 @@ def test_projection_offered_only_when_just_the_end_is_in_the_future(
     out = indicators._check("총인구", {"projection_c3": "x"}, reg, y0, 2026)
     assert out["status"] == "out_of_range"
     assert ("suggestion" in out) is suggested
+
+
+def test_unpublished_month_names_the_latest_month() -> None:
+    """월별 자료는 있는데 물은 달이 아직 없으면 연간 범위가 아니라 마지막 달로 안내한다"""
+    r = {
+        "status": "out_of_range",
+        "indicator": "출생아 수",
+        "reason": "출생아 수 월별 자료는 2026년 9월까지 있습니다.",
+        "available_years": [1981, 2025],
+        "latest_month": [2026, 9],
+    }
+    text = qa.summary(r)
+    assert "2026년 9월로 다시 질문해 주세요" in text and "1981~2025년" not in text

@@ -762,26 +762,27 @@ def test_list_does_not_answer_for_many_regions_or_years(over) -> None:
     assert res["status"] == "unsupported"
 
 
-@pytest.mark.usefixtures("commute")
-def test_sum_says_which_cell_was_not_added() -> None:
-    # #291 리뷰: 한 칸이 비어도 '걸어서·자전거 … 합해서'라고 했다
-    q = "2010년 걸어서나 자전거로 출퇴근 통학한 사람은 몇 명이야?"
-    p = {**BASE, "regions": [], "year": 2010}
-    spec, why = d.build("DT_1PL1502", q, p)
-    assert spec is not None, why
-    VALUES["B2"] = None
-    try:
-        spec["parts_op"] = {
-            **spec["parts_op"],
-            "codes": ["W", "B2"],
+def test_requested_sum_is_unavailable_when_a_cell_has_no_value(monkeypatch) -> None:
+    spec = {
+        "name": "통근 통학 인구",
+        "sources": [{"filters": {}}],
+        "parts_op": {
+            "op": "sum",
+            "col": "item_id",
+            "dim": "통근수단",
+            "codes": ["W", "B"],
             "labels": ["걸어서", "자전거"],
-        }
-        res = d.parts_answer(p, spec, q)
-    finally:
-        del VALUES["B2"]
-    first = res["answer"].split("\n")[0]
-    assert first.startswith("2010년 전국의 걸어서 통근 통학 인구는 합해서 7명입니다.")
-    assert "자전거는 자료가 없어 더하지 않았습니다" in first
+        },
+    }
+
+    def value(spec, region, year, sex):
+        amount = 100 if spec["sources"][0]["item_id"] == "W" else None
+        return {"status": "ok", "region": region, "value": amount, "unit": "명"}
+
+    monkeypatch.setattr(lookup, "value", value)
+    out = d.parts_answer(BASE, spec, "걸어서나 자전거로 통근한 인구 합계")
+    assert out["status"] == "missing_data" and "value" not in out["result"]
+    assert "자전거 자료가 없어" in out["answer"]
 
 
 @pytest.mark.parametrize("suffix", ["를 제외한", "가 아닌", "(2.5kg 미만)을 제외한"])

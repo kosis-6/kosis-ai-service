@@ -2288,10 +2288,11 @@ def test_year_vs_now_runs_to_the_latest_data(question, given) -> None:
     # 답했다. '그 해부터 지금까지'처럼 끝을 비워 월별 최신 달까지 본다. DB 를 읽지 않는다
     # (빈 DB TypeError)
     p = qa.correct(question, parsed(type="compare", indicator="총인구", **given), TODAY)
-    start = int(qa.YEAR.findall(question)[0])
+    start = int(qa.patterns.YEAR.findall(question)[0])
     assert (p["start_year"], p.get("end_year"), p.get("year")) == (start, None, None)
     assert p["type"] == "trend"
-    assert p["time_refs"] == [{"expr": re.search(qa.NOW_WORD, question)[0], "kind": "vs_now"}]
+    now = re.search(qa.patterns.NOW_WORD, question)[0]
+    assert p["time_refs"] == [{"expr": now, "kind": "vs_now"}]
 
 
 @pytest.mark.parametrize(

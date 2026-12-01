@@ -56,13 +56,9 @@ async def _chat(prompt, system, temperature=0.1, trace=None):
 
 
 UNDERSTAND_CACHE = MemoryCache("understand", maxsize=1024, ttl=3600)
-
-
 _UNDERSTAND_CACHE_CANDIDATE: ContextVar[dict | None] = ContextVar(
     "understand_cache_candidate", default=None
 )
-
-
 _UNDERSTAND_CACHE_HIT: ContextVar[tuple[tuple, dict] | None] = ContextVar(
     "understand_cache_hit", default=None
 )

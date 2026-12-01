@@ -245,6 +245,12 @@ SPAN = re.compile(
 )
 YEAR_NUMBER = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 YEAR = re.compile(r"((?:19|20)\d{2})\s*년(?!대(?!비)|생)")
+NOW_WORD = r"(?:최근|지금|현재|요즘)"
+WITH_WORD = r"(?:과|와|이랑|랑|하고|및|vs|VS)"
+YEAR_VS_NOW = re.compile(
+    rf"(?:19|20)\d{{2}}\s*년?\s*{WITH_WORD}\s*{NOW_WORD}(?!\s*\d)"
+    rf"|{NOW_WORD}\s*{WITH_WORD}\s*(?:19|20)\d{{2}}\s*년?"
+)
 YEAR_WORDS = re.compile(r"(?<![청소노중장성])년|때|당시|해(?![가-힣])")
 HAE_ATTACHED = ("그", "첫", "이듬", "다음")
 HAE_SPACED = (*HAE_ATTACHED, "이", "한", "같은", "어느", "몇")
@@ -291,6 +297,8 @@ UNSUPPORTED_MEASURE = re.compile(
     r"\d+\s*년\s*반|\d+\s*개월|(?:결혼|혼인|동거|거주|근속|재직)\s*기간|체중|몸무게|키가|"
     r"임신\s*(?:기간|주수|\d+\s*주)|\d+\s*주\s*(?:차|에서|부터|\s*~|\s*사이|\s*만에|\s*미만|\s*이상)"
 )
+
+
 WILL_CHANGE = r"(오를|내릴|늘|줄|늘어날|줄어들|증가할|감소할|떨어질|올라갈|내려갈|회복할|반등할)"
 PREDICT = re.compile(rf"앞으로|향후|미래에?|전망|예측|예상(?!보다)|{WILL_CHANGE}\s*(까|지)")
 GUESS_TAIL = re.compile(r"(?:것|거)\s*같|(?:될|할)\s*(?:거|것)\s*래")
@@ -528,9 +536,6 @@ POPULATION_PARTICLE = re.compile(r"(의|은|는|이|가|에서|에|별)$")
 MAX_INDICATORS = 3
 
 
-_josa, _ro = josa, ro
-
-
 # '나라 두 곳' · '시도 세 군데': 한글 수로 말한 개수 ('한 곳씩' · '두 곳 중'은 개수가 아님)
 NATIVE_TOP_N = re.compile(
     rf"(?<![가-힣])({'|'.join(sorted(agegroup.NATIVE_UNITS, key=len, reverse=True))})\s*"
@@ -538,39 +543,21 @@ NATIVE_TOP_N = re.compile(
 )
 
 
-NOW_WORD = r"(?:최근|지금|현재|요즘)"
-
-
-WITH_WORD = r"(?:과|와|이랑|랑|하고|및|vs|VS)"
-
-
-YEAR_VS_NOW = re.compile(
-    rf"(?:19|20)\d{{2}}\s*년?\s*{WITH_WORD}\s*{NOW_WORD}(?!\s*\d)"
-    rf"|{NOW_WORD}\s*{WITH_WORD}\s*(?:19|20)\d{{2}}\s*년?"
+MONTH_SPAN = re.compile(
+    r"(?<!\d)(\d{1,2})\s*(?:월\s*(?:부터|에서(?:부터)?)|(?:월\s*)?[~\-–∼])\s*(\d{1,2})\s*월"
 )
+MONTH_ONE = re.compile(r"(?<![\d개])(\d{1,2})\s*월(?!\s*(?:말|별|부터|에서))")
+HALF = {"상반기": (1, 6), "하반기": (7, 12)}
+QUARTER = re.compile(r"([1-4])\s*분기")
 
 
-# 숫자에 붙은 때 · 연령 · 수량 단위로 시작하는 말 ('2025년' · '2025년까지' · '3월' · '30대' ·
-# '1990년생' · '100만' · '3개'): 단위 뒤에 무엇이 붙어도 꾸미는 말이 아니다.
-# '3세대' · '3대'(세대 수) · '3인가구'는 꾸미는 말의 일부다 (연령 '대'는 10의 배수: '30대')
-NUMERIC_UNIT = re.compile(
-    r"(?:\d+\s*(?:년|월|일|분기|세(?!대)|살|만|천|백|억|명|개|곳|위)|\d*0\s*대)"
-)
-
-
-MONTH_END = re.compile(r"(?<![\d개])(\d{1,2})\s*월\s*(?:말|기준|현재)")
-
-
-# 묶음(지역마다 다른 연도)으로 답하는 질문: 값을 하나씩 내 나란히 놓는 질문뿐이다
-PAIR_KINDS = ("value", "compare")
+_josa, _ro = josa, ro
 
 
 SUPPRESSED_WHY = (
     "값이 아주 작아(5 미만 등) 개인이 드러날 수 있을 때 통계 작성 기관이 공표하지 않는 칸입니다"
     "(비밀보호)."
 )
-
-
 SUPPRESSED_GUIDE = (
     "대신 더 넓은 구분(합계, 더 넓은 연령 구간, 시도 단위)의 값은 확인할 수 있습니다."
 )

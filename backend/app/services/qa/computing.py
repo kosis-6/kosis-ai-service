@@ -23,14 +23,26 @@ from app.services.qa.patterns import (
     BIRTH_RATIO_OPPOSITE,
     CROSS_DYNAMIC,
     DECADE_PART,
-    MONTH_END,
-    PAIR_KINDS,
+    HALF,
+    MONTH_ONE,
+    MONTH_SPAN,
     PEOPLE_INDICATOR,
+    QUARTER,
     TFR_MEANING,
     _josa,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _unsplit(indicator, cond):
+    """사전으로 답하지 않고 그 조건으로 나뉜 통계표를 찾는다 (unknown_indicator → 통계표 찾기)"""
+    return {
+        "status": "unknown_indicator",
+        "indicator": indicator,
+        "reason": f"{indicator} 자료는 '{cond}' 조건으로 나뉘어 있지 않아 "
+        "그 조건으로 나뉜 통계표를 찾아야 합니다.",
+    }
 
 
 MAX_TREND_REGIONS = 20
@@ -105,14 +117,6 @@ def _splits_by_sex(q):
     return True
 
 
-MONTH_SPAN = re.compile(
-    r"(?<!\d)(\d{1,2})\s*(?:월\s*(?:부터|에서(?:부터)?)|(?:월\s*)?[~\-–∼])\s*(\d{1,2})\s*월"
-)
-MONTH_ONE = re.compile(r"(?<![\d개])(\d{1,2})\s*월(?!\s*(?:말|별|부터|에서))")
-HALF = {"상반기": (1, 6), "하반기": (7, 12)}
-QUARTER = re.compile(r"([1-4])\s*분기")
-
-
 def months_asked(question):
     out = []
     for m in MONTH_SPAN.finditer(question):
@@ -133,6 +137,7 @@ def months_asked(question):
 
 
 MONTH_POINT = re.compile(r"\d{1,2}\s*월\s*(?:말|기준|현재|\d+\s*일)")
+MONTH_END = re.compile(r"(?<![\d개])(\d{1,2})\s*월\s*(?:말|기준|현재)")
 
 
 def _month_ends(question, parsed):
@@ -212,6 +217,10 @@ def _with_months(q):
                 f"KOSIS 월별 자료의 {_month_label(m0, m1)} 값{summed}입니다"
             )
     return result
+
+
+# 묶음(지역마다 다른 연도)으로 답하는 질문: 값을 하나씩 내 나란히 놓는 질문뿐이다
+PAIR_KINDS = ("value", "compare")
 
 
 def compute(q):
@@ -604,7 +613,7 @@ def _compute(q):
         return correction._mean_of_regions(q)
     if q.get("cross"):
         if cond := q.get("unsupported_condition"):
-            return correction._unsplit(ind, cond)
+            return _unsplit(ind, cond)
         if q["cross"].get("dynamic"):
             return {
                 "status": CROSS_DYNAMIC,
@@ -680,7 +689,7 @@ def _compute(q):
         }
 
     if (cond := q.get("unsupported_condition")) and not q.get("dynamic_spec"):
-        return correction._unsplit(sp["name"], cond)
+        return _unsplit(sp["name"], cond)
 
     survey = (q.get("asked") or {}).get("survey")
     if survey and not dyn and (alt := indicators.alt_spec(sp, survey, year=q.get("year"))):

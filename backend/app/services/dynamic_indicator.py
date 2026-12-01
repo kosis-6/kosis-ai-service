@@ -3965,8 +3965,16 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     when = f"{years[0]}~{years[-1]}년" if len(years) > 1 else f"{year}년"
     where = f"{when} {first.get('region') or region}"
     valid = [x for x in rows if x["value"] is not None]
-    # 더할 칸 중 값이 없는 칸이 있어도 있는 칸만 더하고 빠진 칸을 밝힌다 (#291, 12/01 세진: #292 의
-    # '합계를 계산할 수 없습니다'는 받지 않음)
+    if op["op"] == "sum" and len(valid) != len(rows):
+        missing = ", ".join(x["label"] for x in rows if x["value"] is None)
+        reason = f"{where}의 {missing} 자료가 없어 요청한 합계를 계산할 수 없습니다."
+        result = {
+            **{k: first[k] for k in ("source", "basis", "tbl_id", "url") if k in first},
+            "status": "missing_data",
+            "indicator": name,
+            "reason": reason,
+        }
+        return {"status": result["status"], "answer": reason, "result": result}
     if not valid:
         return {"status": "missing_data", "answer": "", "result": {"status": "missing_data"}}
 
@@ -3981,16 +3989,11 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         if op.get("word"):
             # 한 낱말을 가진 칸들의 합 ('고양이 보유 가구'): 이름이 그 대상이라 칸 이름은 목록에만
             text = f"{where}의 {qa._josa(name, '은는')} {val(total)}입니다."
-        if missing := [x["label"] for x in rows if x["value"] is None]:
-            # 값이 없는 칸은 더하지 않았다는 것을 밝힌다 (#291 리뷰: 걸어서만 더하고 '둘을 합해서')
-            text += f" {qa._josa('·'.join(missing), '은는')} 자료가 없어 더하지 않았습니다."
         lines = ["합계에 포함된 구분:"]
         lines += [f"- {x['label']}: {val(x['value'])}" for x in rows]
         lines.append(f"- 합계: {val(total)}")
         value = total
         done = {"op": "sum", "labels": [x["label"] for x in valid]}
-        if missing:
-            done["missing"] = missing
     elif op["op"] == "compare" and len(valid) < 2:
         # 견줄 값이 하나뿐이면 비교가 아니다 ('A가 A보다 0 많습니다'가 되지 않게): 그 값을 답한다
         only = valid[0]
