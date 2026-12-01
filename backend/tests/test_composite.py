@@ -616,3 +616,23 @@ def test_answer_from_parent_regions_is_a_value_list_not_a_ranking() -> None:
     assert qa._rank_text(r).startswith(
         "2025년 사망자 수 상위 5개 시군구가 속한 시도의 합계출산율은"
     )
+
+
+def test_filter_phrase_is_left_to_the_gate_when_meaning_check_agreed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(12/01) 뜻 대조가 사전 지표와 같은 통계라고 한 질문은 '…보다 많은 시도'라는 글자만으로
+    복합으로 보내지 않는다: 판별(LLM)이 단순이라 하면 사전 답이 그대로다"""
+    from app.services import ask_session
+
+    asked: list[str] = []
+
+    async def gate(question, trace):
+        asked.append(question)
+        return False
+
+    monkeypatch.setattr(composite, "is_composite", gate)
+    q = "전입이 전출보다 많은 시도는?"
+    res = {"status": "ok", "parsed": {}, "trace": {"dict_meaning": {"same": True, "why": ""}}}
+    assert asyncio.run(ask_session._composite(q, res, None)) is None
+    assert asked == [q]
