@@ -500,6 +500,7 @@ async def _ask(text: str) -> dict[str, Any] | None:
 
 
 MAX_SCOPE_LINES = 2
+MAX_SCOPE_TABLES = 3  # 나눠 답한 결과에서 집계 대상 줄을 붙일 통계표 수
 
 
 def scope_line(table: dict[str, Any] | None) -> str:
@@ -518,8 +519,10 @@ async def table_scope(result: dict[str, Any] | None) -> str:
     표의 값을 통과시켰다 (12/01). 사전 답 · 못 찾은 표 · 주석에 집계 대상이 없는 표는 빈 글"""
     if not get_settings().judge_table_scope:
         return ""
-    tbl_id = (result or {}).get("tbl_id")
-    if not tbl_id or (result or {}).get("method") != "dynamic":
+    # 지표마다 나눠 답한 결과는 표가 부분마다 있다: 맨 위만 보면 다른 지표와 함께 물은 답에서
+    # 집계 대상 줄이 빠진다
+    parts = [p for p in leaves(result or {}) if p.get("tbl_id") and p.get("method") == "dynamic"]
+    if not parts:
         return ""
     try:
         from app.services import search
@@ -528,7 +531,19 @@ async def table_scope(result: dict[str, Any] | None) -> str:
     except Exception as e:
         logger.warning("판정 입력의 집계 대상 줄 생략: %s: %s", type(e).__name__, e)
         return ""
-    return scope_line(next((t for t in tables if t.get("tbl_id") == tbl_id), None))
+    by_id = {t.get("tbl_id"): t for t in tables}
+    lines: list[str] = []
+    seen: set[str] = set()
+    for p in parts:
+        if p["tbl_id"] in seen:
+            continue
+        seen.add(p["tbl_id"])
+        if not (line := scope_line(by_id.get(p["tbl_id"]))):
+            continue
+        # 부분이 여럿이면 어느 지표의 표인지 붙인다
+        name = p.get("indicator") or p.get("subject")
+        lines.append(f"[{name}] {line}" if len(parts) > 1 and name else line)
+    return "\n".join(lines[:MAX_SCOPE_TABLES])
 
 
 async def verdict(

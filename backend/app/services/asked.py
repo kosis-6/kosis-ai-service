@@ -314,9 +314,11 @@ async def same_by_meaning(
     except Exception as e:
         logger.warning("질문 분해 뜻 맞추기 실패: %s: %s", type(e).__name__, e)
         return None
-    if out is None or "answered" not in out:
+    if out is None or not isinstance(out.get("answered"), bool):
+        # 참 · 거짓이 아닌 답(글자 "false" 등)은 판단을 못 받은 것이다: 글자를 참으로 읽으면
+        # 빠진 대상을 답했다고 보고 채우지 않는다
         return None
-    return {"answered": bool(out["answered"]), "why": str(out.get("why") or "")[:160]}
+    return {"answered": out["answered"], "why": str(out.get("why") or "")[:160]}
 
 
 async def match_by_meaning(

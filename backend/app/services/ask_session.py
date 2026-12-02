@@ -4871,7 +4871,10 @@ async def _fill_missing(
         trace["asked_dropped"] = [name for name, _ in have if name in drop]
         have = kept
     cells = {multi_indicator._cell_key(r["result"]) for _, r in have}
-    values = {v for _, r in have if (v := _value_key(r.get("result") or {}))}
+    values: dict[tuple, list[str]] = {}
+    for name, r in have:
+        if v := _value_key(r.get("result") or {}):
+            values.setdefault(v, []).append((r.get("result") or {}).get("indicator") or name)
     added: list[tuple[str, dict]] = []
     missed: list[tuple[str, dict | None]] = []
     for span in spans:
@@ -4886,11 +4889,15 @@ async def _fill_missing(
             trace.setdefault("asked_same_cell", []).append(span)
             continue
         value = _value_key((computed or {}).get("result") or {})
-        if value and value in values:
-            # 표는 달라도 같은 지역 · 같은 해의 같은 값이다: 두 번 말하지 않는다
+        new_names = [span, ((computed or {}).get("result") or {}).get("indicator")]
+        if value and any(not _surely_other(new_names, n) for n in values.get(value, [])):
+            # 표는 달라도 같은 지역 · 같은 해의 같은 값이다: 두 번 말하지 않는다. 서로 다른 사전
+            # 지표(출생아 수 5명 · 사망자 수 5명)는 숫자가 같아도 다른 값이라 둘 다 남긴다
             trace.setdefault("asked_same_value", []).append(span)
             continue
         cells.add(cell)
+        if value:
+            values.setdefault(value, []).append(new_names[1] or span)
         added.append((span, computed))
     both = (
         multi_indicator.side_by_side(asked, parsed, [*have, *added], trace, allow_partial=True)
@@ -4910,11 +4917,22 @@ async def _fill_missing(
 
 
 def _value_key(result: dict) -> tuple | None:
-    """값 하나짜리 답의 (지역, 연도, 값). 값이 하나가 아니면(추이 · 순위 · 나눈 답) None"""
+    """값 하나짜리 답의 (지역, 연도, 단위, 값). 값이 하나가 아니면(추이 · 순위 · 나눈 답) None"""
     value = result.get("value")
     if isinstance(value, bool) or not isinstance(value, int | float) or result.get("series"):
         return None
-    return (result.get("region"), result.get("year"), round(float(value), 4))
+    return (result.get("region"), result.get("year"), result.get("unit"), round(float(value), 4))
+
+
+def _surely_other(new_names: list[str | None], answered: str | None) -> bool:
+    """새로 구한 값(물은 구절 · 그 값의 지표 이름)과 이미 답한 지표가 서로 다른 사전 지표인가.
+    한쪽이라도 사전 이름이 아니면(표 경로가 지은 이름 · 일상어) 모른다 → False"""
+    from app.agent import plan as planner
+
+    have = planner.dict_name(answered)
+    if not have:
+        return False
+    return any((name := planner.dict_name(n)) and name != have for n in new_names if n)
 
 
 def _over_limit_note(spans: list[str], limit: int) -> str:

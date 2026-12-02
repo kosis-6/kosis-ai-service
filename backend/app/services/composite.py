@@ -379,6 +379,7 @@ class Getter:
         self, ind: int, regions: Any, years: list[str], sex: str | None = None
     ) -> Table:
         rows: dict[str, dict[str, float | None]] = {}
+        no_data: list[str] = []
         unit, name = None, self._name(ind)
         if sex in ("남", "여"):
             name = f"{name} ({sex})"
@@ -394,6 +395,7 @@ class Getter:
             unit = unit or r.get("unit")
             for x in r.get("ranking") or []:
                 rows.setdefault(x["region"], {})[period] = x.get("value")
+            no_data += [x for x in r.get("missing_regions") or [] if x not in no_data]
             nation = r.get("national")
             if nation is None and self.need_nation:
                 nation = await self._nation(ind, r.get("year"), sex)
@@ -401,7 +403,11 @@ class Getter:
                 rows.setdefault(NATION, {})[period] = nation
         if isinstance(regions, list):
             rows = {k: v for k, v in rows.items() if k in regions}
-        return Table(rows, indicator=name, unit=unit, label=name)
+        t = Table(rows, indicator=name, unit=unit, label=name)
+        if absent := [x for x in no_data if x not in rows]:
+            # 값이 없어 순위에 줄이 없는 지역: 전체 지역을 모을 때 빼고 모았다고 밝힌다 (aggregate)
+            t.meta["no_data"] = absent
+        return t
 
 
 def _span(target: dict) -> str:
