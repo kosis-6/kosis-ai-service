@@ -244,6 +244,36 @@ def test_gap_counts_each_sex_of_a_split_answer_as_an_answered_target(monkeypatch
     assert asyncio.run(asked.gap("q", {}, by_sex))["missing"] == []
 
 
+def test_gap_one_target_one_answer_is_the_same_target(monkeypatch):
+    """'수성구에 이십대 얼마나 살아?': 물은 대상 '이십대' 하나를 사전이 '20대 인구'로 답했다.
+    이름이 달라도 빠졌다고 보지 않는다. 전에는 표에서 연앙인구를 또 계산해 첫 줄에 놓았다 (12/01)"""
+    twenties = {"span": "이십대", "search": "시군구 연령별 인구", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(twenties)))
+    one = {"status": "ok", "indicator": "20대 인구", "value": 40718}
+    need = asyncio.run(asked.gap("q", {}, one))
+    assert need["missing"] == [] and need["same_one"] == "이십대"
+    # 둘 다 사전 지표이고 서로 다르면 같은 대상이 아니다: 지금처럼 빠진 대상으로 둔다
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(HOME)))
+    other = {"status": "ok", "indicator": "출생아 수", "value": 1}
+    need = asyncio.run(asked.gap("q", {}, other))
+    assert need["missing"] == ["1인 가구 수"] and "same_one" not in need
+    # 구절에 답에 없는 말이 있으면 다른 대상이다: '쌍태아 출생아 수'를 '출생아 수'로 답함
+    twins = {"span": "쌍태아 출생아 수", "search": "다태아 출생", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(twins)))
+    births = {"status": "ok", "indicator": "출생아 수", "value": 1}
+    need = asyncio.run(asked.gap("q", {}, births))
+    assert need["missing"] == ["쌍태아 출생아 수"] and "same_one" not in need
+
+
+def test_same_target():
+    assert asked.same_target("이십대", "20대 인구")
+    assert asked.same_target("외국인", "외국인주민 수")
+    assert asked.same_target("노인", "65세 이상 인구")
+    assert not asked.same_target("쌍태아 출생아 수", "출생아 수")
+    assert not asked.same_target("이십대 여성", "20대 인구")
+    assert not asked.same_target("삼십대", "20대 인구")
+
+
 def test_gap_checks_the_indicator_not_the_count(monkeypatch):
     """'출생아 수 · 1인 가구 수'를 물었는데 '출생아 수 · 사망자 수'로 답했으면, 답한 수가 같아도
     1인 가구 수는 빠졌다 (전에는 답한 수만 보고 빠진 것이 없다고 했다)"""

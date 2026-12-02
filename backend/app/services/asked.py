@@ -203,19 +203,47 @@ def _unasked(name: str, want: list[dict[str, Any]]) -> bool:
     return not any(_same(t["name"], name) or _same(t["span"], name) for t in want)
 
 
-def _covered(t: dict[str, Any], parsed: dict[str, Any], n_asked: int, n_parts: int) -> bool:
-    """이름이 달라도 답에 든 대상인가.
-    - 답이 두 지표를 나눈 값이면, 그 두 지표(분자 · 분모)만 말한 대상은 그 답에 들었다
-      ('등록된 외국인 중 결혼이민자' ↔ 결혼이민자 수 ÷ 등록외국인 수)
-    - 대상 하나를 물었고 답도 하나인데 대상 이름이 사전에 없으면 같은 것을 달리 부른 것일 수
-      있다. 다른 지표라는 근거가 없으니 빠졌다고 보지 않는다 ('외국인' ↔ 외국인주민 수)"""
+def _covered(t: dict[str, Any], parsed: dict[str, Any]) -> bool:
+    """답이 두 지표를 나눈 값이면, 그 두 지표(분자 · 분모)만 말한 대상은 이름이 달라도 그 답에
+    들었다 ('등록된 외국인 중 결혼이민자' ↔ 결혼이민자 수 ÷ 등록외국인 수). 대상 하나에 답 하나인
+    경우는 same_target 이 가른다"""
     cross = parsed.get("cross") or {}
     operands = {cross.get(k) for k in ("num", "den", "plus")} - {None}
-    if operands:
-        said = {name for *_, name in indicators.find_in_text(t.get("span") or "")}
-        if t.get("name") in operands or (said and said <= operands):
-            return True
-    return n_asked == 1 and n_parts == 1 and not t.get("name")
+    if not operands:
+        return False
+    said = {name for *_, name in indicators.find_in_text(t.get("span") or "")}
+    return t.get("name") in operands or bool(said and said <= operands)
+
+
+GENERIC_WORD = re.compile(r"(?:인구|사람|명|수)$")
+
+
+def _core(text: str) -> str:
+    """연령 표현과 일반어(인구 · 사람 · 명 · 수)를 뺀 나머지 ('이십대' → '', '외국인 수' → '외국인',
+    '쌍태아 출생아 수' → '쌍태아출생아')"""
+    from app.services import agegroup
+    from app.services.qa import parsing
+
+    t = agegroup.native_to_digits(text or "")
+    spans = [(a, b) for a, b, _ in parsing.age_spans(t)]
+    spans += [(a, b) for a, b, _ in agegroup.spans(t)]
+    chars = list(t)
+    for a, b in spans:
+        chars[a:b] = " " * (b - a)
+    words = [GENERIC_WORD.sub("", w) for w in "".join(chars).split()]
+    return indicators._norm("".join(w for w in words if w))
+
+
+def same_target(span: str, name: str) -> bool:
+    """물은 구절이 답한 지표를 가리키는가: 연령 구간이 같고, 구절의 나머지 말이 지표 이름 안에 있다.
+    '이십대' ↔ '20대 인구'(둘 다 20~29세) · '외국인' ↔ '외국인주민 수'는 같다.
+    '쌍태아 출생아 수' ↔ '출생아 수'는 '쌍태아'가 답에 없어 다르다 (빠진 대상으로 채운다)"""
+    from app.services.qa import parsing
+
+    if not span or not name or parsing.resolved_ages(span) != parsing.resolved_ages(name):
+        return False
+    rest = _core(span)
+    return not rest or rest in _core(name)
 
 
 async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | None) -> dict | None:
@@ -234,7 +262,7 @@ async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | No
     inside = [t for t in want if t["scope"] != "out"]
     parts = answered(result)
     pairs, left = match(parts, inside)
-    left = [t for t in left if not _covered(t, parsed, len(inside), len(parts))]
+    left = [t for t in left if not _covered(t, parsed)]
     extra = [
         name
         for part, hit in pairs
@@ -247,6 +275,17 @@ async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | No
         if t["scope"] == "out"
         and not any(_same(t["span"], n) or _same(t["name"], n) for n in names)
     ]
+    if (
+        len(inside) == 1
+        and len(parts) == 1
+        and left
+        and not extra
+        and same_target(left[0]["span"], names[0])
+    ):
+        # 물은 대상도 하나, 답한 값도 하나이고 구절이 답한 지표를 가리킨다: 이름만 달라 짝을 못
+        # 지은 같은 대상이다. 빠졌다고 보고 표에서 또 계산하면 질문 하나에 값이 둘 나오고 표에서
+        # 계산한 값이 첫 줄에 온다 (12/01)
+        return {"missing": [], "out": out, "targets": len(want), "same_one": left[0]["span"]}
     need = {"missing": [t["span"] for t in left], "out": out, "targets": len(want)}
     if extra:
         need["extra"] = extra

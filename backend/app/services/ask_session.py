@@ -4855,6 +4855,8 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
     except Exception:
         logger.exception("질문 분해로 빠진 대상 찾기 실패")
         return False
+    if need and need.get("same_one"):
+        res.setdefault("trace", {})["asked_gap"] = need  # 이름만 다른 같은 대상으로 봤다
     if not need or not (need["missing"] or need["out"] or need.get("extra")):
         return False
     trace = res.setdefault("trace", {})

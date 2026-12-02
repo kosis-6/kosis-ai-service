@@ -3235,7 +3235,7 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
             trace,
             {},
             {**slots, "table_name": card.get("tbl_nm")},
-            found.get("notice"),
+            search_answer.without_failed(found.get("notice")),
         )
         if res is not None:
             if (res.get("result") or {}).get("population_limit"):
@@ -3455,6 +3455,7 @@ AGE_NOTICE = re.compile(r"(?:^|\.\s*)'[^']+'은\(는\) [^.]*?으로 계산했습
 
 
 def handoff_notice(entry: dict, understanding: dict, combine: dict, found_notice) -> str | None:
+    found_notice = search_answer.without_failed(found_notice)
     lines = [found_notice] if entry["kind"] == "picked" and found_notice else []
     lines += list(entry.get("notes") or [])
     age = understanding.get("age") or {}

@@ -1096,7 +1096,8 @@ definition = "다문화 출생 비중은 그해 태어난 아이 중 다문화 �
 aliases = ["다문화 출생비중", "다문화 출생 비율", "다문화 가정 출생", "다문화 출생아 비중", "다문화 출생아 비율"]
 unit = "%"
 method = "lookup"
-sources = [{ table = "DT_1BB0006", item_id = "T02", level = "시군구" }]
+formula = "다문화 출생아 수 ÷ 전체 출생아 수 × 100"
+sources = [{ table = "DT_1BB0006", item_id = "T01", den_item_id = "T00", level = "시군구", num_label = "다문화 출생아 수", den_label = "전체 출생아 수" }]
 
 [[indicators]]
 name = "다문화 혼인 건수"
@@ -1112,7 +1113,8 @@ definition = "다문화 혼인 비중은 그해 전체 혼인 중 다문화 혼�
 aliases = ["다문화 혼인비중", "국제결혼 비율", "다문화 혼인 비율", "다문화 결혼 비중", "다문화결혼 비중"]
 unit = "%"
 method = "lookup"
-sources = [{ table = "DT_1BB0002", item_id = "T02", level = "시군구" }]
+formula = "다문화 혼인 건수 ÷ 전체 혼인 건수 × 100"
+sources = [{ table = "DT_1BB0002", item_id = "T01", den_item_id = "T00", level = "시군구", num_label = "다문화 혼인 건수", den_label = "전체 혼인 건수", operand_unit = "건" }]
 
 [[indicators]]
 name = "외국인주민 수"
