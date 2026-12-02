@@ -698,3 +698,31 @@ def test_fill_skips_a_target_that_is_the_same_value_from_another_table(monkeypat
     other["result"].update(region="서울특별시", year=2019)
     placed = _fill(monkeypatch, res, ["태어난 아이"], {"태어난 아이": other})
     assert [span for span, _ in placed[0]] == ["출생아 수", "태어난 아이"]
+
+
+def test_fill_keeps_two_dictionary_indicators_that_happen_to_have_the_same_value(monkeypatch):
+    """서로 다른 사전 지표(출생아 수 · 사망자 수)는 같은 지역 · 같은 해의 숫자가 같아도 다른 값이다:
+    하나를 같은 값이라고 버리지 않고 둘 다 남긴다 (#302 리뷰)"""
+    res = _res()
+    res["result"].update(region="서울특별시", year=2020, unit="명", source_cell="출생아 수")
+    deaths = _one("사망자 수", 47445, "사망자 수")
+    deaths["result"].update(region="서울특별시", year=2020, unit="명")
+    placed = _fill(monkeypatch, res, ["사망자 수"], {"사망자 수": deaths})
+    assert [span for span, _ in placed[0]] == ["출생아 수", "사망자 수"]
+    assert "asked_same_value" not in res.get("trace", {})
+    # 단위가 다르면 숫자가 같아도 다른 값이다
+    res = _res()
+    res["result"].update(region="서울특별시", year=2020, unit="명", source_cell="출생아 수")
+    rate = _one("출생", 47445, "출생")
+    rate["result"].update(region="서울특별시", year=2020, unit="건")
+    placed = _fill(monkeypatch, res, ["태어난 아이"], {"태어난 아이": rate})
+    assert [span for span, _ in placed[0]] == ["출생아 수", "태어난 아이"]
+
+
+def test_gap_takes_a_non_boolean_verdict_as_no_verdict(monkeypatch):
+    """뜻 맞추기 답의 answered 가 참 · 거짓이 아니면(글자 "false") 판단을 못 받은 것이다:
+    글자를 참으로 읽어 빠진 대상을 답했다고 보지 않는다 (#302 리뷰)"""
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(MOVED_IN)))
+    _meaning(monkeypatch, [{"answered": "false", "why": ""}])
+    need = asyncio.run(asked.gap("q", {}, MOVED_IN_ANSWER))
+    assert need["missing"] == ["이사 온 사람"] and "same" not in need

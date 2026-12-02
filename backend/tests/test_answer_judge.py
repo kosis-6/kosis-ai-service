@@ -558,3 +558,25 @@ def test_table_scope_line_for_an_answer_computed_from_a_table(monkeypatch) -> No
     assert text.splitlines()[-1] == line
     monkeypatch.setattr(get_settings(), "judge_table_scope", False)
     assert scope(dynamic) == ""
+
+
+def test_table_scope_line_for_each_part_of_a_split_answer(monkeypatch) -> None:
+    """지표마다 나눠 답한 결과는 표가 부분마다 있다: 표에서 계산한 부분의 집계 대상 줄을 어느
+    지표의 표인지와 함께 더한다. 맨 위만 보면 다른 지표와 함께 물은 답에서 빠진다 (#302 리뷰)"""
+    import asyncio
+
+    from app.services import search
+
+    note = "체류기간 1년을 초과하여 상주지를 옮긴 내·외국인 입국자와 출국자를 대상으로 집계합니다."
+
+    async def load_tables():
+        return [{"tbl_id": "T_SCOPE", "comments": [{"lines": [note]}]}]
+
+    monkeypatch.setattr(search, "load_tables", load_tables)
+    dynamic = {"status": "ok", "method": "dynamic", "tbl_id": "T_SCOPE", "indicator": "입국자 수"}
+    births = {"status": "ok", "tbl_id": "T_DICT", "indicator": "출생아 수"}
+    split = {"status": "ok", "split_by": "indicator", "split": [births, dynamic, dict(dynamic)]}
+    line = asyncio.run(answer_judge.table_scope(split))
+    assert line == f"[입국자 수] 이 통계표가 세는 대상 (통계표 주석): {note}"
+    # 사전 답만 나눈 결과에는 더하지 않는다
+    assert asyncio.run(answer_judge.table_scope({"status": "ok", "split": [births]})) == ""

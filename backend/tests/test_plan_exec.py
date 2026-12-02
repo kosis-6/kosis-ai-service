@@ -485,3 +485,30 @@ def test_parent_moves_districts_to_their_sido_and_next_get_uses_them() -> None:
     with pytest.raises(PlanError):
         asyncio.run(pe.run(plan, get, {}))  # 상위 지역을 알려 줄 up 이 없으면 실패
     assert pe.validate([{"op": "parent"}], 1)  # of 가 없으면 검증에서 걸린다
+
+
+def test_aggregate_after_combine_expects_only_the_regions_both_sides_have() -> None:
+    """지역 목록이 다른 두 값을 계산하면 공통 지역만 남는다: 있어야 할 지역도 그 공통 지역이다.
+    한쪽 목록(서울 · 부산)을 그대로 쓰면 '서울 자료 없음'으로 부산의 값까지 못 낸다 (#302 리뷰)"""
+    plan = {
+        "indicators": [{}, {}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": ["서울", "부산"], "years": ["latest"]},
+            {"op": "get", "indicator": 1, "regions": ["부산", "대구"], "years": ["latest"]},
+            {"op": "combine", "a": 0, "b": 1, "how": "diff"},
+            {"op": "aggregate", "of": 2, "how": "sum", "over": "regions"},
+        ],
+    }
+    out, _, _ = _run(plan)
+    assert list(out.rows.values()) == [{"2024": 28.5}]
+    assert out.meta["agg"]["members"] == ["부산"]
+
+
+def test_aggregate_records_regions_the_get_step_had_no_row_for() -> None:
+    """전체 지역을 가져올 때 값이 없어 줄조차 없던 지역(get 이 meta no_data 에 남김)도 뺀 지역으로
+    남긴다: 없으면 답이 나머지 지역만 더했다고만 말한다 (#302 리뷰)"""
+    t = Table({"서울": {"2024": 10.0}, "부산": {"2024": 20.0}}, "A", "명", "A")
+    t.meta["no_data"] = ["대구"]
+    out = pe.aggregate(t, "sum")
+    assert out.meta["agg"]["members"] == ["서울", "부산"]
+    assert out.meta["agg"]["skipped"] == ["대구"]

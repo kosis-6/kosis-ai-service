@@ -398,6 +398,8 @@ def aggregate(t: Table, how: str, over: str = "regions", asked: list[str] | None
                 "missing_data", None, f"{'·'.join(absent)} 자료가 없어 {AGG_KO[how]}을 낼 수 없음"
             )
     skipped = [r for r in t.regions() if r != NATION and r not in members]
+    # 가져올 때부터 값이 없어 줄이 없는 지역 (get 이 남긴 것)
+    skipped += [r for r in t.meta.get("no_data") or [] if r not in t.rows and r not in skipped]
     # 셋까지는 이름을, 그보다 많으면 개수만 ('17곳 평균'): 이름이 길어 문장이 읽히지 않는다
     shown = "·".join(members) if len(members) <= 3 else f"{len(members)}곳"
     key = f"{shown} {AGG_KO[how]}"
@@ -609,10 +611,12 @@ def _asked_regions(
     if s["op"] == "change":
         return _asked_regions(steps, s["of"], asked)
     if s["op"] == "combine":
-        sides = [_asked_regions(steps, s[k], asked) for k in ("a", "b")]
-        known = [x for x in sides if x is not None]
-        # 한쪽이 지역 하나(기준 값)인 계산은 다른 쪽의 지역이 남는다
-        return max(known, key=len) if len(known) == len(sides) else None
+        a, b = (_asked_regions(steps, s[k], asked) for k in ("a", "b"))
+        if a is None or b is None:
+            return None
+        # combine 은 두 쪽에 다 있는 지역만 남긴다: 있어야 할 지역도 그 공통 지역이다. 한쪽 목록을
+        # 그대로 쓰면 다른 쪽에 없는 지역을 '자료 없음'으로 보고 공통 지역의 값까지 못 낸다
+        return [r for r in a if r in b] or None
     return None
 
 
