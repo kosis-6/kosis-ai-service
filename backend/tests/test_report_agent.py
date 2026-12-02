@@ -738,10 +738,35 @@ def test_small_edit_ends_request(db, monkeypatch):
     assert [s["action"] for s in res["trace"]["report_agent"]["steps"]] == ["add_item"]
     assert len(seen) == 1
     assert res["answer"] == "내 보고서에 1개가 있어요: 2020년 서울특별시 1인가구"
-    # 만들어 달라고 했으면 이어 간다
+    assert res["trace"]["report_agent"]["code_rules"] == [
+        {"rule": "small_edit_finish", "action": "add_item"}
+    ]
+    # 만들어 달라고 했으면 이어 가고, LLM 이 만들지 않고 끝내면 코드가 만든다
+    _fake_generate(monkeypatch, [])
     script(monkeypatch, [act("add_item", turn_ids=[t2]), act("finish", message="만들었어요.")])
     res = run(ra.run("부산 것도 넣어서 보고서 만들어줘", sid, {"turn_no": 4}, uid))
-    assert [s["action"] for s in res["trace"]["report_agent"]["steps"]] == ["add_item", "finish"]
+    steps = res["trace"]["report_agent"]["steps"]
+    assert [s["action"] for s in steps] == ["add_item", "finish", "write_report"]
+    assert steps[-1]["by"] == "code"
+
+
+def test_small_edit_goes_on_when_another_edit_is_asked(db, monkeypatch):
+    """한 말에 수정이 둘이면 ('그거 담고 맨 앞으로 옮겨') 첫 수정 뒤에 끝내지 않는다"""
+    sid, uid, (t1, t2, _) = db
+    script(monkeypatch, [act("add_item", turn_ids=[t1])])
+    run(ra.run("서울 거 보고서에 담아줘", sid, {"turn_no": 3}, uid))
+    seen = script(
+        monkeypatch,
+        [act("add_item", turn_ids=[t2]), act("reorder", turn_ids=[t2, t1])],
+    )
+    res = run(ra.run("부산 거 담고 맨 앞으로 옮겨줘", sid, {"turn_no": 4}, uid))
+    steps = res["trace"]["report_agent"]["steps"]
+    assert [s["action"] for s in steps] == ["add_item", "reorder"]
+    assert len(seen) == 2
+    assert [i["turn_id"] for i in res["report"]["items"]] == [t2, t1]
+    assert res["trace"]["report_agent"]["code_rules"] == [
+        {"rule": "small_edit_finish", "action": "reorder"}
+    ]
 
 
 # ---- 한 대화의 답만 (#253) ------------------------------------------------------------------
@@ -1217,10 +1242,14 @@ def test_write_called_early_resumes_after_selected_item_is_added(db, monkeypatch
     )
     result = run(ra.run("서울 1인 가구 결과만 담아서 보고서 만들어줘", sid, {"turn_no": 3}, uid))
     steps = result["trace"]["report_agent"]["steps"]
-    assert [step["action"] for step in steps] == ["write_report", "add_item", "write_report"]
+    # 담은 뒤 LLM 이 ask_user 로 끝내려 해도, 만들기를 이미 골랐으니 코드가 만든다
+    actions = [step["action"] for step in steps]
+    assert actions == ["write_report", "add_item", "ask_user", "write_report"]
+    assert steps[-1]["by"] == "code"
     assert result["report"]["status"] == "ready"
     assert result["report"]["title"] == "서울 1인 가구"
-    assert result["clarification"] is None and len(seen) == 2 and calls == [None]
+    assert result["clarification"] is None and len(seen) == 3 and calls == [None]
+    assert {"rule": "write_before_finish"} in result["trace"]["report_agent"]["code_rules"]
 
 
 @pytest.mark.parametrize(
