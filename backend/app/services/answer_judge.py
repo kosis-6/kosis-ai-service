@@ -268,6 +268,19 @@ def _part(p: dict[str, Any], top: int | None) -> str:
     return " / ".join(one)
 
 
+def _operands_line(p: dict[str, Any]) -> str | None:
+    """두 값을 나눈 답이 실제로 쓴 두 값과 그 표 (이미 가져와 나눴다는 것을 보인다)"""
+    ops = [o for o in p.get("operands") or [] if isinstance(o, dict) and o.get("value") is not None]
+    if p.get("method") != "cross" or len(ops) != 2:
+        return None
+    shown = [
+        f"{o.get('label')} {o['value']:,}{o.get('unit') or ''}"
+        + (f" ({o['tbl_id']})" if o.get("tbl_id") else "")
+        for o in ops
+    ]
+    return f"이미 가져와 나눈 두 값: {shown[0]} ÷ {shown[1]}"
+
+
 def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None) -> str | None:
     """판정에 보여 줄 답 요약. 값이 있는 답이 아니면 None"""
     if not result or result.get("status") != "ok":
@@ -277,13 +290,19 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
     # 칸을 더한 답(parts_answer)의 '형태: 합계 — …를 더한 값'은 _part 가 결과의 parts_op 로 쓴다
     # (#292 의 합계 블록과 같은 일이라 하나만 둔다)
     lines = [_part(p, top) for p in parts[:MAX_PARTS]]
+    # 두 통계표의 값을 나눈 답(cross)은 나뉜 쪽 표도 적는다: 분자 표만 보이면 판정이 "분모를
+    # 다른 표에서 가져와야 함"으로 막아, 맞게 계산한 답이 답변 불가로 바뀌었다 (12/03)
+    used = [x for p in parts for x in (p, *(p.get("extra_sources") or []))]
     tables = list(
         dict.fromkeys(
-            str(p.get("source") or p.get("tbl_id"))
-            for p in parts
-            if p.get("source") or p.get("tbl_id")
+            str(x.get("source") or x.get("tbl_id"))
+            for x in used
+            if x.get("source") or x.get("tbl_id")
         )
     )
+    for p in parts[:MAX_PARTS]:
+        if line := _operands_line(p):
+            lines.append(line)
     if tables:
         lines.append("사용한 통계표: " + " / ".join(tables[:MAX_PARTS]))
     if result.get("kind") == "composite" and result.get("steps_text"):

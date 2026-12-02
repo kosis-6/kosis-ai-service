@@ -2374,6 +2374,15 @@ def _filled_years(src: dict) -> tuple[int, int] | None:
     return (lo, hi) if lo is not None and hi is not None and last and hi < last else None
 
 
+def _period_probe(src: dict, multi: tuple | None) -> dict:
+    """값이 있는 기간을 잴 칸. 칸 여럿을 견주는 분류(순위 · 합)는 자리만 채운 칸 하나로 재지 않는다:
+    그 칸이 옛 자료뿐이면 표 전체가 그해까지인 것처럼 돼 마지막 해 값을 못 냈다 (12/03)"""
+    if not multi or multi[0] == 0 or not src.get("filters"):
+        return src
+    col = f"c{multi[0]}_id"
+    return {**src, "filters": {k: v for k, v in src["filters"].items() if k != col}}
+
+
 @lru_cache(maxsize=1024)
 def _filled_years_db(tbl_id: str, items: tuple, filters: tuple) -> tuple[int | None, int | None]:
     src = {"table": tbl_id, "item_id": list(items)}
@@ -2654,7 +2663,7 @@ def build(
             age_total=d.total(),
             age_min=min(b[0] for b in bands if b),
         )
-    if years := _filled_years(src):
+    if years := _filled_years(_period_probe(src, plan.multi)):
         src["years"] = years
     unit, whole = _unit(tbl_id, plan.pick[0], _unit_cells(plan, dims, region_dim))
     unit = _member_unit(plan, dims, _name_unit(plan, dims, unit or ""))

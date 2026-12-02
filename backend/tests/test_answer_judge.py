@@ -628,3 +628,21 @@ def test_table_scope_line_for_each_part_of_a_split_answer(monkeypatch) -> None:
     assert line == f"[입국자 수] 이 통계표가 세는 대상 (통계표 주석): {note}"
     # 사전 답만 나눈 결과에는 더하지 않는다
     assert asyncio.run(answer_judge.table_scope({"status": "ok", "split": [births]})) == ""
+
+
+def test_describe_shows_both_values_and_tables_of_a_divided_answer() -> None:
+    """두 통계표의 값을 나눈 답: 분모 쪽 값과 표도 적는다 (분자 표만 보이면 '분모를 가져와야 함')"""
+    result = {
+        "status": "ok", "indicator": "인구 중 등록외국인 수 비율", "unit": "%", "value": 1.11,
+        "method": "cross", "formula": "등록외국인 수 ÷ 인구 × 100",
+        "source": "법무부, 등록외국인 현황 (DT_A)", "tbl_id": "DT_A",
+        "extra_sources": [{"source": "행정안전부, 인구수 (DT_B)", "tbl_id": "DT_B"}],
+        "operands": [
+            {"label": "등록외국인 수", "value": 6178, "unit": "명", "tbl_id": "DT_A"},
+            {"label": "인구", "value": 556330, "unit": "명", "tbl_id": "DT_B"},
+        ],
+    }  # fmt: skip
+    text = answer_judge.describe(result)
+    assert "이미 가져와 나눈 두 값: 등록외국인 수 6,178명 (DT_A) ÷ 인구 556,330명 (DT_B)" in text
+    assert "사용한 통계표: 법무부, 등록외국인 현황 (DT_A) / 행정안전부, 인구수 (DT_B)" in text
+    assert "이미 가져와 나눈" not in answer_judge.describe({**result, "method": "lookup"})

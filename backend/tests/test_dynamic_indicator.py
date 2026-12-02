@@ -4060,3 +4060,12 @@ def test_handoff_drops_generation_word_read_as_age() -> None:
     assert out.get("ages") is None
     out, _ = d.to_parsed({"conditions": {}, "age": {"lo": 30, "hi": 39}}, {}, question="30대 인구")
     assert out["ages"] == [[30, 39]]
+
+
+def test_filled_period_is_not_measured_from_the_placeholder_cell_of_a_ranked_axis() -> None:
+    """국적별 순위처럼 한 분류의 칸 여럿을 견줄 때, 그 분류에 자리만 채운 칸으로 기간을 재지
+    않는다"""
+    src = {"table": "DT_X", "item_id": "T1", "filters": {"c1_id": "A01", "c3_id": "TOT"}}
+    assert d._period_probe(src, (1, ["A01", "A02"], "rank"))["filters"] == {"c3_id": "TOT"}
+    assert d._period_probe(src, None) is src  # 칸 하나 값은 그 칸의 기간으로
+    assert d._period_probe(src, (0, ["T1", "T2"], "sum")) is src  # 항목 축은 그대로
