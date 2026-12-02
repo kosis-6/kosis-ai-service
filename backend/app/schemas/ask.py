@@ -5,6 +5,8 @@ from pydantic import BaseModel, Field, StringConstraints
 Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 SessionId = Annotated[str, StringConstraints(max_length=64)]
 ProgressId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{8,64}$")]
+# 차트 보기: 꺾은선 · 막대 · 표 · 원그래프 · 증감 막대 · 산점도 · 지도 (services/charts.VIEWS)
+ChartViewName = Literal["line", "bar", "table", "pie", "change", "scatter", "map"]
 
 
 class AskRequest(BaseModel):
@@ -21,9 +23,9 @@ class AskRequest(BaseModel):
         default=None,
         description="통계표 선택지 버튼으로 고른 값 (family_id / target / sex). /search와 같다",
     )
-    chart_view: Literal["line", "bar", "table"] | None = Field(
+    chart_view: ChartViewName | None = Field(
         default=None,
-        description="로그인하지 않은 화면에서 마지막 차트를 바꾼 보기 (꺾은선 · 막대 · 표)."
+        description="로그인하지 않은 화면에서 마지막 차트를 바꾼 보기 (꺾은선 · 막대 · 표 등)."
         " 저장할 곳이 없어 질문과 함께 보낸다. '자세히 말해줘'처럼 직전 차트를 다시 쓰는 답이"
         " 이 모양으로 그린다. 로그인한 대화는 답에 저장한 보기를 서버가 읽으므로 보내지 않는다",
     )
@@ -58,9 +60,15 @@ class ChartRow(BaseModel):
     )
 
 
+class ChartMap(BaseModel):
+    level: Literal["시도", "시군구"]
+    rows: list[ChartRow] = Field(description="지역별 값 전체 (label은 '경기도' · '경기도 수원시')")
+
+
 class Chart(BaseModel):
-    type: Literal["line", "bar", "parts"] = Field(
+    type: Literal["line", "bar", "parts", "scatter"] = Field(
         description="line: 연도별 꺾은선 / bar: 가로 막대 (큰 순·순위 순) / parts: 구성비 나뉜 막대"
+        " / scatter: 지역별 두 지표 (rows의 values = [가로축 값, 세로축 값], series = 두 지표 이름)"
     )
     title: str
     unit: str = Field(description="값의 단위 (%, 명 등)")
@@ -71,9 +79,21 @@ class Chart(BaseModel):
         default=None, description="꺾은선이 여러 개일 때 선 이름 (지역). 없으면 선 하나"
     )
     note: str | None = Field(default=None, description="차트 아래 알림 (일부만 그린 경우 등)")
-    view: Literal["line", "bar", "table"] | None = Field(
+    view: ChartViewName | None = Field(
         default=None,
-        description="처음 보여 줄 모양. '막대그래프로', '표로'라고 했을 때 (없으면 type대로)",
+        description="처음 보여 줄 모양. '막대그래프로', '지도로'라고 했을 때"
+        " (없으면 views의 첫 보기)",
+    )
+    views: list[ChartViewName] | None = Field(
+        default=None,
+        description="그릴 수 있는 보기 (첫 번째가 기본). 화면의 보기 버튼이 이 목록을 따른다."
+        " 없으면(예전에 저장한 대화) 화면이 type으로 정한다",
+    )
+    units: list[str] | None = Field(
+        default=None, description="산점도의 축별 단위 (series 순서). 그때 unit은 빈 문자열"
+    )
+    map: ChartMap | None = Field(
+        default=None, description="지도 보기용 지역별 값 (시도 · 시군구 막대일 때만)"
     )
     crowded: bool = Field(
         default=False,

@@ -307,10 +307,37 @@ def test_crowded_line_chart_is_not_said_to_be_bars() -> None:
         ("bar", "line", "bar", "꺾은선은 연도별 추이에만 씁니다. 막대그래프로 보여 드립니다."),
         ("parts", "bar", "bar", "구성비 막대그래프로 바꿨습니다."),
         ("parts", "chart", "bar", "구성비 막대그래프로 보여 드립니다."),
-        ("parts", "pie", "bar", "원그래프는 지원하지 않습니다. 구성비 막대그래프로 보여 드립니다."),
-        # 11/27 차트 점검: 산점도는 이유 없이 "막대그래프로 보여 드립니다."만 답했다
-        ("bar", "scatter", "bar", "산점도는 지원하지 않습니다. 막대그래프로 보여 드립니다."),
-        ("line", "scatter", "line", "산점도는 지원하지 않습니다. 꺾은선 그래프로 보여 드립니다."),
+        ("parts", "pie", "pie", "원그래프로 바꿨습니다."),
+        ("line", "change", "change", "증감 막대그래프로 바꿨습니다."),
+        # 못 그리는 모양은 이유를 말하고 그릴 수 있는 기본 모양으로 보여 준다
+        (
+            "bar",
+            "scatter",
+            "bar",
+            "산점도는 여러 지역(4곳 이상)의 두 지표를 함께 본 결과에만 씁니다."
+            " 막대그래프로 보여 드립니다.",
+        ),
+        (
+            "line",
+            "scatter",
+            "line",
+            "산점도는 여러 지역(4곳 이상)의 두 지표를 함께 본 결과에만 씁니다."
+            " 꺾은선 그래프로 보여 드립니다.",
+        ),
+        (
+            "bar",
+            "pie",
+            "bar",
+            "원그래프는 전체를 나눈 구성비(항목 6개까지)에만 씁니다. 막대그래프로 보여 드립니다.",
+        ),
+        (
+            "bar",
+            "map",
+            "bar",
+            "지도는 시도나 시군구마다 값이 있는 결과(3곳 이상)에만 씁니다."
+            " 막대그래프로 보여 드립니다.",
+        ),
+        ("bar", "change", "bar", "증감 막대는 연도별 추이에만 씁니다. 막대그래프로 보여 드립니다."),
     ],
 )
 def test_redraw_shows_a_drawable_view(kind, view, shown, text) -> None:
@@ -348,7 +375,8 @@ def test_parse_delta_falls_back_to_new() -> None:
     assert ok["request_type"] == "change" and ok["changes"] == {"sex": "남"}
     unclear = s.parse_delta('{"request_type": "change", "changes": {}, "unclear": "무엇을?"}')
     assert unclear["unclear"] == "무엇을?"
-    assert s.parse_delta('{"request_type": "chart", "chart": "pie"}')["chart"] is None
+    assert s.parse_delta('{"request_type": "chart", "chart": "pie"}')["chart"] == "pie"
+    assert s.parse_delta('{"request_type": "chart", "chart": "donut"}')["chart"] is None
 
 
 class Talk:
@@ -3181,7 +3209,7 @@ def test_logged_in_talk_summary_is_text_not_report(
 def test_scatter_notice_when_last_result_has_no_chart() -> None:
     chart, answer = s.redraw(None, "scatter", "ok")
     assert chart is None
-    assert answer.startswith("산점도는 지원하지 않습니다.")
+    assert answer.startswith("산점도는 여러 지역(4곳 이상)의 두 지표를 함께 본 결과에만 씁니다.")
     assert "값이 하나" in answer and "최근 5년 추이" in answer
 
 
@@ -4023,3 +4051,42 @@ def test_change_shape_read_by_extraction_is_kept_to_the_end(monkeypatch, ask_ses
     _shape_turn(monkeypatch, s.CHANGE, "bar")
     res = asyncio.run(s.handle(None, "남자만 그래프로"))
     assert res["chart"]["view"] == "bar" and s.CHART_READ not in res
+
+
+def test_no_joint_each_value_is_built_from_the_classified_parts(monkeypatch) -> None:
+    """거절 사유 분류가 낸 두 질문을 각각 계산해 나란히 보이고, 그 대안은 판정하지 않는다"""
+    values = {"등록외국인 수": 1604920, "미혼모 수": 20074}
+
+    async def new(question, state, **_):
+        result = {
+            "status": "ok", "indicator": question, "kind": "count", "unit": "명",
+            "value": values[question], "region": "전국", "year": 2025, "sex": "계",
+            "source": "표", "basis": "기준", "tbl_id": "T", "url": None, "notes": [],
+        }  # fmt: skip
+        return {"status": "ok", "result": result, "parsed": {}}, {}, None
+
+    monkeypatch.setattr(s, "_new", new)
+    monkeypatch.setattr(indicators, "spec", lambda name: {"name": name} if name in values else None)
+    res = {
+        "status": "no_joint_table",
+        "request_type": "new",
+        "question": "외국인 미혼모 몇 명 있어?",
+        "parsed": {},
+        "trace": {"refusal_reason": {"code": "no_joint_table", "parts": list(values)}},
+    }
+    each = asyncio.run(s._each_instead(res, "외국인 미혼모 몇 명 있어?"))
+    assert each["status"] == "ok" and each["request_type"] == "new"
+    assert "그 수는 알 수 없습니다" in each["answer"].split("\n")[0]
+    assert "1,604,920" in each["answer"] and "20,074" in each["answer"]
+    assert not s.judgeable(each)
+    res["trace"]["refusal_reason"]["parts"] = ["등록외국인 수"]
+    assert asyncio.run(s._each_instead(res, "q")) is None  # 조건이 둘이 아니면 거절 그대로
+
+
+def test_unknown_town_goes_on_to_table_search() -> None:
+    """지역 목록에 없는 읍면동('조치원읍')은 거절 전에 통계표 찾기까지 간다 (읍면동 표가 있다)"""
+    town = {"status": "unknown_region", "request_type": s.NEW}
+    assert s.searchable_after({**town, "parsed": {"regions": ["조치원읍"]}})
+    assert s.searchable_after({**town, "parsed": {"regions": ["역삼1동"]}})
+    assert not s.searchable_after({**town, "parsed": {"regions": ["가나다시"]}})
+    assert not s._asks_town({"parsed": {"regions": ["부산 동구"]}})

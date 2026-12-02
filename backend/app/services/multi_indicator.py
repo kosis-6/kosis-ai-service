@@ -35,6 +35,8 @@ def rate_word(text: str) -> bool:
 TOP_REGION_OF = re.compile(
     r"(가장|제일)\s*(많|높|적|낮|큰|작)\S*\s*(시도|시군구|지역|도시|시|군|구|곳|동네)\S*?\s*의"
 )
+# 하나를 고르는 말: filter_then_lookup 은 거르는 지표 1위(또는 꼴찌) 지역 하나를 고른다
+PICK_ONE = re.compile(r"가장|제일|최고|최저|최대|최소|1\s*위|꼴찌")
 
 
 def _ok(res: dict | None) -> bool:
@@ -137,11 +139,26 @@ def _told_apart(question: str, targets: list[dict]) -> list[dict]:
     ('강아지 키우는 집')으로 계산한다"""
     said = Counter(t.get("question") for t in targets)
     return [
-        {**t, "question": qa.measure_question(question, t["span"])}
+        {
+            **t,
+            "question": qa.measure_question(question, t["span"]),
+            "candidates": _own_tables_first(t),
+        }
         if t.get("span") and said[t.get("question")] > 1
         else t
         for t in targets
     ]
+
+
+def _own_tables_first(target: dict) -> list[dict]:
+    """같은 검색 문장으로 찾아 지표마다 후보가 같으면, 제목에 그 지표 이름(동의어 포함)이 있는
+    표를 앞에 둔다 ('외국인 신부' → '외국인 아내의 국적별 혼인', '외국인 신랑' → '외국인 남편의 …').
+    그러지 않으면 두 지표가 같은 1위 표의 같은 칸으로 계산된다"""
+    cands = list(target.get("candidates") or [])
+    span = target.get("span") or ""
+    return sorted(
+        cands, key=lambda c: not dynamic_indicator.term_in_title(span, c.get("tbl_nm") or "")
+    )
 
 
 def _span(target: dict) -> str:
@@ -328,7 +345,8 @@ def _larger(ok) -> dict | None:
     if not a or not b or a.get("unit") != b.get("unit") or a.get("year") != b.get("year"):
         return None
     if a["value"] == b["value"]:
-        return {"larger": None, "gap": 0, "line": f"{_span(ta)}와 {_span(tb)}가 같습니다"}
+        line = f"{josa(_span(ta), '과와')} {josa(_span(tb), '이가')} 같습니다"
+        return {"larger": None, "gap": 0, "line": line}
     (big, hi), (small, lo) = ((ta, a), (tb, b)) if a["value"] > b["value"] else ((tb, b), (ta, a))
     gap = hi["value"] - lo["value"]
     gap_text = f"{gap:,}" if float(gap).is_integer() else f"{round(gap, 2):,}"
@@ -569,6 +587,37 @@ def _record_more(trace: dict, targets, outcomes) -> None:
     ]
 
 
+def _dictionary_value(res: dict) -> bool:
+    result = res.get("result") or {}
+    return _ok(res) and indicators.spec(str(result.get("indicator") or "")) is not None
+
+
+def no_joint_lead(names: list[str]) -> str:
+    joined = " · ".join(f"'{n}'" for n in names)
+    return (
+        f"{joined} 조건을 함께 가진 대상을 따로 집계한 통계표가 없어 그 수는 알 수 없습니다. "
+        "대신 조건마다의 값을 보여 드립니다."
+    )
+
+
+def each_instead(
+    question: str, parsed: dict, answers: list[tuple[str, dict]], trace: dict, names: list[str]
+) -> dict | None:
+    """두 조건을 함께 가진 수를 집계한 표가 없을 때 거절 대신 조건마다의 값을 나란히 보인다.
+    첫 문장에 함께 가진 수는 알 수 없다고 밝힌다 (밝힌 대안이라 답 판정에 넘기지 않는다:
+    result.no_joint_each). 모든 조건을 지표 사전의 지표로 계산했을 때만 보인다: 표에서 바로
+    계산한 값은 조건만으로 칸을 잘못 잡을 수 있는데, 판정을 받지 않으니 거절 그대로 둔다 (None)"""
+    answers = [(span, res or {}) for span, res in answers]  # 계산하지 못한 조건은 None
+    if not all(_dictionary_value(res) for _, res in answers):
+        return None
+    done = side_by_side(question, parsed, answers, trace)
+    if done is None:
+        return None
+    done["answer"] = f"{no_joint_lead(names)}\n\n{done['answer']}"
+    done["result"] = {**done["result"], "no_joint_each": True}
+    return done
+
+
 async def _intersect(question, parsed, found, targets, trace) -> dict | None:
     names = [_span(t) for t in targets]
     if not REGION_FILTER.search(question) and parsed.get("type") != "rank":
@@ -577,6 +626,11 @@ async def _intersect(question, parsed, found, targets, trace) -> dict | None:
         if candidates := joint_candidates(found.get("handoff") or {}, targets):
             if result := await _one_table_intersection(question, parsed, found, candidates, trace):
                 return result
+        outcomes = await _all(question, parsed, found, targets)
+        _record(trace, targets, outcomes)
+        answers = [(_span(t), r) for t, (r, _) in zip(targets, outcomes, strict=True)]
+        if done := each_instead(question, parsed, answers, trace, names):
+            return done
         joined = " · ".join(f"'{n}'" for n in names)
         text = (
             f"{joined} 조건을 함께 만족하는 대상을 따로 집계한 통계표를 찾지 못했습니다. "
@@ -649,16 +703,24 @@ JOINT_MAX = 3  # 한 표 비율로 시도할 표 수
 
 
 def joint_candidates(h: dict, targets: list[dict]) -> list[dict]:
-    """비율의 분자 · 분모를 한 표에서 낼 후보: 두 지표의 후보에 모두 있는 표 + 질문 전체 상위 표
-    (조건 확인에 ✘가 없는 것). 탐색이 고른 표가 앞에 온다"""
+    """비율의 분자 · 분모(또는 함께 만족할 조건들)를 한 표에서 낼 후보: 모든 지표의 후보에 있는
+    표 + 질문 전체 상위 표 (조건 확인에 ✘가 없는 것). 탐색이 고른 표가 앞에 온다"""
     if len(targets) < 2:
         return []
-    per = [{c.get("tbl_id"): c for c in t.get("candidates") or []} for t in targets[:2]]
-    both = [per[0][i] for i in per[0] if i in per[1]]
+    # 모든 지표의 후보에 있는 표: 지표가 셋이면 셋 다 (앞 둘만 보면 '농업 종사 남자' · '어업 종사
+    # 남자'처럼 후보가 같은 두 지표의 표가 질문 전체 상위 표를 밀어낸다)
+    per = [{c.get("tbl_id"): c for c in t.get("candidates") or []} for t in targets]
+    both = [per[0][i] for i in per[0] if all(i in other for other in per[1:])]
+    # 항목 조건(item:) ✘는 보지 않는다: 칸에 반영했는지는 계산이 확인한다
+    # (dynamic_indicator.skip_reason 과 같은 기준, '농업'을 '농림어업종사자' 칸으로)
     whole = [
         c
         for c in h.get("whole") or []
-        if not any(v is False for v in (c.get("checks") or {}).values())
+        if not any(
+            v is False
+            for k, v in (c.get("checks") or {}).items()
+            if not k.startswith(dynamic_indicator.ITEM_CHECK)
+        )
     ]
     out: list[dict] = []
     for c in sorted(both, key=lambda c: not c.get("picked")) + whole:
@@ -691,11 +753,13 @@ async def _one_table_ratio(
     }
     trace.setdefault("dynamic", []).extend(sub.get("dynamic") or [])
     r = (res or {}).get("result") or {}
+    # 한 분류의 두 칸을 견준 답('주간 인구가 상주인구보다 … 많습니다 (3.48배)')도 몇 배를 담았다
+    times = "times" in (r.get("parts_op") or {})
     if (
         res
         and res.get("status") == "ok"
         and not res.get("clarification")
-        and r.get("kind") == "ratio"
+        and (r.get("kind") == "ratio" or times)
     ):
         res.setdefault("trace", {})
         r.setdefault("notes", []).append("분자와 분모를 한 통계표에서 계산했습니다")
@@ -713,6 +777,12 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         return None
     if op in ("intersect", "rank", "none") and len(targets) >= 2 and TOP_REGION_OF.search(question):
         op = trace["multi"]["op"] = "filter_then_lookup"
+    if op == "filter_then_lookup" and not PICK_ONE.search(question):
+        # 거르는 지표 1위 지역의 값을 내는 계산인데 질문에 '가장 · 제일' 같은 고르는 말이 없다.
+        # 계획이 대상의 조건('…가 함께 사는 가구의')을 거르는 지표로 나눈 것이라, 하면 질문한
+        # 지역을 버리고 다른 지역 순위로 답한다: 이 계산을 하지 않는다
+        trace["multi"]["skip"] = "고르는 말이 없는 filter_then_lookup"
+        return None
     if op == "filter_then_lookup" and len(targets) >= 2:
         return await _filter_then_lookup(question, parsed, found, targets, trace)
     if op == "intersect" and len(targets) >= 2:

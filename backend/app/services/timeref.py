@@ -97,7 +97,13 @@ KINDS = (
     "until_now",
 )
 _N = r"(?<![\d~])(\d{1,2})\s*"
-SPAN_FROM = re.compile(r"((?:19|20)\d{2})\s*년\s*부터\s*(\d{1,2})\s*(?:개년|년)\s*(?:간|동안)")
+# 기간 뒤에 오는 늘고 준 양을 묻는 말 ('… 10년간 인구 얼마나 증가했어?'). '변화 · 추이'는 N개 해를
+# 보는 말이라 넣지 않는다
+CHANGE_AFTER = re.compile(r"증가|감소|늘었|늘어났|줄었|줄어들|증감")
+# 'Y년부터 · 이후 · 이래 N년 동안'
+SPAN_FROM = re.compile(
+    r"((?:19|20)\d{2})\s*년\s*(?:부터|이후|이래)\s*(\d{1,2})\s*(?:개년|년)\s*(?:간|동안)"
+)
 SPAN_UNTIL = re.compile(
     rf"(?:(?<!\d)(?P<year>(?:19|20)\d{{2}})(?:\s*년도?)?|"
     rf"(?P<relative>{'|'.join(word for word, _ in WORDS)}|(?<!\d)\d{{1,2}}\s*년\s*{AGO}))"
@@ -131,7 +137,13 @@ def find(question: str) -> list[dict]:
         "length",
         anchor=lambda m: int(m["year"]) if m["year"] else m["relative"],
     )
-    take(SPAN_FROM, "span_from", 2, anchor=lambda m: int(m.group(1)))
+    take(
+        SPAN_FROM,
+        "span_from",
+        2,
+        anchor=lambda m: int(m.group(1)),
+        change=lambda m: bool(CHANGE_AFTER.search(question[m.end() :])),
+    )
     take(RECENT_N_YEARS, "recent", 2)
     take(COMPARE_AGO, "compare_ago", 1)
     take(SPAN_N, "span", 1)
@@ -178,8 +190,10 @@ def period(ref: dict, today: date, end: int | None = None) -> dict:
         return {"start": last - n + (kind != "compare_ago"), "end": None}
     if kind == "span_from":
         # 'Y년부터 N년 동안' = Y ~ Y+N-1 (N개 해). 다른 기간 말(최근 N년 · Y년까지 N년간)과 같게
-        # 센다 (11/29 세진: '2008년부터 10년동안'이 2008~2018 11개 해였다)
-        return {"start": ref["anchor"], "end": ref["anchor"] + n - 1}
+        # 센다 (11/29 세진: '2008년부터 10년동안'이 2008~2018 11개 해였다).
+        # 그동안 얼마나 늘었는지(증감)를 물으면 N년이 지난 해까지: '1992년 이후 10년간 증가' →
+        # 1992 → 2002
+        return {"start": ref["anchor"], "end": ref["anchor"] + n - (0 if ref.get("change") else 1)}
     if kind == "span_until":
         anchor = ref["anchor"]
         last = anchor if isinstance(anchor, int) else resolve(anchor, today).year

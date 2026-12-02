@@ -193,7 +193,7 @@ def test_dict_name_strips_level_and_axis_words_but_never_matches_by_containment(
     assert planner.dict_name("출생아 수(출생순위별)") == "출생아 수"
     assert planner.dict_name("시도별 사망원인별 사망자수 (인구 10만명당 사망자수)") in (
         "사망자 수",
-        "조사망률",
+        "인구 10만 명당 사망률",
     )
     # 포함 매칭은 하지 않는다: 수식어가 붙어 뜻이 달라진 말은 사전에 붙이지 않는다
     assert planner.dict_name("등록외국인 결혼이민자 수") is None

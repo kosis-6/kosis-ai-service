@@ -667,9 +667,9 @@ export interface components {
             } | null;
             /**
              * Chart View
-             * @description 로그인하지 않은 화면에서 마지막 차트를 바꾼 보기 (꺾은선 · 막대 · 표). 저장할 곳이 없어 질문과 함께 보낸다. '자세히 말해줘'처럼 직전 차트를 다시 쓰는 답이 이 모양으로 그린다. 로그인한 대화는 답에 저장한 보기를 서버가 읽으므로 보내지 않는다
+             * @description 로그인하지 않은 화면에서 마지막 차트를 바꾼 보기 (꺾은선 · 막대 · 표 등). 저장할 곳이 없어 질문과 함께 보낸다. '자세히 말해줘'처럼 직전 차트를 다시 쓰는 답이 이 모양으로 그린다. 로그인한 대화는 답에 저장한 보기를 서버가 읽으므로 보내지 않는다
              */
-            chart_view?: ("line" | "bar" | "table") | null;
+            chart_view?: ("line" | "bar" | "table" | "pie" | "change" | "scatter" | "map") | null;
             /**
              * Progress Id
              * @description 화면이 만든 임의 id. 답을 기다리는 동안 GET /ask/progress/{progress_id}로 지금 하는 처리 단계를 읽는다
@@ -827,17 +827,14 @@ export interface components {
              */
             client_secret?: string | null;
         };
-        /**
-         * Chart
-         * @description 화면이 그릴 차트 (app/services/charts.py). 값은 result에 있는 숫자 그대로다
-         */
+        /** Chart */
         Chart: {
             /**
              * Type
-             * @description line: 연도별 꺾은선 / bar: 가로 막대 (큰 순·순위 순) / parts: 구성비 나뉜 막대
+             * @description line: 연도별 꺾은선 / bar: 가로 막대 (큰 순·순위 순) / parts: 구성비 나뉜 막대 / scatter: 지역별 두 지표 (rows의 values = [가로축 값, 세로축 값], series = 두 지표 이름)
              * @enum {string}
              */
-            type: "line" | "bar" | "parts";
+            type: "line" | "bar" | "parts" | "scatter";
             /** Title */
             title: string;
             /**
@@ -869,15 +866,40 @@ export interface components {
             note?: string | null;
             /**
              * View
-             * @description 처음 보여 줄 모양. '막대그래프로', '표로'라고 했을 때 (없으면 type대로)
+             * @description 처음 보여 줄 모양. '막대그래프로', '지도로'라고 했을 때 (없으면 views의 첫 보기)
              */
-            view?: ("line" | "bar" | "table") | null;
+            view?: ("line" | "bar" | "table" | "pie" | "change" | "scatter" | "map") | null;
+            /**
+             * Views
+             * @description 그릴 수 있는 보기 (첫 번째가 기본). 화면의 보기 버튼이 이 목록을 따른다. 없으면(예전에 저장한 대화) 화면이 type으로 정한다
+             */
+            views?: ("line" | "bar" | "table" | "pie" | "change" | "scatter" | "map")[] | null;
+            /**
+             * Units
+             * @description 산점도의 축별 단위 (series 순서). 그때 unit은 빈 문자열
+             */
+            units?: string[] | null;
+            /** @description 지도 보기용 지역별 값 (시도 · 시군구 막대일 때만) */
+            map?: components["schemas"]["ChartMap"] | null;
             /**
              * Crowded
              * @description 꺾은선이 많아(6개 넘음) 겹쳐 그리지 않는다: 지역별 작은 꺾은선으로 그리고 막대 보기는 두지 않는다. 서버가 정하고 화면은 이 값을 따른다
              * @default false
              */
             crowded?: boolean;
+        };
+        /** ChartMap */
+        ChartMap: {
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "시도" | "시군구";
+            /**
+             * Rows
+             * @description 지역별 값 전체 (label은 '경기도' · '경기도 수원시')
+             */
+            rows: components["schemas"]["ChartRow"][];
         };
         /** ChartRow */
         ChartRow: {

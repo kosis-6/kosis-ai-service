@@ -1359,8 +1359,11 @@ def trend(**kw) -> dict:
         ("지난 3년간 인천 사망자 수 변화", (2022, 2024), (2023, None)),
         ("부산 조출생률 7년 동안 어떻게 됐어?", (2017, 2024), (2019, None)),
         ("8년 전보다 고령인구 비율 얼마나 올랐어?", (2018, 2026), (2017, None)),
-        ("울산 인구 1995년부터 8년 동안 얼마나 늘었어?", (1995, None), (1995, 2002)),
+        # 늘고 준 양을 물으면 N년이 지난 해까지 (Y → Y+N), 추이는 N개 해 (Y ~ Y+N-1)
+        ("울산 인구 1995년부터 8년 동안 얼마나 늘었어?", (1995, None), (1995, 2003)),
+        ("1992년 이후 10년간 인천 남동구 인구 얼마나 증가했어?", (1992, None), (1992, 2002)),
         ("2008년부터 10년동안 출생아 수 추이", (2008, None), (2008, 2017)),
+        ("2008년부터 10년간 출생아 수 변화", (2008, None), (2008, 2017)),
         ("2016년부터 지금까지 서울 인구 추이", (2016, 2026), (2016, None)),
         ("2018년이랑 작년 출생아 수 얼마나 달라졌어?", (2018, 2024), (2018, 2025)),
     ],
@@ -1830,7 +1833,8 @@ def test_lookup_pick_skips_sources_without_years(monkeypatch: pytest.MonkeyPatch
         ),
         ("작년에 이사 들어온 사람 몇 명이야?", "총인구", "전입자 수"),
         ("경북 구미시 작년에 이사 나간 사람이 들어온 사람보다 많아?", "순이동", "순이동"),
-        ("작년에 서울에서 이사 나간 사람들 제일 많이 간 시도 3곳", "순이동", "전출자 수"),
+        # 서울에서 나간 사람들이 간 곳(전입지) 순위: 서울 → 시도별 이동자 수
+        ("작년에 서울에서 이사 나간 사람들 제일 많이 간 시도 3곳", "순이동", "이동자 수"),
     ],
 )
 def test_hcx_indicator_kept_with_real_aliases(
@@ -2355,3 +2359,44 @@ def test_qualified_population_phrase_is_not_total_population() -> None:
     assert other("참전유공자 인구")
     assert not other("전체 인구")
     assert not other("인구 증감률")
+
+
+def test_generation_word_read_as_age_is_dropped() -> None:
+    """질문 이해가 '1세대 가구'의 '1세대'를 1세로 읽으면 연령 조건을 지운다 (세대구성이다).
+    나이로도 말했으면('1세') 그대로 둔다"""
+    from app.services.qa import correction
+
+    q = "태백시에 부부와 기타 친척이 함께 사는 1세대 가구 몇 가구야?"
+    p = qa.correct(q, parsed(type="value", regions=["태백시"], ages=[[1, 1]]), TODAY)
+    assert p.get("ages") is None
+    assert any("세대구성" in f for f in p["corrections"])
+    assert correction._generation_read_as_age("3세대 가구 수", [[3, 3]])
+    assert not correction._generation_read_as_age("1세 아기가 있는 1세대 가구", [[1, 1]])
+    assert not correction._generation_read_as_age("1세대 가구의 30대", [[30, 39]])
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "작년에 첫째 말고 둘째부터 태어난 아기 다 합치면 몇 명이야?",
+        "지난해 태어난 아기 중 첫째 빼고 둘째 이상 다 합치면 몇 명이야?",
+    ],
+)
+def test_second_and_later_births_over_birth_order_share(monkeypatch, question: str) -> None:
+    # '첫째 말고 둘째부터'의 '첫째'는 출산순위별 출생 구성(별칭 '첫째')을 물은 것이 아니다
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    p = qa.correct(question, parsed(indicator="출산순위별 출생 구성", type="composition"), TODAY)
+    assert p["indicator"] == "둘째 이상 출생아 수"
+    assert p["type"] == "value"
+
+
+def test_group_scope_is_shared_with_the_other_measure(monkeypatch) -> None:
+    # '시도별'이 뒤 지표에 이어지지 않으면 합계출산율은 전국 값 하나가 되어 산점도를 못 그린다
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    q = "2025년 시도별 고령인구 비율과 합계출산율 산점도로"
+    pairs = dict(qa.separate_measures(q))
+    assert pairs["합계출산율 산점도로"] == "2025년 시도별 합계출산율 산점도로 알려줘"
+    assert pairs["시도별 고령인구 비율"] == "2025년 시도별 고령인구 비율 알려줘"
+    assert qa.measure_question(q, "합계출산율") == "2025년 시도별 합계출산율 산점도로"
+    # '연도별'의 '도별'은 지역 묶음이 아니다
+    assert qa.measure_question("연도별 출생아 수와 사망자 수", "사망자 수") == "사망자 수"

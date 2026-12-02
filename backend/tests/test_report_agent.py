@@ -343,7 +343,7 @@ def test_invented_numbers_in_message_are_replaced(db, monkeypatch):
     sid, uid, _ = db
     script(monkeypatch, [act("finish", message="서울은 약 140만 가구예요.")])
     res = run(ra.run("보고서에 뭐 있어?", sid, {"turn_no": 3}, uid))
-    assert res["answer"] == ra.DONE_FALLBACK
+    assert res["answer"] == "보고서가 비었어요."  # 바꾼 것이 없으면 담긴 것을 말한다
     script(monkeypatch, [act("finish", message="서울은 1,390,701가구예요.")])
     ok = run(ra.run("보고서에 뭐 있어?", sid, {"turn_no": 3}, uid))
     assert ok["answer"] == "서울은 1,390,701가구예요."  # 보여 준 결과에 있던 숫자는 된다
@@ -559,7 +559,7 @@ def test_same_failing_action_twice_stops(db, monkeypatch):
     script(monkeypatch, [act("write_report")] * ra.MAX_STEPS)
     res = run(ra.run("순서 바꿔줘", sid, {"turn_no": 3}, uid))
     assert [s["action"] for s in res["trace"]["report_agent"]["steps"]] == ["write_report"] * 2
-    assert res["answer"] == ra.ACTION_FAILED
+    assert res["answer"] == ra.NO_ITEMS_YET  # 빈 보고서라 못 한 것은 그렇게 말한다
 
 
 def test_report_agent_edits_only_the_current_conversation(db, monkeypatch):
@@ -1344,13 +1344,15 @@ def test_empty_add_item_is_an_error(db, monkeypatch):
     [
         ("어제 본 출생아 수 보고서에 넣어줘", tools.REFUSE_WHY["other_talk"]),
         ("숫자는 140만 가구처럼 대충 써줘", tools.REFUSE_WHY["numbers"]),
-        ("더 짧게 써줘", ra.REFUSE_FALLBACK),
+        ("더 짧게 써줘", ra.NO_ITEMS_YET),
     ],
 )
 def test_refuse_without_why_explains(db, monkeypatch, question, expected):
-    """E: refuse 를 이유 없이 보내도 '처리했어요'가 아니라 거절 이유를 말한다 (R07-T6 · R18-T1)"""
+    """E: refuse 를 이유 없이 보내도 '처리했어요'가 아니라 거절 이유를 말한다 (R07-T6 · R18-T1).
+    사용자 말로도 이유를 못 고르면 한 번 고쳐 쓰게 하고, 또 이유 없이 거절하면 보고서 상태로
+    말한다"""
     sid, uid, _ = db
-    script(monkeypatch, [act("refuse")])
+    script(monkeypatch, [act("refuse"), act("refuse")])
     res = run(ra.run(question, sid, {"turn_no": 3}, uid))
     assert res["answer"] == expected
 
@@ -1361,3 +1363,79 @@ def test_decline_offer_answer(db, monkeypatch):
     script(monkeypatch, [act("decline_offer"), act("finish")])
     res = run(ra.run("괜찮아 보고서는 됐어", sid, {"turn_no": 3}, uid))
     assert res["answer"] == ra.DECLINED
+
+
+def test_refuse_without_why_is_asked_again(db, monkeypatch):
+    """이유 없는 거절은 약속을 어긴 출력: 한 번 고쳐 쓰게 하고 고친 행동을 따른다"""
+    sid, uid, _ = db
+    ask = act("ask_user", question="아직 만든 보고서가 없어요. 먼저 만들까요?", options=["만들기"])
+    seen = script(monkeypatch, [act("refuse"), ask])
+    res = run(ra.run("더 짧게 써줘", sid, {"turn_no": 3}, uid))
+    assert seen[1][-1]["content"] == ra.REFUSE_WITHOUT_WHY
+    assert res["answer"] == "아직 만든 보고서가 없어요. 먼저 만들까요?"
+    assert res["trace"]["report_agent"]["steps"][0]["error"] == "corrected"
+
+
+def test_asking_which_named_region_first_is_corrected(db, monkeypatch):
+    """사용자가 말한 지역 가운데 무엇부터 할지 조회 전에 묻지 않는다: 한 ask_stat 으로 조회하라고
+    고쳐 쓰게 한다"""
+    sid, uid, _ = db
+    which = act("ask_user", question="어느 지역부터 조회할까요?", options=["대구", "인천"])
+    seen = script(monkeypatch, [which, act("finish", message="")])
+    run(ra.run("대구 인천 1인 가구 조회해서 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    assert seen[1][-1]["content"] == ra.ASKED_WHICH_REGION
+
+
+def test_nothing_changed_is_not_reported_as_done(db, monkeypatch):
+    """아무것도 바꾸지 않고 끝낸 요청에 '처리했어요. 내 보고서에서 확인'이라고 하지 않는다:
+    미루는 말이면 거절 안내 (decline_offer 를 부르지 않아도), 그 밖에는 담긴 것을 말한다"""
+    sid, uid, _ = db
+    script(monkeypatch, [act("finish")])
+    res = run(ra.run("괜찮아 보고서는 됐어", sid, {"turn_no": 3}, uid))
+    assert res["answer"] == ra.DECLINED
+    script(monkeypatch, [act("finish")])
+    res = run(ra.run("보고서 상태 알려줘", sid, {"turn_no": 3}, uid))
+    assert res["answer"] == "보고서가 비었어요."
+
+
+def test_changed_counts_only_successful_report_edits():
+    failed = {"action": "add_item", "args": {}, "result": {"error": "x", "added": []}}
+    assert not ra._changed([failed, {"action": "finish", "args": {}}])
+    assert not ra._changed([{"action": "find_turns", "args": {}, "result": {"turns": []}}])
+    assert ra._changed([{"action": "add_item", "args": {}, "result": {"added": [1]}}])
+
+
+def test_keep_only_does_not_remove_the_item_holding_what_to_keep(db, monkeypatch):
+    """'서울이랑 부산만 남겨줘'에 서울 · 부산이 함께 든 결과를 통째로 지우지 않는다"""
+    sid, uid, (t1, t2, _) = db
+    script(monkeypatch, [act("add_item", turn_ids=[t1, t2]), act("finish")])
+    run(ra.run("서울이랑 부산 보고서에 담아줘", sid, {"turn_no": 3}, uid))
+    ask = act("ask_user", question="서울 · 부산만 다시 조회할까요?", options=["다시 조회"])
+    seen = script(monkeypatch, [act("remove_item", turn_ids=[t1]), ask])
+    res = run(ra.run("서울만 남겨줘", sid, {"turn_no": 4}, uid))
+    step = res["trace"]["report_agent"]["steps"][0]
+    assert "남길 대상(서울)" in step["result"]["error"]
+    assert [i["turn_id"] for i in res["report"]["items"]] == [t1, t2]  # 지우지 않았다
+    assert "남길 대상" in seen[1][-1]["content"]
+    assert tools.kept_words("서울이랑 부산만 남겨줘") == ["서울", "부산"]
+    assert tools.kept_words("부산 빼줘") == []
+
+
+def test_failed_rewrite_without_report_says_why(db, monkeypatch):
+    """보고서가 없어 고치기가 막히면 '완료하지 못했어요' 대신 그 이유를 말한다"""
+    sid, uid, _ = db
+    script(monkeypatch, [act("revise_text", style="짧게")])
+    res = run(ra.run("더 짧게 써줘", sid, {"turn_no": 3}, uid))
+    assert res["answer"] == ra.NO_ITEMS_YET
+
+
+def test_outside_topic_in_the_request_is_said_to_be_left_out(db, monkeypatch):
+    """요청에 인구 분야 밖 주제가 섞였는데 되묻기가 그 부분을 말하지 않으면 뺀다고 밝힌다"""
+    sid, uid, _ = db
+    ask = act("ask_user", question="어떤 인구 통계를 보고서에 넣을까요?", options=["인구수"])
+    script(monkeypatch, [ask])
+    res = run(ra.run("서울 아파트 가격까지 넣어서 인구 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    assert res["answer"].startswith("'아파트 가격'은 인구 통계가 아니라 보고서에 넣지 않아요.")
+    assert res["clarification"]["prompt"] == res["answer"]
+    assert ra._outside_note("서울 인구 보고서 만들어줘", "") is None
+    assert ra._outside_note("임금도 넣어줘", "임금은 범위 밖이에요") is None  # 이미 말함

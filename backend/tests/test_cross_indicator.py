@@ -723,3 +723,46 @@ def test_within_form_keeps_dictionary_ratio_indicator(no_db, question) -> None:
     # 분모를 사전 지표로 말하면 그 분모로 나눈다 ("인구 중 외국인주민 비율": 총인구가 분모)
     c = x.detect_partial("2024년 서울 인구 중 외국인 주민 비율은?")
     assert c is not None and (c.num, c.den) == ("외국인주민 수", "총인구")
+
+
+@pytest.mark.parametrize(
+    ("question", "num", "den", "scale", "form"),
+    [
+        # 숫자와 자릿수 말을 섞어 쓴 기준 수
+        ("제주도 주민 1천 명당 등록외국인 몇 명꼴이야?", "등록외국인 수", "총인구", 1000, "per"),
+        ("인구 10만 명당 귀화자 수", "귀화자 수", "총인구", 100000, "per"),
+        # 'A에서 · 가운데 B가 차지하는 비중'
+        ("인천 인구에서 결혼이민자가 차지하는 비중은?", "결혼이민자 수", "총인구", 100, "within"),
+        (
+            "최근 5년간 등록외국인 가운데 결혼이민자가 차지하는 비율 변화는?",
+            "결혼이민자 수",
+            "등록외국인 수",
+            100,
+            "within",
+        ),
+        # 분자가 분모 바로 앞에 오고 기준 수가 뒤에 온다
+        ("작년에 이사한 사람 인구 100명당 몇 명꼴이야?", "이동자 수", "총인구", 100, "per"),
+    ],
+)
+def test_detect_rate_phrasings(
+    no_db, monkeypatch: pytest.MonkeyPatch, question: str, num: str, den: str, scale: int, form: str
+) -> None:
+    from app.services import indicators
+
+    monkeypatch.setattr(indicators, "_region_names", lambda: ("제주도", "인천", "서울"))
+    c = x.detect(question)
+    assert c is not None
+    assert (c.num, c.den, c.scale, c.form) == (num, den, scale, form)
+
+
+def test_number_reads_mixed_digits_and_units() -> None:
+    got = [x._number(n) for n in ("100", "1,000", "천", "1천", "10만", "십만")]
+    assert got == [100, 1000, 1000, 1000, 100000, 100000]
+
+
+def test_counted_phrase_before_base_is_numerator(no_db) -> None:
+    # '이사 다닌 사람 인구 100명당 몇 명꼴': 뒤에 센 대상이 없으면 기준(인구) 앞말이 분자다
+    c = x.detect_partial("작년에 이사 다닌 사람 인구 100명당 몇 명꼴이야?")
+    assert c is not None
+    got = (c.num, c.den, c.scale, c.form, c.dynamic)
+    assert got == ("이사 다닌 사람", "총인구", 100, "per", "num")

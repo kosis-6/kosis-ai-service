@@ -128,7 +128,7 @@ REGION_CLASS = re.compile(
 AGE = re.compile(r"\d+\s*세")
 ANALYSIS = re.compile(
     r"비율|비중|순위|상위\s*\d*\s*(?:개국|개)?|하위\s*\d*\s*(?:개국|개)?|추이|변화|시점별|시계열|"
-    r"가장\s*(?:많은|높은|낮은|적은)"
+    r"가장\s*(?:많은|높은|낮은|적은)|(?<!\d)\d+\s*위\s*(?:까지|안|이내)?(?![가-힣])"
 )
 HOUSEHOLDER_SEX = re.compile(r"(?:남자|남성|여자|여성)\s*가구주")
 

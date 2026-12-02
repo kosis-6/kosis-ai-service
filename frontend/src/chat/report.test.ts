@@ -81,6 +81,40 @@ describe("보고서 차트", () => {
   });
 });
 
+describe("보고서의 새 보기", () => {
+  it("산점도는 지역마다 점 하나와 짧은 이름을 그린다", () => {
+    const svg = chartSvg({
+      type: "scatter", title: "2024년 고령인구 비율 · 합계출산율", unit: "", category: "지역",
+      series: ["고령인구 비율", "합계출산율"], units: ["%", "명"],
+      rows: [
+        { label: "서울특별시", value: null, values: [19.4, 0.58] },
+        { label: "부산광역시", value: null, values: [23.9, 0.68] },
+        { label: "대구광역시", value: null, values: [null, 0.75] },
+      ],
+    });
+    expect(svg.match(/<circle /g)).toHaveLength(2); // 값이 빠진 지역은 점이 없다
+    expect(svg).toContain(">서울<");
+    expect(svg).not.toContain("NaN");
+  });
+
+  it("증감 보기는 늘어남 · 줄어듦을 다른 색과 부호로 그린다", () => {
+    const svg = chartSvg({
+      type: "line", view: "change", title: "출생아 수", unit: "명", category: "연도",
+      rows: [{ label: "2022", value: 10 }, { label: "2023", value: 7 }, { label: "2024", value: 9 }],
+    });
+    expect(svg).toContain(">-3<");
+    expect(svg).toContain(">+2<");
+    expect(new Set(svg.match(/<rect [^>]*fill="([^"]+)"/g)?.map((m) => m.match(/fill="([^"]+)"/)![1])).size).toBe(2);
+    expect(svg).not.toMatch(/(width|height)="-/);
+  });
+
+  it("지도 보기는 보고서에서 지역별 막대로 그리고 그렇다고 밝힌다", () => {
+    const svg = chartSvg({ type: "bar", view: "map", title: "t", unit: "명", category: "지역", rows: [{ label: "서울특별시", value: 1 }] });
+    expect(svg).toContain("지도 대신 지역별 막대");
+    expect(svg.match(/<rect /g)).toHaveLength(1);
+  });
+});
+
 describe("지표 여럿을 함께 물은 답", () => {
   it("결과 두 개를 답 하나의 칸에 표 두 개로 그리고 질문 · 출처는 한 번만 쓴다", () => {
     const html = bundleBody(report({
