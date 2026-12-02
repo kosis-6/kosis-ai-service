@@ -1376,3 +1376,15 @@ def test_failed_rewrite_without_report_says_why(db, monkeypatch):
     script(monkeypatch, [act("revise_text", style="짧게")])
     res = run(ra.run("더 짧게 써줘", sid, {"turn_no": 3}, uid))
     assert res["answer"] == ra.NO_ITEMS_YET
+
+
+def test_outside_topic_in_the_request_is_said_to_be_left_out(db, monkeypatch):
+    """요청에 인구 분야 밖 주제가 섞였는데 되묻기가 그 부분을 말하지 않으면 뺀다고 밝힌다"""
+    sid, uid, _ = db
+    ask = act("ask_user", question="어떤 인구 통계를 보고서에 넣을까요?", options=["인구수"])
+    script(monkeypatch, [ask])
+    res = run(ra.run("서울 아파트 가격까지 넣어서 인구 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    assert res["answer"].startswith("'아파트 가격'은 인구 통계가 아니라 보고서에 넣지 않아요.")
+    assert res["clarification"]["prompt"] == res["answer"]
+    assert ra._outside_note("서울 인구 보고서 만들어줘", "") is None
+    assert ra._outside_note("임금도 넣어줘", "임금은 범위 밖이에요") is None  # 이미 말함

@@ -17,11 +17,13 @@ import time
 from typing import Any
 
 from app.agent import report_tools as tools
+from app.agent.plan import NOT_POPULATION
 from app.agent.report_router import agent_state
 from app.core.config import get_settings
 from app.prompts import report_agent as prompt
 from app.services import llm_calls, llm_json, reports, search_llm
 from app.services.hcx_client import HcxClient
+from app.services.josa import josa
 
 logger = logging.getLogger(__name__)
 
@@ -383,6 +385,21 @@ def _ask_to_keep(ctx: tools.Ctx) -> dict | None:
     return {"end": "ask_user", "question": question, "options": KEEP_OPTIONS, "seen": question}
 
 
+# 요청에 섞인 인구 분야 밖 주제 ('서울 아파트 가격까지 넣어서 인구 보고서' → '아파트 가격')
+OUTSIDE_PART = re.compile(rf"(?:[가-힣]+\s+)?[가-힣]*(?:{NOT_POPULATION.pattern})")
+
+
+def _outside_note(question: str, answer: str) -> str | None:
+    """요청에 인구 분야 밖 주제가 섞였는데 답이 그 부분을 말하지 않으면 뺀다고 밝히는 한 문장"""
+    found = OUTSIDE_PART.search(question)
+    if not found:
+        return None
+    part = found.group(0).strip()
+    if part in answer or "범위" in answer:
+        return None
+    return f"{josa(f"'{part}'", '은는')} 인구 통계가 아니라 보고서에 넣지 않아요."
+
+
 def _changed(trace: list[dict]) -> bool:
     """이번 요청에서 보고서를 바꾼 도구가 하나라도 성공했나"""
     for step in trace:
@@ -466,6 +483,10 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
         # (빈 보고서를 보라고 하지 않게)
         end = {**keep, "limit": end["limit"]}
     answer, clar = _reply(ctx, end, _changed(trace))
+    if end.get("end") in ("ask_user", "finish") and (note := _outside_note(question, answer)):
+        answer = f"{note} {answer}"
+        if clar:
+            clar = {**clar, "prompt": answer}
     if end.get("limit") and end.get("end") != "ask_user":
         answer = "처리할 일이 많아 여기까지 했어요. 내 보고서에서 확인하고 이어서 말씀해 주세요."
     elif end.get("error"):
