@@ -4081,3 +4081,12 @@ def test_no_joint_each_value_is_built_from_the_classified_parts(monkeypatch) -> 
     assert not s.judgeable(each)
     res["trace"]["refusal_reason"]["parts"] = ["등록외국인 수"]
     assert asyncio.run(s._each_instead(res, "q")) is None  # 조건이 둘이 아니면 거절 그대로
+
+
+def test_unknown_town_goes_on_to_table_search() -> None:
+    """지역 목록에 없는 읍면동('조치원읍')은 거절 전에 통계표 찾기까지 간다 (읍면동 표가 있다)"""
+    town = {"status": "unknown_region", "request_type": s.NEW}
+    assert s.searchable_after({**town, "parsed": {"regions": ["조치원읍"]}})
+    assert s.searchable_after({**town, "parsed": {"regions": ["역삼1동"]}})
+    assert not s.searchable_after({**town, "parsed": {"regions": ["가나다시"]}})
+    assert not s._asks_town({"parsed": {"regions": ["부산 동구"]}})

@@ -1108,3 +1108,20 @@ def test_movement_routes_both_directions_are_compared(monkeypatch) -> None:
     assert r["gap"] == 2421
     text = qa.summary(r)
     assert "43,163명" in text and "40,742명" in text and "2,421명" in text
+
+
+def test_which_larger_verdict_carries_the_line_for_the_judge() -> None:
+    """사전 경로의 남녀 비교도 판정 요약에 '큰 쪽 판정' 문장을 넘긴다 (없으면 '(None)'으로 보여
+    판정이 '계산이 빠짐'으로 막았다)"""
+    from app.services import answer_judge
+    from app.services.qa import figures
+
+    part = {"status": "ok", "indicator": "미혼 인구", "unit": "명", "year": 2010, "region": "전국"}
+    result = {
+        "status": "ok",
+        "split": [{**part, "sex": "남", "value": 5949126}, {**part, "sex": "여", "value": 4308275}],
+    }
+    out = figures._with_larger(result, {"asked": {"which_larger": True}})
+    assert out["verdict"]["line"] == out["lead"]
+    assert "(None)" not in (answer_judge.describe(out) or "")
+    assert out["lead"] in (answer_judge.describe(out) or "")

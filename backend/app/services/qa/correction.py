@@ -79,6 +79,22 @@ def _code_of(name):
     return place if place.get("status") == "ok" else None
 
 
+def _generation_read_as_age(question, ages):
+    """질문 이해가 'N세대'(세대구성)를 N세로 읽었는가: 연령이 모두 한 살이고 그 나이가 질문에
+    'N세대'로만 나온다 ('1세대 가구' → 1세)"""
+    if not ages:
+        return False
+    for band in ages:
+        lo, hi = (list(band) + [None, None])[:2]
+        if lo is None or lo != hi:
+            return False
+        if not re.search(rf"(?<!\d){lo}\s*세대", question):
+            return False
+        if re.search(rf"(?<!\d){lo}\s*(?:세(?!대)|살)", question):
+            return False
+    return True
+
+
 def _placed_sub_area(question, area, mapped):
     """생활권 이름(SUB_AREAS) → [이름, 속한 시군구, 같은 이름 동이 있는 다른 곳들].
     같은 이름의 동이 다른 곳에도 있다 ('중동' = 부천 · 부산 해운대구 · 대구 수성구).
@@ -181,6 +197,8 @@ def correct(question, parsed, today=None):
         bands = slots.birth_ages(born, max(said) if said else today.year - 1)
         ages = [list(b) for b in bands] or None
         parsed["ages"] = ages
+    elif _generation_read_as_age(question, parsed.get("ages")):
+        fix("ages", None, "'N세대'는 연령이 아니라 세대구성")
     if parsed.get("sex") not in (None, "", "계", "남", "여"):
         fix("sex", "계", "성별 값 정리")
     if parsed.get("level") in ("구", "시군구별", "구별", "군", "시군"):

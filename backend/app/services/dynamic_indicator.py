@@ -155,7 +155,18 @@ class Dim:
                 ]
             if len(hits) == 1:
                 out[sex] = hits[0]
-        return out if len(out) == 2 else {}
+        return out if len(out) == 2 else self._parent_pair()
+
+    def _parent_pair(self) -> dict[str, str]:
+        """칸이 둘뿐이고 이름이 끝 글자 모(어머니) · 부(아버지)만 다르면 여 · 남 칸이다
+        ('미혼모' · '미혼부'). '미혼모의 자녀'나 세대구성의 '부+미혼자녀'는 성별 칸이 아니다"""
+        if len(self.codes) != 2:
+            return {}
+        (a, na), (b, nb) = ((c, _norm(n)) for c, n in self.codes.items())
+        if len(na) != len(nb) or na[:-1] != nb[:-1]:
+            return {}
+        ends = {na[-1]: a, nb[-1]: b}
+        return {"여": ends["모"], "남": ends["부"]} if set(ends) == {"모", "부"} else {}
 
     def is_age(self) -> bool:
         ages = [n for n in self.codes.values() if lookup.parse_age(n)]
@@ -1027,17 +1038,19 @@ def _term_name(term: str) -> str:
 # 비교 말 뒤에 꾸밈을 받는 말이 오면('나이 더 많은 경우') 견주라는 말이 아니라 대상의 조건이다.
 # '더 많은 쪽 · 것 · 곳 · 지역'은 견주는 말이다
 COMPARE_MODIFIES = re.compile(r"은\s*(?!쪽|것|곳|편|지역|나라|시도|시군구)[가-힣]")
+# '더 많은 경우'는 비율 말이 없어도 그 경우(대상)를 센다 (두 표 비율의 분자 질문에는 '비율'이 없다)
+COMPARE_CASE = re.compile(r"은\s*경우")
 
 
 def _compare_is_condition(question: str) -> bool:
-    """비율을 묻는 질문의 비교 말이 모두 대상을 꾸미는 말인가 ('초혼 부부 중 아내가 나이 더 많은
-    경우 비율'): 그러면 두 칸을 견주지 않고 그 대상의 비율을 낸다"""
-    if not PCT_ASK.search(question):
-        return False
+    """비교 말이 모두 대상을 꾸미는 말인가 ('초혼 부부 중 아내가 나이 더 많은 경우 비율'): 그러면 두
+    칸을 견주지 않고 그 대상의 값 · 비율을 낸다. 비율을 묻거나 꾸밈을 받는 말이 '경우'일 때만"""
     hits = list(COMPARE_WORDS.finditer(question))
-    return bool(hits) and all(
-        h[0].startswith("더") and COMPARE_MODIFIES.match(question, h.end()) for h in hits
-    )
+    if not hits or not all(h[0].startswith("더") for h in hits):
+        return False
+    if PCT_ASK.search(question):
+        return all(COMPARE_MODIFIES.match(question, h.end()) for h in hits)
+    return all(COMPARE_CASE.match(question, h.end()) for h in hits)
 
 
 def _multi_op(question: str) -> str | None:
@@ -1675,6 +1688,9 @@ def uncovered(
     read = [_norm(a) for a, _ in slots.get("read_as") or [] if len(_norm(a)) >= 2]
     titles = [_norm(w) for w in slots.get("table_words") or [] if w]
     by_cells = slots.get("cells_by_llm") or slots.get("cells_by_binding")
+    from app.services import binding
+
+    comp = binding._composition_key(question)
     for item in [] if by_cells else items:
         if len(word := _norm(item)) >= 2 and any(word in t for t in titles):
             continue
@@ -1684,6 +1700,8 @@ def uncovered(
             continue
         if _words_in_cells(item, labels):
             continue
+        if comp and any(binding._composition_word(item, comp[0], label) for label in labels):
+            continue  # 세대구성 표현의 일부 ('부부만 사는 가구' → '1세대가구_부부' 칸)
         settled = [_norm(n) for ns in plan.settled.values() for _, n in ns]
         if any(_norm(item) in n or n in _norm(item) for n in settled if len(n) >= 2):
             continue  # 합계로 둔 분류의 칸 이름 (정하지 못했다고 이미 안내)
@@ -2427,10 +2445,18 @@ def build(
             quiet = {no: value for no, value in quiet.items() if no != entry_dim}
     # 숫자 구간 축의 구간 합: "2.5kg 미만" · "고령산모(35세 이상)"가 덮는 칸들을 그 축에 잇는다
     items = list(((slots or {}).get("conditions") or {}).get("items") or [])
+    # 세대구성 일상어('부부와 결혼 안 한 형제자매' · '부부만')는 이름이 같은 칸 하나로 정한다:
+    # '부부'가 든 칸을 모두 더하거나 '세대구성별 계'로 두지 않게 (칸 잇기와 같은 규칙)
+    from app.services import binding
+
+    comp = binding._composition_cell(question, dims, {region_dim, *(forced or {})})
+    if comp is not None:
+        forced = {**(forced or {}), comp[0]: comp[1]}
     # 칸 이름이 글자로 있으면 그 매칭이 맡는다
     literal = _text_hits(question, dims, {region_dim}, tbl_nm)
     category = None
-    summed = _category_sum(question, dims, {region_dim, *literal}, tbl_nm)
+    skip_sum = {region_dim, *literal} | ({comp[0]} if comp else set())
+    summed = _category_sum(question, dims, skip_sum, tbl_nm)
     if multi is None and summed:
         multi, category = summed
     elif multi and summed and summed[0][0] == multi[0] and set(summed[0][1]) == set(multi[1]):
@@ -3333,8 +3359,15 @@ def to_parsed(understanding: dict, parsed: dict, *, question: str = "") -> tuple
     if cond.get("sex") in ("남", "여") and not qa.HOUSEHOLD_MEMBER_GENDER.search(question):
         put("sex", cond["sex"])
     age = understanding.get("age")
+    bands = (
+        (age.get("bands") or [[age["lo"], age.get("hi")]])
+        if age and age.get("lo") is not None
+        else None
+    )
+    if bands and qa.correction._generation_read_as_age(question, bands):
+        age = None  # 'N세대'(세대구성)를 N세로 읽었다 ('1세대 가구' → 1세)
     if age and age.get("lo") is not None:
-        put("ages", age.get("bands") or [[age["lo"], age.get("hi")]])
+        put("ages", bands)
         if age.get("basis"):
             q["age_group"] = {
                 "expr": age.get("expr"),
@@ -3599,6 +3632,14 @@ def _target_understanding(u: dict, target: dict) -> dict:
     return out
 
 
+def _mark_broader(res: dict | None, broad: list[tuple[str, str]]) -> dict | None:
+    """질문 조건보다 넓은 칸(조정 이혼 → 재판이혼)으로 답하고 밝혔음을 답에 남긴다.
+    판정 고리가 이것을 밝힌 대안으로 본다 (ask_session._disclosed_change)"""
+    if broad and res and res.get("status") == "ok" and isinstance(res.get("result"), dict):
+        res["result"]["broader"] = [{"asked": a, "cell": c} for a, c in broad]
+    return res
+
+
 async def _compute_target(
     question: str,
     parsed: dict,
@@ -3691,6 +3732,8 @@ async def _compute_target(
             and entry.get("kind") == "picked"
             and bool(sub["dynamic"])
             and bool(sub["dynamic"][-1].get("skip"))
+            # 질문한 칸이 비공개(X)면 그 표의 답은 비공개 안내다: 다른 칸을 이어 더하지 않는다
+            and sub["dynamic"][-1].get("flag") != "X"
         )
 
     async def with_binding(entry: dict, q_used: dict, sub: dict, slots: dict, notice):
@@ -3819,7 +3862,8 @@ async def _compute_target(
                 step["recell_skip"] = f"뜻으로도 잇지 못함 → 첫 후보 ({fallback.dim_name})"
             return await no_recell()
         notice = ". ".join(n for n in (notice, fixed.notice) if n) or None
-        return await run_binding(entry, plan, q_used, sub, slots, notice, "binding+recell")
+        res, ask = await run_binding(entry, plan, q_used, sub, slots, notice, "binding+recell")
+        return _mark_broader(res, fixed.broad), ask
 
     async def llm_then_binding(entry, q_used, sub, slots_llm, lines, picked):
         from app.services import binding
@@ -4122,6 +4166,7 @@ async def _compute_target(
             return ask_or_none()
         notice = ". ".join(n for n in (notice, fixed.notice) if n) or None
         res, _ = await run_binding(entry, plan, q, sub, slots, notice, "repick+recell")
+        res = _mark_broader(res, fixed.broad)
         merge(sub)
         return res if fresh(res, "recell") else None
 

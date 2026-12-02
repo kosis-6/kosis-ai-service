@@ -3283,11 +3283,23 @@ def searchable_after(res: dict) -> bool:
         )
     ):
         return True
+    if status == "unknown_region" and kind in (NEW, REPLY) and _asks_town(res):
+        # 지역 목록에 없는 읍면동이다: 읍면동 표가 있을 수 있어 거절 전에 통계표 찾기까지 간다
+        return True
     return (
         status in table_guide.SEARCH_AFTER
         and kind in (NEW, REPLY)
         and not (result.get("suggestion") or {}).get("status") == "ok"
     )
+
+
+TOWN_NAME = re.compile(r"^[가-힣0-9]{1,8}(?:읍|면|동|가)$")
+
+
+def _asks_town(res: dict) -> bool:
+    """질문의 지역이 읍면동 이름 꼴인가 ('조치원읍' · '역삼1동')"""
+    regions = (res.get("parsed") or {}).get("regions") or []
+    return any(TOWN_NAME.match(str(r).split()[-1]) for r in regions if r)
 
 
 def _year_found_elsewhere(res: dict, found: dict, asked: str = "") -> str | None:
@@ -3640,6 +3652,8 @@ CHANGE_REASONS = {
     "연도": {"기간이 다름"},
     "연령": {"조건이 빠짐", "대상이 다름"},
     "지역": {"조건이 빠짐", "대상이 다름"},
+    # 기간 · 숫자 구간을 가장 가까운 칸으로 바꾸고 첫 줄에 밝힘 ('7년 6개월' → '7년' 칸)
+    "구간": {"조건이 빠짐", "대상이 다름"},
     # 배우자를 물었는데 아내 · 남편 한쪽 표로 답하고 첫 줄에 밝힘 (dynamic_indicator._spouse_side)
     "배우자": {"조건이 빠짐", "대상이 다름"},
 }
@@ -3669,6 +3683,12 @@ def _disclosed_change(res: dict, verdict: dict) -> bool:
     나눈 답은 값마다 같은 조건을 바꿨을 때 (substitute.common_change)"""
     cc = substitute.common_change(res.get("result")) or {}
     if verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set()):
+        return True
+    # 질문 조건보다 넓은 칸으로 답하고 밝혔다 (조정 이혼 → 재판이혼, di._mark_broader)
+    if (res.get("result") or {}).get("broader") and verdict.get("reason") in {
+        "조건이 빠짐",
+        "대상이 다름",
+    }:
         return True
     # 물은 기간의 끝이 연간 자료 뒤라 올해 월별 합 · 장래추계로 따로 채우고 첫 문장에 밝혔다
     # (qa._period_tail): 판정이 "실적 기간과 다르다"고 거는 것은 밝힌 대안이다
@@ -4723,6 +4743,9 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
             "same_value": (res.get("result") or {}).get("value"),
         }
         return False
+    if _exact_over_alternative(res, computed):
+        trace["dynamic_kept"] = {"indicator": parsed.get("indicator"), "kept": "exact"}
+        return False
     months = _monthly_scope(res.get("result") or {})
     if (
         res.get("status") == "ok"
@@ -4758,10 +4781,22 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
     return True
 
 
+def _exact_over_alternative(res: dict, computed: dict | None) -> bool:
+    """사전 답은 물은 조건 그대로 값을 냈는데 다른 표는 조건을 바꿔서야(대안 답변) 값을 냈는가.
+    그러면 사전 답을 둔다 ('중년층 인구': 사전 40~64세 값 · 표 40~59세 대안)"""
+    return (
+        res.get("status") == "ok"
+        and not substitute.common_change(res.get("result"))
+        and (computed or {}).get("status") == "ok"
+        and bool(substitute.common_change((computed or {}).get("result")))
+    )
+
+
 def _dictionary_kept_without_value(res: dict, found: dict | None) -> str | None:
     """다른 표가 값을 못 냈을 때 둘 사전 답의 종류. 없으면 None (전처럼 표 결과로 바꾼다)
 
-    - changed_condition: 그해에 없던 지역이라 연도를 바꾼 대안 답변
+    - changed_condition: 그해에 없던 지역이라 연도를 바꾼 대안 답변 (그 뒤 사전 자료가 그해부터라
+      한 번 더 바꿨어도)
     - suggestion: 아직 없는 해를 장래추계 값으로 대신한 답
     - 거절 status: 다른 표도 못 찾았을 때, 지표와 상관없이 참인 사유만 (그해에 없던 지역 ·
       올해보다 뒤의 해)
@@ -4772,7 +4807,10 @@ def _dictionary_kept_without_value(res: dict, found: dict | None) -> str | None:
     status = res.get("status")
     result = res.get("result") or {}
     changed = result.get("changed_condition") or {}
-    if status == "ok" and changed.get("because") == "region_not_in_year":
+    if status == "ok" and "region_not_in_year" in (
+        changed.get("because"),
+        changed.get("first_because"),
+    ):
         return "changed_condition"
     if status == "out_of_range" and (result.get("suggestion") or {}).get("status") == "ok":
         return "suggestion"

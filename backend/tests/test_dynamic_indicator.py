@@ -1010,6 +1010,9 @@ def test_region_rank_is_not_category_rank() -> None:
         ("걸어서와 자전거", None),
         # 대상을 꾸미는 비교 말은 비율의 조건이다. '더 높은 지역 · 쪽'은 견주는 말이다
         ("지난해 초혼 부부 중 아내가 나이 더 많은 경우 비율은?", None),
+        # 두 표 비율의 분자 질문은 '비율'이 없다: '더 많은 경우'는 그 경우를 센다
+        ("2025년 초혼 부부 중 아내가 나이 더 많은 경우", None),
+        ("남녀 중 더 많은 성별은?", "compare"),
         ("고령인구 비율이 더 높은 지역은?", "compare"),
         ("남자와 여자 중 어느 쪽 비율이 더 높아?", "compare"),
     ],
@@ -4005,3 +4008,14 @@ def test_rate_cell_of_one_age_band_skips_the_part_within_whole_check(fake_table)
     d.CHECKS.clear()
     spec, why = d.build("DT_1PL1502", "2020년 서울 65~69세 1인가구", q)
     assert spec is None and "분자가 분모보다 큰" in why
+
+
+def test_handoff_drops_generation_word_read_as_age() -> None:
+    """통계표 찾기 해석이 '1세대 가구'를 1세로 읽어도 연령 조건으로 넘기지 않는다"""
+    q = "태백시에 부부와 기타 친척이 함께 사는 1세대 가구 몇 가구야?"
+    out, _ = d.to_parsed(
+        {"conditions": {}, "age": {"lo": 1, "hi": 1}}, {"type": "value"}, question=q
+    )
+    assert out.get("ages") is None
+    out, _ = d.to_parsed({"conditions": {}, "age": {"lo": 30, "hi": 39}}, {}, question="30대 인구")
+    assert out["ages"] == [[30, 39]]

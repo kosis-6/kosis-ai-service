@@ -226,9 +226,18 @@ def bind(
     # 한 분류에서 낱말이 든 칸들의 합 ('개 키우는 가구' · '강아지나 고양이 키우는 집'):
     # 그 낱말인 조건들을 칸 묶음 하나에 잇는다 (조건마다 따로 이으면 같은 분류에 칸이 둘로 갈린다)
     summed = di._category_words(question, dims, skip, info.get("tbl_nm") or "")
+    # 세대구성 일상어('부부와 결혼 안 한 형제자매' · '부부만')는 이름이 정확히 같은 칸 하나에 잇고,
+    # 그 말을 이룬 조건은 쓴 것으로 본다: '부부'만 따로 이으면 부부가 든 칸이 모두 더해진다
+    asked_items = list(cond.get("items") or [])
+    if comp := _composition_cell(question, dims, skip | set(forced)):
+        no, code, span = comp
+        name = by_no[no].codes[code]
+        out.bound.append(Bound("item", span, "value", no, [code], [name], note="세대구성"))
+        used.add((no, code))
+        asked_items = [i for i in asked_items if not _composition_word(i, span, name)]
     group: Bound | None = None
     items = []
-    for item in cond.get("items") or []:
+    for item in asked_items:
         key = search.norm(item)
         if summed is None or di.SAME_WORDS.get(key, key) not in summed[2]:
             items.append(item)
@@ -316,6 +325,93 @@ def bind(
             _bind_default(d, couple, age, out)
     _bind_topic(slots, parsed, sex, sex_dim, out)
     return out
+
+
+# 세대구성 일상어 → 칸 이름 조각 ('부부와 결혼 안 한 형제자매' → '부부+미혼형제자매')
+COMP_HEADS = {
+    "부부": "부부",
+    "가구주": "가구주",
+    "아버지": "부",
+    "아빠": "부",
+    "어머니": "모",
+    "엄마": "모",
+}
+COMP_TAILS = [
+    (r"형제자매|형제", "미혼형제자매"),
+    (r"기타\s*친인척|기타\s*친척|친인척|친척", "기타친인척"),
+    (r"미혼\s*자녀|자녀|자식", "미혼자녀"),
+    (r"양친|부모님|부모", "양친"),
+    (r"한부모", "한부모"),
+]
+COMP_PAIR = re.compile(
+    rf"({'|'.join(COMP_HEADS)})\s*(?:와|과|이랑|랑|하고|및)\s*"
+    r"(?:결혼\s*(?:안|않)\s*한|결혼하지\s*않은|미혼인?)?\s*"
+    rf"({'|'.join(t for t, _ in COMP_TAILS)})"
+)
+COMP_ALONE = re.compile(r"부부\s*(?:만|끼리|둘만|둘이서)")
+COMP_CELL = re.compile(r"^(\d)세대가구(원?)[_\-]")
+GENERATION = re.compile(r"(\d)\s*세대")
+COUNT_HOUSEHOLD = re.compile(r"몇\s*가구|가구\s*수|가구가\s*몇")
+COUNT_PEOPLE = re.compile(r"몇\s*명|인구|사람")
+
+
+def _composition_key(question: str) -> tuple[str, str] | None:
+    """질문의 세대구성 표현과 그 칸 이름 조각. 없으면 None"""
+    if m := COMP_PAIR.search(question):
+        head = COMP_HEADS[m.group(1)]
+        tail = next(key for pat, key in COMP_TAILS if re.fullmatch(pat, m.group(2)))
+        return m.group(0), f"{head}+{tail}"
+    if m := COMP_ALONE.search(question):
+        return m.group(0), "부부"
+    return None
+
+
+def _composition_cell(
+    question: str, dims: list["di.Dim"], skip: set
+) -> tuple[int, str, str] | None:
+    """질문의 세대구성 표현과 이름이 정확히 같은 칸 하나: (분류 번호, 칸 코드, 질문의 표현).
+    가구 · 가구원 칸이 함께 있으면 세는 말(몇 가구 · 몇 명)로 고르고, 'N세대'를 말했으면
+    그 세대 칸만"""
+    found = _composition_key(question)
+    if found is None:
+        return None
+    span, key = found
+    said_gen = GENERATION.search(question)
+    hits = []
+    for d in dims:
+        if d.no in skip:
+            continue
+        for code, name in d.codes.items():
+            m = COMP_CELL.match(name.strip())
+            if not m or name.strip()[m.end() :].replace(" ", "") != key:
+                continue
+            if said_gen and said_gen.group(1) != m.group(1):
+                continue
+            hits.append((d.no, code, bool(m.group(2))))
+    if len(hits) > 1 and len({no for no, _, _ in hits}) == 1:
+        people = COUNT_PEOPLE.search(question) and not COUNT_HOUSEHOLD.search(question)
+        households = COUNT_HOUSEHOLD.search(question) and not COUNT_PEOPLE.search(question)
+        if people or households:
+            hits = [h for h in hits if h[2] == bool(people)]
+    if len(hits) != 1:
+        return None
+    no, code, _ = hits[0]
+    return no, code, span
+
+
+def _composition_word(item: str, span: str, cell: str) -> bool:
+    """질문 해석의 조건이 세대구성 표현의 일부인가
+    ('부부' · '기타 친척' · '1세대' · '부부만 사는 가구')"""
+    n, s = search.norm(item), search.norm(span)
+    if not n:
+        return False
+    if n in s or s in n:
+        return True
+    gen = GENERATION.search(item)
+    if not gen:
+        return False
+    word = f"{gen.group(1)}세대"
+    return cell.startswith(word) and n.startswith(word)
 
 
 PART_SPLIT = re.compile(r"[_+\-\s·,()/]+")
@@ -539,6 +635,11 @@ def _bind_sex_default(d, codes, couple, age, out) -> None:
         return
     if others:
         out.bound.append(Bound("word", d.codes[others[0]], "value", d.no, others[:1]))
+        return
+    if len(named := [c for c in codes if c in sex_set]) == 1:
+        # 질문 낱말이 성별 칸 하나를 이름으로 말했다 ('미혼모 몇 명'): 남녀로 나누지 않는다
+        name = d.codes[named[0]]
+        out.bound.append(Bound("word", name, "value", d.no, named, [name]))
         return
     if (total := d.total()) is not None:
         out.bound.append(Bound(d.name, d.codes[total], "total", d.no, [total], [d.codes[total]]))

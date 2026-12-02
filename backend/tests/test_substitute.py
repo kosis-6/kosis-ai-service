@@ -54,6 +54,15 @@ def test_follow_goes_on_to_first_collected_year():
     assert swap.lead.startswith("계룡시는 2003년에 생겼고 자료는 2008년부터 있어 1990년 대신")
     # 마지막 값(2008년)은 사전 자료 범위가 정했다: 지표마다 다른 까닭
     assert swap.record()["because"] == "out_of_range"
+    # 처음 까닭(그해에 없던 지역)도 남긴다: 다른 표가 값을 못 내면 이 사전 답을 둔다
+    assert swap.record()["first_because"] == "region_not_in_year"
+    kept = {"status": "ok", "result": {"changed_condition": swap.record()}}
+    assert ask_session._dictionary_kept_without_value(kept, None) == "changed_condition"
+    # 사전 자료 범위로만 한 번 바꾼 답은 지금처럼 표 결과로 바꾼다
+    once = sb.plan(q, again)
+    only = {"status": "ok", "result": {"changed_condition": once.record()}}
+    assert "first_because" not in once.record()
+    assert ask_session._dictionary_kept_without_value(only, None) is None
 
 
 def test_nearest_band_prefers_most_overlap_by_ratio():
@@ -522,3 +531,21 @@ def test_item_axis_age_bands_are_summed_or_offered_as_nearest():
         {"status": "band_mismatch", "available_band_ranges": miss.ranges, "indicator": "출생아 수"},
     )
     assert swap.after == "30~39세"
+
+
+def test_age_group_word_with_cheung_is_an_age_item():
+    """'중년층' · '청년층'도 연령 묶음 하나다: 연령 대안에서 조건 항목으로 남지 않는다"""
+    for word in ("중년층", "청년층", "노년층", "중년", "40~64세"):
+        assert sb.is_age_item(word), word
+    assert not sb.is_age_item("중년층 여성")
+    assert not sb.is_age_item("고소득층")
+
+
+def test_dictionary_answer_with_asked_conditions_beats_a_table_alternative():
+    """사전이 물은 구간(40~64세) 그대로 값을 냈고 표는 구간을 바꾼 대안(40~59세)만 냈으면 사전 답"""
+    exact = {"status": "ok", "result": {"value": 20044397}}
+    swapped = {"status": "ok", "result": {"value": 16291228, "changed_condition": {"name": "연령"}}}
+    assert ask_session._exact_over_alternative(exact, swapped)
+    assert not ask_session._exact_over_alternative(exact, {"status": "ok", "result": {"value": 1}})
+    assert not ask_session._exact_over_alternative(swapped, swapped)
+    assert not ask_session._exact_over_alternative(exact, None)

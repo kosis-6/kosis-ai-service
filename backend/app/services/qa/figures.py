@@ -766,7 +766,8 @@ def _with_larger(result, q):
         diff = wording._num(gap, big.get("unit") or "")
         line = f"{head}{josa(hi, '이가')} {lo}보다 {diff} 많습니다{times}."
     result["lead"] = line
-    result["verdict"] = {"larger": hi, "smaller": lo, "gap": gap}
+    # line: 답 판정 요약의 '큰 쪽 판정' 줄 (없으면 판정이 비교가 빠졌다고 본다)
+    result["verdict"] = {"larger": hi, "smaller": lo, "gap": gap, "line": line}
     return result
 
 

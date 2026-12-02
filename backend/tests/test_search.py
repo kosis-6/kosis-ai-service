@@ -1582,3 +1582,9 @@ def test_cells_split_by_sex_count_as_male_and_female_values() -> None:
     assert se.check(t, s) == {"class:성별": True}
     plain = se.prepare([_t("P", "남구 인구", 2010, 2020, "FP")])[0]
     assert not plain["male_value"] and not plain["female_value"]
+
+
+@pytest.mark.parametrize("word", ["미혼 엄마", "미혼엄마", "미혼 아빠", "비혼 엄마"])
+def test_unmarried_parent_words_reach_unmarried_parent_tables(word) -> None:
+    # '미혼'만 보고 혼인상태 표로 펼치면 미혼모 · 미혼부 표를 놓친다
+    assert "미혼모 미혼부" in se.synonyms.keyword_text(f"세종시 20대 초반 {word} 몇 명이야?")

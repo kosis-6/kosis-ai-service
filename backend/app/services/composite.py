@@ -299,6 +299,7 @@ class Getter:
         target = self.targets[ind]
         rows: dict[str, dict[str, float | None]] = {}
         unit = None
+        cells: dict[str, str] | None = None
         for expr in years:
             year = await self._year(ind, expr) if expr != "latest" else None
             for region in self.pinned:
@@ -329,7 +330,11 @@ class Getter:
                 unit = unit or r.get("unit")
                 period = str(r.get("year") or expr)
                 rows.setdefault(str(r.get("region") or region), {})[period] = r["value"]
-        return Table(rows, indicator=name, unit=unit, label=name)
+                cells = cells or _cells_used(sub)
+        table = Table(rows, indicator=name, unit=unit, label=name)
+        if cells:
+            table.meta["cells"] = cells  # 더하기 단계가 같은 표의 계 · 하위 칸인지 본다
+        return table
 
     async def _nation(self, ind: int, year: Any, sex: str | None = None) -> float | None:
         """'전국보다 높은 시도' 걸러내기의 기준값 (같은 지표 · 연도의 전국 값). 사전 순위 답에는
@@ -406,6 +411,19 @@ class Getter:
 
 def _span(target: dict) -> str:
     return target.get("span") or target.get("question") or "그 지표"
+
+
+def _cells_used(sub: dict) -> dict[str, str] | None:
+    """표 칸으로 값을 낸 계산 단계의 표 · 칸 ('성별 계'). 사전 지표로 답했으면 None"""
+    step = next(
+        (
+            s
+            for s in reversed(sub.get("dynamic") or [])
+            if s.get("status") == "ok" and s.get("cells") and s.get("tbl_id")
+        ),
+        None,
+    )
+    return {"tbl_id": step["tbl_id"], "cells": step["cells"]} if step else None
 
 
 # ---------------------------------------------------------------- 답 모양
@@ -741,6 +759,17 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     if listed := _listed(p["steps"], (p.get("answer") or {}).get("step")):
         result["listed"] = {**listed, "count": len(out.regions())}
     leads = _lead(all_, p["steps"], (p.get("answer") or {}).get("with") or [])
+    kept_notes = []
+    for t in all_:
+        if kept := t.meta.get("total_only"):
+            # 더하려던 칸이 다른 쪽의 계 칸에 이미 들어 있어 계 값만 썼다 (plan_exec.combine)
+            note = (
+                f"'{kept['part']}'은(는) '{kept['dim']} {kept['total']}'에 이미 들어 있어 "
+                f"더하지 않고 '{kept['total']}' 값으로 답했습니다."
+            )
+            if note not in kept_notes:
+                kept_notes.append(note)
+    leads[:0] = kept_notes
     if out.meta.get("from_to"):
         # 변화 표는 전 · 후 값까지: "서울 41.36% → 45.83% (+4.47%p)"
         leads.append(

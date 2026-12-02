@@ -2356,3 +2356,17 @@ def test_qualified_population_phrase_is_not_total_population() -> None:
     assert other("참전유공자 인구")
     assert not other("전체 인구")
     assert not other("인구 증감률")
+
+
+def test_generation_word_read_as_age_is_dropped() -> None:
+    """질문 이해가 '1세대 가구'의 '1세대'를 1세로 읽으면 연령 조건을 지운다 (세대구성이다).
+    나이로도 말했으면('1세') 그대로 둔다"""
+    from app.services.qa import correction
+
+    q = "태백시에 부부와 기타 친척이 함께 사는 1세대 가구 몇 가구야?"
+    p = qa.correct(q, parsed(type="value", regions=["태백시"], ages=[[1, 1]]), TODAY)
+    assert p.get("ages") is None
+    assert any("세대구성" in f for f in p["corrections"])
+    assert correction._generation_read_as_age("3세대 가구 수", [[3, 3]])
+    assert not correction._generation_read_as_age("1세 아기가 있는 1세대 가구", [[1, 1]])
+    assert not correction._generation_read_as_age("1세대 가구의 30대", [[30, 39]])

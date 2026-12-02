@@ -242,3 +242,50 @@ def test_nation_without_a_linked_row_is_the_sum_of_provinces(monkeypatch) -> Non
     got = {}
     lookup._fill_nation(got, {"table": "T"}, *args)
     assert got == {}
+
+
+@pytest.mark.needs_data
+@pytest.mark.parametrize(
+    ("indicator", "region", "year", "sex", "value"),
+    [
+        # 2000년 전 시군구 출생아 수는 1997년부터 있는 시군구 출생 표로
+        ("출생아 수", "수원시", 1997, "계", 14377),
+        # 인구 10만 명당 사망률은 조사망률(1,000명당)과 다른 지표이고 남녀로 나뉜다
+        ("인구 10만 명당 사망률", "전국", 2025, "남", 763.8),
+        ("인구 10만 명당 사망률", "전국", 2025, "여", 661.8),
+        # 그해 귀화 허가 인원은 법무부 국적 취득 유형별 표의 '귀화' 칸
+        ("귀화 허가자 수", "전국", 2025, "계", 11344),
+    ],
+)
+def test_dictionary_sources_reach_loaded_tables(indicator, region, year, sex, value) -> None:
+    res = lookup.value(indicators.spec(indicator), region, year, sex)
+    assert res["status"] == "ok" and res["value"] == value
+
+
+@pytest.mark.needs_data
+@pytest.mark.parametrize(
+    ("tbl", "question", "parsed", "items", "cell"),
+    [
+        (
+            "DT_1IN2010",
+            "부산 금정구에서 부부와 결혼 안 한 형제자매가 함께 사는 가구의 85세 이상 인구",
+            {"regions": ["부산광역시 금정구"], "ages": [[85, None]]},
+            [],
+            "1세대가구_부부+미혼형제자매",
+        ),
+        (
+            "DT_1IN1509",
+            "울산 남구에서 부부만 사는 가구에 속한 10대 후반 남자 몇 명이야?",
+            {"regions": ["울산광역시 남구"], "sex": "남", "ages": [[15, 19]]},
+            ["부부만 사는 가구"],
+            "1세대가구_부부",
+        ),
+    ],
+)
+def test_rule_path_picks_the_household_composition_cell(tbl, question, parsed, items, cell):
+    """규칙 경로도 세대구성 표현을 그 이름의 칸 하나로 정한다 ('세대구성별 계'로 두거나 '부부'가
+    든 칸을 모두 더하지 않는다)"""
+    spec, why = dynamic_indicator.build(
+        tbl, question, {"type": "value", **parsed}, None, {"conditions": {"items": items}}
+    )
+    assert why is None and cell in spec["cells"]

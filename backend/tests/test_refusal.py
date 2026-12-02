@@ -60,6 +60,19 @@ def test_sub_district_is_a_region_level_gap() -> None:
     assert out["trace"]["refusal"]["from"] == "unknown_region"
 
 
+def test_sub_district_with_a_town_level_table_points_to_the_table() -> None:
+    """통계표 찾기가 읍면동 표를 찾았으면 '집계되지 않는다'고 하지 않고 그 표를 안내한다"""
+    rec = {"tbl_id": "DT_1B8000K", "tbl_nm": "읍면동/성별/인구동태건수(출생,사망,혼인,이혼)"}
+    res = {
+        "status": "unknown_region",
+        "result": {"status": "unknown_region", "region": "조치원읍"},
+        "tables": {"status": "ok", "recommendations": [rec]},
+    }
+    out = _finalize(res)
+    assert out["status"] == "unknown_region"
+    assert "집계되지 않습니다" not in out["answer"] and "통계표에서 확인" in out["answer"]
+
+
 def test_unknown_region_that_is_not_a_district_stays() -> None:
     res = {"status": "unknown_region", "result": {"status": "unknown_region", "region": "아틀란"}}
     assert _finalize(res)["status"] == "unknown_region"
