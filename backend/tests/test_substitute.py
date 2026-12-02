@@ -560,3 +560,23 @@ def test_suppressed_alternative_says_which_cell_was_tried():
     out = dynamic_indicator._swapped_before_suppressed(res, swap)
     assert out["answer"].startswith("표에 17~19세 칸이 없어 가장 가까운 15~19세 칸을 보았습니다.")
     assert out["result"]["tried_instead"] == {"name": "연령", "from": "17~19세", "to": "15~19세"}
+
+
+def test_band_mismatch_table_is_tried_first_for_an_alternative(monkeypatch):
+    """계산해 보니 구간만 안 맞은 표는 순위가 낮아도 대안 답변을 먼저 찾아본다"""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "alternative_answer", True, raising=False)
+    entries = [{"tbl_id": f"T{i}", "tbl_nm": f"표{i}", "checks": {}} for i in range(1, 5)]
+    computed = {"T4": {"status": "band_mismatch", "result": {}}}
+    seen = []
+
+    def swap(q, res):
+        seen.append(res)
+        return None
+
+    monkeypatch.setattr(dynamic_indicator, "_band_mismatch_swap", swap)
+    monkeypatch.setattr(dynamic_indicator, "_province_only", lambda t: False)
+    monkeypatch.setattr(dynamic_indicator, "_population_swap", lambda q, r: None)
+    asyncio.run(dynamic_indicator._substituted(entries, {}, None, {}, computed, "q"))
+    assert seen[0] == computed["T4"]

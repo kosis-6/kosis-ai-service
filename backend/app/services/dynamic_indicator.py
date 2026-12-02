@@ -4368,7 +4368,13 @@ async def _substituted(
     if not get_settings().alternative_answer or q.get("substituted"):
         return None
     log: list[dict] = []
-    for entry in entries[:MAX_SUBSTITUTE]:
+    # 계산해 보니 구간만 안 맞은 표가 먼저다: 다른 조건은 다 맞았으니 가장 가까운 대안이다
+    # (순위 밖 후보라도 '30~33세'가 표의 '30-34세'로 바로 이어진다). 나머지는 원래 순위
+    ordered = sorted(
+        entries,
+        key=lambda e: ((computed or {}).get(e["tbl_id"]) or {}).get("status") != "band_mismatch",
+    )
+    for entry in ordered[:MAX_SUBSTITUTE]:
         checks = entry.get("checks") or {}
         name = entry.get("tbl_nm") or ""
         swap = substitute.table_region_swap(q, checks, indicators.resolve_region, name)
