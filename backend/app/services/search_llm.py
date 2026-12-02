@@ -71,6 +71,34 @@ async def connection() -> str:
         return result
 
 
+def json_options(schema: dict[str, Any], max_tokens: int) -> dict[str, Any]:
+    """JSON 한 덩이로 답하게 하는 공통 옵션 (생각 끔 · 온도 0)"""
+    return {
+        "thinking": {"effort": "none"},
+        "maxCompletionTokens": max_tokens,
+        "temperature": 0,
+        "responseFormat": {"type": "json", "schema": schema},
+    }
+
+
+async def ask_json(
+    model: str,
+    system: str | Callable[[str], str],
+    user: str,
+    schema: dict[str, Any],
+    max_tokens: int,
+) -> tuple[ChatResult, str]:
+    """시스템 · 사용자 메시지 하나씩으로 JSON 답을 받는 ask. system 은 글이거나,
+    쓸 LLM 이름("gemma" · "hcx")을 받아 글을 돌려주는 함수 (LLM 마다 프롬프트가 다를 때)"""
+
+    def request(llm: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        text = system(llm) if callable(system) else system
+        messages = [{"role": "system", "content": text}, {"role": "user", "content": user}]
+        return messages, json_options(schema, max_tokens)
+
+    return await ask(model, request)
+
+
 async def ask(model: str, request: Request) -> tuple[ChatResult, str]:
     global _down_until
     if is_gemma():

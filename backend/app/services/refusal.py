@@ -188,19 +188,9 @@ def _band_text(rec: dict, bands: list[str]) -> str:
 
 @llm_calls.staged("refusal_reason")
 async def _ask(question: str, reason: str) -> dict[str, Any] | None:
-    def request(llm: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        messages = [
-            {"role": "system", "content": prompt.SYSTEM},
-            {"role": "user", "content": prompt.user_text(question, reason)},
-        ]
-        return messages, {
-            "thinking": {"effort": "none"},
-            "maxCompletionTokens": MAX_TOKENS,
-            "temperature": 0,
-            "responseFormat": {"type": "json", "schema": prompt.SCHEMA},
-        }
-
-    result, _ = await search_llm.ask(MODEL, request)
+    result, _ = await search_llm.ask_json(
+        MODEL, prompt.SYSTEM, prompt.user_text(question, reason), prompt.SCHEMA, MAX_TOKENS
+    )
     return llm_json.loads(result.content)[0]
 
 

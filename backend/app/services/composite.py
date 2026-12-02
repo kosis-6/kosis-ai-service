@@ -18,7 +18,7 @@ from typing import Any
 
 from app.agent import plan_steps
 from app.prompts import composite as prompt
-from app.services import flow, llm_calls, plan_exec, prefetch, progress, search_llm
+from app.services import flow, llm_calls, plan_exec, prefetch, progress, search_llm, timeref
 from app.services.hcx_client import HcxError
 from app.services.josa import josa
 from app.services.plan_exec import PlanError, Table
@@ -41,26 +41,13 @@ FILTER_SCOPE = re.compile(
     r"(?:명|건|가구|%|퍼센트|배)?\s*(?:이상|이하|초과|미만|넘))\S*\s*"
     r"(?:시도|시군구|지역|곳|도시|구|군|시)(?:들)?(?:은|는|이|가|을|를)?(?=\s|[?.!]|$)"
 )
-ABSOLUTE_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 
 
 # ---------------------------------------------------------------- 복합 판별
 @llm_calls.staged("composite_gate")
 async def _gate(question: str) -> dict | None:
-    result, _ = await search_llm.ask(
-        MODEL,
-        lambda _: (
-            [
-                {"role": "system", "content": prompt.GATE_SYSTEM},
-                {"role": "user", "content": f"질문: {question}"},
-            ],
-            {
-                "thinking": {"effort": "none"},
-                "maxCompletionTokens": 120,
-                "temperature": 0,
-                "responseFormat": {"type": "json", "schema": prompt.GATE_SCHEMA},
-            },
-        ),
+    result, _ = await search_llm.ask_json(
+        MODEL, prompt.GATE_SYSTEM, f"질문: {question}", prompt.GATE_SCHEMA, 120
     )
     try:
         out = json.loads(result.content)
@@ -133,18 +120,7 @@ def user_text(question: str, spans: list[str], problems: list[str] | None = None
 
 @llm_calls.staged("composite_plan")
 async def _plan(text: str) -> dict | None:
-    result, _ = await search_llm.ask(
-        MODEL,
-        lambda _: (
-            [{"role": "system", "content": prompt.SYSTEM}, {"role": "user", "content": text}],
-            {
-                "thinking": {"effort": "none"},
-                "maxCompletionTokens": MAX_TOKENS,
-                "temperature": 0,
-                "responseFormat": {"type": "json", "schema": prompt.SCHEMA},
-            },
-        ),
-    )
+    result, _ = await search_llm.ask_json(MODEL, prompt.SYSTEM, text, prompt.SCHEMA, MAX_TOKENS)
     try:
         out = json.loads(result.content)
     except (TypeError, ValueError):
@@ -173,9 +149,9 @@ async def plan(question: str, spans: list[str], record: dict) -> dict | None:
                 str(year)
                 for step in steps
                 for year in [*_years(step.get("years")), step.get("from"), step.get("to")]
-                if isinstance(year, (str, int)) and ABSOLUTE_YEAR.fullmatch(str(year))
+                if isinstance(year, (str, int)) and timeref.BARE_YEAR.fullmatch(str(year))
             }
-            if not (extra := years - set(ABSOLUTE_YEAR.findall(question))):
+            if not (extra := years - set(timeref.BARE_YEAR.findall(question))):
                 return {"steps": steps, "answer": raw.get("answer") or {}}
             problems = [f"질문에 없는 연도: {', '.join(sorted(extra))}. latest-N을 사용하세요."]
         record.setdefault("problems", []).append(problems)
