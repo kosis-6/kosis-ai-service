@@ -13,7 +13,7 @@
      기계로 판정한다. 나머지 금지 문구는 수동 확인
   도구 순서(기대 행동)는 참고로만 남긴다
 
-  uv run python -m scripts.eval_report_agent --csv 시트.csv [--only R01,R04] [--llm hcx|gemma]
+  uv run python -m scripts.eval_report_agent --csv 시트.csv [--only R01,R04] [--llm auto|hcx|gemma]
 """
 
 import argparse
@@ -218,7 +218,10 @@ async def main() -> None:
     p.add_argument("--csv", required=True, help="드라이브 개발셋 시트를 내려받은 CSV")
     p.add_argument("--only", default="", help="대화 ID 쉼표 목록 (예: R01,R04)")
     p.add_argument(
-        "--llm", choices=["hcx", "gemma"], default=None, help="보고서 LLM (기본: 설정값)"
+        "--llm",
+        choices=["auto", "hcx", "gemma"],
+        default=None,
+        help="보고서 LLM (기본: 설정값 auto = Gemma, 안 되면 HCX)",
     )
     p.add_argument("--interval", type=float, default=2.0, help="요청 사이 쉬는 초 (호출 한도)")
     args = p.parse_args()

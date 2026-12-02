@@ -18,10 +18,8 @@ from typing import Any
 
 from app.agent import report_tools as tools
 from app.agent.report_router import agent_state
-from app.core.config import get_settings
 from app.prompts import report_agent as prompt
 from app.services import llm_calls, llm_json, reports, search_llm
-from app.services.hcx_client import HcxClient
 
 logger = logging.getLogger(__name__)
 
@@ -65,12 +63,7 @@ EDIT_ASKS = {
 
 @llm_calls.staged("report_agent")
 async def _ask(messages: list[dict]) -> dict | None:
-    client = (
-        search_llm.GemmaClient(retry_waits=())
-        if get_settings().report_llm == "gemma"
-        else HcxClient()
-    )
-    result = await client.chat(
+    result, _ = await search_llm.report_chat(
         MODEL,
         messages,
         thinking={"effort": "none"},

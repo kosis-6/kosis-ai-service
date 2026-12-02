@@ -92,6 +92,31 @@ async def ask(model: str, request: Request) -> tuple[ChatResult, str]:
     return await HcxClient().chat(model, messages, **options), "hcx"
 
 
+async def report_chat(
+    model: str, messages: list[dict[str, Any]], **options: Any
+) -> tuple[ChatResult, str]:
+    """보고서 에이전트 · 보고서 문장 LLM (REPORT_LLM). auto 는 Gemma 를 먼저 부르고, 닿지 않거나
+    오류면 HCX-007 로 넘어간다 (GEMMA_DOWN_SECONDS 동안은 Gemma 를 건너뜀).
+    쓴 LLM 이름도 돌려준다"""
+    global _down_until
+    settings = get_settings()
+    mode = settings.report_llm
+    if mode == "auto" and not settings.gemma_base_url.strip():
+        mode = "hcx"
+    if mode == "gemma":
+        return await GemmaClient(retry_waits=()).chat(model, messages, **options), "gemma"
+    if mode == "auto" and time.monotonic() >= _down_until:
+        try:
+            return await GemmaClient(retry_waits=()).chat(model, messages, **options), "gemma"
+        except HcxError as e:
+            _down_until = time.monotonic() + GEMMA_DOWN_SECONDS
+            logger.warning(
+                "보고서 LLM: Gemma 실패 → HCX-007 로 넘어감 (%d초 동안 Gemma 를 건너뜀): %s",
+                GEMMA_DOWN_SECONDS, e,
+            )  # fmt: skip
+    return await HcxClient().chat(model, messages, **options), "hcx"
+
+
 def _text(content: Any) -> Any:
     if isinstance(content, list):
         return "".join(p.get("text", "") for p in content if isinstance(p, dict))

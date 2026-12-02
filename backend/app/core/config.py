@@ -80,8 +80,10 @@ class Settings(BaseSettings):
     gemma_api_key: str = ""
     gemma_model: str = "gemma-4-31b"
     gemma_timeout: float = 30.0
-    # 통합 보고서 문장을 쓰는 LLM과 생성 전체 시간 제한 (넘으면 504, 보고서는 그대로 draft)
-    report_llm: Literal["hcx", "gemma"] = "hcx"
+    # 보고서 에이전트 · 보고서 문장을 쓰는 LLM과 생성 전체 시간 제한
+    # (넘으면 504, 보고서는 그대로 draft).
+    # auto: Gemma 를 먼저 쓰고, 닿지 않거나 오류면 HCX-007 (GEMMA_BASE_URL 이 없으면 HCX-007)
+    report_llm: Literal["auto", "hcx", "gemma"] = "auto"
     report_timeout: float = 30.0
 
     api_docs: bool = False

@@ -241,7 +241,7 @@ def run_write(monkeypatch, outputs, figs=None, title="서울 1인 가구", *, co
         out = outputs.pop(0)
         if isinstance(out, Exception):
             raise out
-        return out
+        return out, "hcx"
 
     monkeypatch.setattr(w, "_ask", ask)
     figs = figs or [
@@ -350,14 +350,55 @@ def test_gemma_setting_picks_gemma_client(monkeypatch):
             return SimpleNamespace(content='{"summary": [], "analysis": []}', usage={})
 
     monkeypatch.setattr(w.search_llm, "GemmaClient", type("GemmaClient", (Fake,), {}))
-    monkeypatch.setattr(w, "HcxClient", type("HcxClient", (Fake,), {}))
+    monkeypatch.setattr(w.search_llm, "HcxClient", type("HcxClient", (Fake,), {}))
     monkeypatch.setenv("REPORT_LLM", "gemma")
     get_settings.cache_clear()
     try:
-        asyncio.run(w._ask([{"role": "user", "content": "x"}]))
+        _, how = asyncio.run(w._ask([{"role": "user", "content": "x"}]))
     finally:
         get_settings.cache_clear()
     assert used == ["GemmaClient"]
+    assert how == "gemma"
+
+
+@pytest.mark.parametrize(
+    ("gemma_url", "gemma_fails", "expected", "how"),
+    [
+        ("http://gemma", False, ["GemmaClient"], "gemma"),
+        ("http://gemma", True, ["GemmaClient", "HcxClient"], "hcx"),
+        ("", False, ["HcxClient"], "hcx"),
+    ],
+)
+def test_auto_setting_falls_back_to_hcx(monkeypatch, gemma_url, gemma_fails, expected, how):
+    """기본(auto): Gemma 를 먼저 쓰고, 오류거나 주소가 없으면 HCX-007"""
+    from types import SimpleNamespace
+
+    from app.services.hcx_client import HcxError
+
+    used = []
+
+    class Fake:
+        def __init__(self, *a, **k):
+            used.append(type(self).__name__)
+
+        async def chat(self, *a, **k):
+            if type(self).__name__ == "GemmaClient" and gemma_fails:
+                raise HcxError("gemma_unreachable", "down")
+            return SimpleNamespace(content='{"summary": [], "analysis": []}', usage={})
+
+    monkeypatch.setattr(w.search_llm, "GemmaClient", type("GemmaClient", (Fake,), {}))
+    monkeypatch.setattr(w.search_llm, "HcxClient", type("HcxClient", (Fake,), {}))
+    monkeypatch.setattr(w.search_llm, "_down_until", 0.0)
+    monkeypatch.delenv("REPORT_LLM", raising=False)
+    monkeypatch.setenv("GEMMA_BASE_URL", gemma_url)
+    get_settings.cache_clear()
+    try:
+        assert get_settings().report_llm == "auto"
+        _, got = asyncio.run(w._ask([{"role": "user", "content": "x"}]))
+    finally:
+        get_settings.cache_clear()
+    assert used == expected
+    assert got == how
 
 
 # ---- 실제 HCX 시험에서 나온 문제 ------------------------------------------------------
