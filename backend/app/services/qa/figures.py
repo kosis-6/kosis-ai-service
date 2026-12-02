@@ -760,7 +760,7 @@ def _with_larger(result, q):
     gap = round(gap, 2) if isinstance(gap, float) else gap
     head = f"{_josa(str(a.get('indicator') or ''), '은는')} " if by_sex else ""
     if gap == 0:
-        line = f"{head}{josa(hi, '과와')} {lo}가 같습니다."
+        line = f"{head}{josa(hi, '과와')} {josa(lo, '이가')} 같습니다."
     else:
         times = f" ({round(big['value'] / small['value'], 2)}배)" if small["value"] else ""
         diff = wording._num(gap, big.get("unit") or "")

@@ -64,6 +64,8 @@ INDICATORS = {
         "calc": lambda c: _div(c["old"], c["young"]),
         "projection_c3": "50",
         "meaning": "유소년인구(0~14세) 100명당 65세 이상 인구가 {value}명",
+        # '노인이 아이의 몇 배' 꼴로 물어도 답이 되게 배수(값 ÷ 100)를 함께 적는다
+        "times": "65세 이상 인구가 0~14세 인구의 약 {value}배입니다.",
     },
     "생산연령인구 비율": {
         "unit": "%",
@@ -152,6 +154,16 @@ INDICATORS = {
         "operands": [("total", "주민등록인구", "명"), ("area", "면적", "㎢")],
     },
 }
+
+
+def times_text(name: str, value) -> str:
+    """100명당 지표의 배수 문장 (INDICATORS 의 times). 없으면 빈 문자열"""
+    times = INDICATORS.get(name, {}).get("times")
+    if not times or value is None:
+        return ""
+    return times.format(value=f"{value / 100:,.1f}")
+
+
 DIFF_UNIT = {"count": "명", "ratio": "%p", "index": "포인트"}
 NOTES_PATH = Path(__file__).resolve().parents[2] / "config" / "catalog_notes.toml"
 AMBIGUOUS_NAMES = {

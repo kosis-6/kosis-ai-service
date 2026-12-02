@@ -2373,3 +2373,18 @@ def test_generation_word_read_as_age_is_dropped() -> None:
     assert correction._generation_read_as_age("3세대 가구 수", [[3, 3]])
     assert not correction._generation_read_as_age("1세 아기가 있는 1세대 가구", [[1, 1]])
     assert not correction._generation_read_as_age("1세대 가구의 30대", [[30, 39]])
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "작년에 첫째 말고 둘째부터 태어난 아기 다 합치면 몇 명이야?",
+        "지난해 태어난 아기 중 첫째 빼고 둘째 이상 다 합치면 몇 명이야?",
+    ],
+)
+def test_second_and_later_births_over_birth_order_share(monkeypatch, question: str) -> None:
+    # '첫째 말고 둘째부터'의 '첫째'는 출산순위별 출생 구성(별칭 '첫째')을 물은 것이 아니다
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    p = qa.correct(question, parsed(indicator="출산순위별 출생 구성", type="composition"), TODAY)
+    assert p["indicator"] == "둘째 이상 출생아 수"
+    assert p["type"] == "value"

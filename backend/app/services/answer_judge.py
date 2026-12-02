@@ -174,11 +174,17 @@ def _parts_shape(done: dict[str, Any]) -> list[str]:
             f"{done['diff']} 많음{times}",
             *period,
         ]
-    shown = ", ".join(str(x) for x in done.get("labels") or [])
+    labels = [str(x) for x in done.get("labels") or []]
+    values = [str(x) for x in done.get("values") or []]
+    if len(values) == len(labels):
+        labels = [f"{a} {b}" for a, b in zip(labels, values, strict=True)]
+    shown = ", ".join(labels)
     dim = f"{done['dim']} " if done.get("dim") else ""
+    # 값은 구분마다 그 칸의 수다: 지표 이름('인구')만 보고 전체 합계로 답했다고 읽지 않게
+    each = f" — 값은 {dim.strip()} 칸마다의 수 (전체 합계 아님)" if dim else ""
     return [
-        f"형태: {dim}구분별 순위 (값이 큰 순), {done.get('of')}개 중 상위 {done.get('top')}개를 "
-        f"답함 ({shown})",
+        f"형태: {dim}구분별 순위 (값이 큰 순){each}, {done.get('of')}개 중 상위 "
+        f"{done.get('top')}개를 답함 ({shown})",
         *period,
     ]
 
@@ -239,6 +245,10 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         one.append(f"계산: {share.get('base')} 값으로 나눈 비율 {share.get('value')}%")
     if p.get("unit"):
         one.append(f"단위: {p['unit']}")
+    from app.services import indicators
+
+    if times := indicators.times_text(str(p.get("indicator") or ""), p.get("value")):
+        one.append(f"배수: {times} (값 ÷ 100, 답에 함께 적음)")
     if "부부 단위" not in notes and "남편" in formula and "아내" in formula:
         # 표 경로가 부부 혼인 · 이혼 표에서 남편 쪽 · 아내 쪽 총계 칸을 함께 고른 답: 판정이
         # "둘 중 하나를 고르거나 합쳐야 함"으로 막지 않게. 둘은 같은 전체 건수다

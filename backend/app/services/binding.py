@@ -791,6 +791,29 @@ class Retry:
         }
 
 
+def _subject_part(tbl_id: str, d: "di.Dim", codes: list[str], question: str) -> str | None:
+    """항목에서 표가 세는 대상 칸과 다른 칸 둘이 걸렸고 질문이 두 칸을 더하라고 하지 않았으면
+    다른 칸 ('농사짓거나 어업 하는 남자가 외국 여자랑' → '외국인 아내'). 규칙 칸 고르기
+    (dynamic_indicator.build)와 같은 판단이다: '-거나'가 두 칸을 잇지 않으면 합이 아니다"""
+    if di.ADD_WORDS.search(question) or di._or_links(question, d, codes):
+        return None
+    part = di._subject_part(d, codes, lookup._table(tbl_id).get("tbl_nm") or "")
+    if part is None:
+        return None
+    # 다른 칸이 대상 칸 안의 값인지 자료로 확인한다 (다른 분류는 모두 계 칸으로)
+    dims, region_dim, _ = di.schema(tbl_id)
+    fixed = {}
+    for o in dims:
+        if o.no in (d.no, region_dim):
+            continue
+        if (total := o.total()) is None:
+            return None
+        fixed[o.col] = total
+    whole = next(c for c in codes if c != part)
+    src = {"table": tbl_id, "item_id": whole, "filters": fixed}
+    return part if di.part_within_whole(src, "item_id", [part], whole) is None else None
+
+
 def retry_plan(b: Binding, question: str, parsed: dict, ratio_ok: bool = False) -> Retry | None:
     if b.status != BOUND:
         return None
@@ -824,6 +847,11 @@ def retry_plan(b: Binding, question: str, parsed: dict, ratio_ok: bool = False) 
             compare = di._multi_op(question) == "compare"
             group = (x.dim, codes, "rank" if rank else "compare" if compare else "list")
         elif len(x.codes) > 1:
+            if (part := _subject_part(b.tbl_id, dims[x.dim], x.codes, question)) is not None:
+                if forced.get(x.dim, part) != part:
+                    return None
+                forced[x.dim] = part
+                continue
             group = (x.dim, list(x.codes), di._multi_op(question) or "sum")
         else:
             if forced.get(x.dim, x.codes[0]) != x.codes[0]:

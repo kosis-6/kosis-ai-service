@@ -139,11 +139,26 @@ def _told_apart(question: str, targets: list[dict]) -> list[dict]:
     ('강아지 키우는 집')으로 계산한다"""
     said = Counter(t.get("question") for t in targets)
     return [
-        {**t, "question": qa.measure_question(question, t["span"])}
+        {
+            **t,
+            "question": qa.measure_question(question, t["span"]),
+            "candidates": _own_tables_first(t),
+        }
         if t.get("span") and said[t.get("question")] > 1
         else t
         for t in targets
     ]
+
+
+def _own_tables_first(target: dict) -> list[dict]:
+    """같은 검색 문장으로 찾아 지표마다 후보가 같으면, 제목에 그 지표 이름(동의어 포함)이 있는
+    표를 앞에 둔다 ('외국인 신부' → '외국인 아내의 국적별 혼인', '외국인 신랑' → '외국인 남편의 …').
+    그러지 않으면 두 지표가 같은 1위 표의 같은 칸으로 계산된다"""
+    cands = list(target.get("candidates") or [])
+    span = target.get("span") or ""
+    return sorted(
+        cands, key=lambda c: not dynamic_indicator.term_in_title(span, c.get("tbl_nm") or "")
+    )
 
 
 def _span(target: dict) -> str:
@@ -330,7 +345,8 @@ def _larger(ok) -> dict | None:
     if not a or not b or a.get("unit") != b.get("unit") or a.get("year") != b.get("year"):
         return None
     if a["value"] == b["value"]:
-        return {"larger": None, "gap": 0, "line": f"{_span(ta)}와 {_span(tb)}가 같습니다"}
+        line = f"{josa(_span(ta), '과와')} {josa(_span(tb), '이가')} 같습니다"
+        return {"larger": None, "gap": 0, "line": line}
     (big, hi), (small, lo) = ((ta, a), (tb, b)) if a["value"] > b["value"] else ((tb, b), (ta, a))
     gap = hi["value"] - lo["value"]
     gap_text = f"{gap:,}" if float(gap).is_integer() else f"{round(gap, 2):,}"

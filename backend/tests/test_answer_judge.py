@@ -519,3 +519,35 @@ def test_total_item_cell_shows_its_sibling_cells(monkeypatch) -> None:
     assert (
         answer_judge.total_cell_siblings({"status": "ok", "value": 1}) == ""
     )  # 사전 답은 해당 없음
+
+
+def test_describe_ranking_shows_values_of_each_category() -> None:
+    # 지표 이름이 '인구'뿐이라 판정이 "신자 수를 물었으나 전체 인구수로 답함"으로 막았다:
+    # 순위 값이 구분마다의 수라는 것과 그 값을 보인다
+    res = {
+        "status": "ok",
+        "indicator": "인구",
+        "value": 10726463,
+        "parts_op": {
+            "op": "rank",
+            "dim": "종교",
+            "top": 2,
+            "of": 9,
+            "labels": ["불교", "기독교(개신교)"],
+            "values": ["10,726,463명", "8,616,438명"],
+        },  # fmt: skip
+        "categories": [
+            {"label": "불교", "value": 10726463},
+            {"label": "기독교(개신교)", "value": 8616438},
+        ],
+    }
+    text = answer_judge.describe(res)
+    assert "값은 종교 칸마다의 수 (전체 합계 아님)" in text
+    assert "(불교 10,726,463명, 기독교(개신교) 8,616,438명)" in text
+
+
+def test_describe_aging_index_shows_times() -> None:
+    res = {"status": "ok", "indicator": "노령화지수", "value": 1157.87, "year": 2025,
+           "unit": "유소년인구 100명당 명"}  # fmt: skip
+    text = answer_judge.describe(res)
+    assert "배수: 65세 이상 인구가 0~14세 인구의 약 11.6배입니다." in text

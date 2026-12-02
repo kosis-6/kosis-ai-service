@@ -1357,11 +1357,46 @@ def choose(
             plan.couple = True
         else:
             pending = pending or _unsettled(d, list(d.codes))
-    if not plan.matched and not (plan.sex_dim and sex in ("남", "여")) and quiet is None:
+    if (
+        not plan.matched
+        and not (plan.sex_dim and sex in ("남", "여"))
+        and quiet is None
+        and not term_in_axis(str(parsed.get("term") or ""), dims)
+    ):
         return None, "질문의 말과 맞는 칸이 없음"
     if pending:
         return None, pending
     return plan, None
+
+
+def term_variants(term: str) -> list[str]:
+    """지표 이름과 그 동의어 바꿈 ('외국인 신부' → '외국인 아내')"""
+    from app.services import synonyms
+
+    out = [term]
+    for phrase, to in synonyms.load().items():
+        if phrase in term and to not in out:
+            out.append(term.replace(phrase, to))
+    return out
+
+
+def _term_in(term: str, texts: list[str]) -> bool:
+    texts = [_norm(t) for t in texts if t]
+    return any(
+        len(v := _norm(x)) >= 4 and any(v in t for t in texts) for x in term_variants(term) if x
+    )
+
+
+def term_in_title(term: str, tbl_nm: str) -> bool:
+    """지표 이름(동의어 포함)이 표 제목에 그대로 있는가
+    ('외국인 신랑' → '…외국인 남편의 국적별 혼인')"""
+    return _term_in(term, [tbl_nm])
+
+
+def term_in_axis(term: str, dims: list[Dim]) -> bool:
+    """지표 이름(동의어 포함)이 분류 이름에 그대로 있는가 ('외국인 신부' → '외국인 아내의 국적별').
+    그 분류의 계 칸이 곧 그 대상 전체라, 칸 이름에 그 말이 없어도 그 표로 답한다"""
+    return _term_in(term, [d.name for d in dims if d.no != 0])
 
 
 def settled_options(plan: Plan, dims: list[Dim]) -> list[dict]:
@@ -2035,6 +2070,14 @@ def _name_joined(
     tbl_nm: str = "",
 ) -> tuple[str, bool]:
     """→ (이름, 칸 이름을 이어 붙인 이름인가). 이어 붙인 이름은 cell_name 이 다시 짓는다"""
+    term = str(parsed.get("term") or "").strip()
+    if not plan.matched and not plan.bands and term and term_in_axis(term, dims):
+        # 칸 대신 분류 이름이 물은 대상을 센 표 (choose): 물은 말로 이름 짓는다.
+        # 표 칸 이름('혼인')만 쓰면 '외국인 신부' · '외국인 신랑' 두 값이 모두 '혼인 수'가 된다
+        event = re.sub(r"\s*건수$", "", table_subject(tbl_nm))
+        if unit == "건" and event and _norm(event) not in _norm(term):
+            return f"{term} {event} 건수", False
+        return (term if term.endswith("수") else f"{term} 수"), False
     named = [d for d in dims if d.no in plan.matched and d.no not in plan.bands]
     table_cohort = COHORT_AXIS.search(_norm(tbl_nm))
     asked_cohort = bool(table_cohort and table_cohort[1] in _norm(question))
@@ -2232,6 +2275,10 @@ def _plain_name(
         # 여자 한 명): '30대 남자 혼인 건수' → '혼인한 30대 남자 수'
         return f"{event}한 {name} 수", joined
     if unit == "건" and subject and _norm(subject) not in _norm(name):
+        if _norm(name) in _norm(subject):
+            # 칸 이름이 이미 표 대상 안에 있다
+            # ('외국인 아내' ⊂ '농림어업종사자와 외국인 아내와의 혼인')
+            return f"{subject} 건수", joined
         if (last := name.split()[-1]) and _norm(subject).endswith(_norm(last)):
             # 칸 이름이 이미 그 일('외국인 아내의 이혼')로 끝나면 표 대상('외국인과의 이혼')을 또
             # 붙이지 않는다 (11/30)
@@ -2852,10 +2899,38 @@ PER_AVERAGE = re.compile(
     r"(가구|세대)\s*당\s*(평균\s*)?(가구원|세대원)|평균\s*(가구원|세대원)\s*수"
 )
 MEMBER_CELL = re.compile(r"^(.*?)_?(가구원|세대원)(_?계)?$")
+# 표가 평균을 공표한 칸 ('가구당 평균인원수'): 나누지 않고 그 칸을 쓴다
+PUBLISHED_AVERAGE = re.compile(r"^(가구|세대)당평균(인원수|가구원수|세대원수)$")
 
 
 def _per_average(tbl_id: str, dims: list[Dim], region_dim: int | None, level: str) -> dict | None:
     names = {re.sub(r"\s", "", n): c for c, n in dims[0].codes.items()}
+    filters = {}
+    for d in dims:
+        if d.no in (0, region_dim):
+            continue
+        if not (code := d.total()):
+            return None
+        filters[d.col] = code
+    if published := next((n for n in names if PUBLISHED_AVERAGE.match(n)), None):
+        unit = PUBLISHED_AVERAGE.match(published)[1]
+        src = {"table": tbl_id, "level": level, "item_id": names[published]}
+        if level == "전국":
+            src["national_only"] = True
+        if filters:
+            src["filters"] = filters
+        return {
+            "name": f"{unit}당 평균 {unit}원 수",
+            "unit": "명",
+            "kind": "value",
+            "method": "lookup",
+            "dynamic": True,
+            "note": NOTE,
+            "formula": f"KOSIS 공표 값 (항목 {dims[0].codes[names[published]]})",
+            "cells": f"항목 {dims[0].codes[names[published]]}",
+            "sources": [src],
+            "fixed": {"sex": "계"},
+        }
     pair = None
     for name, code in names.items():
         m = MEMBER_CELL.match(name)
@@ -2866,17 +2941,12 @@ def _per_average(tbl_id: str, dims: list[Dim], region_dim: int | None, level: st
         den = names.get(f"{prefix}_{household}" if prefix else household)
         if den is None and prefix.endswith(household):
             den = names.get(prefix)
+        if den is None and not prefix:
+            den = names.get(f"일반{household}")  # '가구원' ÷ '일반가구' (일반가구 표)
         if den and (pair is None or prefix.startswith("일반")):
             pair = (code, den, dims[0].codes[code], dims[0].codes[den])
     if pair is None:
         return None
-    filters = {}
-    for d in dims:
-        if d.no in (0, region_dim):
-            continue
-        if not (code := d.total()):
-            return None
-        filters[d.col] = code
     num, den, num_nm, den_nm = pair
     num_nm, den_nm = num_nm.replace("_", " "), den_nm.replace("_", " ")
     src = {"table": tbl_id, "level": level, "item_id": num, "den_item_id": den, "den_scale": 1}
@@ -5086,6 +5156,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         value = top[0]["value"]
         done = {"op": "rank", "dim": op.get("dim"), "top": len(top), "of": len(valid)}
         done["labels"] = [x["label"] for x in top]
+        done["values"] = [val(x["value"]) for x in top]
     if spec.get("answer_note"):
         text += " " + spec["answer_note"]
     spouse = _spouse_side(question, op.get("dim") or "")

@@ -585,3 +585,39 @@ def test_mother_and_father_cells_are_the_sex_split(monkeypatch):
     # 낱말이 한 칸을 말했으면 남녀로 나누지 않는다
     b = binding.bind("T", "미혼모 몇 명이야?", {}, _slots())
     assert [x.codes for x in b.bound if x.dim == 0] == [["T10"]]
+
+
+FARM_ITEMS = Dim(0, "항목", {"T01": "농림어업종사자", "T02": "외국인 아내"})
+FARM_TITLE = "농림어업종사자와 외국인 아내와의 혼인"
+
+
+def _farm_binding() -> binding.Binding:
+    b = binding.Binding("T")
+    b.bound.append(
+        binding.Bound("word", "농림어업종사자 · 외국인 아내", "value", 0, ["T01", "T02"],
+                      ["농림어업종사자", "외국인 아내"])
+    )  # fmt: skip
+    return b
+
+
+@pytest.mark.parametrize(
+    ("question", "inside", "forced", "multi"),
+    [
+        # '-거나'는 '농사짓다 · 어업'을 잇는다: 두 칸을 더하지 않고 대상 안의 칸으로
+        ("농사짓거나 어업 하는 남자가 외국 여자랑 결혼한 거 몇 건이야?", True, "T02", None),
+        # 자료로 대상 안의 값이 아니면 좁히지 않는다 (그대로 두 칸)
+        ("농사짓거나 어업 하는 남자가 외국 여자랑 결혼한 거 몇 건이야?", False, None, "sum"),
+        # 더하라고 했으면 더한다
+        ("농림어업종사자와 외국인 아내 혼인 합치면?", True, None, "sum"),
+    ],
+)
+def test_retry_plan_narrows_to_the_part_of_the_counted_subject(
+    monkeypatch, question: str, inside: bool, forced, multi
+) -> None:
+    region = Dim(1, "시도별", {"00": "전국", "11": "서울특별시"})
+    _table(monkeypatch, [FARM_ITEMS, region], region_dim=1, name=FARM_TITLE)
+    monkeypatch.setattr(d, "part_within_whole", lambda *a: None if inside else "분자가 큼")
+    plan = binding.retry_plan(_farm_binding(), question, {})
+    assert plan is not None
+    assert plan.forced.get(0) == forced
+    assert (plan.multi[2] if plan.multi else None) == multi

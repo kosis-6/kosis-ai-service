@@ -2663,6 +2663,47 @@ def test_per_average_divides_members_by_households() -> None:
     assert d._per_average("T", [d.Dim(0, "항목", {"a": "가구"})], None, "시도") is None
 
 
+def test_per_average_uses_the_published_average_cell() -> None:
+    region = d.Dim(1, "행정구역별", {"00": "전국"})
+    kind = d.Dim(2, "거처의종류별", {"00": "계", "10": "주택"})
+    items = d.Dim(0, "항목", {"T10": "일반가구", "T20": "가구원", "T30": "가구당 평균인원수"})
+    spec = d._per_average("T", [items, region, kind], 1, "전국")
+    src = spec["sources"][0]
+    assert src["item_id"] == "T30" and "den_item_id" not in src
+    assert src["filters"] == {"c2_id": "00"} and spec["kind"] == "value"
+    assert spec["formula"] == "KOSIS 공표 값 (항목 가구당 평균인원수)"
+    # 평균 칸이 없으면 '가구원' ÷ '일반가구'
+    items = d.Dim(0, "항목", {"T10": "일반가구", "T20": "가구원"})
+    src = d._per_average("T", [items, region, kind], 1, "전국")["sources"][0]
+    assert (src["item_id"], src["den_item_id"]) == ("T20", "T10")
+
+
+SPOUSE_DIMS = [
+    d.Dim(0, "항목", {"T01": "혼인"}),
+    d.Dim(1, "시군구별", {"00": "전국", "11": "서울특별시"}),
+    d.Dim(2, "외국인 아내의 국적별", {"0000": "계", "1151": "베트남"}),
+]
+
+
+def test_axis_named_by_the_term_is_counted_by_its_total(fake_table, monkeypatch) -> None:
+    # '외국인 신부'는 칸 이름이 아니라 분류 이름('외국인 아내의 국적별')에 있다: 그 분류의 계로
+    fake_table["tables"]["WIFE"] = (SPOUSE_DIMS, 1, "시군구")
+    fake_table["units"]["WIFE"] = ("건", True)
+    monkeypatch.setattr(
+        lookup, "_table", lambda _: {"tbl_nm": "시도/시군구/외국인 아내의 국적별 혼인"}
+    )
+    p = {**BASE, "regions": [], "year": 2025, "indicator": "외국인 신부", "term": "외국인 신부"}
+    spec, why = d.build("WIFE", "국제결혼 중에 외국인 신부가 많아", p)
+    assert spec is not None, why
+    assert spec["sources"][0]["filters"]["c2_id"] == "0000"
+    assert spec["name"] == "외국인 신부 혼인 건수"
+    p = {**p, "indicator": "외국인 신랑", "term": "외국인 신랑"}
+    spec, why = d.build("WIFE", "외국인 신랑이 많아?", p)
+    assert spec is None and why == "질문의 말과 맞는 칸이 없음"
+    assert d.term_in_title("외국인 신랑", "시도/시군구/외국인 남편의 국적별 혼인")
+    assert not d.term_in_title("외국인 신랑", "시도/시군구/외국인 아내의 국적별 혼인")
+
+
 def test_now_asked_words() -> None:
     assert d.NOW_ASKED.search("2015년 대비 지금 얼마나 늘었어")
     assert not d.NOW_ASKED.search("2015년 대비 2020년")

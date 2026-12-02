@@ -987,3 +987,24 @@ def test_joint_candidates_need_every_target() -> None:
     assert [c["tbl_id"] for c in multi_indicator.joint_candidates(h, targets)] == ["W1"]
     two = targets[:2]
     assert [c["tbl_id"] for c in multi_indicator.joint_candidates(h, two)] == ["A", "B", "C"]
+
+
+def test_either_or_question_is_told_apart_and_own_tables_come_first() -> None:
+    """'A가 많아 B가 많아?'도 지표마다 나눈다. 같은 검색 문장으로 찾아 후보가 같으면 제목에 그 지표
+    이름(동의어 포함)이 있는 표를 앞에 둔다: 아니면 두 지표가 같은 1위 표의 같은 칸으로 계산된다"""
+    question = "국제결혼 중에 외국인 신부가 많아 외국인 신랑이 많아?"
+    same = "시도별 배우자 국적별 혼인 건수"
+    cands = [
+        {"tbl_id": "W", "tbl_nm": "시도/시군구/외국인 아내의 국적별 혼인"},
+        {"tbl_id": "F", "tbl_nm": "성별/현재국적별/혼인상태별 외국인(15세 이상)-시도"},
+        {"tbl_id": "H", "tbl_nm": "시도/시군구/외국인 남편의 국적별 혼인"},
+    ]
+    targets = [
+        {"span": "외국인 신부", "question": same, "candidates": cands},
+        {"span": "외국인 신랑", "question": same, "candidates": cands},
+    ]
+    bride, groom = multi_indicator._told_apart(question, targets)
+    assert bride["question"] == "국제결혼 중에 외국인 신부가 많아"
+    assert groom["question"] == "외국인 신랑이 많아?"
+    assert [c["tbl_id"] for c in bride["candidates"]] == ["W", "F", "H"]
+    assert [c["tbl_id"] for c in groom["candidates"]] == ["H", "W", "F"]

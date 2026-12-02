@@ -340,8 +340,20 @@ def _says_age(text):
 SHARED_WHEN = re.compile(r"^(?:(?:19|20)\d{2}년?|작년|올해|지난해|재작년|최근)")
 
 
+# 둘 중 어느 쪽인지 묻는 말 ('외국인 신부가 많아 외국인 신랑이 많아?'): 앞 '많아' 뒤에서 나눈다
+EITHER_OR = re.compile(
+    r"(?:(?<=많아)|(?<=높아)|(?<=낮아)|(?<=적어)|(?<=커)|(?<=작아)|(?<=많니)|(?<=높니))\??\s+"
+)
+
+
 def measure_question(question, measure):
-    parts = [p.strip() for p in MEASURE_JOIN.split(question.strip()) if p and p.strip()]
+    parts = [
+        q.strip()
+        for p in MEASURE_JOIN.split(question.strip())
+        if p and p.strip()
+        for q in EITHER_OR.split(p)
+        if q.strip()
+    ]
     key = indicators._norm(measure)
     own = next((p for p in parts if key in indicators._norm(p)), measure)
     shared = [
