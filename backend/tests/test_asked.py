@@ -154,6 +154,60 @@ def test_gap_counts_from_the_plan(monkeypatch):
     assert asyncio.run(asked.gap("q", {}, both))["missing"] == []
 
 
+def test_gap_counts_a_sex_split_answer_as_its_indicator(monkeypatch):
+    """'2025년 서울 남녀 인구': 사전이 총인구를 남 · 여로 나눠 답했다. 맨 위에 지표 이름이 없고
+    구절에 성별 말이 붙었다고 빠졌다고 보면 다른 표의 엉뚱한 값을 덧붙인다"""
+    sexes = {"span": "남녀 인구", "search": "서울시 성별 인구", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(sexes)))
+    split = {
+        "status": "ok",
+        "split": [
+            {"status": "ok", "indicator": "총인구", "sex": "남", "value": 4481099},
+            {"status": "ok", "indicator": "총인구", "sex": "여", "value": 4818449},
+        ],
+    }
+    assert asyncio.run(asked.gap("q", {}, split))["missing"] == []
+    assert asked._without_conditions("2025년 서울 남녀 인구") == "인구"
+    assert asked._without_conditions("여성 취업자 수") == "취업자 수"
+    mixed = {
+        "status": "ok",
+        "split": [
+            {"status": "ok", "indicator": "총인구"},
+            {"status": "ok", "indicator": "출생아 수"},
+        ],
+    }
+    assert asked.answered(mixed) == []  # 지표가 여럿이면 나눈 것만으로 어느 지표인지 정하지 않는다
+    male = {"span": "남자 인구", "search": "서울 남자 인구", "scope": "in"}
+    female = {"span": "여자 인구", "search": "서울 여자 인구", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(male, female)))
+    assert asyncio.run(asked.gap("q", {}, split))["missing"] == []
+    # 계획이 조건만 다른 구절을 이어 대상 하나로 적어도 그 지표다
+    both = {"span": "남자 인구와 여자 인구", "search": "서울 성별 인구", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(both)))
+    assert asyncio.run(asked.gap("q", {}, split))["missing"] == []
+    assert asked._without_conditions("출생아 수와 사망자 수") == "출생아 수와 사망자 수"
+
+
+def test_gap_counts_regions_answered_together(monkeypatch):
+    """'2025년 서울 인구와 부산 인구': 사전이 두 지역을 비교 하나로 답했다. 값 하나가 대상 하나만
+    채운다고 보면 '부산 인구'가 빠졌다고 다른 표 값을 덧붙인다"""
+    seoul = {"span": "서울 인구", "search": "서울 인구", "scope": "in"}
+    busan = {"span": "부산 인구", "search": "부산 인구", "scope": "in"}
+    birth = {"span": "부산 출생아 수", "search": "부산 출생아 수", "scope": "in"}
+    compare = {
+        "status": "ok",
+        "indicator": "총인구",
+        "ranking": [{"region": "서울특별시", "value": 1}, {"region": "부산광역시", "value": 2}],
+    }
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(seoul, busan)))
+    assert asyncio.run(asked.gap("q", {}, compare))["missing"] == []
+    # 두 지역 비교 답은 지역 값을 values 에 담는다
+    two = {"status": "ok", "indicator": "총인구", "values": compare["ranking"]}
+    assert asyncio.run(asked.gap("q", {}, two))["missing"] == []
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(seoul, birth)))
+    assert asyncio.run(asked.gap("q", {}, compare))["missing"] == ["부산 출생아 수"]
+
+
 def test_gap_counts_each_pair_as_an_answered_target(monkeypatch):
     """'2020년 서울 인구와 2025년 부산 인구': 묶음마다 나눈 답은 묶음 하나가 물은 대상 하나다.
     맨 위에 지표 이름이 없다고 둘 다 빠졌다고 보면 같은 값을 통계표로 다시 계산해 덧붙인다"""
@@ -172,6 +226,36 @@ def test_gap_counts_each_pair_as_an_answered_target(monkeypatch):
     assert asyncio.run(asked.gap("q", {}, pairs))["missing"] == []
 
 
+def test_gap_one_target_one_answer_is_the_same_target(monkeypatch):
+    """'수성구에 이십대 얼마나 살아?': 물은 대상 '이십대' 하나를 사전이 '20대 인구'로 답했다.
+    이름이 달라도 빠졌다고 보지 않는다. 전에는 표에서 연앙인구를 또 계산해 첫 줄에 놓았다 (12/01)"""
+    twenties = {"span": "이십대", "search": "시군구 연령별 인구", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(twenties)))
+    one = {"status": "ok", "indicator": "20대 인구", "value": 40718}
+    need = asyncio.run(asked.gap("q", {}, one))
+    assert need["missing"] == [] and need["same_one"] == "이십대"
+    # 둘 다 사전 지표이고 서로 다르면 같은 대상이 아니다: 지금처럼 빠진 대상으로 둔다
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(HOME)))
+    other = {"status": "ok", "indicator": "출생아 수", "value": 1}
+    need = asyncio.run(asked.gap("q", {}, other))
+    assert need["missing"] == ["1인 가구 수"] and "same_one" not in need
+    # 구절에 답에 없는 말이 있으면 다른 대상이다: '쌍태아 출생아 수'를 '출생아 수'로 답함
+    twins = {"span": "쌍태아 출생아 수", "search": "다태아 출생", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(twins)))
+    births = {"status": "ok", "indicator": "출생아 수", "value": 1}
+    need = asyncio.run(asked.gap("q", {}, births))
+    assert need["missing"] == ["쌍태아 출생아 수"] and "same_one" not in need
+
+
+def test_same_target():
+    assert asked.same_target("이십대", "20대 인구")
+    assert asked.same_target("외국인", "외국인주민 수")
+    assert asked.same_target("노인", "65세 이상 인구")
+    assert not asked.same_target("쌍태아 출생아 수", "출생아 수")
+    assert not asked.same_target("이십대 여성", "20대 인구")
+    assert not asked.same_target("삼십대", "20대 인구")
+
+
 def test_gap_checks_the_indicator_not_the_count(monkeypatch):
     """'출생아 수 · 1인 가구 수'를 물었는데 '출생아 수 · 사망자 수'로 답했으면, 답한 수가 같아도
     1인 가구 수는 빠졌다 (전에는 답한 수만 보고 빠진 것이 없다고 했다)"""
@@ -186,6 +270,23 @@ def test_gap_checks_the_indicator_not_the_count(monkeypatch):
     }
     need = asyncio.run(asked.gap("q", {}, other))
     assert need["missing"] == ["1인 가구 수"] and need["extra"] == ["사망자 수"]
+
+
+def test_gap_reads_the_target_through_the_understood_term(monkeypatch):
+    """'2025년 서울 남자 인구': 계획의 구절('남자 인구')은 사전 이름이 아니지만 질문 이해가 같은
+    구절을 총인구(성별 남)로 읽었다. 빠졌다고 보면 표를 다시 찾아 다른 지표를 덧붙인다"""
+    male = {"span": "남자 인구", "search": "시군구별 성별 인구", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(male)))
+    parsed = {"indicator": "총인구", "term": "남자 인구", "sex": "남"}
+    result = {"status": "ok", "indicator": "총인구", "sex": "남", "value": 4481099}
+    assert asyncio.run(asked.gap("q", parsed, result))["missing"] == []
+    # 성별 말을 떼면 구절이 사전 이름이 된다 (질문 이해가 다른 구절을 읽었어도)
+    other = {**parsed, "term": "인구"}
+    assert asyncio.run(asked.gap("q", other, result))["missing"] == []
+    # 성별 말을 떼도 다른 지표면 빠진 것이다
+    marriage = {"span": "남자 혼인 건수", "search": "성별 혼인 건수", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(marriage)))
+    assert asyncio.run(asked.gap("q", other, result))["missing"] == ["남자 혼인 건수"]
 
 
 def test_gap_leaves_other_combines_and_no_plan_to_the_current_path(monkeypatch):

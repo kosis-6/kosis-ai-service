@@ -27,6 +27,16 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+/* 화면에는 안 보이고 화면 읽기 프로그램만 읽는 글자 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 
 html, body { height: 100%; }
 #root { display: contents; }

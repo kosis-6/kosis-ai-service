@@ -11,12 +11,9 @@ from app.services import (
 )
 from app.services.qa import grounding, measures, parsing, patterns
 from app.services.qa.patterns import (
-    ASCENDING,
     BOTH_ENDS,
     CAUSAL,
     CHANGE_ASK,
-    DECREASE,
-    DESCENDING,
     DIRECTION_WORDS,
     FOCUS_WORDS,
     FUTURE_WORDS,
@@ -225,13 +222,10 @@ def _read_question(question, parsed, fix):
             # ('경기도 내 시군구 인구 순위'): 그 시도를 범위로 (전국 229곳이 되지 않게)
             fix("sido", rank_regions[0], "시도 안의 순위 범위")
             fix("regions", [], "시도 안의 지역 순위")
-        if ASCENDING.search(question) and not parsed.get("ascending"):
+        order = patterns.said_order(question)
+        if order is True and not parsed.get("ascending"):
             fix("ascending", True, "가장 낮은 순위")
-        elif (
-            parsed.get("ascending")
-            and DESCENDING.search(question)
-            and not DECREASE.search(question)
-        ):
+        elif order is False and parsed.get("ascending"):
             fix("ascending", False, "높은 순위")
         if parsed.get("indicator") == "순이동" and re.search(r"빠져나간|유출", question):
             if not parsed.get("ascending"):

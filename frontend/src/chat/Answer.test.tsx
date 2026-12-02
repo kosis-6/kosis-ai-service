@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AskResponse } from "../api/types";
-import { Answer } from "./Answer";
+import { Answer, answerParts, splitNotes } from "./Answer";
 
 function render(data: AskResponse, busy = false) {
   return renderToStaticMarkup(
@@ -110,5 +110,53 @@ describe("보고서 제안 칩 · 에이전트가 만든 보고서", () => {
     expect(html).toContain("앞에서 본 내용입니다.");
     expect(html).toContain("읍면동 단위");
     expect(html).toContain("보고서 보기");
+  });
+});
+
+describe("※ 안내는 답 본문과 떼어 따로 보여 준다", () => {
+  it("※ 줄만 안내 목록으로 옮기고 본문은 그대로 둔다", () => {
+    expect(splitNotes("부산 인구는 줄었습니다.\n- 매년 감소\n※ 주민등록 기준입니다.\n※ 2025년이 최근입니다.")).toEqual({
+      body: "부산 인구는 줄었습니다.\n- 매년 감소",
+      notes: ["주민등록 기준입니다.", "2025년이 최근입니다."],
+    });
+    expect(splitNotes("※ 안내만 있음")).toEqual({ body: "", notes: ["안내만 있음"] });
+  });
+
+  it("요약 답의 ※ 안내가 말풍선 본문이 아니라 안내 목록에 들어간다", () => {
+    const html = render({
+      status: "ok", request_type: "summary", parsed: {}, result: {}, sources: [],
+      answer: "부산광역시의 총인구는 감소했습니다.\n※ 총인구는 주민등록에 올라 있는 내국인 수입니다.",
+    });
+    expect(html).toContain('<ul class="answer-notes"><li>총인구는 주민등록에 올라 있는 내국인 수입니다.</li></ul>');
+    expect(html).not.toContain("※");
+  });
+});
+
+describe("답 본문: 핵심 문장 · 들여쓴 목록 · 수치 형광펜", () => {
+  const busan =
+    "부산광역시의 출생아 수는 2021년 14,446명, 2025년 14,010명입니다. 2021년 대비 436명 감소했습니다(증감률 -3.02%). 출생아 수는 2023년까지 감소하다가 이후 증가했습니다.";
+
+  it("첫 수치 문장을 핵심으로, 나머지 문장을 목록으로 나눈다 (소수점에서는 나누지 않는다)", () => {
+    expect(answerParts(busan)).toEqual({
+      preface: [],
+      lead: "부산광역시의 출생아 수는 2021년 14,446명, 2025년 14,010명입니다.",
+      points: ["2021년 대비 436명 감소했습니다(증감률 -3.02%).", "출생아 수는 2023년까지 감소하다가 이후 증가했습니다."],
+    });
+  });
+
+  it("수치 앞의 대신 답한다는 안내는 앞 안내로 두고, '- ' 줄은 목록으로 잇는다", () => {
+    expect(answerParts("표에 33~38세 구간이 없어 가장 가까운 35~39세 값으로 답합니다.\n2025년 서울의 35~39세 인구는 23,825명입니다.\n- 매년 감소했습니다.")).toEqual({
+      preface: ["표에 33~38세 구간이 없어 가장 가까운 35~39세 값으로 답합니다."],
+      lead: "2025년 서울의 35~39세 인구는 23,825명입니다.",
+      points: ["매년 감소했습니다."],
+    });
+  });
+
+  it("단위가 붙은 수치만 칠하고 연도 · 나이 · '1명당'은 칠하지 않는다", () => {
+    const html = render({ status: "ok", parsed: {}, result: {}, sources: [], answer: busan });
+    const marked = [...html.matchAll(/<mark class="num">([^<]*)<\/mark>/g)].map((m) => m[1]);
+    expect(marked).toEqual(["14,446명", "14,010명", "436명", "-3.02%"]);
+    const rate = render({ status: "ok", parsed: {}, result: {}, sources: [], answer: "65세 이상 가임여성 1명당 0.721명입니다." });
+    expect([...rate.matchAll(/<mark class="num">([^<]*)<\/mark>/g)].map((m) => m[1])).toEqual(["0.721명"]);
   });
 });

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { SearchLogRead } from "../api/types";
 import * as api from "./api";
-import { count, filled, person, seconds, statusLabel, when } from "./format";
+import { count, filled, person, seconds, slotLabel, statusLabel, when } from "./format";
 import { Choice, DAYS, Empty, More, Problem, SkeletonRows, Status, useLoad, usePaged, useSettled, WHO } from "./parts";
 
 const STATUSES = ["ok", "partial_match", "ambiguous", "clarify", "out_of_scope", "not_statistics", "parse_error"];
@@ -165,7 +165,7 @@ function SearchDetail({ id, onClose }: { id: number; onClose: () => void }) {
               <dl className="pairs">
                 {read.map(([k, v]) => (
                   <div key={k}>
-                    <dt className="code">{k}</dt>
+                    <dt title={k}>{slotLabel(k)}</dt>
                     <dd>{v}</dd>
                   </div>
                 ))}
@@ -179,7 +179,7 @@ function SearchDetail({ id, onClose }: { id: number; onClose: () => void }) {
                 <ul className="fixes">
                   {slots.fixes.map((f, i) => (
                     <li key={i}>
-                      <span className="code">{f.key}</span> {text(f.from)} <span aria-hidden="true">→</span>
+                      <strong title={f.key}>{slotLabel(f.key)}</strong> {text(f.from)} <span aria-hidden="true">→</span>
                       <span className="sr-only">에서</span> {text(f.to)}
                       {f.reason && <span className="fix-why"> ({f.reason})</span>}
                     </li>

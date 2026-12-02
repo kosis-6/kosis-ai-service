@@ -221,6 +221,10 @@ def union_codes(
     codes.sort(key=lambda c: inside[c].lo if inside[c].lo is not None else -1)
     if complement and not _covers_complement(ask, [(inside[c], dim.codes[c]) for c in codes]):
         return None
+    if ask.hi is None and all(inside[c].hi is not None for c in codes):
+        # 위가 열린 구간('35세 이상')은 맨 위 칸도 열려 있어야 다 덮는다: '45-49세'에서 끝나는
+        # 칸들을 더하면 50세 이상을 뺀 값이 된다
+        return None
     return codes
 
 
@@ -279,6 +283,25 @@ def _intersection(a: Band, b: Band) -> Band | None:
     if lo is not None and hi is not None and (lo > hi or (lo == hi and (open_lo or open_hi))):
         return None
     return Band(lo, hi, a.unit, open_hi=open_hi, open_lo=open_lo)
+
+
+def unplaced_asks(text: str, dims: list[Dim], region_dim: int | None) -> list[str]:
+    """질문의 열린 구간('3kg 이상' · '5년 미만') 가운데 표에 그 단위의 축이 아예 없는 것.
+    그런 표는 그 조건을 칸으로 만들 수 없어, 계산하면 조건을 버린 값(전체 출생아 수)이 된다.
+    사람 나이('세')는 연령 축이 따로 맡고, 양쪽이 닫힌 범위('2016~2025년')는 연도일 수 있어 보지
+    않는다"""
+    units = {
+        b.unit
+        for d in dims
+        if d.no != region_dim
+        for name in d.codes.values()
+        if (b := parse_label(name)) is not None
+    }
+    return [
+        shown
+        for ask, shown in parse_ask(text)
+        if ask.unit != "세" and (ask.lo is None or ask.hi is None) and ask.unit not in units
+    ]
 
 
 def defined_axes(texts: list[str]) -> list[str]:
