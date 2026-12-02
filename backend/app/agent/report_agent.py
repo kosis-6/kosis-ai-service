@@ -218,6 +218,11 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             trace.append({"action": action, "error": "invalid"})
             if invalid >= 2:
                 _rule(ctx, "invalid_twice")
+                # 담기를 기다리던 만들기(write_args)가 있으면 되묻지 않고 만든다
+                waiting = ctx.write_args is not None and ctx.wants_write and not ctx.declined
+                if waiting and not wrote:
+                    if made := await _write_before_finish(ctx, trace):
+                        return {**made, "seen": seen}
                 return {
                     "end": "ask_user",
                     "question": "보고서에서 무엇을 할까요?",

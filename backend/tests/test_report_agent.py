@@ -1252,6 +1252,28 @@ def test_write_called_early_resumes_after_selected_item_is_added(db, monkeypatch
     assert {"rule": "write_before_finish"} in result["trace"]["report_agent"]["code_rules"]
 
 
+def test_write_waiting_for_items_is_made_when_llm_fails_twice_after_adding(db, monkeypatch):
+    """담기 전에 부른 만들기를 담은 뒤 LLM 응답이 두 번 연속 쓸 수 없으면,
+    되묻지 않고 코드가 만든다"""
+    sid, uid, (t1, _, _) = db
+    calls = []
+    _fake_generate(monkeypatch, calls)
+    script(
+        monkeypatch,
+        [act("write_report", title="서울 1인 가구"), act("add_item", turn_ids=[t1]), None, None],
+    )
+    result = run(ra.run("서울 1인 가구 결과만 담아서 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    steps = result["trace"]["report_agent"]["steps"]
+    assert [step["action"] for step in steps] == [
+        "write_report", "add_item", None, None, "write_report",
+    ]  # fmt: skip
+    assert steps[-1]["by"] == "code"
+    assert result["report"]["status"] == "ready"
+    assert result["clarification"] is None and calls == [None]
+    rules = [r["rule"] for r in result["trace"]["report_agent"]["code_rules"]]
+    assert rules == ["invalid_twice", "write_before_finish"]
+
+
 @pytest.mark.parametrize(
     "reply",
     [
