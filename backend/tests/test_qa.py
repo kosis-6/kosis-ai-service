@@ -1008,3 +1008,18 @@ def test_unpublished_month_names_the_latest_month() -> None:
     }
     text = qa.summary(r)
     assert "2026년 9월로 다시 질문해 주세요" in text and "1981~2025년" not in text
+
+
+@pytest.mark.parametrize(
+    ("question", "low"),
+    [
+        ("하위 3곳은?", True),
+        ("가장 낮은 시도", True),
+        ("상위 5곳은?", False),
+        ("많은 순으로 보여줘", False),
+        ("감소 폭 상위 3곳", None),
+        ("서울 인구", None),
+    ],
+)
+def test_said_order_reads_rank_order_from_words(question, low) -> None:
+    assert qa.said_order(question) is low

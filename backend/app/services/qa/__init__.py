@@ -44,6 +44,7 @@ _EXPORTS = {
         "understand",
     ),
     "patterns": (
+        "said_order",
         "NOW_WORD",
         "NATIVE_TOP_N",
         "ASCENDING",

@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
+from app.services.josa import josa
+
 OPS = ("get", "change", "combine", "rank", "filter", "pick", "aggregate", "parent")
 CHANGE_HOW = ("diff", "rate", "ratio")
 COMBINE_HOW = ("diff", "ratio", "sum", "which_larger")
@@ -485,6 +487,53 @@ def pick(t: Table, regions: list[str]) -> Table:
     if not rows:
         raise PlanError("missing_data", None, "앞 step 이 남긴 지역이 이 표에 없음")
     return Table(rows, t.indicator, t.unit, t.label, order=[r for r in regions if r in rows])
+
+
+COND_WORDS = {
+    "ge": "{} 이상인",
+    "gt": "{}보다 큰",
+    "le": "{} 이하인",
+    "lt": "{}보다 작은",
+    "above": "{}보다 높은",
+    "below": "{}보다 낮은",
+    "top_pct": "상위 {}%에 드는",
+    "bottom_pct": "하위 {}%에 드는",
+}
+
+
+def describe_step(s: dict, t: Table) -> str:
+    """실행한 step 하나를 그 결과 표로 적는다. 계획이 적은 설명(why)이 아니라 코드가 실제로 한
+    일이라야 판정과 답이 계산을 바로 읽는다 (두 시점 값의 증감률을 '증가율의 변화'로 적지 않게)"""
+    name = t.label or t.indicator or "값"
+    op = s["op"]
+    if op in ("get", "change"):
+        ps = t.periods()
+        when = " · ".join(ps) if len(ps) <= 3 else f"{ps[0]}~{ps[-1]}, {len(ps)}개 시점"
+        return f"{name} ({when})"
+    if op == "rank":
+        low = bool(s.get("ascending"))
+        size = f"{s['top']}곳" if s.get("top") else f"{s.get('top_pct')}%"
+        return f"{name} {'낮은' if low else '높은'} 순 {'하위' if low else '상위'} {size}"
+    if op == "filter":
+        key, arg = next(iter((s.get("cond") or {"": ""}).items()))
+        return f"{josa(name, '이가')} {COND_WORDS.get(key, '{}').format(arg)} 지역"
+    if op == "pick":
+        return f"앞 단계가 남긴 지역의 {name}"
+    if op == "parent":
+        return "앞 단계 지역이 속한 시도"
+    if op == "aggregate":
+        agg = t.meta.get("agg") or {}
+        if agg.get("over") == "years" and (ps := agg.get("periods")):
+            return f"{name} ({ps[0]}~{ps[-1]})"
+        return f"{name} ({len(agg.get('members') or [])}곳)"
+    return name
+
+
+def describe_steps(steps: list[dict], results: list[Table]) -> str:
+    return " → ".join(
+        f"{i + 1}. {describe_step(s, t)}"
+        for i, (s, t) in enumerate(zip(steps, results, strict=False))
+    )
 
 
 def parent(t: Table, up: Up | None) -> Table:

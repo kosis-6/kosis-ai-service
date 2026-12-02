@@ -779,6 +779,19 @@ def test_split_table_answer_keeps_each_measure_for_follow_ups() -> None:
     assert list(res["parsed"]["measure_conditions"]) == ["강아지 키우는 집", "고양이 키우는 집"]
 
 
+def test_a_measure_that_could_not_be_computed_is_recorded_on_the_answer() -> None:
+    """계산하지 못해 답 끝에 밝힌 지표는 결과에도 남긴다: 판정이 그 지표를 짚으면 밝힌 것으로
+    본다"""
+    ok = [_measure("출생아 수", 47445, None)]
+    failed = [{"span": "고령자 가구 비율", "candidates": [], "failure_message": None}]
+    res = multi_indicator._side_by_side("q", dict(BASE), ok, failed, {})
+    assert res["result"]["missed"] == ["고령자 가구 비율"]
+    assert "고령자 가구 비율은 통계표에서 바로 계산하지 못했습니다" in res["answer"]
+    assert "missed" not in ok[0][1]["result"]  # 지표 답 자체는 바꾸지 않는다
+    whole = multi_indicator._side_by_side("q", dict(BASE), ok, [], {})
+    assert "missed" not in whole["result"]
+
+
 def test_ratio_of_two_yearly_counts_says_it_is_not_a_cohort_ratio() -> None:
     def res(value, tbl):
         return {
