@@ -185,6 +185,21 @@ def test_gap_one_target_one_answer_is_the_same_target(monkeypatch):
     other = {"status": "ok", "indicator": "출생아 수", "value": 1}
     need = asyncio.run(asked.gap("q", {}, other))
     assert need["missing"] == ["1인 가구 수"] and "same_one" not in need
+    # 구절에 답에 없는 말이 있으면 다른 대상이다: '쌍태아 출생아 수'를 '출생아 수'로 답함
+    twins = {"span": "쌍태아 출생아 수", "search": "다태아 출생", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(twins)))
+    births = {"status": "ok", "indicator": "출생아 수", "value": 1}
+    need = asyncio.run(asked.gap("q", {}, births))
+    assert need["missing"] == ["쌍태아 출생아 수"] and "same_one" not in need
+
+
+def test_same_target():
+    assert asked.same_target("이십대", "20대 인구")
+    assert asked.same_target("외국인", "외국인주민 수")
+    assert asked.same_target("노인", "65세 이상 인구")
+    assert not asked.same_target("쌍태아 출생아 수", "출생아 수")
+    assert not asked.same_target("이십대 여성", "20대 인구")
+    assert not asked.same_target("삼십대", "20대 인구")
 
 
 def test_gap_checks_the_indicator_not_the_count(monkeypatch):

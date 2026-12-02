@@ -168,6 +168,37 @@ def _unasked(name: str, want: list[dict[str, Any]]) -> bool:
     return not any(_same(t["name"], name) or _same(t["span"], name) for t in want)
 
 
+GENERIC_WORD = re.compile(r"(?:인구|사람|명|수)$")
+
+
+def _core(text: str) -> str:
+    """연령 표현과 일반어(인구 · 사람 · 명 · 수)를 뺀 나머지 ('이십대' → '', '외국인 수' → '외국인',
+    '쌍태아 출생아 수' → '쌍태아출생아')"""
+    from app.services import agegroup
+    from app.services.qa import parsing
+
+    t = agegroup.native_to_digits(text or "")
+    spans = [(a, b) for a, b, _ in parsing.age_spans(t)]
+    spans += [(a, b) for a, b, _ in agegroup.spans(t)]
+    chars = list(t)
+    for a, b in spans:
+        chars[a:b] = " " * (b - a)
+    words = [GENERIC_WORD.sub("", w) for w in "".join(chars).split()]
+    return indicators._norm("".join(w for w in words if w))
+
+
+def same_target(span: str, name: str) -> bool:
+    """물은 구절이 답한 지표를 가리키는가: 연령 구간이 같고, 구절의 나머지 말이 지표 이름 안에 있다.
+    '이십대' ↔ '20대 인구'(둘 다 20~29세) · '외국인' ↔ '외국인주민 수'는 같다.
+    '쌍태아 출생아 수' ↔ '출생아 수'는 '쌍태아'가 답에 없어 다르다 (빠진 대상으로 채운다)"""
+    from app.services.qa import parsing
+
+    if not span or not name or parsing.resolved_ages(span) != parsing.resolved_ages(name):
+        return False
+    rest = _core(span)
+    return not rest or rest in _core(name)
+
+
 async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | None) -> dict | None:
     """물은 대상 가운데 답에 없는 것. 계획이 없거나 나란히 놓는 결합이 아니면 None (지금 경로).
     missing: 범위 안인데 답에 없는 대상의 구절, out: 범위 밖 대상의 구절,
@@ -196,11 +227,16 @@ async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | No
         if t["scope"] == "out"
         and not any(_same(t["span"], n) or _same(t["name"], n) for n in names)
     ]
-    if len(inside) == 1 and len(parts) == 1 and left and not extra:
-        # 물은 대상도 하나, 답한 값도 하나: 이름만 달라 짝을 못 지은 같은 대상이다
-        # ('이십대' ↔ '20대 인구', '외국인' ↔ '외국인주민 수'). 빠졌다고 보고 표에서 또 계산하면
-        # 질문 하나에 값이 둘 나오고 표에서 계산한 값이 첫 줄에 온다 (12/01).
-        # 서로 다른 지표가 확실하면(extra: 둘 다 사전 이름이 있고 다름) 지금처럼 빠진 대상으로 둔다
+    if (
+        len(inside) == 1
+        and len(parts) == 1
+        and left
+        and not extra
+        and same_target(left[0]["span"], names[0])
+    ):
+        # 물은 대상도 하나, 답한 값도 하나이고 구절이 답한 지표를 가리킨다: 이름만 달라 짝을 못
+        # 지은 같은 대상이다. 빠졌다고 보고 표에서 또 계산하면 질문 하나에 값이 둘 나오고 표에서
+        # 계산한 값이 첫 줄에 온다 (12/01)
         return {"missing": [], "out": out, "targets": len(want), "same_one": left[0]["span"]}
     need = {"missing": [t["span"] for t in left], "out": out, "targets": len(want)}
     if extra:
