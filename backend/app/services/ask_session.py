@@ -1350,7 +1350,6 @@ WHOLE_TALK = re.compile(
     r".{0,15}?(?:요약|정리)"
 )
 HISTORY = 10
-YEAR_IN_TEXT = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 
 
 def whole_talk_summary_request(question: str, answered: list[dict] | None = None) -> bool:
@@ -1411,7 +1410,7 @@ def talk_scope(question: str) -> dict[str, set]:
     return {
         "indicators": {name for *_, name in indicators.find_in_text(question) or []},
         "regions": regions,
-        "years": {int(y) for y in YEAR_IN_TEXT.findall(question)},
+        "years": {int(y) for y in timeref.BARE_YEAR.findall(question)},
     }
 
 
@@ -1437,7 +1436,7 @@ def in_scope(fig: dict, scope: dict[str, set]) -> bool:
         if not any(region in labels for region in scope["regions"]):
             return False
     if scope["years"]:
-        said = [int(y) for y in YEAR_IN_TEXT.findall(str(cond.get("period") or ""))]
+        said = [int(y) for y in timeref.BARE_YEAR.findall(str(cond.get("period") or ""))]
         if not said or not any(min(said) <= y <= max(said) for y in scope["years"]):
             return False
     return True
@@ -3856,23 +3855,19 @@ def _fix_cells(res: dict, tbl_id: str, missing: str) -> list[str]:
     표 이름은 보지 않는다: 여러 항목을 나열한 표 이름(출생아수 · 출생성비 …)이 맞는 칸까지 가린다"""
     dims, region_dim, _ = dynamic_indicator.schema(tbl_id)
     used = _used_codes(res, tbl_id, dims)
-    topic = search_norm((res.get("parsed") or {}).get("indicator") or "")
+    topic = indicators._norm((res.get("parsed") or {}).get("indicator") or "")
     by_no = {d.no: d for d in dims}
     out = []
     for no, codes in dynamic_indicator._text_hits(missing, dims, {region_dim}).items():
         for code in codes:
             name = by_no[no].codes[code]
-            n = search_norm(_UNIT_TAIL.sub("", name))
+            n = indicators._norm(_UNIT_TAIL.sub("", name))
             if (no, code) in used or not n or len(by_no[no].codes) == 1:
                 continue  # 칸이 하나뿐인 분류는 다시 고를 칸이 없다 (계산 기록에도 안 남는다)
             if topic and (n in topic or topic in n):
                 continue
             out.append(name)
     return out
-
-
-def search_norm(text: str) -> str:
-    return re.sub(r"\s+", "", text or "")
 
 
 def repick_blocked(res: dict, verdict: dict) -> str | None:
@@ -3939,7 +3934,7 @@ async def repick_cells(
     out["hits"] = hits[:5]
     if checked is not None:
         out["check"] = checked.as_trace()
-    if calc and not any(word in search_norm(h) for word in calc for h in hits):
+    if calc and not any(word in indicators._norm(h) for word in calc for h in hits):
         return {**out, "cells": False, "fits": True, "blocked": f"계산이 필요한 지적 ({calc[0]})"}
     # 주제: 질문의 일상어('애 많이 낳는')가 칸에 글자로 안 닿아도, 판정 지적이 그 표의 칸을
     # 가리키면(합계출산율) 표는 맞다고 본다
