@@ -3,6 +3,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from app.core.stats_db import StatsNotLoadedError, StatsTableMissing
 from app.services import agegroup, band, lookup, search
 from app.services import dynamic_indicator as di
 
@@ -795,23 +796,28 @@ def _subject_part(tbl_id: str, d: "di.Dim", codes: list[str], question: str) -> 
     """항목에서 표가 세는 대상 칸과 다른 칸 둘이 걸렸고 질문이 두 칸을 더하라고 하지 않았으면
     다른 칸 ('농사짓거나 어업 하는 남자가 외국 여자랑' → '외국인 아내'). 규칙 칸 고르기
     (dynamic_indicator.build)와 같은 판단이다: '-거나'가 두 칸을 잇지 않으면 합이 아니다"""
+    if d.no != 0 or len(codes) != 2:
+        return None
     if di.ADD_WORDS.search(question) or di._or_links(question, d, codes):
         return None
-    part = di._subject_part(d, codes, lookup._table(tbl_id).get("tbl_nm") or "")
-    if part is None:
-        return None
-    # 다른 칸이 대상 칸 안의 값인지 자료로 확인한다 (다른 분류는 모두 계 칸으로)
-    dims, region_dim, _ = di.schema(tbl_id)
-    fixed = {}
-    for o in dims:
-        if o.no in (d.no, region_dim):
-            continue
-        if (total := o.total()) is None:
+    try:
+        part = di._subject_part(d, codes, lookup._table(tbl_id).get("tbl_nm") or "")
+        if part is None:
             return None
-        fixed[o.col] = total
-    whole = next(c for c in codes if c != part)
-    src = {"table": tbl_id, "item_id": whole, "filters": fixed}
-    return part if di.part_within_whole(src, "item_id", [part], whole) is None else None
+        # 다른 칸이 대상 칸 안의 값인지 자료로 확인한다 (다른 분류는 모두 계 칸으로)
+        dims, region_dim, _ = di.schema(tbl_id)
+        fixed = {}
+        for o in dims:
+            if o.no in (d.no, region_dim):
+                continue
+            if (total := o.total()) is None:
+                return None
+            fixed[o.col] = total
+        whole = next(c for c in codes if c != part)
+        src = {"table": tbl_id, "item_id": whole, "filters": fixed}
+        return part if di.part_within_whole(src, "item_id", [part], whole) is None else None
+    except (StatsTableMissing, StatsNotLoadedError):
+        return None  # 표 정보 · 자료를 읽지 못하면 좁히지 않는다 (지금처럼 합 · 비교)
 
 
 def retry_plan(b: Binding, question: str, parsed: dict, ratio_ok: bool = False) -> Retry | None:
