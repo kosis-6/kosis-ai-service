@@ -567,3 +567,64 @@ def test_describe_aging_index_shows_times() -> None:
            "unit": "유소년인구 100명당 명"}  # fmt: skip
     text = answer_judge.describe(res)
     assert "배수: 65세 이상 인구가 0~14세 인구의 약 11.6배입니다." in text
+
+
+def test_table_scope_line_for_an_answer_computed_from_a_table(monkeypatch) -> None:
+    """(12/01) 표에서 바로 계산한 답은 그 통계표의 집계 대상(통계표 주석)을 판정 입력에 더한다:
+    판정이 표 이름만 보고 기준이 다른 표의 값을 통과시키지 않게. 사전 답 · 주석에 집계 대상이
+    없는 표 · 설정을 끈 경우는 더하지 않는다"""
+    import asyncio
+
+    from app.services import search
+
+    note = (
+        "장기국제인구이동은 체류기간 1년을 초과하여 상주지를 옮긴 내·외국인 입국자와 출국자를 "
+        "대상으로 집계합니다."
+    )
+    tables = [
+        {"tbl_id": "T_SCOPE", "comments": [{"lines": [note]}]},
+        {"tbl_id": "T_PLAIN", "comments": [{"lines": ["단위: 명"]}]},
+    ]
+
+    async def load_tables():
+        return tables
+
+    monkeypatch.setattr(search, "load_tables", load_tables)
+
+    def scope(result: dict) -> str:
+        return asyncio.run(answer_judge.table_scope(result))
+
+    dynamic = {"status": "ok", "method": "dynamic", "tbl_id": "T_SCOPE", "value": 1, "unit": "명"}
+    line = scope(dynamic)
+    assert line == f"이 통계표가 세는 대상 (통계표 주석): {note}"
+    assert scope({**dynamic, "tbl_id": "T_PLAIN"}) == ""
+    assert scope({**dynamic, "tbl_id": "T_NONE"}) == ""
+    assert scope({**dynamic, "method": None}) == ""  # 사전 답
+    text = answer_judge.user_text(
+        "질문", {"type": "value"}, {**dynamic, "indicator": "입국자 수"}, scope=line
+    )
+    assert text.splitlines()[-1] == line
+    monkeypatch.setattr(get_settings(), "judge_table_scope", False)
+    assert scope(dynamic) == ""
+
+
+def test_table_scope_line_for_each_part_of_a_split_answer(monkeypatch) -> None:
+    """지표마다 나눠 답한 결과는 표가 부분마다 있다: 표에서 계산한 부분의 집계 대상 줄을 어느
+    지표의 표인지와 함께 더한다. 맨 위만 보면 다른 지표와 함께 물은 답에서 빠진다 (#302 리뷰)"""
+    import asyncio
+
+    from app.services import search
+
+    note = "체류기간 1년을 초과하여 상주지를 옮긴 내·외국인 입국자와 출국자를 대상으로 집계합니다."
+
+    async def load_tables():
+        return [{"tbl_id": "T_SCOPE", "comments": [{"lines": [note]}]}]
+
+    monkeypatch.setattr(search, "load_tables", load_tables)
+    dynamic = {"status": "ok", "method": "dynamic", "tbl_id": "T_SCOPE", "indicator": "입국자 수"}
+    births = {"status": "ok", "tbl_id": "T_DICT", "indicator": "출생아 수"}
+    split = {"status": "ok", "split_by": "indicator", "split": [births, dynamic, dict(dynamic)]}
+    line = asyncio.run(answer_judge.table_scope(split))
+    assert line == f"[입국자 수] 이 통계표가 세는 대상 (통계표 주석): {note}"
+    # 사전 답만 나눈 결과에는 더하지 않는다
+    assert asyncio.run(answer_judge.table_scope({"status": "ok", "split": [births]})) == ""

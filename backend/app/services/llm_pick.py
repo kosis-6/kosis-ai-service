@@ -23,12 +23,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.prompts.llm_pick import SYSTEM, SYSTEM_GEMMA, TOGETHER_SYSTEM
-from app.services import llm_calls, search_llm
-
-
-def se_norm(value: str) -> str:
-    return re.sub(r"[^0-9A-Za-z가-힣]", "", value or "")
-
+from app.services import llm_calls, search, search_llm
 
 logger = logging.getLogger(__name__)
 
@@ -102,32 +97,19 @@ async def _ask(question: str, cands: list[dict[str, Any]]) -> dict[str, Any] | N
     )
     ids = [t["tbl_id"] for t in cands]
 
-    def request(llm: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        gemma = llm == "gemma"
-        messages = [
-            {"role": "system", "content": SYSTEM_GEMMA if gemma else SYSTEM},
-            {"role": "user", "content": user},
-        ]
-        return messages, {
-            "thinking": {"effort": "none"},
-            "maxCompletionTokens": 300,
-            "temperature": 0,
-            "responseFormat": {
-                "type": "json",
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "pick": {"type": "string", "enum": [*ids, "none"]},
-                        "match": {"type": "string", "enum": ["exact", "partial", "none"]},
-                        "item": {"type": "string"},
-                        "reason": {"type": "string"},
-                    },
-                    "required": ["pick", "match", "item", "reason"],
-                },
-            },
-        }
-
-    result, llm = await search_llm.ask(MODEL, request)
+    schema = {
+        "type": "object",
+        "properties": {
+            "pick": {"type": "string", "enum": [*ids, "none"]},
+            "match": {"type": "string", "enum": ["exact", "partial", "none"]},
+            "item": {"type": "string"},
+            "reason": {"type": "string"},
+        },
+        "required": ["pick", "match", "item", "reason"],
+    }
+    result, llm = await search_llm.ask_json(
+        MODEL, lambda llm: SYSTEM_GEMMA if llm == "gemma" else SYSTEM, user, schema, 300
+    )
     parsed = parse(result.content)
     if parsed is not None:
         parsed[ANSWERED_BY] = llm
@@ -327,7 +309,7 @@ async def _review(
     if not cands:
         return result
     if (m := OFF_DOMAIN.search(question)) and not any(
-        se_norm(m.group(0)) in (t["name_n"] + t["meta_n"] + t["path_n"]) for t in cands
+        search.norm(m.group(0)) in (t["name_n"] + t["meta_n"] + t["path_n"]) for t in cands
     ):
         trace["llm_pick"] = {"off_domain": m.group(0)}
         return {

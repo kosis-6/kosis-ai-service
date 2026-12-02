@@ -1625,6 +1625,8 @@ def rank(
         ranking=items[:top] if top else items,
         notes=notes,
     )
+    if missing:
+        out["missing_regions"] = missing  # 값이 없어 순위에서 빠진 지역 (복합 계산의 합계 안내)
     if target:
         t = resolve_region(target, year)
         if t["status"] == "ok":

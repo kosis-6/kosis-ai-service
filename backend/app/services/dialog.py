@@ -6,14 +6,13 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
-from app.services import search
+from app.services import search, timeref
 from app.services.log_retention import KEEP_DAYS
 from app.services.search import norm
 
 MAX_CLARIFY_TURNS = 2
 REJECTED = ("out_of_scope", "not_statistics")
 ANYTHING = re.compile(r"아무거나|아무\s*거나|상관\s*없|기본(?:값|으로)?|다\s*괜찮|알아서")
-YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 EDITION = re.compile(r"((?:19|20)\d{2})\s*~\s*((?:19|20)\d{2})")
 NUMBER = re.compile(r"^\s*(?:([1-4])(?!\d)\s*번?|([①②③④]))")
 ORDINAL = {"첫": 1, "두": 2, "세": 3, "네": 4}
@@ -77,7 +76,7 @@ def match_member(answer: str, asked: list[dict[str, Any]]) -> dict[str, Any] | N
     edition = EDITION.search(answer)
     if edition and f"{edition.group(1)}~{edition.group(2)}" in options.get("edition", []):
         picked["edition"] = f"{edition.group(1)}~{edition.group(2)}"
-    elif years := YEAR.findall(answer):
+    elif years := timeref.BARE_YEAR.findall(answer):
         if len(years) == 1 and years[0] in options.get("edition", []) and "년판" in answer:
             picked["edition"] = years[0]
         else:

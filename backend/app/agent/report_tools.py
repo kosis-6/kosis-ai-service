@@ -128,6 +128,11 @@ class Ctx:
         self.ask_where: dict | None = None  # 만든 보고서에 담기 전 물을 것 (turn_ids · 보고서)
         self.written = False  # 이번 요청에서 보고서를 만들었나 (답을 보고서 글로 보인다)
         self.added_now: list[int] = []
+        # 코드가 LLM 대신 정하거나 흐름을 바꾼 곳 (report_agent._rule). trace 의 code_rules
+        self.code_rules: list[dict] = []
+        # 담기 전에 부른 write_report 의 제목 · 목적. None 이면 부르지 않았다
+        # (끝나기 전 만들기 report_agent._write_before_finish 가 쓴다)
+        self.write_args: dict | None = None
         pending = saved.get("pending") or {}
         original = pending.get("request") or ""
         offered = bool(
@@ -148,8 +153,6 @@ class Ctx:
             and not DEFERS_WRITE.search(question)
             and (writes_now or ((carried or offered) and not ADD_ONLY.search(question)))
         )
-        # 코드가 마무리할 만들기 (report_agent._write_carried): 이어받았고 마지막 답이 막지 않음
-        self.carried_write = carried and self.wants_write
         self.wants_add = not cancelled and bool(
             ASKS_ADD.search(question) or ASKS_ADD.search(original) or self.confirmable or offered
         )

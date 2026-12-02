@@ -45,10 +45,19 @@ class Settings(BaseSettings):
     # 표 찾기 · LLM 호출이 든다). 3이면 지표 3개까지 물은 질문은 사전 답이 모두 놓쳐도 다 채운다.
     # 넘친 대상은 계산하지 않고 답 끝에 알린다 (ASKED_FILL_MAX)
     asked_fill_max: int = 3
+    # 질문 분해가 물은 대상과 답한 지표를 맞출 때, 글자 · 사전 이름 · 규칙(asked.same_target)으로
+    # 못 맞춘 짝을 Gemma 에게 뜻으로 한 번 더 묻는다 (asked.match_by_meaning). 물은 대상은 사용자의
+    # 말이고 답의 지표는 시스템 이름이라, 끄면 규칙이 못 잡는 말을 빠진 대상으로 세어 다른 표 값을
+    # 덧붙인다. Gemma 를 못 쓰면 묻지 않는다 (ASKED_SAME_LLM=false 로 끔)
+    asked_same_llm: bool = True
     # 답 판정 입력에 "고른 항목이 그 표의 합계 칸일 때 같은 축의 다른 칸 이름"을 더한다. 판정은 고른
     # 칸 이름만 봐서, 조건을 버린 전체 값('가구-계')을 표 제목만 보고 통과시켰다
     # (JUDGE_SIBLING_CELLS)
     judge_sibling_cells: bool = True
+    # 답 판정 입력에 "표에서 바로 계산한 답이 쓴 통계표의 집계 대상(통계표 주석)"을 더한다. 판정은
+    # 표 이름만 봐서, 질문의 기준('90일 초과')과 표의 기준('1년 초과')이 다른 답을 통과시켰다
+    # (JUDGE_TABLE_SCOPE)
+    judge_table_scope: bool = True
     # 이어 묻는 말 판단을 LLM이 먼저: 직전 질문 · 조건 · 답을 주고
     # followup / new / unclear 와 혼자 서는 완전한 질문 한 문장을 받아 새 질문 경로에 넣는다.
     # 켜지면 ratio_followup 부터 뒤의 코드 규칙(비율 후속 · 지역만 바꾸기 · 구별로 · 구성비로 ·
@@ -80,8 +89,10 @@ class Settings(BaseSettings):
     gemma_api_key: str = ""
     gemma_model: str = "gemma-4-31b"
     gemma_timeout: float = 30.0
-    # 통합 보고서 문장을 쓰는 LLM과 생성 전체 시간 제한 (넘으면 504, 보고서는 그대로 draft)
-    report_llm: Literal["hcx", "gemma"] = "hcx"
+    # 보고서 에이전트 · 보고서 문장을 쓰는 LLM과 생성 전체 시간 제한
+    # (넘으면 504, 보고서는 그대로 draft).
+    # auto: Gemma 를 먼저 쓰고, 닿지 않거나 오류면 HCX-007 (GEMMA_BASE_URL 이 없으면 HCX-007)
+    report_llm: Literal["auto", "hcx", "gemma"] = "auto"
     report_timeout: float = 30.0
 
     api_docs: bool = False

@@ -1372,7 +1372,6 @@ WHOLE_TALK = re.compile(
     r".{0,15}?(?:요약|정리)"
 )
 HISTORY = 10
-YEAR_IN_TEXT = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 
 
 def whole_talk_summary_request(question: str, answered: list[dict] | None = None) -> bool:
@@ -1433,7 +1432,7 @@ def talk_scope(question: str) -> dict[str, set]:
     return {
         "indicators": {name for *_, name in indicators.find_in_text(question) or []},
         "regions": regions,
-        "years": {int(y) for y in YEAR_IN_TEXT.findall(question)},
+        "years": {int(y) for y in timeref.BARE_YEAR.findall(question)},
     }
 
 
@@ -1459,7 +1458,7 @@ def in_scope(fig: dict, scope: dict[str, set]) -> bool:
         if not any(region in labels for region in scope["regions"]):
             return False
     if scope["years"]:
-        said = [int(y) for y in YEAR_IN_TEXT.findall(str(cond.get("period") or ""))]
+        said = [int(y) for y in timeref.BARE_YEAR.findall(str(cond.get("period") or ""))]
         if not said or not any(min(said) <= y <= max(said) for y in scope["years"]):
             return False
     return True
@@ -3956,23 +3955,19 @@ def _fix_cells(res: dict, tbl_id: str, missing: str) -> list[str]:
     표 이름은 보지 않는다: 여러 항목을 나열한 표 이름(출생아수 · 출생성비 …)이 맞는 칸까지 가린다"""
     dims, region_dim, _ = dynamic_indicator.schema(tbl_id)
     used = _used_codes(res, tbl_id, dims)
-    topic = search_norm((res.get("parsed") or {}).get("indicator") or "")
+    topic = indicators._norm((res.get("parsed") or {}).get("indicator") or "")
     by_no = {d.no: d for d in dims}
     out = []
     for no, codes in dynamic_indicator._text_hits(missing, dims, {region_dim}).items():
         for code in codes:
             name = by_no[no].codes[code]
-            n = search_norm(_UNIT_TAIL.sub("", name))
+            n = indicators._norm(_UNIT_TAIL.sub("", name))
             if (no, code) in used or not n or len(by_no[no].codes) == 1:
                 continue  # 칸이 하나뿐인 분류는 다시 고를 칸이 없다 (계산 기록에도 안 남는다)
             if topic and (n in topic or topic in n):
                 continue
             out.append(name)
     return out
-
-
-def search_norm(text: str) -> str:
-    return re.sub(r"\s+", "", text or "")
 
 
 def repick_blocked(res: dict, verdict: dict) -> str | None:
@@ -4039,7 +4034,7 @@ async def repick_cells(
     out["hits"] = hits[:5]
     if checked is not None:
         out["check"] = checked.as_trace()
-    if calc and not any(word in search_norm(h) for word in calc for h in hits):
+    if calc and not any(word in indicators._norm(h) for word in calc for h in hits):
         return {**out, "cells": False, "fits": True, "blocked": f"계산이 필요한 지적 ({calc[0]})"}
     # 주제: 질문의 일상어('애 많이 낳는')가 칸에 글자로 안 닿아도, 판정 지적이 그 표의 칸을
     # 가리키면(합계출산율) 표는 맞다고 본다
@@ -4621,9 +4616,10 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
                 continue
             flow.add("다시 계산", "실패", f"{how}: 계산하지 못함 → 다음 행동")
             continue
-        if not no_value and same_numbers(cur.get("result"), again.get("result")):
-            # 다른 칸 · 표 · 계획으로 다시 했는데 숫자가 지금 답과 같다: 판정을 다시 부르지 않고
-            # 다음 행동으로 (같은 숫자를 다른 표에서 다시 가져온 경우)
+        if not no_value and same_answer(cur.get("result"), again.get("result")):
+            # 다른 칸 · 계획으로 다시 했는데 숫자도 출처 표도 지금 답과 같다: 판정을 다시 부르지
+            # 않고 다음 행동으로. 숫자가 같아도 출처 표가 바뀌었으면 다른 답이라 아래에서 다시
+            # 판정한다 (틀린 표의 답을 맞는 표에서 다시 계산한 답이 버려졌다, #297 리뷰)
             flow.add("다시 계산", "같은 답", f"{how}: 숫자가 지금 답과 같음 → 다음 행동")
             attempt["same"] = True
             continue
@@ -4912,6 +4908,17 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
         return False
     if need and need.get("same_one"):
         res.setdefault("trace", {})["asked_gap"] = need  # 이름만 다른 같은 대상으로 봤다
+    if need and need.get("same"):
+        # 글자 · 규칙은 다르다 했지만 뜻으로 같은 대상인지 물은 짝 (ASKED_SAME_LLM): 빠진 것이
+        # 없어도 무엇을 같다 · 다르다고 봤는지 남긴다
+        res.setdefault("trace", {})["asked_same"] = need["same"]
+        flow.add(
+            "질문 분해",
+            "뜻 맞추기",
+            " · ".join(
+                f"'{x['span']}' {'=' if x['answered'] else '≠'} {x['answer']}" for x in need["same"]
+            )[:200],
+        )
     if not need or not (need["missing"] or need["out"] or need.get("extra")):
         return False
     trace = res.setdefault("trace", {})
@@ -4977,6 +4984,10 @@ async def _fill_missing(
         trace["asked_dropped"] = [name for name, _ in have if name in drop]
         have = kept
     cells = {multi_indicator._cell_key(r["result"]) for _, r in have}
+    values: dict[tuple, list[str]] = {}
+    for name, r in have:
+        if v := _value_key(r.get("result") or {}):
+            values.setdefault(v, []).append((r.get("result") or {}).get("indicator") or name)
     added: list[tuple[str, dict]] = []
     missed: list[tuple[str, dict | None]] = []
     for span in spans:
@@ -4990,12 +5001,16 @@ async def _fill_missing(
         if cell and cell in cells:
             trace.setdefault("asked_same_cell", []).append(span)
             continue
-        if any(_same_figure(r.get("result"), (computed or {}).get("result")) for _, r in have):
-            # 다른 표에서 같은 지역 · 연도 · 단위의 같은 숫자: 이름만 달랐던 같은 대상이다
-            # ('둘째 아이 이상 출생 수' ↔ 사전 '둘째 이상 출생아 수'가 한 답에 두 번 나왔다)
+        value = _value_key((computed or {}).get("result") or {})
+        new_names = [span, ((computed or {}).get("result") or {}).get("indicator")]
+        if value and any(not _surely_other(new_names, n) for n in values.get(value, [])):
+            # 표는 달라도 같은 지역 · 같은 해의 같은 값이다: 두 번 말하지 않는다. 서로 다른 사전
+            # 지표(출생아 수 5명 · 사망자 수 5명)는 숫자가 같아도 다른 값이라 둘 다 남긴다
             trace.setdefault("asked_same_value", []).append(span)
             continue
         cells.add(cell)
+        if value:
+            values.setdefault(value, []).append(new_names[1] or span)
         added.append((span, computed))
     both = (
         multi_indicator.side_by_side(asked, parsed, [*have, *added], trace, allow_partial=True)
@@ -5012,6 +5027,25 @@ async def _fill_missing(
     for span, found in missed:
         res["answer"] = f"{res.get('answer') or ''}\n※ {_also_asked_note(span, found)}"
         res["also_missing"] = res.get("also_missing") or span
+
+
+def _value_key(result: dict) -> tuple | None:
+    """값 하나짜리 답의 (지역, 연도, 단위, 값). 값이 하나가 아니면(추이 · 순위 · 나눈 답) None"""
+    value = result.get("value")
+    if isinstance(value, bool) or not isinstance(value, int | float) or result.get("series"):
+        return None
+    return (result.get("region"), result.get("year"), result.get("unit"), round(float(value), 4))
+
+
+def _surely_other(new_names: list[str | None], answered: str | None) -> bool:
+    """새로 구한 값(물은 구절 · 그 값의 지표 이름)과 이미 답한 지표가 서로 다른 사전 지표인가.
+    한쪽이라도 사전 이름이 아니면(표 경로가 지은 이름 · 일상어) 모른다 → False"""
+    from app.agent import plan as planner
+
+    have = planner.dict_name(answered)
+    if not have:
+        return False
+    return any((name := planner.dict_name(n)) and name != have for n in new_names if n)
 
 
 def _over_limit_note(spans: list[str], limit: int) -> str:
@@ -5069,11 +5103,6 @@ async def _axis_rank(asked: str, parsed: dict, trace: dict) -> dict | None:
     return None
 
 
-def _same_figure(a: dict | None, b: dict | None) -> bool:
-    """두 결과의 숫자 · 단위 · 연도와 지역이 모두 같은가"""
-    return same_numbers(a, b) and (a or {}).get("region") == (b or {}).get("region")
-
-
 def same_number(a: dict | None, b: dict | None) -> bool:
     """두 결과가 값 하나짜리이고 값 · 단위 · 연도가 같은가 (사전 답과 표 경로 답이 같은 숫자인지)"""
     if not a or not b or a.get("status") != "ok" or b.get("status") != "ok":
@@ -5106,6 +5135,20 @@ def same_numbers(a: dict | None, b: dict | None) -> bool:
         return True
     na, nb = _numbers(a), _numbers(b)
     return na is not None and na == nb
+
+
+def _source_tables(result: dict | None) -> frozenset:
+    """결과가 값을 읽은 통계표들 (지표 · 지역마다 나눈 답은 부분마다)"""
+    return frozenset(
+        str(p.get("tbl_id") or p.get("source"))
+        for p in answer_judge.leaves(result or {})
+        if p.get("tbl_id") or p.get("source")
+    )
+
+
+def same_answer(a: dict | None, b: dict | None) -> bool:
+    """다시 계산한 답이 지금 답과 같은 답인가: 숫자가 같고 값을 읽은 통계표도 같다"""
+    return same_numbers(a, b) and _source_tables(a) == _source_tables(b)
 
 
 def _one_indicator(computed: dict | None) -> bool:

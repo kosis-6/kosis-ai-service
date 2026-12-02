@@ -87,16 +87,7 @@ def _hint_lines(hint: dict | None) -> list[str]:
 
 @llm_calls.staged("recell")
 async def judge(text: str) -> tuple[dict | None, str]:
-    def request(llm: str):
-        messages = [{"role": "system", "content": prompt.SYSTEM}, {"role": "user", "content": text}]
-        return messages, {
-            "thinking": {"effort": "none"},
-            "maxCompletionTokens": MAX_TOKENS,
-            "temperature": 0,
-            "responseFormat": {"type": "json", "schema": prompt.schema()},
-        }
-
-    result, llm = await search_llm.ask(MODEL, request)
+    result, llm = await search_llm.ask_json(MODEL, prompt.SYSTEM, text, prompt.schema(), MAX_TOKENS)
     raw, _ = llm_json.loads(result.content)
     return raw, llm
 

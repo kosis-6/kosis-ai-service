@@ -725,3 +725,20 @@ def test_filter_phrase_is_left_to_the_gate_when_meaning_check_agreed(
     res = {"status": "ok", "parsed": {}, "trace": {"dict_meaning": {"same": True, "why": ""}}}
     assert asyncio.run(ask_session._composite(q, res, None)) is None
     assert asked == [q]
+
+
+def test_getter_keeps_regions_the_ranking_left_out_for_no_data(monkeypatch) -> None:
+    """전체 지역을 가져올 때 값이 없어 순위에서 빠진 지역을 표에 남긴다 (meta no_data):
+    합계 단계가 빼고 모은 지역으로 밝힌다 (#302 리뷰)"""
+    from app.services import multi_indicator
+
+    async def one(asked, p, found, target, kind=None):
+        ranking = [{"region": "서울", "value": 20.0}, {"region": "부산", "value": 28.0}]
+        result = {"status": "ok", "year": 2025, "unit": "명", "ranking": ranking}
+        return {"status": "ok", "result": {**result, "missing_regions": ["대구"]}}, {"dynamic": []}
+
+    monkeypatch.setattr(multi_indicator, "_one", one)
+    targets = [{"span": "출생아 수", "question": "출생아 수", "conditions": {}}]
+    getter = composite.Getter("질문", {}, {}, targets, {})
+    t = asyncio.run(getter(0, "all", ["latest"]))
+    assert t.regions() == ["서울", "부산"] and t.meta["no_data"] == ["대구"]

@@ -425,8 +425,9 @@ def user_text(
     parsed: dict[str, Any] | None,
     result: dict[str, Any] | None,
     today: date | None = None,
+    scope: str = "",
 ) -> str | None:
-    """판정에 보내는 글. 요약할 답이 없으면 None"""
+    """판정에 보내는 글. 요약할 답이 없으면 None. scope 는 table_scope 가 만든 줄"""
     summary = describe(result, parsed)
     if not summary:
         return None
@@ -446,6 +447,8 @@ def user_text(
     lines += ["결과: 답함", summary]
     if get_settings().judge_sibling_cells and (cells := total_cell_siblings(result)):
         lines.append(cells)
+    if scope:
+        lines.append(scope)
     return "\n".join(lines)
 
 
@@ -506,19 +509,63 @@ async def _ask(text: str) -> dict[str, Any] | None:
     result = await search_llm.GemmaClient(retry_waits=()).chat(
         MODEL,
         [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
-        thinking={"effort": "none"},
-        maxCompletionTokens=MAX_TOKENS,
-        temperature=0,
-        responseFormat={"type": "json", "schema": SCHEMA},
+        **search_llm.json_options(SCHEMA, MAX_TOKENS),
     )
     return llm_json.loads(result.content)[0]
+
+
+MAX_SCOPE_LINES = 2
+MAX_SCOPE_TABLES = 3  # 나눠 답한 결과에서 집계 대상 줄을 붙일 통계표 수
+
+
+def scope_line(table: dict[str, Any] | None) -> str:
+    """통계표 한 건의 집계 대상 안내(통계표 주석에서 뽑은 줄)를 판정 입력 한 줄로"""
+    from app.services import notices
+
+    lines = notices.scope(table)[:MAX_SCOPE_LINES] if table else []
+    if not lines:
+        return ""
+    return "이 통계표가 세는 대상 (통계표 주석): " + " / ".join(lines)
+
+
+async def table_scope(result: dict[str, Any] | None) -> str:
+    """표에서 바로 계산한 답(사전에 없는 지표)이 쓴 통계표의 집계 대상 줄. 판정은 표 이름만
+    봐서 표가 무엇을 세는지 모른다: 질문은 '90일 초과 체류'인데 '체류기간 1년 초과'를 세는
+    표의 값을 통과시켰다 (12/01). 사전 답 · 못 찾은 표 · 주석에 집계 대상이 없는 표는 빈 글"""
+    if not get_settings().judge_table_scope:
+        return ""
+    # 지표마다 나눠 답한 결과는 표가 부분마다 있다: 맨 위만 보면 다른 지표와 함께 물은 답에서
+    # 집계 대상 줄이 빠진다
+    parts = [p for p in leaves(result or {}) if p.get("tbl_id") and p.get("method") == "dynamic"]
+    if not parts:
+        return ""
+    try:
+        from app.services import search
+
+        tables = await search.load_tables()
+    except Exception as e:
+        logger.warning("판정 입력의 집계 대상 줄 생략: %s: %s", type(e).__name__, e)
+        return ""
+    by_id = {t.get("tbl_id"): t for t in tables}
+    lines: list[str] = []
+    seen: set[str] = set()
+    for p in parts:
+        if p["tbl_id"] in seen:
+            continue
+        seen.add(p["tbl_id"])
+        if not (line := scope_line(by_id.get(p["tbl_id"]))):
+            continue
+        # 부분이 여럿이면 어느 지표의 표인지 붙인다
+        name = p.get("indicator") or p.get("subject")
+        lines.append(f"[{name}] {line}" if len(parts) > 1 and name else line)
+    return "\n".join(lines[:MAX_SCOPE_TABLES])
 
 
 async def verdict(
     question: str, parsed: dict[str, Any] | None, result: dict[str, Any] | None
 ) -> dict[str, Any] | None:
     """이 답의 판정 {"reason", "missing", "verdict", "ms"}. 판정하지 못하면 None (답은 그대로)"""
-    text = user_text(question, parsed, result)
+    text = user_text(question, parsed, result, scope=await table_scope(result))
     if text is None:
         return None
     start = time.perf_counter()

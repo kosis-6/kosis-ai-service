@@ -17,18 +17,9 @@ IND_KEYS = ("span", "search", "dict", "scope", "role", "override", "no_inherit")
 
 @llm_calls.staged("plan")
 async def call(question: str) -> Plan:
-
-    def request(llm: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        system = SYSTEM_GEMMA if llm == "gemma" else SYSTEM
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": question}]
-        return messages, {
-            "thinking": {"effort": "none"},
-            "maxCompletionTokens": MAX_TOKENS,
-            "temperature": 0,
-            "responseFormat": {"type": "json", "schema": SCHEMA},
-        }
-
-    result, _ = await search_llm.ask(MODEL, request)
+    result, _ = await search_llm.ask_json(
+        MODEL, lambda llm: SYSTEM_GEMMA if llm == "gemma" else SYSTEM, question, SCHEMA, MAX_TOKENS
+    )
     return parse(result.content)
 
 

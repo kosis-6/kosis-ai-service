@@ -13,12 +13,10 @@ from typing import Any
 
 from psycopg import OperationalError
 
-from app.core.config import get_settings
 from app.core.stats_db import StatsNotLoadedError
 from app.prompts import report as prompt
 from app.services import figure as figure_mod
 from app.services import indicators, llm_calls, llm_json, report_compare, search_llm
-from app.services.hcx_client import HcxClient
 from app.services.josa import josa, ro
 
 logger = logging.getLogger(__name__)
@@ -505,19 +503,16 @@ def subject_of(it: dict) -> str:
 
 
 @llm_calls.staged("report_write")
-async def _ask(messages: list[dict]) -> dict | None:
-    settings = get_settings()
-    client = (
-        search_llm.GemmaClient(retry_waits=()) if settings.report_llm == "gemma" else HcxClient()
-    )
-    result = await client.chat(
+async def _ask(messages: list[dict]) -> tuple[dict | None, str]:
+    """문장 JSON 과 쓴 LLM 이름 (REPORT_LLM=auto 면 Gemma 가 안 될 때 hcx)"""
+    result, used = await search_llm.report_chat(
         MODEL,
         messages,
         thinking={"effort": "none"},
         maxCompletionTokens=MAX_TOKENS,
         temperature=0.2,
     )
-    return llm_json.loads(result.content)[0]
+    return llm_json.loads(result.content)[0], used
 
 
 def _fallback(items: list[dict]) -> dict[str, list[dict]]:
@@ -592,10 +587,10 @@ async def write(
             ),
         },
     ]
-    sections, dropped, how, warnings = None, [], get_settings().report_llm, []
+    sections, dropped, how, warnings = None, [], "", []
     for attempt in range(2):
         try:
-            out = await _ask(messages)
+            out, how = await _ask(messages)
         except Exception as e:  # HCX · Gemma 오류: 코드 문장으로 만든다
             logger.warning("보고서 문장 LLM 실패: %s", e)
             warnings.append("자동 분석 문장을 만들지 못해 코드로 생성한 문장을 실었습니다.")

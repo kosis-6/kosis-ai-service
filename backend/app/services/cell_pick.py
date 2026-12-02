@@ -157,17 +157,7 @@ async def judge(
 ) -> tuple[dict | None, str]:
     user = user_text(question, understanding, tbl_nm, groups)
     shape = prompt.schema({k: len(g.cells) for k, g in zip(keys_of(groups), groups, strict=True)})
-
-    def request(llm: str):
-        messages = [{"role": "system", "content": prompt.SYSTEM}, {"role": "user", "content": user}]
-        return messages, {
-            "thinking": {"effort": "none"},
-            "maxCompletionTokens": MAX_TOKENS,
-            "temperature": 0,
-            "responseFormat": {"type": "json", "schema": shape},
-        }
-
-    result, llm = await search_llm.ask(MODEL, request)
+    result, llm = await search_llm.ask_json(MODEL, prompt.SYSTEM, user, shape, MAX_TOKENS)
     raw, salvaged = llm_json.loads(result.content)
     if salvaged and raw is not None:
         raw["_salvaged"] = True
