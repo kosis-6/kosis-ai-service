@@ -982,7 +982,9 @@ COMPARE_WORDS = re.compile(
     r"비교|차이|몇\s*배|보다|대비|vs|더\s*(많|적|높|낮)|어느\s*(게|쪽|것)|뭐가\s*더|뭘\s*더", re.I
 )
 RANK_PARTS = re.compile(
-    r"top\s*\d|상위\s*\d|순위|(가장|제일)\s*(많|적|높|낮)|1위|몇\s*위|(많|높|적|낮)은\s*(순서|순)",
+    r"top\s*\d|상위\s*\d|순위|(가장|제일)\s*(많|적|높|낮)|1위|몇\s*위"
+    # '많은 순으로' · '많은 국적 순서로' (무엇의 순서인지 사이에 말할 수 있다)
+    r"|(많|높|적|낮)은\s*(?:[가-힣]{1,8}\s*)?(?:순서(?:로|대로|가|는)?|순(?:으로|대로)?)(?![가-힣])",
     re.I,
 )
 REGION_RANK = re.compile(r"시도|시군구|지역|곳|어디|구별|도시|광역시")
@@ -1021,8 +1023,24 @@ def _term_name(term: str) -> str:
     return " ".join(name.replace("_", " ").split()) or term
 
 
+# 비교 말 뒤에 꾸밈을 받는 말이 오면('나이 더 많은 경우') 견주라는 말이 아니라 대상의 조건이다.
+# '더 많은 쪽 · 것 · 곳 · 지역'은 견주는 말이다
+COMPARE_MODIFIES = re.compile(r"은\s*(?!쪽|것|곳|편|지역|나라|시도|시군구)[가-힣]")
+
+
+def _compare_is_condition(question: str) -> bool:
+    """비율을 묻는 질문의 비교 말이 모두 대상을 꾸미는 말인가 ('초혼 부부 중 아내가 나이 더 많은
+    경우 비율'): 그러면 두 칸을 견주지 않고 그 대상의 비율을 낸다"""
+    if not PCT_ASK.search(question):
+        return False
+    hits = list(COMPARE_WORDS.finditer(question))
+    return bool(hits) and all(
+        h[0].startswith("더") and COMPARE_MODIFIES.match(question, h.end()) for h in hits
+    )
+
+
 def _multi_op(question: str) -> str | None:
-    if COMPARE_WORDS.search(question):
+    if COMPARE_WORDS.search(question) and not _compare_is_condition(question):
         return "compare"
     if SUM_WORDS.search(question):
         return "sum"
@@ -1078,6 +1096,16 @@ def _axis_words(axis: str) -> set[str]:
     return {a, _norm(AXIS_SYNONYMS.get(a, a))}
 
 
+def _stem_aliases(d: Dim) -> set[str]:
+    """분류 이름의 어간과 같은 축을 부르는 말들. 동의어 표를 양쪽으로 읽는다: 표가 '국가별'이고
+    질문이 '국적'이어도 ('국가' → 국적 ← '나라') 같은 축이다"""
+    stem = _norm(re.sub(r"(별|구분)$", "", re.sub(r"\(.*?\)", "", d.name)))
+    if not stem:
+        return set()
+    key = AXIS_SYNONYMS.get(stem, stem)
+    return {stem, key} | {w for w, k in AXIS_SYNONYMS.items() if k == key}
+
+
 def _rank_dim(
     question: str, dims: list[Dim], region_dim: int | None, tbl_nm: str, axis: str | None = None
 ) -> Dim | None:
@@ -1088,16 +1116,15 @@ def _rank_dim(
     if axis:
         words = _axis_words(axis)
         for d in dims:
-            stem = _norm(re.sub(r"(별|구분)$", "", re.sub(r"\(.*?\)", "", d.name)))
-            if d.no not in (0, region_dim) and stem and any(w in stem or stem in w for w in words):
+            stems = _stem_aliases(d)
+            if d.no not in (0, region_dim) and any(w in s or s in w for w in words for s in stems):
                 return d
         return None
     if not RANK_PARTS.search(question) or REGION_RANK.search(question):
         return None
     q = _norm(question)
     for d in dims:
-        stem = _norm(re.sub(r"(별|구분)$", "", re.sub(r"\(.*?\)", "", d.name)))
-        if d.no not in (0, region_dim) and len(stem) >= 2 and stem in q:
+        if d.no not in (0, region_dim) and any(len(s) >= 2 and s in q for s in _stem_aliases(d)):
             return d
     for axis, pattern in RANK_AXIS_WORDS.items():
         if pattern.search(question):
@@ -4606,6 +4633,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
             filled_note = f"{year}년 값이 아직 없는 칸이 있어 {filled}년 값으로 계산했습니다"
             year, years = filled, [filled]
     rows, first = [], None
+    code_of: dict[int, str] = {}  # 줄 → 칸 코드 (순위에서 묶음 합계를 표 전체로 다시 확인할 때)
     cells = []  # 계산에 쓴 칸 (lookup 의 source_cell): 지표끼리 같은 칸으로 계산했는지 견준다
     outer = lookup.EMPTY_FLAGS.get()
     for code, label in zip(op["codes"], op["labels"], strict=True):
@@ -4636,6 +4664,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         rows.append(
             {"label": label, "value": total_of_code, **({"hidden": True} if hidden else {})}
         )
+        code_of[id(rows[-1])] = code
     # 표에 이름이 같은 칸이 둘 있고 한쪽만 값이 있으면 빈 쪽을 뺀다 (DT_1B85B21 '몽골' 1928 · 1929:
     # "몽골: 자료 없음"과 "몽골: 54건"이 함께 나갔다, 11/30 S-40)
     filled = {x["label"] for x in rows if x["value"] is not None}
@@ -4734,6 +4763,11 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     else:
         m = TOP_N.search(question)
         n = int(m[1] or m[2]) if m else (parsed.get("top") or 3)
+        nested = _confirmed_totals(spec, op["col"], rows, code_of)
+        valid = [x for x in valid if not any(x is t for t in nested)]
+        kinds = [x for x in valid if not _not_a_category(x["label"], op.get("dim") or "")]
+        outside = [x for x in valid if x not in kinds] if len(kinds) >= 2 else []
+        valid = kinds if len(kinds) >= 2 else valid
         rest = sum(x["value"] for x in valid[1:])
         if len(valid) > 2 and valid[0] is rows[0] and rest and valid[0]["value"] >= rest * 0.95:
             valid = valid[1:]
@@ -4744,6 +4778,12 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
             f"가장 많은 {len(top)}개는 {listed}입니다."
         )
         lines = [f"{i}. {x['label']}: {val(x['value'])}" for i, x in enumerate(top, 1)]
+        if nested:
+            names = ", ".join(x["label"] for x in nested)
+            lines.append(f"※ {names}: 다른 칸들의 합계라 순위에서 뺐습니다.")
+        if outside:
+            names = ", ".join(x["label"] for x in outside)
+            lines.append(f"※ {names}: {op.get('dim')}의 갈래가 아니라 순위에서 뺐습니다.")
         if hidden:
             names = ", ".join(x["label"] for x in hidden)
             lines.append(f"※ {names}: 값이 'X'(비밀보호로 비공개)라 순위에서 뺐습니다.")
@@ -4788,6 +4828,63 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         "sources": qa.sources(result),
         "trace": {},
     }
+
+
+def _not_a_category(label: str, axis: str) -> bool:
+    """분류 순위에 넣지 않는 칸: 값을 모르는 칸('미상')과 그 분류를 갖지 않은 칸('종교' 순위의
+    '종교없음'). 둘 다 그 분류의 갈래가 아니다"""
+    name = _norm(label)
+    stem = _norm(re.sub(r"(별|구분)$", "", re.sub(r"\(.*?\)", "", axis)))
+    return name == "미상" or (bool(stem) and name == f"{stem}없음")
+
+
+def _nested_totals(rows: list[dict]) -> list[tuple[int, list[int]]]:
+    """뒤따르는 칸들을 더한 값과 같은 칸(묶음 합계)의 자리와 그 칸들의 자리. 합계 이름이 없는
+    분류는 이름으로 가릴 수 없어 값으로 가린다 ('내국인' = 종교있음 + 종교없음 + 미상, '종교있음' =
+    불교 + … + 기타). 뒤에서부터 보며 묶음으로 확인한 칸은 그 칸들 대신 묶음 하나로 센다. 칸 둘
+    이상의 합과 같아야 묶음으로 본다"""
+    top: list[int] = []  # 뒤쪽 칸 가운데 아직 어느 묶음에도 들지 않은 칸 (앞에서부터)
+    totals = []
+    for i in range(len(rows) - 1, -1, -1):
+        v = rows[i]["value"]
+        if v is not None and v > 0:
+            tol = max(0.5, abs(v) * 1e-6)
+            run = 0.0
+            for k, j in enumerate(top):
+                if rows[j]["value"] is None:
+                    break
+                run += rows[j]["value"]
+                if k >= 1 and abs(run - v) <= tol:
+                    totals.append((i, top[: k + 1]))
+                    top = top[k + 1 :]
+                    break
+                if run > v + tol:
+                    break
+        top.insert(0, i)
+    return sorted(totals)
+
+
+def _confirmed_totals(spec: dict, col: str, rows: list[dict], code_of: dict[int, str]) -> list:
+    """_nested_totals 가 고른 묶음 합계 가운데 표 전체(모든 지역 · 연도)에서도 합이 맞는 줄.
+    작은 값끼리는 한 곳에서 우연히 합이 맞을 수 있다 ('태국 5 = 중국 3 + 베트남 2').
+    표 전체를 볼 수 없으면(칸만 받은 표) 이 한 곳의 합으로 본다"""
+    src = spec["sources"][0]
+    fixed = {k: v for k, v in (src.get("filters") or {}).items() if k != col}
+    item = None if col == "item_id" else src.get("item_id")
+    out = []
+    for i, members in _nested_totals(rows):
+        num = [code_of[id(rows[j])] for j in members]
+        pairs = []
+        if partial_table.active(src["table"]) is None:
+            try:
+                got = _part_rows(src["table"], col, num, code_of[id(rows[i])], fixed, item)
+            except Exception:
+                logger.exception("묶음 합계 확인 실패: %s", src["table"])
+                continue
+            pairs = [(n, d) for n, d in got if n is not None and d is not None]
+        if all(abs(n - d) <= max(0.5, abs(d) * 1e-6) for n, d in pairs):
+            out.append(rows[i])
+    return out
 
 
 def population_limit_answer(

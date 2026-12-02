@@ -447,6 +447,36 @@ def _compute_movement(q, kind, sex, ages):
             "reason": "전출지·전입지별 이동자 수 표에서 요청하신 조건의 값을 계산할 수 없습니다.",
         }
     year = q.get("year") or q.get("end_year")
+    routes = q.get("movement_routes") or [q["movement_route"]]
+    if len(routes) > 1 and kind != "trend":
+        parts = [_route_value(q, route, year, sex, reason) for route in routes]
+        return _routes_compared(parts)
+    return _route_value(q, [origin, destination], year, sex, reason, kind)
+
+
+def _routes_compared(parts):
+    """경로마다 낸 이동자 수를 지역 비교 꼴로 견준다 ('부산 → 경남'과 '경남 → 부산')"""
+    if bad := next((p for p in parts if p.get("status") != "ok"), None):
+        return bad
+    ordered = sorted(parts, key=lambda p: (p.get("value") is None, -(p.get("value") or 0)))
+    valid = [p for p in ordered if p.get("value") is not None]
+    first = parts[0]
+    keep = ("indicator", "kind", "unit", "formula", "year", "sex", "source", "basis", "tbl_id")
+    out = {k: first[k] for k in (*keep, "url") if k in first}
+    out.update(
+        status="ok",
+        values=[{"region": p["region"], "value": p.get("value")} for p in ordered],
+        highest=valid[0]["region"] if valid else None,
+        lowest=valid[-1]["region"] if valid else None,
+        gap=valid[0]["value"] - valid[-1]["value"] if len(valid) >= 2 else None,
+        gap_unit=lookup.diff_unit(first),
+        notes=list(dict.fromkeys(n for p in parts for n in p.get("notes") or [])),
+    )
+    return out
+
+
+def _route_value(q, route, year, sex, reason, kind="value"):
+    origin, destination = route
     resolved = [indicators.resolve_region(name, year) for name in (origin, destination)]
     for reg in resolved:
         if reg["status"] != "ok":

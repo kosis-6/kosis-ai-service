@@ -555,15 +555,22 @@ def correct(question, parsed, today=None):
     _one_region_years(parsed, fix)
     measures._scope_pairs(question, parsed, fix)
     if (
-        (route := _movement_route(question))
+        (routes := _movement_routes(question))
         and not parsed.get("indicators")
         and not parsed.get("cross")
         and parsed.get("type") in ("value", "compare", "trend")
     ):
+        route = routes[0]
         parsed["movement_route"] = route
         fix("indicator", "이동자 수", "전출지와 전입지를 함께 물음")
-        fix("regions", list(route), "질문의 전출지와 전입지")
-        if parsed.get("type") != "trend":
+        places = list(dict.fromkeys(place for r in routes for place in r))
+        fix("regions", places, "질문의 전출지와 전입지")
+        if len(routes) > 1 and parsed.get("type") != "trend":
+            # 경로 여럿('부산에서 경남으로 · 경남에서 부산으로'): 경로마다 값을 내어 견준다.
+            # 첫 경로 하나로 답하면 견줄 다른 방향이 말없이 빠진다
+            parsed["movement_routes"] = routes
+            fix("type", "compare", "이동 경로 여럿을 견줌")
+        elif parsed.get("type") != "trend":
             fix("type", "value", "한 이동 경로의 값")
         parsed["grounded"] = True
         parsed.pop("unsupported", None)
@@ -658,16 +665,23 @@ def _stock_months(parsed, fix):
         fix("type", "compare", "여러 지역의 달 값")
 
 
-def _movement_route(question):
+def _movement_routes(question):
+    """질문의 '○○에서 △△로' 이동 경로들 (말한 차례대로, 같은 경로는 한 번)"""
     if not MOVE_WORD.search(question) or MOVE_OTHER_TOPIC.search(question):
-        return None
+        return []
     mentions = indicators.region_mentions(question)
+    routes = []
     for (_, end, origin), (start, dest_end, destination) in zip(
         mentions, mentions[1:], strict=False
     ):
-        if question[end:start].strip() == "에서" and MOVE_TO.match(question, dest_end):
-            return [origin, destination]
-    return None
+        route = [origin, destination]
+        if (
+            question[end:start].strip() == "에서"
+            and MOVE_TO.match(question, dest_end)
+            and route not in routes
+        ):
+            routes.append(route)
+    return routes
 
 
 # '서울에서 전출한 사람들이 … 옮겨 간 시도' · '경기로 이사 온 사람은 어디에서 왔어'

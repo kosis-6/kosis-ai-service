@@ -1023,3 +1023,88 @@ def test_unpublished_month_names_the_latest_month() -> None:
 )
 def test_said_order_reads_rank_order_from_words(question, low) -> None:
     assert qa.said_order(question) is low
+
+
+def test_future_compare_answers_every_region_with_projections(monkeypatch) -> None:
+    """'2052년 세종과 전남 고령 인구 비율 차이': 기간 밖 미래 해는 모든 지역의 장래추계로 견준다.
+    첫 지역 하나의 추계값만 내면 물은 차이가 빠진다"""
+    from app.services import indicators
+
+    values = {"36": ("세종특별자치시", 29.3), "46": ("전라남도", 49.6)}
+
+    def projection(name, code, year):
+        region, value = values[code]
+        return {
+            "status": "ok",
+            "indicator": name,
+            "region": region,
+            "year": year,
+            "value": value,
+            "unit": "%",
+            "is_projection": True,
+            "scenario": "중위 추계",
+            "source": "장래추계 출처",
+            "basis": "장래추계 기준",
+            "tbl_id": "DT_1BPB002",
+            "notes": [f"{region} 참고"],
+        }
+
+    monkeypatch.setattr(indicators, "projection", projection)
+    bad = {"status": "out_of_range", "reason": "범위 밖입니다.", "suggestion": {"status": "ok"}}
+    regs = [{"region_code": "36"}, {"region_code": "46"}]
+    ind = {"kind": "ratio", "unit": "%"}
+    out = indicators._with_projection_compare(bad, "고령인구 비율", ind, regs, 2052)
+    got = out["suggestion"]
+    assert [v["value"] for v in got["values"]] == [49.6, 29.3]
+    assert got["gap"] == 20.3 and got["gap_unit"] == "%p"
+    text = qa.summary(out)
+    assert "전라남도가 세종특별자치시보다 20.3%p 높습니다" in text
+    assert "실제 통계가 아닌 추계값" in text
+    # 한 지역이라도 추계값이 없으면 바꾸지 않는다
+    values["46"] = ("전라남도", None)
+    bad = {"status": "out_of_range", "reason": "범위 밖입니다.", "suggestion": {"status": "ok"}}
+    kept = indicators._with_projection_compare(bad, "고령인구 비율", ind, regs, 2052)
+    assert kept["suggestion"] == {"status": "ok"}
+
+
+def test_movement_routes_both_directions_are_compared(monkeypatch) -> None:
+    """'부산에서 경남으로 이사한 사람이랑 경남에서 부산으로 이사한 사람 중 어느 쪽이 많아':
+    경로 둘을 읽어 경로마다 값을 내고 견준다 (첫 경로 하나로 답하지 않는다)"""
+    from app.services import indicators
+    from app.services.qa import correction, figures
+
+    monkeypatch.setattr(indicators, "_region_names", lambda: ["부산", "경남"])
+    q = "지난해 부산에서 경남으로 이사한 사람이랑 경남에서 부산으로 이사한 사람 중 어느 쪽이 많아?"
+    assert correction._movement_routes(q) == [["부산", "경남"], ["경남", "부산"]]
+    assert correction._movement_routes("부산에서 경남으로 이사한 사람 수") == [["부산", "경남"]]
+
+    names = {"부산": ("21", "부산광역시"), "경남": ("38", "경상남도")}
+
+    def resolve_region(name, year=None, **kw):
+        code, display = names[name]
+        return {"status": "ok", "kind": "시도", "region_code": code, "display": display}
+
+    counts = {("부산광역시", "38"): 43163, ("경상남도", "21"): 40742}
+
+    def value(sp, region, year, sex="계", ages=None):
+        to = sp["sources"][0]["filters"]["c2_id"]
+        return {
+            "status": "ok",
+            "indicator": "이동자 수",
+            "kind": "count",
+            "unit": "명",
+            "year": year,
+            "sex": sex,
+            "value": counts[(region, to)],
+            "notes": [],
+        }
+
+    monkeypatch.setattr(indicators, "resolve_region", resolve_region)
+    monkeypatch.setattr(figures.lookup, "value", value)
+    p = {"year": 2025, "movement_route": ["부산", "경남"]}
+    p["movement_routes"] = [["부산", "경남"], ["경남", "부산"]]
+    r = figures._compute_movement(p, "compare", "계", None)
+    assert [v["region"] for v in r["values"]] == ["부산광역시 → 경상남도", "경상남도 → 부산광역시"]
+    assert r["gap"] == 2421
+    text = qa.summary(r)
+    assert "43,163명" in text and "40,742명" in text and "2,421명" in text

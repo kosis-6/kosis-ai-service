@@ -1,6 +1,7 @@
 import json
 import re
 import tomllib
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
@@ -1295,15 +1296,51 @@ def _trend_change(raw, ind):
     return change
 
 
+def _with_projection_compare(bad, name, ind, regs, year):
+    """기간 밖 미래 해를 견주는 질문: 첫 지역 하나의 장래추계 대안을 모든 지역의 추계값 비교로
+    바꾼다 (한 지역 값만 내면 견준 차이가 빠진다). 한 지역이라도 추계값이 없으면 그대로 둔다"""
+    if (
+        len(regs) < 2
+        or bad.get("status") != "out_of_range"
+        or (bad.get("suggestion") or {}).get("status") != "ok"
+    ):
+        return bad
+    projs = [projection(name, reg["region_code"], year) for reg in regs]
+    if any(p.get("status") != "ok" or p.get("value") is None for p in projs):
+        return bad
+    kind = ind["kind"]
+    ordered = sorted(projs, key=lambda p: -p["value"])
+    gap = _diff(ordered[-1]["value"], ordered[0]["value"], kind)
+    notes = list(dict.fromkeys(n for p in projs for n in p.get("notes") or []))
+    first = projs[0]
+    bad["suggestion"] = {
+        **{k: first[k] for k in ("status", "unit", "is_projection", "scenario") if k in first},
+        **{k: first[k] for k in ("source", "basis", "tbl_id", "url") if k in first},
+        "indicator": name,
+        "kind": kind,
+        "year": year,
+        "region": " · ".join(p["region"] for p in projs),
+        "values": [{"region": p["region"], "value": p["value"]} for p in ordered],
+        "highest": ordered[0]["region"],
+        "lowest": ordered[-1]["region"],
+        "gap": _round(gap, kind) if kind == "count" else round(gap, ind.get("digits", 2)),
+        "gap_unit": _diff_unit(ind),
+        "notes": notes,
+    }
+    return bad
+
+
 def compare(indicator, regions, year, sex="계", ages=None):
     name, ind, regs, err = _prepare(indicator, regions, year, ages)
     if err:
         return err
     _, hi, month_ok = _years_of(ind)
-    monthly = month_ok and year > hi
+    # 월별 자료는 올해까지만 있다. 뒤 해(장래)까지 있다고 보면 기간 밖 확인을 건너뛰어, 그 뒤
+    # 없어진 지역을 '그해에 없던 지역'으로 거절하고 장래추계로 답하지 못한다
+    monthly = month_ok and hi < year <= date.today().year
     for reg in regs:
         if bad := _check(name, ind, reg, year, year, monthly_available=monthly):
-            return bad
+            return _with_projection_compare(bad, name, ind, regs, year)
     comps = _components(
         [r["region_code"] for r in regs], year, year, sex, ind.get("band"), ind.get("area"), ind
     )

@@ -195,8 +195,30 @@ async def choose(
         return None
     log.update(llm=llm, ms=round((time.perf_counter() - start) * 1000), raw=raw)
     picked = decide(raw, groups)
+    if picked is not None:
+        _ratio_part(picked, groups, question)
     log["result"] = result_label(raw, picked)
     return picked
+
+
+RATIO_ASK = re.compile(r"%|퍼센트|비율|비중|몇\s*프로")
+
+
+def _ratio_part(picked: Picked, groups: list[Group], question: str) -> None:
+    """비율을 묻는 질문에서 함께 고른 칸이 '대상 칸 + 그 분류의 합계 칸'이면 대상 칸 하나를 고른
+    것이다: 분모(합계)는 코드가 정한다. 견주거나 더할 칸 묶음으로 두면 계산하지 못하고 버린다"""
+    if picked.together is None or not RATIO_ASK.search(question):
+        return
+    no, codes = picked.together
+    g = next((g for g in groups if g.no == no), None)
+    if g is None:
+        return
+    totals = {c for c, n in g.cells if _compact(n) in TOTAL_NAMES}
+    rest = [c for c in codes if c not in totals]
+    if len(rest) == 1 and len(rest) < len(codes):
+        picked.together = None
+        picked.forced[no] = rest[0]
+        picked.unsure = [x for x in picked.unsure if x.no != no]
 
 
 UNSURE, UNSURE_CUT = "정할 수 없음", "정할 수 없음 (응답 잘림)"

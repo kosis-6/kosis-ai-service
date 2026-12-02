@@ -94,6 +94,11 @@ ASK_PATTERNS = [
         re.compile(rf"{NUM}\s*{UNIT}\s*(?:이상|넘는|넘게)"),
         lambda m: Band(float(m[1]), None, UNITS[m[2]]),
     ),
+    # 임신 주수의 'N주 전(에)' = N주 미만. 년 · 개월의 'N년 전'은 그만큼 앞선 때라 주에만 쓴다
+    (
+        re.compile(rf"{NUM}\s*(주)\s*이?전(?=에|의|[^가-힣]|$)"),
+        lambda m: Band(None, float(m[1]), UNITS[m[2]], open_hi=True),
+    ),
 ]
 
 
@@ -347,7 +352,7 @@ def find(texts: list[str], dims: list[Dim], region_dim: int | None, title: str =
     ]
     for ask, shown, dim_word in [*excluded_asks, *explicit, *included_asks]:
         for d in dims:
-            if d.no == region_dim or d.no in seen:
+            if d.no == region_dim or (d.no in seen and not dim_word):
                 continue
             if dim_word and not _axis_of(d, dim_word, title):
                 continue
@@ -364,6 +369,13 @@ def find(texts: list[str], dims: list[Dim], region_dim: int | None, title: str =
                             break
                         label = f"{label} · {literal}"
             codes = union_codes(d, narrowed, age=age, complement=excluded) if narrowed else None
+            if codes and d.no in seen:
+                # 글자로 말한 구간과 같은 칸이면 정의어 이름을 붙인다 ('37주 전에 태어난 조산아'):
+                # 정의어 조건이 칸에 이어졌는지 이름으로 확인한다. 칸이 다르면 글자 구간을 둔다
+                i = next(i for i, u in enumerate(out) if u.dim_no == d.no)
+                if not out[i].defined and set(out[i].codes) == set(codes):
+                    out[i] = Union(d.no, out[i].codes, label, defined=True)
+                break
             if codes:
                 out.append(Union(d.no, tuple(codes), label, defined=dim_word is not None))
                 seen.add(d.no)

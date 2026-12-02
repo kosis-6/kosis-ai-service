@@ -151,6 +151,36 @@ def test_open_end_does_not_hold_the_boundary_cell() -> None:
     assert band.union_codes(years, ask) == ["10", "11", "12", "13", "14"]
 
 
+GESTATION = Dim(
+    0,
+    "항목",
+    {"T00": "총계", "T11": "~23주", "T12": "24~27주", "T13": "28~31주", "T14": "32~35주",
+     "T25": "36주", "T30": "37주", "T35": "38주", "T60": "43주~", "T90": "미상"},
+)  # fmt: skip
+GESTATION_TITLE = "시도/임신기간별 출생"
+
+
+def test_weeks_before_means_under() -> None:
+    """임신 'N주 전에 태어난'은 N주 미만이다. 'N년 전'은 그만큼 앞선 때라 구간이 아니다"""
+    ask = band.parse_ask("임신 37주 전에 태어난 아기")[0][0]
+    assert ask == band.Band(None, 37, "주", open_hi=True)
+    assert band.union_codes(GESTATION, ask) == ["T11", "T12", "T13", "T14", "T25"]
+    assert band.parse_ask("37주 이전 출생")[0][0] == ask
+    assert band.parse_ask("5년 전 살던 곳") == []
+    assert band.parse_ask("37주 전체 출생") == []
+
+
+def test_definition_word_names_the_same_literal_range(monkeypatch) -> None:
+    """'37주 전에 태어난 조산아': 글자 구간과 정의어가 같은 칸이면 정의어 이름으로 둔다 (정의어
+    조건이 칸에 이어졌는지 이름으로 확인한다). 칸이 다르면 글자로 말한 구간을 그대로 둔다"""
+    monkeypatch.setattr(band, "words", lambda: (band.Word("조산아", "임신기간", "37주 미만"),))
+    found = band.find(["임신 37주 전에 태어난 조산아 비율"], [GESTATION], None, GESTATION_TITLE)
+    cells = ("T11", "T12", "T13", "T14", "T25")
+    assert found == [band.Union(0, cells, "조산아(37주 미만)", defined=True)]
+    found = band.find(["36주 전에 태어난 조산아"], [GESTATION], None, GESTATION_TITLE)
+    assert found == [band.Union(0, ("T11", "T12", "T13", "T14"), "36주 전")]
+
+
 def test_defined_words_point_to_their_axes() -> None:
     assert band.defined_axes(["2024년 서울 고령산모 비율"]) == ["모의 연령"]
     assert band.defined_axes(["황혼이혼 건수"]) == ["결혼생활기간", "동거기간"]

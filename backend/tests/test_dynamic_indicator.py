@@ -1008,6 +1008,10 @@ def test_region_rank_is_not_category_rank() -> None:
         ("걸어서와 자전거 차이", "compare"),
         ("주간 인구가 상주 인구보다 몇 배", "compare"),
         ("걸어서와 자전거", None),
+        # 대상을 꾸미는 비교 말은 비율의 조건이다. '더 높은 지역 · 쪽'은 견주는 말이다
+        ("지난해 초혼 부부 중 아내가 나이 더 많은 경우 비율은?", None),
+        ("고령인구 비율이 더 높은 지역은?", "compare"),
+        ("남자와 여자 중 어느 쪽 비율이 더 높아?", "compare"),
     ],
 )
 def test_multi_op(question: str, op) -> None:
@@ -2586,6 +2590,63 @@ def test_rank_dim_ignores_parentheses() -> None:
     nat = d.Dim(3, "국적(지역)별", {"0": "계", "1": "베트남", "2": "중국"})
     items = d.Dim(0, "항목", {"T": "등록외국인"})
     assert d._rank_dim("등록외국인 국적별로 많은 순서 세 나라", [items, nat], None, "") is nat
+
+
+def test_rank_dim_reads_the_axis_between_and_its_synonym_on_the_table_side() -> None:
+    """'많은 국적 순서로': 순서 앞에 무엇의 순서인지 말할 수 있다. 표 분류가 '국가별'이어도 질문의
+    '국적'과 같은 축이다 (동의어 표를 양쪽으로 읽는다)"""
+    country = d.Dim(1, "국가별", {"A001": "계", "A002": "태국", "A003": "중국"})
+    items = d.Dim(0, "항목", {"T001": "인원", "T002": "구성비"})
+    question = "불법체류자 많은 국적 순서로 세 나라"
+    assert d._rank_dim(question, [items, country], None, "") is country
+    assert d._rank_dim("q", [items, country], None, "", axis="국적") is country
+    assert d._rank_dim("인구가 많은 순이동", [items, country], None, "") is None
+
+
+def test_rank_leaves_out_nested_totals_and_non_categories(monkeypatch) -> None:
+    """합계 이름이 없는 분류('내국인' = 종교있음 + 종교없음 + 미상, '종교있음' = 불교 + … + 기타)는
+    값으로 묶음 합계를 가려 순위에서 뺀다. '종교없음' · '미상'은 종교의 갈래가 아니다"""
+    values = {"T10": 1000, "T20": 600, "T21": 310, "T22": 200, "T23": 50, "T30": 40,
+              "T40": 380, "T99": 20}  # fmt: skip
+    labels = {"T10": "내국인", "T20": "종교있음", "T21": "불교", "T22": "기독교(개신교)",
+              "T23": "기독교(천주교)", "T30": "기타", "T40": "종교없음", "T99": "미상"}  # fmt: skip
+    rows = [{"label": labels[c], "value": v} for c, v in values.items()]
+    assert d._nested_totals(rows) == [(0, [1, 6, 7]), (1, [2, 3, 4, 5])]
+
+    def value(spec, region, year, sex="계", ages=None):
+        code = spec["sources"][0]["item_id"]
+        return {"status": "ok", "value": values[code], "unit": "명", "region": "전국"}
+
+    # 표 전체(지역 · 연도마다)에서도 합이 맞는지 다시 본다: 시군구 한 곳의 값
+    elsewhere = {"T10": 100, "T20": 61, "T21": 30, "T22": 20, "T23": 6, "T30": 5, "T40": 37,
+                 "T99": 2}  # fmt: skip
+
+    def part_rows(tbl_id, col, num, den, fixed, item):
+        return [
+            (sum(values[c] for c in num), values[den]),
+            (sum(elsewhere[c] for c in num), elsewhere[den]),
+        ]
+
+    monkeypatch.setattr(lookup, "value", value)
+    monkeypatch.setattr(d, "_part_rows", part_rows)
+    spec = {
+        "name": "인구",
+        "sources": [{"table": "T", "item_id": "T10"}],
+        "parts_op": {"op": "rank", "col": "item_id", "dim": "종교", "codes": list(values),
+                     "labels": [labels[c] for c in values]},
+    }  # fmt: skip
+    p = {"type": "rank", "regions": [], "year": 2005, "sex": "계"}
+    res = d.parts_answer(p, spec, "2005년 신자 수 많은 종교 순위 3위까지")
+    assert res["result"]["parts_op"]["labels"] == ["불교", "기독교(개신교)", "기독교(천주교)"]
+    assert "내국인, 종교있음: 다른 칸들의 합계라" in res["answer"]
+    assert "종교없음, 미상: 종교의 갈래가 아니라" in res["answer"]
+    # 한 곳에서 우연히 합이 맞은 칸('태국 5 = 중국 3 + 베트남 2')은 표 전체에서 맞지 않아 둔다
+    values = {"A1": 5, "A2": 3, "A3": 2, "A4": 4}
+    elsewhere = {"A1": 9, "A2": 4, "A3": 4, "A4": 1}
+    names = ["태국", "중국", "베트남", "몽골"]
+    spec["parts_op"].update(dim="국적", codes=list(values), labels=names)
+    res = d.parts_answer(p, spec, "많은 국적 순서로 세 나라")
+    assert res["result"]["parts_op"]["labels"] == ["태국", "몽골", "중국"]
 
 
 def test_per_average_divides_members_by_households() -> None:

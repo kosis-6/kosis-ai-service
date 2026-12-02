@@ -132,3 +132,40 @@ def test_decide_ignores_cells_together_unless_two_listed_cells(together) -> None
     raw = {"fits": "예", "reason": "r", "together": together, "picks": {"항목": "1"}}
     picked = cell_pick.decide(raw, DAY_NIGHT)
     assert picked.together is None and picked.forced == {0: "T00"}
+
+
+AGE_GAP = [
+    Group(0, "항목", [("T1", "혼인")], 1),
+    Group(2, "연령차별", [("00", "계"), ("10", "남자연상(소계)"), ("20", "동갑"),
+                         ("30", "여자연상(소계)")], 4),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("question", "together"),
+    [
+        ("지난해 초혼 부부 중 아내가 나이 더 많은 경우 비율은?", None),  # 대상 칸 + 합계 = 비율
+        ("아내가 나이 더 많은 경우는 전체와 몇 건 차이야?", (2, ["30", "00"])),  # 비율이 아니다
+    ],
+)
+def test_ratio_question_reads_part_and_total_together_as_the_part(
+    monkeypatch, question, together
+) -> None:
+    """비율을 묻는데 LLM 이 '대상 칸 + 합계 칸'을 함께 골랐다: 합계는 분모라 대상 칸 하나를 고른
+    것으로 읽는다. 함께 고른 칸으로 두면 견주거나 더할 말이 없어 계산하지 못하고 버린다"""
+    raw = {
+        "fits": "예",
+        "reason": "r",
+        "read_as": None,
+        "together": {"분류": "연령차별", "칸": ["4", "1"]},
+        "picks": {"항목": "1", "연령차별": "4"},
+    }
+
+    async def judge(*args):
+        return raw, "hcx"
+
+    monkeypatch.setattr(cell_pick, "judge", judge)
+    picked = asyncio.run(cell_pick.choose(question, {}, "t", AGE_GAP, {}))
+    assert picked.together == together
+    if together is None:
+        assert picked.forced == {0: "T1", 2: "30"} and picked.unsure == []

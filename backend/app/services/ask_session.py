@@ -398,7 +398,7 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         c.pop("time_refs", None)
         c.pop("pairs", None)  # 묶음마다 연도가 달랐다: 기간을 바꾸면 한 기간으로
     if "indicator" in changed or "regions" in changed:
-        for key in ("movement_route", "movement_reason", "movement_ratio"):
+        for key in ("movement_route", "movement_routes", "movement_reason", "movement_ratio"):
             c.pop(key, None)
 
     if changes.get("sex") in ("계", "남", "여"):

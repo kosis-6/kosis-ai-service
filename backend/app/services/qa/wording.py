@@ -105,6 +105,12 @@ def _value_text(r):
 
 
 def _projection_text(r):
+    if "values" in r:
+        # 여러 지역의 추계값 비교 (indicators._with_projection_compare)
+        return (
+            f"{_compare_text(r)} 장래인구추계({r['scenario']}) 값으로, "
+            "실제 통계가 아닌 추계값입니다."
+        )
     return (
         f"{r['year']}년 {r['region']}의 {r['indicator']} 장래인구추계({r['scenario']}) 값은 "
         f"{_val(r['value'], r.get('unit', ''))}입니다. 실제 통계가 아닌 추계값입니다."

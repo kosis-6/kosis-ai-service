@@ -226,6 +226,24 @@ def test_gap_counts_each_pair_as_an_answered_target(monkeypatch):
     assert asyncio.run(asked.gap("q", {}, pairs))["missing"] == []
 
 
+def test_gap_counts_each_sex_of_a_split_answer_as_an_answered_target(monkeypatch):
+    """'미혼 인구 남녀 중 어느 쪽이 많아': 계획은 남자 · 여자를 대상 둘로 세고, 답은 한 지표를
+    남 · 여로 나눠 맨 위에 지표 이름이 없다. 둘 다 빠졌다고 보면 다른 표 값을 덧붙인다"""
+    # 실제 계획처럼 dict 가 없고 성별은 override 에, 구절에는 성별 말이 붙어 있다
+    men = {"span": "미혼 인구 남자", "scope": "in", "override": {"sex": "남"}}
+    women = {"span": "미혼 인구 여자", "scope": "in", "override": {"sex": "여"}}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(men, women, op="compare")))
+    assert asked.targets(_plan_with(men, women), {})[0]["name"] == "미혼 인구"
+    by_sex = {
+        "status": "ok",
+        "split": [
+            {"status": "ok", "indicator": "미혼 인구", "sex": "남", "value": 5949126},
+            {"status": "ok", "indicator": "미혼 인구", "sex": "여", "value": 4308275},
+        ],
+    }
+    assert asyncio.run(asked.gap("q", {}, by_sex))["missing"] == []
+
+
 def test_gap_checks_the_indicator_not_the_count(monkeypatch):
     """'출생아 수 · 1인 가구 수'를 물었는데 '출생아 수 · 사망자 수'로 답했으면, 답한 수가 같아도
     1인 가구 수는 빠졌다 (전에는 답한 수만 보고 빠진 것이 없다고 했다)"""
