@@ -395,6 +395,8 @@ def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, month
     if src.get("additive") and region_dim is not None and not _projection(tbl):
         args = (y0, y1, item_key, filters, age_codes, group_dim, monthly)
         _fill_cities(got, src, codes, *args)
+        if src.get("national_sum") and "00" in map(str, codes):
+            _fill_nation(got, src, *args)
     return got
 
 
@@ -411,6 +413,48 @@ def _districts():
         code = str(r["region_code"])
         out.setdefault(code[:4] + "0", []).append((code, r["valid_from"], r["valid_to"]))
     return out
+
+
+@lru_cache
+def _provinces():
+    """시도 [(코드, 시작 연도, 끝 연도)]"""
+    try:
+        rows = _rows("select region_code, valid_from, valid_to from regions where kind = '시도'")
+    except Exception:
+        return []
+    return [(str(r["region_code"]), r["valid_from"], r["valid_to"]) for r in rows]
+
+
+def _fill_nation(got, src, y0, y1, item_key, filters, age_codes, group_dim, monthly):
+    """전국 행이 기준 지역에 연결되지 않은 표(출처에 national_sum 표시)는 그 해 시도들의 합을 전국
+    값으로 채운다. 시도 가운데 하나라도 값이 없으면 채우지 않는다"""
+    periods = _asked_periods(y0, y1, monthly)
+    present = {(k[0], str(k[1])) for k in got}
+    wanted = {}
+    for p in periods:
+        year = p // 100 if monthly else p
+        here = [
+            code
+            for code, start, end in _provinces()
+            if (start is None or year >= start) and (end is None or year <= end)
+        ]
+        if here and (p, "00") not in present:
+            wanted[p] = here
+    if not wanted:
+        return
+    codes = sorted({c for here in wanted.values() for c in here})
+    plain = {k: v for k, v in src.items() if k not in ("additive", "national_sum")}
+    quiet = EMPTY_FLAGS.set(None)
+    try:
+        rows = _sum(plain, codes, y0, y1, item_key, filters, age_codes, group_dim, monthly)
+    finally:
+        EMPTY_FLAGS.reset(quiet)
+    parts = {k[2] for k in rows} if group_dim else {None}
+    for p, here in wanted.items():
+        for part in parts:
+            values = [rows.get((p, c, part) if group_dim else (p, c)) for c in here]
+            if all(v is not None for v in values):
+                got[(p, "00", part) if group_dim else (p, "00")] = sum(values)
 
 
 def _fill_cities(got, src, codes, y0, y1, item_key, filters, age_codes, group_dim, monthly):
@@ -1157,6 +1201,7 @@ def _month_range(tbl_id, item_ids):
 
 TABLE_CACHES = (
     _districts,
+    _provinces,
     _table,
     _tbl_key,
     _codes_db,

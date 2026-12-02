@@ -1167,23 +1167,34 @@ sources = [{ table = "TX_11025_A000_A", item_id = "16110AAA0", level = "시도",
 
 [[indicators]]
 name = "결혼이민자 수"
-definition = "결혼이민자 수는 외국인주민 중 한국인과 결혼해 이주했고 아직 한국 국적을 얻지 않은 사람 수입니다"
+definition = "결혼이민자 수는 한국인과 결혼해 체류하는 외국인(아직 한국 국적을 얻지 않은 사람) 수입니다"
 aliases = ["결혼이민자", "결혼 이민자", "결혼이주여성"]
 unit = "명"
 method = "lookup"
-desc = "외국인주민 중 결혼이민자 (한국 국적 미취득)"
-note = "행정안전부 지방자치단체 외국인주민 현황, 11월 1일 기준"
-sources = [{ table = "TX_11025_A000_A", item_id = "16110AAA0", level = "시도", filters = { c2_id = "15110AA0ADAK" }, by_sex = { "계" = { filters = { c3_id = "A001A" } }, "남" = { filters = { c3_id = "A001B" } }, "여" = { filters = { c3_id = "A001C" } } } }]
+desc = "법무부 결혼이민자 (국민의 배우자 체류자격 등록외국인, 한국 국적 미취득)"
+note = "법무부 출입국·외국인정책 통계의 결혼이민자입니다. 법무부 표가 없는 해는 행정안전부 외국인주민 현황(11월 1일 기준)으로 답합니다"
+# 법무부를 먼저 쓴다: 등록외국인 수(법무부)와 기준이 같아 결혼이민자 비율의 분자 · 분모가 맞는다.
+# 시군구별 표의 '총계' 행은 기준 지역에 연결되지 않아 전국은 시도 합으로 낸다(national_sum, 총계와 같다).
+# 국적별 표는 시군구별 표가 없는 해(2009년)에만 쓴다 (체류자격 합계라 시도 합보다 조금 많다)
+sources = [
+  { table = "DT_1B040A17", item_id = "13103870964T1", level = "시군구", national_sum = true, by_sex = { "계" = { filters = { c2_id = "BBNG000" } }, "남" = { filters = { c2_id = "BBNG001" } }, "여" = { filters = { c2_id = "BBNG002" } } } },
+  { table = "DT_1B040A16", item_id = "13103870964T1", level = "전국", national_only = true, filters = { c1_id = "AAV000", c3_id = "AAB000" }, by_sex = { "계" = { filters = { c2_id = "13102870964B.0" } }, "남" = { filters = { c2_id = "13102870964B.M" } }, "여" = { filters = { c2_id = "13102870964B.F" } } } },
+  { table = "TX_11025_A000_A", item_id = "16110AAA0", level = "시도", filters = { c2_id = "15110AA0ADAK" }, by_sex = { "계" = { filters = { c3_id = "A001A" } }, "남" = { filters = { c3_id = "A001B" } }, "여" = { filters = { c3_id = "A001C" } } } },
+]
 
 [[indicators]]
 name = "외국인 유학생 수"
-definition = "외국인 유학생 수는 외국인주민 중 공부하러 온 유학생 수입니다"
+definition = "외국인 유학생 수는 공부하러 와 체류하는 외국인 유학생 수입니다"
 aliases = ["유학생", "외국인 유학생"]
 unit = "명"
 method = "lookup"
-desc = "외국인주민 중 유학생"
-note = "행정안전부 지방자치단체 외국인주민 현황, 11월 1일 기준"
-sources = [{ table = "TX_11025_A000_A", item_id = "16110AAA0", level = "시도", filters = { c2_id = "15110AA0ADAC" }, by_sex = { "계" = { filters = { c3_id = "A001A" } }, "남" = { filters = { c3_id = "A001B" } }, "여" = { filters = { c3_id = "A001C" } } } }]
+desc = "법무부 유학생 (유학 · 어학연수 체류자격 외국인)"
+note = "전국은 법무부 출입국·외국인정책 통계의 유학생입니다. 시도 · 시군구는 행정안전부 외국인주민 현황(11월 1일 기준)으로 답합니다"
+# 전국은 법무부 표(지역 구분 없음), 시도는 행정안전부 표
+sources = [
+  { table = "DT_1B040A14", item_id = "13103870964T1", level = "전국", national_only = true, filters = { c1_id = "AAC000", c3_id = "AAB000" }, by_sex = { "계" = { filters = { c2_id = "13102870964B.0" } }, "남" = { filters = { c2_id = "13102870964B.M" } }, "여" = { filters = { c2_id = "13102870964B.F" } } } },
+  { table = "TX_11025_A000_A", item_id = "16110AAA0", level = "시도", filters = { c2_id = "15110AA0ADAC" }, by_sex = { "계" = { filters = { c3_id = "A001A" } }, "남" = { filters = { c3_id = "A001B" } }, "여" = { filters = { c3_id = "A001C" } } } },
+]
 
 [[indicators]]
 name = "귀화자 수"

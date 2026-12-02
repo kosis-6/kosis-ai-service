@@ -223,3 +223,22 @@ def test_only_counts_and_computed_ratios_are_summed_across_regions() -> None:
     assert lookup._additive({"unit": "%"}, {"den_item_id": "T40"})  # 분자 · 분모를 각각 더한다
     assert not lookup._additive({"unit": "천명당"}, {})  # 공표된 비율은 더하지 않는다
     assert not lookup._additive({"unit": "%"}, {})
+
+
+def test_nation_without_a_linked_row_is_the_sum_of_provinces(monkeypatch) -> None:
+    """전국 행이 기준 지역에 연결되지 않은 표(national_sum)는 그 해 시도 합이 전국 값이다"""
+    provinces = [("11", None, None), ("26", None, None), ("12", 2026, None)]  # 12는 2026년부터
+    monkeypatch.setattr(lookup, "_provinces", lambda: provinces)
+    rows = {(2025, "11"): 100.0, (2025, "26"): 50.0}
+    monkeypatch.setattr(lookup, "_sum", lambda src, codes, *a: dict(rows))
+    args = (2025, 2025, "item_id", {}, None, None, False)
+    got: dict = {}
+    lookup._fill_nation(got, {"table": "T"}, *args)
+    assert got == {(2025, "00"): 150.0}
+    got = {(2025, "00"): 7.0}  # 전국 행이 있으면 그대로
+    lookup._fill_nation(got, {"table": "T"}, *args)
+    assert got == {(2025, "00"): 7.0}
+    rows[(2025, "26")] = None  # 시도 하나가 비면 채우지 않는다
+    got = {}
+    lookup._fill_nation(got, {"table": "T"}, *args)
+    assert got == {}
