@@ -272,6 +272,20 @@ def test_keyword_query_from_question_with_synonyms() -> None:
     assert kq("생명표 찾아주세요").startswith("생명표")
 
 
+def test_defined_word_searches_its_axis_not_its_parts() -> None:
+    """정의어('고령산모' = 모의 연령 35세 이상)는 한 낱말이다: 안의 '고령'을 고령자로 펼치지 않고
+    그 축('모의 연령')으로 찾는다. 그 축이 있는 표는 정의어 조건이 맞는 표다"""
+    q = se.keyword_query(_slots("2024년 서울 고령산모 비율", "고령산모 비율"))
+    assert "모의 연령" in q and "고령자" not in q
+    assert "고령자" in se.keyword_query(_slots("2024년 서울 고령인구 비율", "고령인구 비율"))
+    birth = _t("B", "시도/모의 연령별(5세간격) 출생", 2000, 2024, "FB")
+    old = _t("O", "주요 연령계층별 추계인구(고령인구 등)", 1970, 2052, "FO")
+    tables = se.prepare([birth, old])
+    s = _slots("2024년 서울 고령산모 비율", "고령산모 비율", items=["고령 산모"])
+    assert se.check(tables[0], s)["item:고령 산모"] is True
+    assert se.check(tables[1], s)["item:고령 산모"] is False
+
+
 def test_hybrid_keyword_normalized_per_question() -> None:
     tables = se.prepare(
         [
@@ -1527,3 +1541,64 @@ def test_with_together_failure_keeps_the_answer(monkeypatch) -> None:
     out = asyncio.run(lp.with_together("q", _picked("W"), _divorce_tables()))
     assert "together" not in out and out["table"]["tbl_id"] == "W"
     assert "error" in out["llm_pick"]["together"]
+
+
+def test_spouse_condition_is_found_in_cells() -> None:
+    # 표 이름은 '외국인과의 이혼'이지만 항목에 '외국인 아내의 이혼'이 있다
+    (t,) = se.prepare(
+        [
+            _t(
+                "D",
+                "이혼종류별 외국인과의 이혼",
+                1995,
+                2025,
+                "FD",
+                items=[{"name": "외국인 아내의 이혼"}, {"name": "외국인 남편의 이혼"}],
+            )
+        ]
+    )
+    s = sl.correct("외국인 아내와의 이혼 건수", sl.empty_slots("외국인 아내와의 이혼 건수"))
+    assert s["spouse"] == "외국인 아내" and se.check(t, s)["spouse"]
+
+
+def test_cells_split_by_sex_count_as_male_and_female_values() -> None:
+    """'기대수명 - 남' · '기대수명 - 여'처럼 한 값을 성별로 나눈 칸도 성별이 있는 표다"""
+    classes = [
+        {
+            "name": "기본항목별",
+            "sample_values": [
+                "사망자수(명)",
+                "기대수명(출생시 기대여명)",
+                "기대수명(출생시 기대여명) - 남",
+                "기대수명(출생시 기대여명) - 여",
+            ],
+        }
+    ]
+    t = se.prepare(
+        [_t("L", "사망자수, 조사망률, 기대수명", 1970, 2025, "FL", classifications=classes)]
+    )[0]
+    assert t["male_value"] and t["female_value"]
+    s = _slots("기대수명 여자가 남자보다 몇 년 길어", "기대수명", classes=["성별"])
+    assert se.check(t, s) == {"class:성별": True}
+    plain = se.prepare([_t("P", "남구 인구", 2010, 2020, "FP")])[0]
+    assert not plain["male_value"] and not plain["female_value"]
+
+
+@pytest.mark.parametrize("word", ["미혼 엄마", "미혼엄마", "미혼 아빠", "비혼 엄마"])
+def test_unmarried_parent_words_reach_unmarried_parent_tables(word) -> None:
+    # '미혼'만 보고 혼인상태 표로 펼치면 미혼모 · 미혼부 표를 놓친다
+    assert "미혼모 미혼부" in se.synonyms.keyword_text(f"세종시 20대 초반 {word} 몇 명이야?")
+
+
+@pytest.mark.parametrize(
+    ("question", "words"),
+    [
+        ("결혼하고 1년 6개월 안에 태어난 아기 몇 명이야?", "결혼생활기간별 출생"),
+        ("결혼 후 2년 안에 낳은 아이", "결혼생활기간별 출생"),
+        ("같이 산 지 7년 6개월 만에 갈라선 부부 몇 쌍이야?", "혼인지속기간별 이혼"),
+    ],
+)
+def test_marriage_durations_said_in_numbers_reach_duration_tables(question, words) -> None:
+    # 사전의 '결혼하고 몇 년'은 글자로만 맞아 숫자로 말한 기간에 걸리지 않았다
+    assert words in se.synonyms.keyword_text(question)
+    assert "결혼생활기간" not in se.synonyms.keyword_text("부산에서 10년 살다 이사")

@@ -140,6 +140,10 @@ TEMPLATES = {
         "주제에 맞는 통계표는 있지만 질문의 조건 일부를 담고 있지 않아 그 값을 낼 수 없습니다. "
         "그 조건을 빼거나 표에 있는 구분으로 다시 질문해 주세요."
     ),
+    "out_of_scope": (
+        "요청하신 질문에 맞는 인구 분야 통계를 확인하지 못해 수치를 안내하지 않았습니다. "
+        "조회할 지표와 지역을 바꿔 다시 질문해 주세요."
+    ),
     "not_statistics": "통계 수치를 묻는 질문이 아니라 답할 수 없습니다.\n" + EXAMPLES,
     "not_collected_item": (
         "이 값은 통계표에 공표되지 않고, 공표된 값으로 계산해 만들 수도 없어 답할 수 없습니다. "
@@ -184,19 +188,9 @@ def _band_text(rec: dict, bands: list[str]) -> str:
 
 @llm_calls.staged("refusal_reason")
 async def _ask(question: str, reason: str) -> dict[str, Any] | None:
-    def request(llm: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        messages = [
-            {"role": "system", "content": prompt.SYSTEM},
-            {"role": "user", "content": prompt.user_text(question, reason)},
-        ]
-        return messages, {
-            "thinking": {"effort": "none"},
-            "maxCompletionTokens": MAX_TOKENS,
-            "temperature": 0,
-            "responseFormat": {"type": "json", "schema": prompt.SCHEMA},
-        }
-
-    result, _ = await search_llm.ask(MODEL, request)
+    result, _ = await search_llm.ask_json(
+        MODEL, prompt.SYSTEM, prompt.user_text(question, reason), prompt.SCHEMA, MAX_TOKENS
+    )
     return llm_json.loads(result.content)[0]
 
 
@@ -209,9 +203,12 @@ async def classify(question: str, reason: str) -> dict[str, Any] | None:
         return None
     if not out or out.get("code") not in prompt.CODES:
         return None
+    parts = out.get("parts") if out["code"] == "no_joint_table" else None
     return {
         "code": out["code"],
         "detail": str(out.get("detail") or "").strip()[:120],
+        # 함께 집계한 표가 없는 두 조건을 각각 묻는 질문 (조건마다의 값을 대신 보인다)
+        "parts": [str(p).strip()[:60] for p in parts or [] if str(p).strip()][:3],
         "ms": round((time.perf_counter() - start) * 1000),
     }
 
@@ -269,10 +266,23 @@ async def finalize(res: dict[str, Any], question: str) -> None:
     if status == "unknown_region" and SUB_REGION.search(str(result.get("region") or "")):
         name = result.get("region")
         where = f" 속한 시군구({result['alternative']})로" if result.get("alternative") else ""
+        if "읍면동" in str(top.get("tbl_nm") or ""):
+            # 통계표 찾기가 읍면동 표를 찾았다: '집계되지 않는다'가 아니라 그 표를 안내한다
+            # (읍면동은 지역 목록에 없어 값을 바로 계산하지 못한다)
+            text = (
+                f"'{name}' 같은 읍면동 값은 아직 바로 계산하지 못합니다. 아래 통계표에서 확인할 수 "
+                "있습니다."
+            )
+            if result.get("alternative"):
+                text += f" 속한 시군구({result['alternative']}) 값은 바로 답할 수 있습니다."
+            _set(res, "unknown_region", text, "읍면동 표는 있으나 읍면동 지역을 읽지 못함")
+            return
         text = (
             f"'{name}' 같은 읍면동 단위로는 이 통계가 집계되지 않습니다."
             f"{where or ' 속한 시군구나 시도 이름으로'} 다시 질문해 주세요."
         )
+        if where and result.get("also"):
+            text += " " + result["also"]  # 같은 이름의 동이 다른 곳에도 있다
         _set(res, "no_region_level", text, "읍면동 단위를 물음")
         return
 

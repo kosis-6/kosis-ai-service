@@ -34,7 +34,11 @@ def _run(monkeypatch, question, parsed, result, dims, understanding):
     async def cond(q):
         return understanding
 
+    async def no_vocabulary():
+        return None
+
     monkeypatch.setattr(dict_binding, "_conditions", cond)
+    monkeypatch.setattr(dict_binding, "_vocabulary", no_vocabulary)
     return asyncio.run(dict_binding.shadow(question, parsed, result))
 
 
@@ -54,7 +58,7 @@ def test_unbound_condition_hands_off(monkeypatch) -> None:
         "spec",
         lambda n: {"sources": [{"table": "DT_X", "item_id": "T10"}]},
     )
-    monkeypatch.setattr("app.services.qa.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     u = {"topic": "출생아 수", "conditions": {"items": ["세쌍둥이 이상"], "classes": []}}
     rec = _run(
         monkeypatch,
@@ -75,7 +79,7 @@ def test_plain_question_keeps_the_answer(monkeypatch) -> None:
         "spec",
         lambda n: {"sources": [{"table": "DT_X", "item_id": "T10"}]},
     )
-    monkeypatch.setattr("app.services.qa.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     u = {
         "topic": "출생아 수",
         "conditions": {"items": [], "classes": ["성별"]},
@@ -111,7 +115,7 @@ def test_filter_cells_are_decided_by_the_dictionary(monkeypatch) -> None:
     items = Dim(0, "항목", {"H": "등록외국인"})
     nation = Dim(3, "국적별", {"B001": "계", "B002": "베트남", "B003": "중국"})
     monkeypatch.setattr(dict_binding.indicators, "spec", _spec({"c3_id": "B001"}))
-    monkeypatch.setattr("app.services.qa.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     u = {"topic": "등록외국인 수", "conditions": {"items": [], "classes": ["국적"]}}
     rec = _run(
         monkeypatch,
@@ -138,7 +142,7 @@ def test_filter_cells_are_decided_by_the_dictionary(monkeypatch) -> None:
 def test_period_and_grounded_topic_do_not_hand_off(monkeypatch) -> None:
     items = Dim(0, "항목", {"H": "등록외국인"})
     monkeypatch.setattr(dict_binding.indicators, "spec", _spec({}))
-    monkeypatch.setattr("app.services.qa.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     u = {"topic": "외국인 등록자", "conditions": {"items": [], "classes": [], "year": 2030}}
     parsed = {"indicator": "등록외국인 수", "grounded": True, "year": 2030}
     rec = _run(monkeypatch, "등록외국인 몇 명이야?", parsed, RESULT, [items], u)
@@ -166,7 +170,7 @@ def test_age_substitution_checks_remaining_conditions(monkeypatch, topic, condit
         "canonical_name",
         {"미혼": "미혼 비율", "미혼 비율": "미혼 비율", "등록외국인 수": "등록외국인 수"}.get,
     )
-    monkeypatch.setattr("app.services.qa.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     filters = ["33세 이상 38세 이하"] + ([condition] if condition else [])
     rec = _run(
         monkeypatch,
@@ -183,3 +187,91 @@ def test_age_substitution_checks_remaining_conditions(monkeypatch, topic, condit
     assert {b["value"] for b in rec["bound"] if b["cond"] == "age"} == {"35~39세"}
     if topic == "등록외국인 수":
         assert rec["requested_indicator"] == topic
+
+
+PET_DIMS = [Dim(0, "항목", {"T0": "일반가구", "T1": "1인"}), Dim(1, "시도", {"00": "전국"})]
+VOCAB = {"고양이", "단일고양이", "개", "아파트", "1인", "가구", "차이", "한국", "전부", "수도권"}
+
+
+@pytest.mark.parametrize(
+    ("question", "missed"),
+    [
+        # 조건 뽑기가 놓친 말도 다른 표의 칸이면 조건이다: 답한 표에 그 칸이 없으면 버린 것
+        ("1인가구 중 고양이 키우는 가구 수", ["고양이"]),
+        ("강아지 키우는 1인 가구", ["개"]),  # 일상어는 표의 말로
+        ("2020년 서울 1인 가구 수", []),  # 표의 칸 · 지표 이름 · 지역 · 연도는 조건이 아님
+        ("1인 가구 비율 변화", []),  # 값의 종류 · 변화를 묻는 말
+        # (12/01) 관계 · 전국 · 더하기 · 권역의 말은 다른 표에 칸이 있어도 조건이 아님
+        ("서울이랑 부산 1인 가구 차이", []),
+        ("한국 인구 중 1인 가구", []),
+        ("수도권 1인 가구 전부 몇 가구", []),
+    ],
+)
+def test_question_word_from_another_table_is_an_unreflected_condition(
+    monkeypatch, question, missed
+) -> None:
+    monkeypatch.setattr(dict_binding.indicators, "find_in_text", lambda text: [])
+    monkeypatch.setattr(
+        dict_binding.indicators, "find_regions", lambda t: [r for r in ("서울",) if r in t]
+    )
+    monkeypatch.setattr(d, "schema", lambda tbl_id: (PET_DIMS, 1, "시도"))
+    words = ["1인가구수", "1인가구"]
+    assert dict_binding.unreflected_words(question, "DT_1JC1502", words, VOCAB) == missed
+
+
+AGES = Dim(
+    2,
+    "연령별",
+    {"000": "계", "005": "0 - 4세", "010": "5 - 9세", "015": "10 - 14세", "020": "15 - 19세"},
+)
+POP_ITEMS = Dim(0, "항목", {"T2": "총인구수"})
+AGE_SHARES = {
+    **RESULT,
+    "by": "age",
+    "parts": [{"label": "유소년인구(0~14세)", "share": 10.0}, {"label": "그 밖", "share": 90.0}],
+}
+
+
+def _pop_spec(monkeypatch, source=None):
+    monkeypatch.setattr(
+        dict_binding.indicators,
+        "spec",
+        lambda n: {"name": "총인구", "sources": [source or {"table": "DT_X"}]},
+    )
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
+
+
+def test_age_breakdown_asked_by_a_composition_split_by_age_keeps_the_answer(monkeypatch) -> None:
+    # 11/29 로컬 점검: '2020년 서울 연령대별 인구 구성비'를 사전이 연령 구성으로 냈는데
+    # '연령대'를 사전이 쓰지 않은 칸으로 보고 넘겨 15세이상 표로 답을 못 했다
+    _pop_spec(monkeypatch)
+    u = {"topic": "인구 구성비", "conditions": {"items": [], "classes": ["연령대"]}}
+    q = "2020년 서울 연령대별 인구 구성비"
+    parsed = {"indicator": "총인구", "term": "인구 구성비"}
+    rec = _run(monkeypatch, q, parsed, AGE_SHARES, [POP_ITEMS, AGES], u)
+    assert rec["decision"] == dict_binding.KEEP and rec["reasons"] == []
+    # 나눠 보이지 않은 답(값 하나)이면 같은 조건을 여전히 넘긴다
+    one = {**RESULT, "value": 100}
+    rec = _run(monkeypatch, q, parsed, one, [POP_ITEMS, AGES], u)
+    assert rec["decision"] == dict_binding.HAND_OFF
+    assert any("지표 사전이 쓰지 않는 칸" in r for r in rec["reasons"])
+
+
+def test_composition_parts_dim_covers_only_that_breakdown(monkeypatch) -> None:
+    order = Dim(3, "출산순위별", {"00": "계", "01": "첫째", "02": "둘째"})
+    _pop_spec(monkeypatch, {"table": "DT_X", "parts_dim": "c3", "parts_total": "00"})
+    parts = {**RESULT, "parts": [{"label": "첫째", "share": 60.0}, {"label": "둘째", "share": 40}]}
+    parsed = {"indicator": "총인구"}
+    u = {"topic": "출생 구성", "conditions": {"items": [], "classes": ["출산순위"]}}
+    rec = _run(monkeypatch, "출산순위별 구성", parsed, parts, [POP_ITEMS, AGES, order], u)
+    assert rec["decision"] == dict_binding.KEEP
+    u = {"topic": "출생 구성", "conditions": {"items": [], "classes": ["연령대"]}}
+    rec = _run(monkeypatch, "연령대별 구성", parsed, parts, [POP_ITEMS, AGES, order], u)
+    assert rec["decision"] == dict_binding.HAND_OFF
+
+
+def test_plural_word_is_part_of_the_indicator() -> None:
+    # '아이들'의 '들'을 떼면 노령화지수 별칭('노인 대 아이')의 말이다: 사전 답을 넘기지 않는다
+    words = dict_binding._indicator_words({"name": "노령화지수", "aliases": ["노인 대 아이"]}, {})
+    assert dict_binding._in_indicator("아이들", words)
+    assert not dict_binding._in_indicator("학생들", words)

@@ -3,7 +3,8 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from app.services import agegroup, lookup, search
+from app.core.stats_db import StatsNotLoadedError, StatsTableMissing
+from app.services import agegroup, band, lookup, search
 from app.services import dynamic_indicator as di
 
 logger = logging.getLogger(__name__)
@@ -223,18 +224,61 @@ def bind(
     hits = di._text_hits(question, dims, skip)
     used: set[tuple[int, str]] = set()
 
-    for item in cond.get("items") or []:
+    # 한 분류에서 낱말이 든 칸들의 합 ('개 키우는 가구' · '강아지나 고양이 키우는 집'):
+    # 그 낱말인 조건들을 칸 묶음 하나에 잇는다 (조건마다 따로 이으면 같은 분류에 칸이 둘로 갈린다)
+    summed = di._category_words(question, dims, skip, info.get("tbl_nm") or "")
+    # 세대구성 일상어('부부와 결혼 안 한 형제자매' · '부부만')는 이름이 정확히 같은 칸 하나에 잇고,
+    # 그 말을 이룬 조건은 쓴 것으로 본다: '부부'만 따로 이으면 부부가 든 칸이 모두 더해진다
+    asked_items = list(cond.get("items") or [])
+    if comp := _composition_cell(question, dims, skip | set(forced)):
+        no, code, span = comp
+        name = by_no[no].codes[code]
+        out.bound.append(Bound("item", span, "value", no, [code], [name], note="세대구성"))
+        used.add((no, code))
+        asked_items = [i for i in asked_items if not _composition_word(i, span, name)]
+    group: Bound | None = None
+    items = []
+    for item in asked_items:
+        key = search.norm(item)
+        if summed is None or di.SAME_WORDS.get(key, key) not in summed[2]:
+            items.append(item)
+            continue
+        no, codes, words = summed
+        if group is None:
+            names = [by_no[no].codes[c] for c in codes]
+            group = Bound("item", item, "value", no, list(codes), names, note="낱말이 든 칸 합")
+            group.note += f" ({' 또는 '.join(words)})"
+            out.bound.append(group)
+            used |= {(no, c) for c in codes}
+        else:
+            group.value += f" · {item}"
+
+    for item in items:
         if b := _bind_item(item, dims, skip, hits, titles, age, age_dim, out):
             out.bound.append(b)
             used |= {(b.dim, c) for c in b.codes if b.dim is not None}
         elif b is None:
             out.unbound.append(Unbound("item", item, "맞는 칸 없음"))
 
+    # 질문의 단위 구간 · 정의어가 덮는 칸들 ('2.5kg 미만' → 체중별 칸 셋)
+    bands = {
+        u.dim_no: u
+        for u in band.find(
+            [question, *(cond.get("items") or [])], dims, region_dim, info.get("tbl_nm") or ""
+        )
+    }
     for cls in cond.get("classes") or []:
         d = _class_dim(cls, dims, region_dim, sex_dim, age_dim)
         aged = any(x.cond == "age" or x.by == "age_range" for x in out.bound)
         if d is not None and d is age_dim and aged:
             out.bound.append(Bound("class", cls, "age_range", d.no, note="연령 조건으로"))
+            continue
+        if d is None and bands and _said_before_band(cls, question, bands.values()):
+            d = by_no[next(no for no, u in bands.items() if _said_before_band(cls, question, [u]))]
+        if d is not None and (u := bands.get(d.no)):
+            # 구간이 좁힌 분류는 나눠 볼 분류가 아니다: 그 구간의 칸들을 잇는다 (합)
+            names = [d.codes[c] for c in u.codes]
+            out.bound.append(Bound("class", cls, "band", d.no, list(u.codes), names, u.label))
             continue
         if d is None:
             out.unbound.append(Unbound("class", cls, "그 분류가 없음"))
@@ -249,10 +293,23 @@ def bind(
 
     taken = {b.dim for b in out.bound if b.dim is not None}
     multi = di._multi_op(question)
+    # 낱말이 든 칸 합(_category_words: '고양이 키우는 가구')이 맡은 분류. '기타' 같은 두루 쓰는
+    # 말로 걸린 묶음은 그 대상을 말한 것이 아니다
+    claimed = summed[0] if summed and set(summed[2]) - di.GENERIC_WORDS else None
     for d in dims:
         if d.no in skip or d.no in taken:
             continue
         codes = [c for c in hits.get(d.no, []) if (d.no, c) not in used]
+        if (
+            d is not sex_dim
+            and d.no != claimed
+            and (joint := _joint_cells(question, d))
+            and _narrower(d, codes, joint[0])
+        ):
+            names = [d.codes[c] for c in joint]
+            out.bound.append(Bound("word", " · ".join(names), "value", d.no, joint, names,
+                                   note="질문 낱말이 모두 든 칸"))  # fmt: skip
+            continue
         if d is sex_dim:
             _bind_sex_default(d, codes, couple, age, out)
         elif len(codes) > 1 and d.total() and set(codes) == set(di._leaf_codes(d)):
@@ -271,7 +328,160 @@ def bind(
     return out
 
 
-MATCHED_BY = {"value", "forced", "dim"}
+# 세대구성 일상어 → 칸 이름 조각 ('부부와 결혼 안 한 형제자매' → '부부+미혼형제자매')
+COMP_HEADS = {
+    "부부": "부부",
+    "가구주": "가구주",
+    "아버지": "부",
+    "아빠": "부",
+    "어머니": "모",
+    "엄마": "모",
+}
+COMP_TAILS = [
+    (r"형제자매|형제", "미혼형제자매"),
+    (r"기타\s*친인척|기타\s*친척|친인척|친척", "기타친인척"),
+    (r"미혼\s*자녀|자녀|자식", "미혼자녀"),
+    (r"양친|부모님|부모", "양친"),
+    (r"한부모", "한부모"),
+]
+COMP_PAIR = re.compile(
+    rf"({'|'.join(COMP_HEADS)})\s*(?:와|과|이랑|랑|하고|및)\s*"
+    r"(?:결혼\s*(?:안|않)\s*한|결혼하지\s*않은|미혼인?)?\s*"
+    rf"({'|'.join(t for t, _ in COMP_TAILS)})"
+)
+COMP_ALONE = re.compile(r"부부\s*(?:만|끼리|둘만|둘이서)")
+COMP_CELL = re.compile(r"^(\d)세대가구(원?)[_\-]")
+GENERATION = re.compile(r"(\d)\s*세대")
+COUNT_HOUSEHOLD = re.compile(r"몇\s*가구|가구\s*수|가구가\s*몇")
+COUNT_PEOPLE = re.compile(r"몇\s*명|인구|사람")
+
+
+def _composition_key(question: str) -> tuple[str, str] | None:
+    """질문의 세대구성 표현과 그 칸 이름 조각. 없으면 None"""
+    if m := COMP_PAIR.search(question):
+        head = COMP_HEADS[m.group(1)]
+        tail = next(key for pat, key in COMP_TAILS if re.fullmatch(pat, m.group(2)))
+        return m.group(0), f"{head}+{tail}"
+    if m := COMP_ALONE.search(question):
+        return m.group(0), "부부"
+    return None
+
+
+def _composition_cell(
+    question: str, dims: list["di.Dim"], skip: set
+) -> tuple[int, str, str] | None:
+    """질문의 세대구성 표현과 이름이 정확히 같은 칸 하나: (분류 번호, 칸 코드, 질문의 표현).
+    가구 · 가구원 칸이 함께 있으면 세는 말(몇 가구 · 몇 명)로 고르고, 'N세대'를 말했으면
+    그 세대 칸만"""
+    found = _composition_key(question)
+    if found is None:
+        return None
+    span, key = found
+    said_gen = GENERATION.search(question)
+    hits = []
+    for d in dims:
+        if d.no in skip:
+            continue
+        for code, name in d.codes.items():
+            m = COMP_CELL.match(name.strip())
+            if not m or name.strip()[m.end() :].replace(" ", "") != key:
+                continue
+            if said_gen and said_gen.group(1) != m.group(1):
+                continue
+            hits.append((d.no, code, bool(m.group(2))))
+    if len(hits) > 1 and len({no for no, _, _ in hits}) == 1:
+        people = COUNT_PEOPLE.search(question) and not COUNT_HOUSEHOLD.search(question)
+        households = COUNT_HOUSEHOLD.search(question) and not COUNT_PEOPLE.search(question)
+        if people or households:
+            hits = [h for h in hits if h[2] == bool(people)]
+    if len(hits) != 1:
+        return None
+    no, code, _ = hits[0]
+    return no, code, span
+
+
+def _composition_word(item: str, span: str, cell: str) -> bool:
+    """질문 해석의 조건이 세대구성 표현의 일부인가
+    ('부부' · '기타 친척' · '1세대' · '부부만 사는 가구')"""
+    n, s = search.norm(item), search.norm(span)
+    if not n:
+        return False
+    if n in s or s in n:
+        return True
+    gen = GENERATION.search(item)
+    if not gen:
+        return False
+    word = f"{gen.group(1)}세대"
+    return cell.startswith(word) and n.startswith(word)
+
+
+PART_SPLIT = re.compile(r"[_+\-\s·,()/]+")
+GROUP_SPLIT = re.compile(r"[_\-]")
+
+
+def _says(word: str, part: str) -> bool:
+    """질문 낱말이 칸 이름 조각을 가리키는가: 조각에 그대로 들었거나, 첫 · 끝 글자가 같고 글자가
+    차례대로 든 한 글자 줄임 ('친척' → '친인척')"""
+    if word in part:
+        return True
+    if len(word) < 2 or len(part) != len(word) + 1 or part[0] != word[0] or part[-1] != word[-1]:
+        return False
+    rest = iter(part)
+    return all(ch in rest for ch in word)
+
+
+def _joint_cells(question: str, d: "di.Dim") -> list[str]:
+    """질문 낱말 하나하나는 이 분류의 끝 칸 여럿에 걸려 칸을 정하지 못할 때 (_text_hits 는 칸이
+    셋 이상 걸린 낱말을 버린다) 그 낱말들이 모두 든 칸. 그 칸 이름의 조각(묶음 이름 뒤)을 질문이
+    모두 말한 칸이 하나뿐이면 그 칸, 낱말들이 든 칸이 한 묶음의 전부면 그 묶음의 계.
+    아니면 [] (합계 칸으로 두는 기존 규칙). '부부와 결혼 안 한 형제자매가 함께 사는 가구' →
+    부부 · 형제자매가 모두 든 칸 둘 중 이름 조각을 모두 말한 '1세대가구_부부+미혼형제자매'"""
+    leaves = di._leaf_codes(d)
+    tokens = [search.norm(di.JOSA_TAIL.sub("", t)) for t in question.split()]
+    tokens = [t for t in tokens if len(t) >= 2 and not t.isdigit()]
+    parts = {}
+    for c in leaves:
+        name = d.codes[c]
+        head = GROUP_SPLIT.split(name.strip())[0] if GROUP_SPLIT.search(name) else ""
+        body = name.strip()[len(head) :] if head else name
+        parts[c] = [search.norm(p) for p in PART_SPLIT.split(body) if search.norm(p)]
+    hits = {}
+    for w in tokens:
+        if w in di.GENERIC_WORDS:
+            continue
+        found = {
+            c for c in leaves if any(_says(w, p) for p in [search.norm(d.codes[c]), *parts[c]])
+        }
+        if found:
+            hits[w] = found
+    if not hits or all(len(f) <= di.MAX_WORD_CELLS for f in hits.values()):
+        return []  # 낱말 하나로 칸이 정해지거나 걸린 낱말이 없다: 기존 규칙이 맡는다
+    common = set.intersection(*hits.values())
+    if not common:
+        return []
+    told = [c for c in common if all(any(_says(t, p) for t in tokens) for p in parts[c])]
+    if len(told) == 1:
+        return told
+    total = di._group_total(d, [c for c in leaves if c in common])
+    return [total] if total else []
+
+
+def _narrower(d: "di.Dim", codes: list[str], joint: str) -> bool:
+    """낱말이 모두 든 칸(joint)을 잇는가: 글자 매칭이 이 분류에서 아무 칸도 못 잡았거나, 잡은 칸이
+    그 칸이 든 묶음의 계 하나뿐일 때 ('1세대 가구' → '1세대가구_계' 인데 '부부와 기타 친척'까지
+    말했으면 '1세대가구_부부+기타 친인척')"""
+    if not codes:
+        return True
+    if len(codes) != 1 or not di.is_subtotal(d.codes[codes[0]]):
+        return False
+    group = search.norm(di._label_name(d.codes[codes[0]]))
+    name = d.codes[joint]
+    return GROUP_SPLIT.search(name) is not None and (
+        search.norm(GROUP_SPLIT.split(name.strip())[0]) == group
+    )
+
+
+MATCHED_BY = {"value", "forced", "dim", "band"}
 
 
 def _bind_topic(slots, parsed, sex, sex_dim, out: Binding) -> None:
@@ -370,6 +580,14 @@ def _words(text: str) -> list[str]:
     return [search.norm(p) for p in parts if len(search.norm(p)) >= 2 and p not in JOINERS]
 
 
+def _said_before_band(cls: str, question: str, unions) -> bool:
+    """'혼인 지속기간 5년 미만': 분류 이름 바로 뒤에 구간을 말했다 (표가 그 축을 다른 이름으로
+    불러도 그 구간의 축이다)"""
+    text = di._norm(question)
+    word = di._norm(cls)
+    return any(word + di._norm(u.label) in text for u in unions if not u.defined)
+
+
 def _class_dim(cls, dims, region_dim, sex_dim, age_dim) -> "di.Dim | None":
     raw = search.norm(cls)
     if raw in ("성별", "성", "남녀", "남녀별"):
@@ -418,6 +636,11 @@ def _bind_sex_default(d, codes, couple, age, out) -> None:
         return
     if others:
         out.bound.append(Bound("word", d.codes[others[0]], "value", d.no, others[:1]))
+        return
+    if len(named := [c for c in codes if c in sex_set]) == 1:
+        # 질문 낱말이 성별 칸 하나를 이름으로 말했다 ('미혼모 몇 명'): 남녀로 나누지 않는다
+        name = d.codes[named[0]]
+        out.bound.append(Bound("word", name, "value", d.no, named, [name]))
         return
     if (total := d.total()) is not None:
         out.bound.append(Bound(d.name, d.codes[total], "total", d.no, [total], [d.codes[total]]))
@@ -569,6 +792,34 @@ class Retry:
         }
 
 
+def _subject_part(tbl_id: str, d: "di.Dim", codes: list[str], question: str) -> str | None:
+    """항목에서 표가 세는 대상 칸과 다른 칸 둘이 걸렸고 질문이 두 칸을 더하라고 하지 않았으면
+    다른 칸 ('농사짓거나 어업 하는 남자가 외국 여자랑' → '외국인 아내'). 규칙 칸 고르기
+    (dynamic_indicator.build)와 같은 판단이다: '-거나'가 두 칸을 잇지 않으면 합이 아니다"""
+    if d.no != 0 or len(codes) != 2:
+        return None
+    if di.ADD_WORDS.search(question) or di._or_links(question, d, codes):
+        return None
+    try:
+        part = di._subject_part(d, codes, lookup._table(tbl_id).get("tbl_nm") or "")
+        if part is None:
+            return None
+        # 다른 칸이 대상 칸 안의 값인지 자료로 확인한다 (다른 분류는 모두 계 칸으로)
+        dims, region_dim, _ = di.schema(tbl_id)
+        fixed = {}
+        for o in dims:
+            if o.no in (d.no, region_dim):
+                continue
+            if (total := o.total()) is None:
+                return None
+            fixed[o.col] = total
+        whole = next(c for c in codes if c != part)
+        src = {"table": tbl_id, "item_id": whole, "filters": fixed}
+        return part if di.part_within_whole(src, "item_id", [part], whole) is None else None
+    except (StatsTableMissing, StatsNotLoadedError):
+        return None  # 표 정보 · 자료를 읽지 못하면 좁히지 않는다 (지금처럼 합 · 비교)
+
+
 def retry_plan(b: Binding, question: str, parsed: dict, ratio_ok: bool = False) -> Retry | None:
     if b.status != BOUND:
         return None
@@ -597,8 +848,16 @@ def retry_plan(b: Binding, question: str, parsed: dict, ratio_ok: bool = False) 
                 or bool(RANK_ASK.search(question))
             )
             codes = [c for c in di._leaf_codes(d) if not (rank and RANK_SKIP.search(d.codes[c]))]
-            group = (x.dim, codes, "rank" if rank else "compare")
+            # '국적별 이혼 통계'처럼 분류를 통째로 물은 말은 비교가 아니라 목록이다. 비교 말이
+            # 없는데 compare 로 두면 가장 큰 칸과 가장 작은 칸을 견준 답이 나갔다 (11/30 S-40)
+            compare = di._multi_op(question) == "compare"
+            group = (x.dim, codes, "rank" if rank else "compare" if compare else "list")
         elif len(x.codes) > 1:
+            if (part := _subject_part(b.tbl_id, dims[x.dim], x.codes, question)) is not None:
+                if forced.get(x.dim, part) != part:
+                    return None
+                forced[x.dim] = part
+                continue
             group = (x.dim, list(x.codes), di._multi_op(question) or "sum")
         else:
             if forced.get(x.dim, x.codes[0]) != x.codes[0]:

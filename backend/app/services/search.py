@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services import agegroup, search_llm, synonyms, timeref, vector_search
+from app.services import agegroup, band, search_llm, synonyms, timeref, vector_search
 from app.services import slots as slot_parser
 from app.services import slots as slots_mod
 
@@ -80,6 +80,8 @@ MIGRATION = re.compile(r"이동|전입|전출|이주|이사")
 FEMALE_ONLY_TABLE = re.compile(r"여성|부인|출산율|출산률|모의연령|가임")
 MALE_VALUES = frozenset({"남자", "남성", "남편"})
 FEMALE_VALUES = frozenset({"여자", "여성", "아내"})
+# 한 값을 성별로 나눈 칸의 끝 ('기대수명(출생시 기대여명) - 남'): 한 글자라 위 낱말로 잡히지 않는다
+SEX_TAIL_VALUE = re.compile(r"[_\-]\s*(남|여)\s*$")
 PROJECTION_TABLE = re.compile(r"추계|장래")
 
 TABLES_SQL = """
@@ -179,9 +181,7 @@ def _child_count_values(t: dict[str, Any]) -> set[tuple[int, int | None]]:
     return counts
 
 
-# '입국연도가 2024년'의 항목 '2024년'. 입국연도별 표는 칸 이름이 '2024'라 글자로는 맞지 않아,
-# 항목 검사가 ✘로 보고 '2024년 조건을 충족하지 않습니다'를 붙였다 (LLM 검토가 exact 라고 할 때만
-# 가려졌다, 11/28)
+# '입국연도가 2024년'의 항목 '2024년'. 입국연도별 표는 칸 이름이 '2024'라 글자로는 맞지 않는다
 YEAR_ITEM = re.compile(r"^((?:19|20)\d{2})년?$")
 
 
@@ -220,13 +220,14 @@ def prepare(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             )
         )
         t["values_n"] = {k for c in classes for v in c.get("values") or [] for k in value_keys(v)}
-        named = {
-            k.removesuffix("수")
-            for name in [v for c in classes for v in c.get("values") or []]
-            + [i["name"] for i in t["items"] or []]
-            for k in value_keys(name)
-        }
-        t["male_value"], t["female_value"] = bool(named & MALE_VALUES), bool(named & FEMALE_VALUES)
+        labels = [v for c in classes for v in c.get("values") or []] + [
+            i["name"] for i in t["items"] or []
+        ]
+        named = {k.removesuffix("수") for name in labels for k in value_keys(name)}
+        shown = [v for c in classes for v in c.get("values") or c.get("sample_values") or []]
+        tails = {m[1] for name in [*shown, *labels] if (m := SEX_TAIL_VALUE.search(name or ""))}
+        t["male_value"] = bool(named & MALE_VALUES) or "남" in tails
+        t["female_value"] = bool(named & FEMALE_VALUES) or "여" in tails
         t["age_cov"] = age_coverage(
             t["name_n"], t["class_n"], t["meta_n"], t.get("table_name") or ""
         )
@@ -368,7 +369,11 @@ async def dense_scores(question: str) -> list[float] | None:
 def keyword_query(slots: dict[str, Any]) -> str:
     question = slots.get("question") or slots["topic"]
     question = timeref.RECENT_N_YEARS.sub(" ", question)
-    return synonyms.keyword_text(question, exclude=slots.get("exclude") or None)
+    # 정의어('고령산모' = 모의 연령 35세 이상)는 한 낱말이고 그 축으로 나뉜 표에서 찾는다:
+    # 안의 말('고령')을 동의어로 펼치지 않고 축 이름을 더한다 (그러지 않으면 고령인구 표가 앞선다)
+    defined = [w.word for w in band.asked_words([question])]
+    text = synonyms.keyword_text(question, exclude=slots.get("exclude") or None, whole=defined)
+    return " ".join([text, *band.defined_axes([question])])
 
 
 def query_tokens(slots: dict[str, Any], text: str | None = None) -> list[dict[str, Any]]:
@@ -651,6 +656,10 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
             ok = stem(key) in t.get("words", ())
         if not ok and (y := YEAR_ITEM.match(key)):
             ok = has_year_value(t, y[1])
+        if not ok and (axes := band.defined_axes([item])):
+            # 정의어 조건('고령 산모')은 그 축('모의 연령')이 있는 표에서 칸으로 만든다
+            # (칸으로 실제 만들 수 있는지는 동적 계산이 표 칸으로 다시 본다)
+            ok = any(norm(a) in n for a in axes for n in (t["name_n"], *t["class_n"]))
         if not ok and (a := agegroup.span(item)) and t["age_cov"] is not None:
             lo, hi = t["age_cov"]
             rest = norm(item.replace(a.expr, " "))
@@ -673,7 +682,10 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
     if slots.get("projection"):
         out["projection"] = bool(PROJECTION_TABLE.search(t["survey_name"] + t["name_n"]))
     if slots.get("spouse"):
-        out["spouse"] = norm(slots["spouse"]) in t["name_n"]
+        # 표 이름에 없어도 칸에 있으면 그 칸으로 셀 수 있다
+        # ('외국인과의 이혼' 표의 '외국인 아내의 이혼' 칸)
+        key = norm(slots["spouse"])
+        out["spouse"] = key in t["name_n"] or has_value(t, key)
     if slots.get("exclude"):
         out["exclude"] = not any(
             _found(variants(w), t["name_n"]) for w in slots["exclude"]
@@ -1007,7 +1019,7 @@ def find(
             ]  # fmt: skip
             return {**result, "status": "ambiguous", "reason": REGION_ASK}
     if len(families) > 1 and top["score"] - families[1]["score"] < gap:
-        # 점수가 거의 같은 묶음은 사용자에게 거기서 거기로 보여 되묻지 않는다 (11/26).
+        # 점수가 거의 같은 묶음은 사용자에게 거기서 거기로 보여 되묻지 않는다.
         # 조건 ✘가 적고 ✔가 많은 묶음을 고르고, 같으면 점수 순 (= 원래 1위)
         close = [f for f in families[:TOP_FAMILIES] if top["score"] - f["score"] < gap]
         best = max(close, key=_condition_fit)

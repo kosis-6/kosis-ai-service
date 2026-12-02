@@ -1,4 +1,4 @@
-"""사전 연도 대안(수록 기간 전 → 첫해)은 통계표에서 물은 해를 먼저 찾는다 · 판정은 밝힌 대안을
+"""사전 연도 · 연령 구간 대안은 통계표에서 물은 조건을 먼저 찾는다 · 판정은 밝힌 대안을
 걸지 않는다 (11/28 PR 검토, #268 후속)"""
 
 import asyncio
@@ -107,3 +107,52 @@ def test_dictionary_alternative_is_off_inside_a_table_candidate() -> None:
     miss = {"status": "band_mismatch", "available_band_ranges": [(20, 29)]}
     q = {"type": "value", "ages": [[25, 29]], "dynamic_spec": {"name": "표"}}
     assert qa._substituted(q, miss) is miss
+
+
+def test_dictionary_age_alternative_also_looks_at_tables_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """사전 연령 구간 대안도 통계표에서 물은 구간을 먼저 찾는다 (11/29). 통계표에는 물은 구간
+    그대로 보낸다 (응답의 parsed 에는 대안이 바꾼 구간이 덮여 있다)"""
+    from app.core.config import get_settings
+    from app.services import qa
+
+    monkeypatch.setattr(get_settings(), "alternative_answer", True)
+    miss = {"status": "band_mismatch", "available_band_ranges": [[20, 24], [25, 29]]}
+    monkeypatch.setattr(
+        qa.computing, "compute", lambda q: {"status": "ok", "value": 5, "indicator": "사망자 수"}
+    )
+    q = {"type": "value", "indicator": "사망자 수", "ages": [[23, 27]], "year": 2023}
+    marked = qa._substituted(q, miss)
+    cc = marked["changed_condition"]
+    assert (cc["name"], cc["to"], cc["tables_first"]) == ("연령", "25~29세", True)
+    assert cc["asked"]["ages"] == [[23, 27]]
+
+    seen: dict = {}
+
+    async def compute(question, parsed, found, trace):
+        seen["ages"] = parsed.get("ages")
+        return {"status": "ok", "answer": "2023년 23~27세 사망자 수는 7명입니다.", "result": {}}
+
+    _tables(monkeypatch, None)
+    monkeypatch.setattr(dynamic_indicator, "compute_from_handoff", compute)
+    res = {
+        **_alt_answer(),
+        "parsed": {"indicator": "사망자 수", "ages": [[25, 29]], "year": 2023},
+        "result": marked,
+    }
+    assert _run(res) is True
+    assert seen["ages"] == [[23, 27]] and res["answer"].startswith("2023년 23~27세")
+
+
+def test_table_band_mismatch_tries_the_nearest_band() -> None:
+    """표 경로: 검사는 연령 ✔인데 계산이 구간 불일치로 끝난 표도 가장 가까운 구간으로 (11/29)"""
+    res = {
+        "status": "band_mismatch",
+        "result": {"status": "band_mismatch", "available_band_ranges": [[20, 24], [25, 29]]},
+    }
+    swap = dynamic_indicator._band_mismatch_swap({"type": "value", "ages": [[23, 27]]}, res)
+    assert swap is not None and (swap.before, swap.after) == ("23~27세", "25~29세")
+    assert dynamic_indicator._band_mismatch_swap({"ages": [[23, 27]]}, {"status": "ok"}) is None
+    same = {**res, "result": {**res["result"], "available_band_ranges": [[23, 27]]}}
+    assert dynamic_indicator._band_mismatch_swap({"ages": [[23, 27]]}, same) is None

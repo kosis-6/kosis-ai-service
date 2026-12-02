@@ -279,3 +279,291 @@ def test_birth_count_uses_sex_breakdown_for_lookup_and_trend(monkeypatch) -> Non
     assert (male["table"], male["item_id"]) == ("DT_1B81A03", "T2")
     [(female, start, end)] = lookup._spans(spec, "시도", 2021, 2025, "여")
     assert (female["table"], female["item_id"], start, end) == ("DT_1B81A03", "T3", 2021, 2025)
+
+
+@pytest.fixture
+def data_years(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
+
+
+RATE_TODAY = date(2026, 11, 30)
+
+
+@pytest.mark.parametrize(
+    ("question", "reading", "kind", "cross"),
+    [
+        (
+            "2025년 서울 주민 1천 명당 등록외국인 몇 명꼴이야?",
+            "등록외국인 비율",
+            "value",
+            ("등록외국인 수", "총인구", 1000),
+        ),
+        (
+            "서울 인구에서 결혼이민자가 차지하는 비중은?",
+            "결혼이민자 비율",
+            "composition",
+            ("결혼이민자 수", "총인구", 100),
+        ),
+        (
+            "최근 5년간 등록외국인 가운데 결혼이민자가 차지하는 비율 변화는?",
+            "등록외국인 중 결혼이민자 비율",
+            "trend",
+            ("결혼이민자 수", "등록외국인 수", 100),
+        ),
+    ],
+)
+def test_rate_reading_is_not_turned_into_count(
+    seoul_region, data_years, question, reading, kind, cross
+) -> None:
+    # 비율 · N명당을 물었는데 질문 글자에 보이는 건수 지표(등록외국인 수 · 결혼이민자 수)로
+    # 바꾸면 건수로 답한다. 두 지표를 나눈 값으로 잇는다
+    parsed = qa.correct(
+        question,
+        {"type": kind, "indicator": reading, "regions": [], "sex": "계", "year": 2025},
+        RATE_TODAY,
+    )
+    got = parsed.get("cross") or {}
+    assert (got.get("num"), got.get("den"), got.get("scale")) == cross
+    assert parsed["type"] in ("value", "trend") and parsed["grounded"] is True
+
+
+def test_per_base_with_count_reading_goes_to_tables(seoul_region, data_years) -> None:
+    # 기준 N명당 값을 물었는데 건수 지표로 읽었고 두 지표 나누기로도 잇지 못하면 사전 답(건수)을
+    # 두지 않는다
+    parsed = qa.correct(
+        "2025년 서울 인구 100명당 몇 명이 이사했어?",
+        {"type": "value", "indicator": "이동자 수", "regions": ["서울"], "sex": "계"},
+        RATE_TODAY,
+    )
+    assert parsed["indicator"] == "이동자 수" and not parsed.get("cross")
+    assert parsed["grounded"] is False
+    assert parsed["ungrounded_by"] == "기준 N명당 값을 물었는데 건수 지표"
+
+
+@pytest.mark.parametrize("reading", ["노년부양비", "총인구"])
+def test_dependency_ratio_by_age_groups_and_base(seoul_region, data_years, reading) -> None:
+    # '일하는 연령 100명이 부양하는 노인 수' = 노년부양비. '노인'(연령)과 '몇 명' 때문에 연령 구간
+    # 인구 수(총인구)로 바꾸지 않는다. 미래 연도의 값을 물은 것이라 예측 거절도 아니다
+    parsed = qa.correct(
+        "2052년 서울 일하는 연령 100명이 부양하는 노인 수 몇 명으로 예상돼?",
+        {"type": "value", "indicator": reading, "regions": ["서울"], "sex": "계", "year": 2052},
+        RATE_TODAY,
+    )
+    assert parsed["indicator"] == "노년부양비"
+    assert parsed["grounded"] is True
+    assert not parsed.get("prediction")
+
+
+@pytest.mark.parametrize("hcx_year", [2025, 2027, None])
+def test_direction_guess_is_prediction_whatever_year_was_read(
+    seoul_region, data_years, hcx_year
+) -> None:
+    # 늘지 · 줄지를 짐작해 달라는 말은 미래 연도를 말해도 판단을 묻는다. 질문 이해가 연도를
+    # 어떻게 적었는지('내년'을 2027로 · 마지막 해로)에 따라 갈리지 않는다
+    parsed = qa.correct(
+        "내년에 출생아 늘어날 것 같아?",
+        {"type": "value", "indicator": "출생아 수", "regions": [], "sex": "계", "year": hcx_year},
+        RATE_TODAY,
+    )
+    assert parsed.get("prediction") is True
+
+
+def test_future_value_question_is_not_prediction(seoul_region, data_years) -> None:
+    parsed = qa.correct(
+        "2040년 서울 고령인구 비율은 얼마로 예상돼?",
+        {"type": "value", "indicator": "고령인구 비율", "regions": ["서울"], "sex": "계"},
+        RATE_TODAY,
+    )
+    assert not parsed.get("prediction")
+
+
+def test_prediction_guide_names_projection_and_monthly_views() -> None:
+    text = qa.figures._prediction_views("출생아 수")
+    assert "장래인구추계의 출생아 수로 답합니다" in text and "최근 달별 출생아 수도" in text
+    plain = qa.figures._prediction_views("다문화 출생아 수")
+    assert "장래인구추계가 있는 지표는 추계값으로 답합니다" in plain
+
+
+def test_projection_cell_comes_from_dictionary_alt_sources() -> None:
+    # 코드 정의(INDICATORS)에 추계 칸이 없던 지표도 사전의 장래인구추계 출처로 추계값을 낸다
+    assert indicators.projection_code("총인구", indicators.INDICATORS["총인구"]) == "10"
+    assert indicators.projection_code("노년부양비", indicators.INDICATORS["노년부양비"]) == "42"
+    assert indicators.projection_code("성비", indicators.INDICATORS["성비"]) == "13"
+    assert indicators.projection_code("세대당 인구", indicators.INDICATORS["세대당 인구"]) is None
+
+
+def test_future_dependency_ratio_suggests_projection(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
+    monkeypatch.setattr(indicators, "_monthly", lambda *a: False)
+    proj = {"status": "ok", "region": "서울특별시", "year": 2052, "value": 67.2}
+    monkeypatch.setattr(indicators, "projection", lambda name, code, year: proj)
+    monkeypatch.setattr(
+        indicators, "_base", lambda name, ind, status, **kw: {"status": status, **kw}
+    )
+    monkeypatch.setattr(indicators, "_out_of_range_reason", lambda lo, hi, ind=None: "기간 밖")
+    reg = {"kind": "시도", "region_code": "11", "region_name": "서울특별시"}
+    out = indicators._check("노년부양비", indicators.INDICATORS["노년부양비"], reg, 2052, 2052)
+    assert out["status"] == "out_of_range" and out["suggestion"] is proj
+
+
+@pytest.mark.parametrize("reading", ["성비", "총인구"])
+def test_sex_ratio_by_base_group(seoul_region, data_years, reading) -> None:
+    # '여성 100명에 남성 몇 명꼴' = 성비 (여자 100명당 남자). 남녀 인구 수로 바꾸지 않는다
+    parsed = qa.correct(
+        "서울 여성 100명에 남성 몇 명꼴이야?",
+        {"type": "value", "indicator": reading, "regions": ["서울"], "sex": "계"},
+        RATE_TODAY,
+    )
+    assert parsed["indicator"] == "성비" and parsed["grounded"] is True
+
+
+def test_changed_amount_is_a_change_over_the_word_year(
+    seoul_region, data_years, monkeypatch
+) -> None:
+    # '지난해 외국인 몇 명이나 늘었어?': 그해의 전년 대비 변화. 외국인주민 통계에 없는 해라
+    # '외국인 몇 명'을 외국인주민 수로 바꾸지 않고 질문 이해의 읽기를 둔다
+    from app.services.qa import parsing
+
+    monkeypatch.setattr(parsing, "_past_foreign_residents", lambda question, today: True)
+    parsed = qa.correct(
+        "지난해 외국인 몇 명이나 늘었어?",
+        {"type": "value", "indicator": "등록외국인 수", "regions": [], "sex": "계"},
+        RATE_TODAY,
+    )
+    assert parsed["indicator"] == "등록외국인 수" and parsed["type"] == "trend"
+    assert (parsed["start_year"], parsed["end_year"]) == (2024, 2025)
+
+
+def test_changed_without_period_is_recent_trend(seoul_region, data_years) -> None:
+    parsed = qa.correct(
+        "외국인 요새 많아졌어?",
+        {"type": "value", "indicator": "외국인주민 수", "regions": [], "sex": "계", "year": 2025},
+        RATE_TODAY,
+    )
+    assert parsed["type"] == "trend" and parsed.get("year") is None
+
+
+def test_rank_words_win_over_a_trend_reading(seoul_region, data_years) -> None:
+    # 질문 이해가 추이로 읽었어도 '제일 많이 … 시도 3곳'은 시도 순위다
+    parsed = qa.correct(
+        "작년에 이사 온 사람에서 떠난 사람 빼면 제일 많이 남는 시도 3곳",
+        {"type": "trend", "indicator": "순이동", "regions": [], "sex": "계", "year": 2025},
+        RATE_TODAY,
+    )
+    assert (parsed["type"], parsed["level"], parsed["top"], parsed["year"]) == (
+        "rank",
+        "시도",
+        3,
+        2025,
+    )
+
+
+def test_which_larger_leads_with_the_bigger_value(seoul_region, data_years) -> None:
+    parsed = qa.correct(
+        "작년에 출생아랑 사망자 중 어느 쪽이 더 많았어?",
+        {"type": "value", "indicator": "자연증가 건수", "regions": [], "sex": "계"},
+        RATE_TODAY,
+    )
+    assert parsed["asked"]["which_larger"] is True
+    row = {"status": "ok", "unit": "명", "year": 2025, "region": "전국"}
+    parts = [
+        {**row, "indicator": "출생아 수", "value": 254341},
+        {**row, "indicator": "사망자 수", "value": 362968},
+    ]
+    out = qa.figures._with_larger(qa.figures._combine(parts, by="indicator"), parsed)
+    assert out["lead"] == "사망자 수가 출생아 수보다 108,627명 많습니다 (1.43배)."
+    assert qa.summary(out).startswith(out["lead"])
+
+
+def test_married_women_average_is_not_tfr(seoul_region, data_years) -> None:
+    # 기혼 여성의 평균 출생아 수는 모든 여성 기준의 합계출산율이 아니다 (사전 not_in)
+    parsed = qa.correct(
+        "2010년 기혼 여성 한 명당 평균 몇 명 출산했어?",
+        {"type": "value", "indicator": "합계출산율", "regions": [], "sex": "여", "year": 2010},
+        RATE_TODAY,
+    )
+    assert parsed["indicator"] != "합계출산율" and parsed.get("unsupported") is True
+
+
+def test_dictionary_misses_sex_split_or_base() -> None:
+    from app.services.qa import service
+
+    sexes = {"type": "compare", "indicator": "조사망률", "split_sex": True}
+    assert service._dictionary_misses("남녀 중 사망률 어느 쪽이 높아?", sexes)
+    base = {"type": "value", "indicator": "조사망률"}
+    assert "100,000명당" in service._dictionary_misses("인구 10만 명당 사망자 수", base)
+    assert service._dictionary_misses("남녀 중 사망률 어느 쪽이 높아?", sexes) == service.SEX_MISS
+    assert service._dictionary_misses("인구 1,000명당 사망자 수", base) is None
+    births = {"type": "value", "indicator": "출생아 수", "split_sex": True}
+    assert service._dictionary_misses("남녀 출생아 수", births) is None  # 성별 표가 있음
+
+
+def test_span_from_accepts_since() -> None:
+    from app.services import timeref
+
+    refs = timeref.find("1992년 이후 10년간 인천 남동구 인구 얼마나 증가했어?")
+    assert [(r["kind"], r["anchor"], r["n"]) for r in refs] == [("span_from", 1992, 10)]
+
+
+def test_most_remaining_is_descending_even_if_read_ascending(seoul_region, data_years) -> None:
+    # 질문 이해가 낮은 순으로 읽어도 '제일 많이 남는'은 큰 순이다
+    parsed = qa.correct(
+        "작년에 이사 온 사람에서 떠난 사람 빼면 제일 많이 남는 시도 3곳",
+        {"type": "rank", "indicator": "순이동", "regions": [], "sex": "계", "ascending": True},
+        RATE_TODAY,
+    )
+    assert parsed["ascending"] is False
+
+
+def test_tables_first_answer_of_another_indicator_is_not_used() -> None:
+    from app.services import ask_session
+
+    people = {"status": "ok", "result": {"indicator": "인구 수", "value": 299863}}
+    assert ask_session._other_dictionary_indicator("출생아 수", people) == "총인구"
+    births = {"status": "ok", "result": {"indicator": "출생아 수", "value": 14377}}
+    assert ask_session._other_dictionary_indicator("출생아 수", births) is None
+    cell = {"status": "ok", "result": {"indicator": "출생(계)", "value": 14377}}
+    assert ask_session._other_dictionary_indicator("출생아 수", cell) is None
+
+
+def test_origin_only_movement_ranks_destinations(seoul_region, data_years) -> None:
+    # '서울에서 전출한 사람들이 가장 많이 옮겨 간 시도': 전출지만 정하고 전입지를 줄 세운다
+    # (시도별 전출자 수 순위가 아니다)
+    parsed = qa.correct(
+        "지난해 서울에서 전출한 사람들이 가장 많이 옮겨 간 시도 세 군데",
+        {"type": "rank", "indicator": "순이동", "regions": ["서울"], "sex": "계"},
+        RATE_TODAY,
+    )
+    assert parsed["movement_route"] == ["서울", None]
+    assert (parsed["indicator"], parsed["type"], parsed["level"], parsed["top"]) == (
+        "이동자 수",
+        "rank",
+        "시도",
+        3,
+    )
+
+
+def test_movement_rank_reads_each_destination(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services import dynamic_indicator
+    from app.services.qa import figures
+
+    seoul = {"status": "ok", "kind": "시도", "region_code": "11", "display": "서울특별시"}
+    monkeypatch.setattr(indicators, "resolve_region", lambda name, year=None: seoul)
+    codes = {"00": "전국", "11": "서울특별시", "41": "경기도", "28": "인천광역시"}
+    dims = [
+        dynamic_indicator.Dim(0, "항목", {"T70": "이동자수"}),
+        dynamic_indicator.Dim(1, "전출지별", codes),
+        dynamic_indicator.Dim(2, "전입지별", codes),
+    ]
+    monkeypatch.setattr(dynamic_indicator, "schema", lambda tbl: (dims, 1, "시도"))
+    moved = {"41": 276867, "28": 46570}
+
+    def value(sp, region, year, sex):
+        code = sp["sources"][0]["filters"]["c2_id"]
+        return {"status": "ok", "value": moved[code], "year": 2025, "unit": "명", "tbl_id": "T"}
+
+    monkeypatch.setattr(lookup, "value", value)
+    q = {"movement_route": ["서울", None], "year": 2025, "top": 1, "asked": {}}
+    out = figures._compute_movement(q, "rank", "계", None)
+    assert out["ranking"] == [{"region": "경기도", "value": 276867, "rank": 1}]
+    assert out["total_regions"] == 2 and out["indicator"] == "서울특별시에서 옮겨 간 이동자 수"

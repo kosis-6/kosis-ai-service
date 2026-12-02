@@ -28,6 +28,8 @@ def _steps(series: list[dict]) -> list[tuple[int, str]]:
 
 def _trend_headline(r: dict) -> str:
     name, unit, c = qa._subject(r), r.get("unit", ""), r["change"]
+    if not c:
+        return qa._trend_text(r)
     first, last = r["series"][0]["value"], r["series"][-1]["value"]
     span = f"{c['from_year']}~{c['to_year']}년"
     ends = f"{qa._val(first, unit, full=True)} → {qa._val(last, qa._tail(unit))}"
@@ -44,6 +46,8 @@ def _trend_headline(r: dict) -> str:
 
 def _trend_points(r: dict) -> list[str]:
     asked, unit, c = r.get("asked") or {}, r.get("unit", ""), r["change"]
+    if not c:
+        return []
     points = _sentences(qa._trend_answer(r))
     steps = _steps(r["series"])
     dirs = {d for _, d in steps}
@@ -200,6 +204,10 @@ def _leaf(r: dict) -> tuple[str, list[str]]:
     if "values" in r:
         first, *rest = _sentences(qa._compare_text(r))
         return first, rest + _compare_points(r)
+    if r.get("filtered"):
+        # 조건 거르기 결과도 지역 목록을 ranking 에 싣지만 순위가 아니다 ('2~3위는' 없이)
+        first, *rest = _sentences(qa._filtered_text(r))
+        return first, rest
     if "ranking" in r:
         first, *rest = _sentences(qa._rank_text(r))
         return first, _rank_points(r) + rest

@@ -40,6 +40,8 @@ class Picked:
     unsure: list[Group] = field(default_factory=list)
     read_as: list[tuple[str, str]] = field(default_factory=list)
     reason: str = ""
+    # 한 분류의 칸 여럿을 함께 써야 하는 질문 (두 칸의 차이 · 몇 배, 칸들의 합): (분류, 칸 코드들)
+    together: tuple[int, list[str]] | None = None
 
     def notice(self) -> str | None:
         if not self.read_as:
@@ -106,8 +108,18 @@ def decide(raw: dict | None, groups: list[Group]) -> Picked | None:
             out.forced[g.no] = g.cells[int(value) - 1][0]
         else:
             out.unsure.append(g)
+    if (together := _together(raw.get("together"), groups)) is not None:
+        no, codes = together
+        out.together = together
+        out.forced.pop(no, None)
+        out.unsure = [g for g in out.unsure if g.no != no]
+    else:
+        codes = []
     chosen = [
-        _compact(name) for g in groups for code, name in g.cells if out.forced.get(g.no) == code
+        _compact(name)
+        for g in groups
+        for code, name in g.cells
+        if out.forced.get(g.no) == code or code in codes
     ]
     for pair in raw.get("read_as") or []:
         if not isinstance(pair, dict):
@@ -118,23 +130,34 @@ def decide(raw: dict | None, groups: list[Group]) -> Picked | None:
     return out
 
 
+MAX_TOGETHER = 8
+
+
+def _together(raw: Any, groups: list[Group]) -> tuple[int, list[str]] | None:
+    """together 응답 → (분류 번호, 칸 코드들). 목록에 있는 서로 다른 칸이 둘 이상일 때만"""
+    if not isinstance(raw, dict) or not isinstance(raw.get("칸"), list):
+        return None
+    key = str(raw.get("분류") or "").strip()
+    g = next((g for k, g in zip(keys_of(groups), groups, strict=True) if k == key), None)
+    if g is None:
+        return None
+    codes: list[str] = []
+    for value in raw["칸"]:
+        value = str(value).strip()
+        if value.isdigit() and 1 <= int(value) <= len(g.cells):
+            code = g.cells[int(value) - 1][0]
+            if code not in codes:
+                codes.append(code)
+    return (g.no, codes) if 2 <= len(codes) <= MAX_TOGETHER else None
+
+
 @llm_calls.staged("cell_pick")
 async def judge(
     question: str, understanding: dict, tbl_nm: str | None, groups: list[Group]
 ) -> tuple[dict | None, str]:
     user = user_text(question, understanding, tbl_nm, groups)
     shape = prompt.schema({k: len(g.cells) for k, g in zip(keys_of(groups), groups, strict=True)})
-
-    def request(llm: str):
-        messages = [{"role": "system", "content": prompt.SYSTEM}, {"role": "user", "content": user}]
-        return messages, {
-            "thinking": {"effort": "none"},
-            "maxCompletionTokens": MAX_TOKENS,
-            "temperature": 0,
-            "responseFormat": {"type": "json", "schema": shape},
-        }
-
-    result, llm = await search_llm.ask(MODEL, request)
+    result, llm = await search_llm.ask_json(MODEL, prompt.SYSTEM, user, shape, MAX_TOKENS)
     raw, salvaged = llm_json.loads(result.content)
     if salvaged and raw is not None:
         raw["_salvaged"] = True
@@ -162,16 +185,44 @@ async def choose(
         return None
     log.update(llm=llm, ms=round((time.perf_counter() - start) * 1000), raw=raw)
     picked = decide(raw, groups)
+    if picked is not None:
+        _ratio_part(picked, groups, question)
     log["result"] = result_label(raw, picked)
     return picked
+
+
+RATIO_ASK = re.compile(r"%|퍼센트|비율|비중|몇\s*프로")
+
+
+def _ratio_part(picked: Picked, groups: list[Group], question: str) -> None:
+    """비율을 묻는 질문에서 함께 고른 칸이 '대상 칸 + 그 분류의 합계 칸'이면 대상 칸 하나를 고른
+    것이다: 분모(합계)는 코드가 정한다. 견주거나 더할 칸 묶음으로 두면 계산하지 못하고 버린다"""
+    if picked.together is None or not RATIO_ASK.search(question):
+        return
+    no, codes = picked.together
+    g = next((g for g in groups if g.no == no), None)
+    if g is None:
+        return
+    totals = {c for c, n in g.cells if _compact(n) in TOTAL_NAMES}
+    rest = [c for c in codes if c not in totals]
+    if len(rest) == 1 and len(rest) < len(codes):
+        picked.together = None
+        picked.forced[no] = rest[0]
+        picked.unsure = [x for x in picked.unsure if x.no != no]
+
+
+UNSURE, UNSURE_CUT = "정할 수 없음", "정할 수 없음 (응답 잘림)"
 
 
 def result_label(raw: dict | None, picked: Picked | None):
     if picked is not None:
         if picked.unsure:
             cut = raw is not None and not isinstance(raw.get("picks"), dict)
-            return "정할 수 없음 (응답 잘림)" if cut else "정할 수 없음"
-        return {str(k): v for k, v in picked.forced.items()}
+            return UNSURE_CUT if cut else UNSURE
+        out: dict[str, Any] = {str(k): v for k, v in picked.forced.items()}
+        if picked.together:
+            out[str(picked.together[0])] = list(picked.together[1])
+        return out
     if raw and raw.get("fits") == prompt.NO:
         return "표에 없음"
     return "응답 해석 실패"

@@ -8,7 +8,7 @@ LLM 이 못 바꾸고 계산 · 연도 · 숫자는 코드가 한다.
                  → num/den 번호를 span 으로 → 종류 잠금 · 같은 계획이면 None
   runnable       코드에 아직 없는 계산 종류(sum · not_computable)면 그 이유 문자열, 되면 None
 
-프롬프트: app/prompts/replan.py (실험실 P6 초안 11/23 승인 + 11/24 수정 3곳 + num/den 번호).
+프롬프트: app/prompts/replan.py
 """
 
 import copy
@@ -79,8 +79,8 @@ def kind_of(parsed: dict, first: dict) -> str:
     spec = parsed.get("dynamic_spec") or {}
     if spec.get("kind") == "ratio" or (first.get("combine") or {}).get("op") == "ratio":
         return "ratio"
-    # 사전 지표로 답했으면 그 지표의 종류 (등록외국인 비율 → ratio). 11/24 손 확인: 이걸 안 봐서
-    # 서울 안 구 순위의 맞는 재계획을 "종류가 바뀜"으로 버렸다
+    # 사전 지표로 답했으면 그 지표의 종류 (등록외국인 비율 → ratio). 보지 않으면 맞는 재계획을
+    # "종류가 바뀜"으로 버린다
     from app.services import indicators
 
     sp = indicators.spec(parsed.get("indicator") or "") or {}
@@ -148,8 +148,8 @@ _SPLIT_YEAR = re.compile(r"[\s(（]*((?:19|20)\d{2})\s*년?[)）]?\s*$")
 
 def _collapse_split(p: dict) -> None:
     """which_larger 에서 LLM 이 한 지표를 성별 · 시점 표시만 다른 두 지표로 적었으면 지표 하나 +
-    pair(sex · year)로 접는다 (11/25: "사망자 수(남)" · "사망자 수(여)" + pair=indicator 로 와서
-    둘 다 전체 값을 셌다). 조건이 override 가 아니라 span 끝 괄호에만 있어 코드가 pair 로 옮긴다"""
+    pair(sex · year)로 접는다 ("사망자 수(남)" · "사망자 수(여)" + pair=indicator 는
+    둘 다 전체 값을 센다). 조건이 override 가 아니라 span 끝 괄호에만 있어 코드가 pair 로 옮긴다"""
     c = p.get("combine") or {}
     inds = [i for i in p.get("indicators") or [] if i.get("scope") != "out"]
     if c.get("op") != "which_larger" or len(inds) != 2:
@@ -250,7 +250,7 @@ def apply_to_parsed(p: dict, parsed: dict, question: str = "") -> dict:
     if op == "which_larger" and not pair_ready(p, parsed):
         # 지표 하나의 큰 쪽 비교: 계산은 사전 경로가 이미 한다 (연도 둘 → 추이 2점의 변화량,
         # 남 · 여 → split_sex 로 따로 계산해 "여성이 N명 더 많습니다", 지역 둘 → compare 의
-        # 차이 · 배수). 재계획의 pair 를 그 해석 칸으로 옮기기만 한다 (11/25)
+        # 차이 · 배수). 재계획의 pair 를 그 해석 칸으로 옮기기만 한다
         pair = c.get("pair")
         if pair == "year":
             years = _word_years(parsed)
@@ -267,10 +267,7 @@ async def _ask(text: str) -> dict | None:
     result = await search_llm.GemmaClient(retry_waits=()).chat(
         MODEL,
         [{"role": "system", "content": prompt.SYSTEM}, {"role": "user", "content": text}],
-        thinking={"effort": "none"},
-        maxCompletionTokens=MAX_TOKENS,
-        temperature=0,
-        responseFormat={"type": "json", "schema": prompt.SCHEMA},
+        **search_llm.json_options(prompt.SCHEMA, MAX_TOKENS),
     )
     try:
         out = json.loads(result.content)

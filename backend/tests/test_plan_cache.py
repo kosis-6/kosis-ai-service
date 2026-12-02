@@ -128,7 +128,9 @@ def test_cached_plan_skips_table_search(plans: dict) -> None:
     res = asyncio.run(d.cached_answer("2020년 서울 여자 1인 가구 수", PARSED, trace))
     assert res["status"] == "ok"
     assert plans["tried"] == [("DT_1PL1502", {0: "2"})]
-    assert plans["used"] == [5] and trace["plan_cache"] == {"hit": 5, "tbl_id": "DT_1PL1502"}
+    assert plans["used"] == [] and trace["plan_cache"] == {"hit": 5, "tbl_id": "DT_1PL1502"}
+    asyncio.run(d.finish_plan_cache(res, "ok"))
+    assert plans["used"] == [5]
 
 
 def test_cached_cell_is_not_used_when_new_question_names_another_cell(plans: dict) -> None:
@@ -167,14 +169,19 @@ def test_cached_plan_that_no_longer_computes_is_a_miss(plans: dict) -> None:
 
 def test_success_from_search_is_remembered(plans: dict) -> None:
     found = {"status": "ok", "recommendations": [{"tbl_id": "DT_1PL1502"}]}
-    asyncio.run(d.answer("2020년 서울 1인 가구 수", PARSED, found, {}))
+    res = asyncio.run(d.answer("2020년 서울 1인 가구 수", PARSED, found, {}))
+    assert plans["saved"] == []
+    assert res["trace"]["plan_cache_candidates"][0]["tbl_id"] == "DT_1PL1502"
+    asyncio.run(d.finish_plan_cache(res, "ok"))
     assert plans["saved"] == [("1인가구수", "DT_1PL1502", {}, "1인 가구 수")]
 
 
 def test_choice_is_remembered_without_picked_cell(plans: dict) -> None:
     context = {"tbl_id": "DT_1PL1502", "dim_no": 3, "parsed": PARSED, "forced": {}}
-    asyncio.run(d.answer_choice("서울 1인 가구 수", context, "2", {}))
+    res = asyncio.run(d.answer_choice("서울 1인 가구 수", context, "2", {}))
     assert plans["tried"] == [("DT_1PL1502", {3: "2"})]
+    assert plans["saved"] == []
+    asyncio.run(d.finish_plan_cache(res, "ok"))
     assert plans["saved"] == [("1인가구수", "DT_1PL1502", {}, "1인 가구 수")]
 
 

@@ -108,10 +108,26 @@ class Num:
     tol: float
     end: int
     raw: str
+    date: bool = False  # '2025년' · '12월' · '12월 31일'의 31: 값과 견주지 않는다 (find_number)
 
 
 def _decimals(text: str) -> int:
     return len(text.split(".")[1]) if "." in text else 0
+
+
+def _is_date(raw: str, before: str, after: str) -> bool:
+    """'2025년' · '12월' · '12월 31일'의 31 같은 날짜 숫자. 값과 견주면 '12월 31일 기준'의 12가
+    정답 12.0과 맞아 버린다 (12/01: 총인구로 답했는데 인구이동률 12.0%로 채점).
+    '일'은 '월' 바로 뒤일 때만 날짜다: '12일'만 있으면 기간 값이다"""
+    if not re.fullmatch(r"\d+", raw):
+        return False
+    n = int(raw)
+    to = r"\s*[~∼-]\s*\d+\s*"  # '2021~2025년' · '1~8월'의 앞 숫자도 날짜다
+    return bool(
+        (1900 <= n <= 2099 and re.match(rf"(?:{to})?년", after.lstrip()))
+        or (1 <= n <= 12 and re.match(rf"(?:{to})?월", after.lstrip()))
+        or (1 <= n <= 31 and re.match(r"\s*일", after) and re.search(r"월\s*$", before))
+    )
 
 
 def numbers(text: str) -> list[Num]:
@@ -121,13 +137,21 @@ def numbers(text: str) -> list[Num]:
     for m in NUMBER.finditer(clean):
         raw, unit = m.group(1), m.group(2)
         after = clean[m.end() : m.end() + 3]
+        date = not unit and _is_date(
+            raw, clean[max(0, m.start() - 3) : m.start()], clean[m.end(1) : m.end(1) + 10]
+        )
         if unit and re.match(r"\s*명당", after):
             unit = None
         scale = UNIT_SCALE.get(unit, 1)
         value = float(raw.replace(",", "")) * scale
         tol = 0.5 * 10 ** (-_decimals(raw)) * scale
-        out.append(Num(value, tol, m.end(), raw))
+        out.append(Num(value, tol, m.end(), raw, bool(date)))
     return out
+
+
+def _values_first(nums: list[Num]) -> list[Num]:
+    """날짜가 아닌 숫자. 없으면 (정답 자체가 '2015년' · '1월'이면) 날짜 숫자"""
+    return [n for n in nums if not n.date] or nums
 
 
 def same_number(expected: Num, got: Num) -> bool:
@@ -143,6 +167,7 @@ class Expect:
     label: str
     num: Num
     percent_point: bool = False
+    unit: str | None = None  # 숫자 바로 뒤에 있어야 하는 단위 ('배': 3.48%를 3.48배로 보지 않게)
 
 
 def _first(pattern: str, text: str) -> Num | None:
@@ -173,6 +198,8 @@ def expected_numbers(kind: str, answer: str) -> list[Expect]:
         if m:
             out.append(Expect("차이", numbers(m.group(1))[0], bool(m.group(2))))
         take("배수", rf"({NUM})배")
+        if out and out[-1].label == "배수":
+            out[-1].unit = "배"
     elif kind == "순위":
         for m in re.finditer(rf"(\d+)위\s+(\S+)\s+({NUM})", text):
             out.append(Expect(f"{m.group(1)}위 {m.group(2)}", numbers(m.group(3))[0]))
@@ -181,7 +208,7 @@ def expected_numbers(kind: str, answer: str) -> list[Expect]:
         take("분자", rf"\(\S[^/]*?\s({NUM})\S*\s*/")
         take("분모", rf"/\s*\S[^)]*?\s({NUM})")
     else:
-        found = numbers(text)
+        found = _values_first(numbers(text))
         if found:
             out.append(Expect("값", found[0]))
     return out
@@ -201,7 +228,11 @@ def rank_names(answer: str) -> list[str]:
 
 def find_number(exp: Expect, nums: list[Num], text: str) -> bool:
     for n in nums:
+        if n.date and not exp.num.date:
+            continue
         if not same_number(exp.num, n):
+            continue
+        if exp.unit and not re.match(rf"\s*{exp.unit}", text[n.end :]):
             continue
         if exp.percent_point and not re.match(r"\s*(%p|%포인트|퍼센트포인트)", text[n.end :]):
             continue
@@ -468,6 +499,8 @@ def grade(row: dict[str, str], first: dict, final: dict | None = None) -> Grade:
     exp = expected_numbers(row["질문 종류"], row["정답 수치"])
     if expected == ALTERNATIVE and not row["질문 종류"]:
         exp = alternative_numbers(row["정답 수치"])
+    if row["질문 종류"] == "비교" and only_ratio_asked(row.get("질문", "")):
+        exp = [e for e in exp if e.label != "차이"]
     nums = numbers(text)
     found = {e.label: find_number(e, nums, text) for e in exp}
     for alt in allowed_answers(row["정답 수치"]):
@@ -518,11 +551,21 @@ def grade(row: dict[str, str], first: dict, final: dict | None = None) -> Grade:
     return g
 
 
+ASKS_RATIO = re.compile(r"몇\s*배")
+ASKS_DIFF = re.compile(r"차이|얼마나|어느\s*쪽|누가|더\s*(많|적|높|낮|크|작)")
+
+
+def only_ratio_asked(question: str) -> bool:
+    """'A가 B의 몇 배야?'처럼 배수만 물은 비교 질문. 골든셋 정답 칸의 '차이'는 참고 값이라
+    요구하지 않는다 (12/01: 3.48배를 맞게 답했는데 차이가 없다고 오답)"""
+    return bool(ASKS_RATIO.search(question)) and not ASKS_DIFF.search(question)
+
+
 def alternative_numbers(answer: str) -> list[Expect]:
     """질문 종류가 없는 대안 답변: 첫 줄의 숫자를 모두 맞혀야 한다 (괄호 안 계산 근거는 뺌).
     예) '미혼모 20,074명, 등록외국인 1,604,920명' → 둘 다, '50.8% (11,837,472명 / …)' → 50.8%"""
     text = re.sub(r"\([^)]*\)", "", answer.split("\n")[0])
-    return [Expect(f"값{i + 1}", n) for i, n in enumerate(numbers(text))]
+    return [Expect(f"값{i + 1}", n) for i, n in enumerate(_values_first(numbers(text)))]
 
 
 def _first_wrong(g, answered, table_issue, cond_wrong, in_result, claims) -> str:

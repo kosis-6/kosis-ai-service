@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal
 from functools import lru_cache
+from math import prod
 from typing import Any, NamedTuple
 
 from app.services import timeref
@@ -12,6 +13,7 @@ MAX_REQUESTS = int(os.environ.get("PARTIAL_MAX_REQUESTS", "3"))
 YEARLY = ("A", "F")
 REQUEST_PERIODS = ("Y", "F")
 CHECK_REASON = "칸만 받은 표라 표 전체로 하는 검증을 할 수 없음 (적재 뒤 계산)"
+HIDDEN = "X"  # KOSIS 가 비밀보호로 값을 감춘 칸의 표시
 
 
 class Unsupported(ValueError):
@@ -24,6 +26,7 @@ class Row(NamedTuple):
     codes: tuple[str, ...]
     value: Decimal | None
     unit: str
+    flag: str | None = None  # 값 대신 온 표시 (비밀보호 X · 해당 없음 - 등). 적재 표의 flag 와 같다
 
 
 @dataclass
@@ -259,8 +262,9 @@ def add_records(table: Table, params: dict[str, str], records: list[dict[str, An
         cells = (r["item_id"], *(r[f"c{d}_id"] for d in range(1, n + 1)))
         period = int(r["period"])
         value = Decimal(r["value"]) if r["value"] else None
+        flag = (r.get("value_flag") or None) if value is None else None
         table.rows[(period, r["prd_se"], cells)] = Row(
-            period, r["prd_se"], cells, value, r["unit"] or ""
+            period, r["prd_se"], cells, value, r["unit"] or "", flag
         )
     table.asked.add(request_key(params))
     table.requests += 1
@@ -296,7 +300,12 @@ def _want(pairs) -> dict[int, set[str]]:
     return want
 
 
-def sum_rows(table, src, region_codes, y0, y1, item_key, filters, age_codes, group_dim, projection):
+def sum_rows(
+    table, src, region_codes, y0, y1, item_key, filters, age_codes, group_dim, projection,
+    marks: list | None = None,
+):  # fmt: skip
+    """lookup._sum 과 같은 합. 더하는 칸 중 비공개(X)가 있으면 그 합은 None.
+    marks 를 주면 값이 없는 키마다 표시(X · 그 밖의 flag · None)를 담는다 (lookup._empty_marks)"""
     items = src.get(item_key) or src.get("item_id")
     pairs = [(0, items), *((_dim_no(col), val) for col, val in filters.items())]
     if src.get("age_dim") and age_codes is not None:
@@ -312,6 +321,9 @@ def sum_rows(table, src, region_codes, y0, y1, item_key, filters, age_codes, gro
                     (m["region_code"], m["valid_from"], m["valid_to"])
                 )
     part = _dim_no(group_dim) if group_dim else None
+    required = [d for d in src.get("complete_dims", ()) if d in want and d != part]
+    expected = prod(len(want[d]) for d in required)
+    seen: dict[tuple, set[tuple]] = {}
     sums: dict[tuple, list] = {}
     for r in _yearly(table, y0, y1):
         if not _matches(r, want):
@@ -326,11 +338,24 @@ def sum_rows(table, src, region_codes, y0, y1, item_key, filters, age_codes, gro
             ]
         for place in places:
             key = (r.period, place) if part is None else (r.period, place, r.codes[part])
-            acc = sums.setdefault(key, [Decimal(0), 0])
+            acc = sums.setdefault(key, [Decimal(0), 0, 0, None])
             if r.value is not None:
                 acc[0] += r.value
                 acc[1] += 1
-    return {k: (float(total) if n else None) for k, (total, n) in sums.items()}
+                if required:
+                    seen.setdefault(key, set()).add(tuple(r.codes[d] for d in required))
+            elif r.flag == HIDDEN:
+                acc[2] += 1
+            elif r.flag and (acc[3] is None or r.flag > acc[3]):
+                acc[3] = r.flag  # lookup 의 max(v.flag) 와 같게
+    out = {}
+    for k, (total, n, hidden, flag) in sums.items():
+        if required and len(seen.get(k, ())) != expected:
+            continue
+        out[k] = float(total) if n and not hidden else None
+        if marks is not None and out[k] is None:
+            marks.append(HIDDEN if hidden else flag)
+    return out
 
 
 def unit_of(table: Table, item: str, cells: dict[int, list[str]] | None = None):

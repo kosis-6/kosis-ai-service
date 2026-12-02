@@ -225,11 +225,11 @@ def flow(monkeypatch: pytest.MonkeyPatch) -> dict:
         state["queued"].append((tbl_id, reason))
         return {"id": 7, "status": "queued", "requested_count": 1, "created": True}
 
-    monkeypatch.setattr(qa, "understand", understand)
-    monkeypatch.setattr(qa, "compute", compute)
+    monkeypatch.setattr(qa.understanding, "understand", understand)
+    monkeypatch.setattr(qa.computing, "compute", compute)
     real_summary = qa.summary
-    monkeypatch.setattr(qa, "summary", lambda r: "요약" if r is OK else real_summary(r))
-    monkeypatch.setattr(qa, "render", lambda r: "")
+    monkeypatch.setattr(qa.wording, "summary", lambda r: "요약" if r is OK else real_summary(r))
+    monkeypatch.setattr(qa.wording, "render", lambda r: "")
     monkeypatch.setattr(load_queue, "table_info", table_info)
     monkeypatch.setattr(load_queue, "enqueue", enqueue)
     monkeypatch.setattr(table_cache, "fetch_now", fetch_now)
@@ -263,7 +263,7 @@ def test_table_still_missing_after_load_is_not_fetched_again(flow, monkeypatch) 
     def compute(parsed):
         raise StatsTableMissing("적재 안 됨", TBL)
 
-    monkeypatch.setattr(qa, "compute", compute)
+    monkeypatch.setattr(qa.computing, "compute", compute)
     res = asyncio.run(qa.ask("서울 시험 지표"))
     assert flow["fetch_calls"] == [TBL]
     assert res["status"] == "data_loading"

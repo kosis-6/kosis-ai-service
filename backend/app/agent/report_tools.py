@@ -7,21 +7,23 @@
   - ask_stat 은 한 요청에 MAX_ASK_STAT 번까지
 """
 
+import math
 import re
 from typing import Any
 
 from sqlalchemy import text
 
 from app.agent import report_router
-from app.services import report_compare, reports
+from app.services import figure, report_compare, reports
+from app.services.hcx_client import HcxError
 from app.services.reports import ReportError
 
 MAX_ASK_STAT = 3
 # 사용자 말에 이런 요청이 있어야 그 도구가 움직인다
-# (LLM이 시키지 않은 일을 하지 않게, 개발셋 R03 · R04)
-ASKS_WRITE = re.compile(r"만들|써|쓰|작성|정리|생성|보고서로")
+# (LLM이 시키지 않은 일을 하지 않게)
+ASKS_WRITE = re.compile(r"만들|써|쓰|작성|정리|생성|뽑|(?:보고서|리포트|레포트|pdf)로", re.I)
 DEFERS_WRITE = re.compile(
-    r"(?:보고서|리포트)\s*(?:(?:작성|생성|만들기)\s*)?(?:는|은|를|을)?\s*"
+    r"(?:보고서|리포트|레포트)\s*(?:(?:작성|생성|만들기)\s*)?(?:는|은|를|을)?\s*"
     r"(?:나중(?:에)?|다음에|됐|필요\s*없|잠깐\s*보류|보류)"
     r"|(?:만들|쓰|작성하?|정리하?|생성하?)\s*지\s*(?:마|말|않)"
     r"|(?<![가-힣])안\s*(?:만들|쓰|작성|생성)"
@@ -35,8 +37,7 @@ CANCEL_CONFIRMATION = re.compile(
 
 def carried_write(saved: dict, question: str) -> bool:
     """앞 요청의 '만들어 달라'를 되묻기 너머로 이어받았나: 되물었고(pending) 그 요청이 만들기
-    였으며(wants_write) 지금 답이 거절("괜찮아요" · "아니")이 아닐 때. 11/29 PR 검토: 거절한 답에도
-    만들기가 이어져, 담지 않은 보고서를 만들려 했다"""
+    였으며(wants_write) 지금 답이 거절("괜찮아요" · "아니")이 아닐 때"""
     from app.agent.report_router import NO
 
     return bool(saved.get("pending") and saved.get("wants_write")) and not NO.search(question)
@@ -45,19 +46,40 @@ def carried_write(saved: dict, question: str) -> bool:
 ASKS_REVISE = re.compile(
     r"짧게|간단|간결|간략|축약|길게|자세|요약|문체|말투|어투|표현|다듬|줄여|늘려"
     r"|다시\s*(?:써|쓰|정리|작성)"
-    # "결론부터 나오게 해줘"는 담은 결과의 순서가 아니라 문장 고치기 (개발셋 v0.3 R05-T2 · R07-T5)
+    # "결론부터 나오게 해줘"는 담은 결과의 순서가 아니라 문장 고치기
     r"|(?:결론|요점|핵심)(?:을|이|만)?\s*(?:부터|먼저|앞)"
 )
 ASKS_SHORTER = re.compile(
     r"(?:짧게|간단히|간단하게|간결하게|간략히|축약|줄여)(?!\s*(?:말고|하지\s*마))"
 )
-# "아니 서울 거" · "부산 말고 서울"은 바꿔 담으라는 말 (개발셋 R15)
+# 만든 보고서에 담을 때 묻는 두 선택지 (11/29 세진 '다': 기존 보고서에 더할지 새 보고서로 만들지)
+WHERE_EXISTING, WHERE_NEW = "기존 보고서에 더하기", "새 보고서로 만들기"
+WHERE_OPTIONS = [WHERE_EXISTING, WHERE_NEW]
+PICKS_EXISTING = re.compile(r"기존|그\s*보고서|거기|원래|더해|더하|추가")
+PICKS_NEW = re.compile(r"새\s*보고서|새로|따로|새\s*거|별도")
+
+
+def where_choice(question: str) -> str | None:
+    """'기존 보고서에 더하기' · '새 보고서로 만들기'(또는 그런 뜻의 말) → existing · new"""
+    q = " ".join(question.split())
+    new, old = bool(PICKS_NEW.search(q)), bool(PICKS_EXISTING.search(q))
+    if new and not old:
+        return "new"
+    if old and not new:
+        return "existing"
+    return None
+
+
+# "아니 서울 거" · "부산 말고 서울"은 바꿔 담으라는 말
 ASKS_ADD = re.compile(r"담|넣|추가|포함|만들|써|작성|정리|보고서로|^\s*아니|말고")
-# "그거 · 이거"는 바로 앞 답 하나 (개발셋 R15). "다 · 모두 · 전부"가 있으면 여럿
+# "그거 · 이거"는 바로 앞 답 하나. "다 · 모두 · 전부"가 있으면 여럿
 ONE_POINTED = re.compile(r"(그거|이거|그것|이것|저거)(?!들)")
-# 바로 앞에 담은 것을 고치는 말: 새로 담으면 앞에서 담은 것은 뺀다 (바꿔 담기, 개발셋 R15-T4)
+# 바로 앞에 담은 것을 고치는 말: 새로 담으면 앞에서 담은 것은 뺀다 (바꿔 담기)
 CORRECTION = re.compile(r"^\s*아니|말고")
 ASKS_REMOVE = re.compile(r"빼(?!고)|지워|삭제|제거")
+# '서울이랑 부산만 남겨줘': 남길 대상 ('서울', '부산')
+KEEP_ONLY = re.compile(r"(?P<keep>.+?)만\s*(?:남겨|남기|놔둬|놔두)")
+KEEP_SEP = re.compile(r"(?:이랑|랑|하고|과|와|및|,|·|\s)+")
 MANY = re.compile(r"다\s|다$|모두|전부|둘|두\s*개|세\s*개")
 STOP = {
     "보고서",
@@ -103,7 +125,14 @@ class Ctx:
         self.report: dict | None = None
         self.declined = False
         self.turn_no = turn_no
+        self.ask_where: dict | None = None  # 만든 보고서에 담기 전 물을 것 (turn_ids · 보고서)
+        self.written = False  # 이번 요청에서 보고서를 만들었나 (답을 보고서 글로 보인다)
         self.added_now: list[int] = []
+        # 코드가 LLM 대신 정하거나 흐름을 바꾼 곳 (report_agent._rule). trace 의 code_rules
+        self.code_rules: list[dict] = []
+        # 담기 전에 부른 write_report 의 제목 · 목적. None 이면 부르지 않았다
+        # (끝나기 전 만들기 report_agent._write_before_finish 가 쓴다)
+        self.write_args: dict | None = None
         pending = saved.get("pending") or {}
         original = pending.get("request") or ""
         offered = bool(
@@ -116,7 +145,7 @@ class Ctx:
         cancelled = bool(CANCEL_CONFIRMATION.fullmatch(question))
         writes_now = bool(ASKS_WRITE.search(question))
         # 보고서를 만들어 달라는 요청인가. 되물은 뒤의 답("응 넣어" · "다 넣어")에는 만들라는 말이
-        # 없으므로 되묻기 전 요청의 뜻을 이어 받는다 (개발셋 v0.3 R05 · R13 · R16 · R18).
+        # 없으므로 되묻기 전 요청의 뜻을 이어 받는다.
         # 마지막 답이 미루거나("보고서는 나중에") 담기만 하라고 하면 이어받지 않는다
         carried = carried_write(saved, question)
         self.wants_write = (
@@ -124,8 +153,6 @@ class Ctx:
             and not DEFERS_WRITE.search(question)
             and (writes_now or ((carried or offered) and not ADD_ONLY.search(question)))
         )
-        # 코드가 마무리할 만들기 (report_agent._write_carried): 이어받았고 마지막 답이 막지 않음
-        self.carried_write = carried and self.wants_write
         self.wants_add = not cancelled and bool(
             ASKS_ADD.search(question) or ASKS_ADD.search(original) or self.confirmable or offered
         )
@@ -136,14 +163,18 @@ class Ctx:
 
 
 def _label(response: dict) -> str | None:
-    return ((response or {}).get("figure") or {}).get("label")
+    """지표 여럿을 함께 물은 답은 지표 이름을 ' · '로 잇는다"""
+    names = [f.get("label") for f in figure.figures(response) if f.get("label")]
+    return " · ".join(names) or None
 
 
 def _value(response: dict) -> str | None:
-    fig = (response or {}).get("figure")
-    if not fig or fig.get("value") is None:
-        return None
-    return report_compare.value_text({"figure": fig})
+    shown = [
+        report_compare.value_text({"figure": f})
+        for f in figure.figures(response)
+        if f.get("value") is not None
+    ]
+    return " · ".join(shown) or None
 
 
 # 값 목록에 적을 줄 수 상한 (17개 시도 순위 · 긴 추이도 문맥을 많이 쓰지 않게)
@@ -152,14 +183,17 @@ MAX_VALUE_ROWS = 20
 
 def _values(response: dict) -> str | None:
     """여러 해 · 여러 지역 답의 값 전부를 코드가 쓴 글로 ("2023년 9,386,034명 · 2024년 …").
-    value 는 대표 값 하나(추이면 마지막 해)라, 에이전트가 2023~2025 추이를 받고도 2024 값이 없다고
-    보고 다시 조회했다 (11/29 PR 검토). 줄이 하나뿐이면 value 로 충분해 None"""
-    fig = (response or {}).get("figure") or {}
-    rows = [r for r in fig.get("rows") or [] if r.get("value") is not None]
-    if len(rows) < 2:
+    value 는 대표 값 하나(추이면 마지막 해)라, 이것이 없으면 에이전트가 중간 해의 값이 없다고 보고
+    다시 조회한다. 줄이 하나뿐이면 value 로 충분해 None"""
+    shown = []
+    for fig in figure.figures(response):
+        rows = [r for r in fig.get("rows") or [] if r.get("value") is not None]
+        if len(rows) < 2:
+            continue
+        unit = "%" if fig.get("kind") == "parts" else str(fig.get("unit") or "")
+        shown += [f"{r.get('label')} {report_compare._fmt(r['value'], unit)}" for r in rows]
+    if not shown:
         return None
-    unit = "%" if fig.get("kind") == "parts" else str(fig.get("unit") or "")
-    shown = [f"{r.get('label')} {report_compare._fmt(r['value'], unit)}" for r in rows]
     if len(shown) > MAX_VALUE_ROWS:
         shown = shown[:MAX_VALUE_ROWS] + [f"외 {len(shown) - MAX_VALUE_ROWS}개"]
     return " · ".join(shown)
@@ -245,7 +279,7 @@ def report_view(report: dict | None) -> dict | None:
 
 
 async def find_turns(ctx: Ctx, text_: str = "", **args: Any) -> dict:
-    """이 대화의 답에서 찾기. 보고서는 한 대화의 답으로만 만든다 (#253): 다른 대화는 찾지 않는다"""
+    """이 대화의 답에서 찾기. 보고서는 한 대화의 답으로만 만든다: 다른 대화는 찾지 않는다"""
     # 프롬프트는 {"text": ...}로 보내라고 한다 (text 는 이 모듈의 SQL 함수 이름이라 text_ 로 받는다)
     text_ = str(args.get("text") or text_ or "")
     words = [w for w in WORD.findall(text_) if w not in STOP]
@@ -275,7 +309,19 @@ async def ask_stat(ctx: Ctx, question: str = "") -> dict:
     ctx.ask_stat_calls += 1
     from app.services import ask_session
 
-    res = await ask_session.handle(None, question, ctx.user_id, listed=False)
+    try:
+        res = await ask_session.handle(None, question, ctx.user_id, listed=False)
+    except HcxError as e:
+        if not e.is_rate_limit:
+            raise
+        # handle 은 호출 제한으로 못 낸 답을 429 로 알린다 (/ask 가 잠시 뒤 다시 묻게).
+        # 에이전트에게는 이 질문만 못 가져온 결과다: 턴 전체를 실패로 끝내지 않는다
+        wait = f" (약 {math.ceil(e.retry_after)}초 뒤)" if e.retry_after else ""
+        return {
+            "error": f"호출 제한으로 통계를 가져오지 못했습니다{wait}."
+            " 지금까지 결과로 ask_user 하세요",
+            "ask_stat_left": MAX_ASK_STAT - ctx.ask_stat_calls,
+        }
     tid = res.get("turn_id")
     if tid:
         await _join_talk(ctx, tid)
@@ -296,7 +342,7 @@ async def ask_stat(ctx: Ctx, question: str = "") -> dict:
 
 
 async def _join_talk(ctx: Ctx, turn_id: int) -> None:
-    """따로 조회한 답을 이 대화의 답으로 옮긴다. 보고서는 한 대화의 답만 담으므로 (#253)
+    """따로 조회한 답을 이 대화의 답으로 옮긴다. 보고서는 한 대화의 답만 담으므로
     옮기지 않으면 담을 수 없다. 대화를 다시 열면 이 질문 · 답도 대화 안에 보인다"""
     from app.core.db import engine
 
@@ -320,8 +366,8 @@ async def add_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
         not ctx.corrects_add and ONE_POINTED.search(ctx.question) and not MANY.search(ctx.question)
     )
     if not turn_ids:
-        # 빈 add_item 이 {"added": []}로 끝나면 LLM 은 담을 답이 없다고 읽고 새로 조회한다
-        # (개발셋 v0.3 R08-T2). "그거 · 이거"면 바로 앞 답이고, 아니면 고르라고 알린다
+        # 빈 add_item 이 {"added": []}로 끝나면 LLM 은 담을 답이 없다고 읽고 새로 조회한다.
+        # "그거 · 이거"면 바로 앞 답이고, 아니면 고르라고 알린다
         if pointed and turns:
             turn_ids = [turns[-1]["turn_id"]]
         else:
@@ -358,13 +404,22 @@ async def add_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
                 "report": report_view(ctx.report),
                 "removed_as_correction": replaced,
             }
+    current = await current_report(ctx) if valid else None
+    if current is not None and current["status"] == "ready":
+        # 이미 만든 보고서: 더하면 그 보고서가 초안으로 돌아간다. 기존에 더할지 새 보고서로 만들지
+        # 사용자에게 묻는다 (11/29 세진 '다'). 묻기 · 고른 뒤 담기 · 만들기는 코드가 한다
+        ctx.ask_where = {
+            "turn_ids": valid,
+            "report_id": current["id"],
+            "title": current["title"],
+            "count": len(current["items"]),
+        }
+        return {"waiting": "이미 만든 보고서가 있어 코드가 사용자에게 물었습니다. finish 하세요"}
     done = []
     for tid in valid:
         try:
             # 이 대화에 보고서가 있으면 그 보고서에 담는다 (만든 보고서도). 빼기 · 순서 · 제목처럼
-            # current_report 를 쓴다. 11/28 PR 검토: 담기만 '아직 안 만든 초안'을 찾아, 만든
-            # 보고서에 이어 담으면 새 초안이 생기고 다음 '다시 만들어줘'가 그 초안(새 항목만)으로
-            # 만들었다
+            # current_report 를 쓴다: 새 초안을 따로 만들면 다음 '다시 만들어줘'가 새 항목만 담는다
             current = await current_report(ctx)
             if current is not None:
                 ctx.report = await reports.add_item(ctx.user_id, current["id"], tid)
@@ -380,12 +435,29 @@ async def add_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
     return out
 
 
+def kept_words(question: str) -> list[str]:
+    """'~만 남겨'로 남기라고 한 대상 낱말 (두 글자 이상)"""
+    said = KEEP_ONLY.search(question)
+    return [w for w in KEEP_SEP.split(said["keep"]) if len(w) >= 2] if said else []
+
+
 async def remove_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
     if ctx.previous_items and not ASKS_REMOVE.search(ctx.question):
         return {"error": "바꿔 담을 새 결과를 add_item으로 먼저 골라 주세요"}
     report = await current_report(ctx)
     if not report:
         return {"error": "보고서가 없습니다"}
+    if keep := kept_words(ctx.question):
+        # 남기라고 한 대상이 든 결과는 지우지 않는다. 결과 하나에 여러 지역이 함께 들어 있으면
+        # 일부만 남길 수 없다 (결과를 통째로 지우면 남기라던 것까지 사라진다)
+        labels = {i["turn_id"]: _label(i["snapshot"]) or "" for i in report.get("items") or []}
+        held = [t for t in turn_ids or [] if any(w in labels.get(t, "") for w in keep)]
+        if held:
+            return {
+                "error": f"지우려는 결과에 남길 대상({' · '.join(keep)})이 함께 들어 있어 지울 수 "
+                "없습니다. 결과 하나 안의 일부만 남길 수는 없으니, ask_user 로 남길 대상만 다시 "
+                "조회할지 물으세요"
+            }
     for tid in turn_ids or []:
         report = await reports.remove_item(ctx.user_id, report["id"], tid)
     ctx.report = report
@@ -454,6 +526,7 @@ async def _generate(ctx: Ctx, report_id: int, style: str | None, *, shorten: boo
     content = ctx.report.get("content") or {}
     if ctx.report["status"] != "ready":
         return {"error": content.get("error") or "보고서 문장을 만들지 못했습니다."}
+    ctx.written = True
     return {
         "status": ctx.report["status"],
         "summary": [s["text"] for s in content.get("summary") or []][:3],

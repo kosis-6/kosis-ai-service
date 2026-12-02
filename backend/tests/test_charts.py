@@ -245,24 +245,26 @@ def test_ranking_keeps_its_own_order() -> None:
     assert [r["label"] for r in chart["rows"]] == ["가", "나", "다"]
 
 
+def _whole(n: int) -> list[dict]:
+    """항목1 < 항목2 < … 이고 합이 100%인 구성 항목 n개"""
+    total = n * (n + 1) / 2
+    return [{"label": f"항목{i}", "share": round(i / total * 100, 2)} for i in range(1, n + 1)]
+
+
 def test_composition_switches_to_bars_past_six_parts() -> None:
     result = {"status": "ok", "indicator": "인구 구성", "unit": "%", "year": 2024}
-    six = [{"label": f"항목{i}", "share": float(i)} for i in range(1, charts.MAX_PARTS + 1)]
-    chart = charts.build({**result, "parts": six})
+    chart = charts.build({**result, "parts": _whole(charts.MAX_PARTS)})
     assert chart["type"] == "parts" and [r["label"] for r in chart["rows"]][0] == "항목1"
-    seven = [{"label": f"항목{i}", "share": float(i)} for i in range(1, charts.MAX_PARTS + 2)]
-    chart = charts.build({**result, "parts": seven})
+    chart = charts.build({**result, "parts": _whole(charts.MAX_PARTS + 1)})
     assert chart["type"] == "bar" and chart["rows"][0]["label"] == f"항목{charts.MAX_PARTS + 1}"
 
 
 def test_many_parts_are_cut_to_fifteen_bars() -> None:
     """11/27 차트 점검: 구성 항목이 7개를 넘어 막대로 바뀌면 15개 제한이 없었다"""
     result = {"status": "ok", "indicator": "연령별 인구 구성", "unit": "%", "year": 2024}
-    exact = [{"label": f"항목{i}", "share": float(i)} for i in range(1, charts.MAX_BARS + 1)]
-    chart = charts.build({**result, "parts": exact})
+    chart = charts.build({**result, "parts": _whole(charts.MAX_BARS)})
     assert len(chart["rows"]) == charts.MAX_BARS and chart["note"] is None
-    many = [{"label": f"항목{i}", "share": float(i)} for i in range(1, 21)]
-    chart = charts.build({**result, "parts": many})
+    chart = charts.build({**result, "parts": _whole(20)})
     assert chart["type"] == "bar" and len(chart["rows"]) == charts.MAX_BARS
     assert [r["label"] for r in chart["rows"]][:2] == ["항목20", "항목19"]
     assert chart["note"] == f"전체 20개 항목 중 비율이 큰 {charts.MAX_BARS}개만 그렸습니다."
@@ -292,3 +294,245 @@ def test_view_fits_matches_what_the_screen_offers():
     parts = {"type": "parts"}
     assert charts.view_fits(parts, "bar") and charts.view_fits(parts, "table")
     assert not charts.view_fits(parts, "line")
+
+
+def test_region_shares_summing_to_100_are_still_compared_not_composed() -> None:
+    """지역마다 분모가 다른 비율은 합이 100%여도 구성비가 아니라 비교 막대다"""
+    values = [{"region": "가", "value": 50.0}, {"region": "나", "value": 30.0},
+              {"region": "다", "value": 20.0}]  # fmt: skip
+    chart = charts.build({**BASE, "unit": "%", "year": 2024, "values": values})
+    assert chart["type"] == "bar" and chart["category"] == "지역"
+    assert [r["value"] for r in chart["rows"]] == [50.0, 30.0, 20.0]
+
+
+def test_no_chart_for_a_failed_result_even_with_drawable_rows() -> None:
+    series = [{"year": 2022, "value": 1.0}, {"year": 2023, "value": 2.0}]
+    values = [{"region": "가", "value": 1.0}, {"region": "나", "value": 2.0}]
+    for status in ("out_of_range", "missing_year", None):
+        assert charts.build({**BASE, "status": status, "series": series}) is None
+        assert charts.build({**BASE, "status": status, "values": values}) is None
+
+
+def test_long_comparison_with_all_values_tied_keeps_the_regions_the_answer_names() -> None:
+    from app.services import qa
+
+    values = [{"region": f"지역{i}", "value": 1.0} for i in range(17)]
+    result = {**BASE, "year": 2024, "values": values, "gap": 0, "gap_unit": BASE["unit"]}
+    labels = [r["label"] for r in charts.build(result)["rows"]]
+    assert "지역0과 지역16이 같습니다" in qa.summary(result)
+    assert len(labels) == charts.MAX_BARS and {"지역0", "지역16"} <= set(labels)
+
+
+def test_parts_not_summing_to_100_are_bars_not_a_split_bar() -> None:
+    """화면의 나뉜 막대는 항목 합을 막대 전체로 놓는다: 합이 100%가 아니면 비율이 틀려 보인다
+    ('상위 3개'만 고르면 30%인 항목이 막대 절반을 차지했다)"""
+    result = {"status": "ok", "indicator": "가구 구성", "unit": "%", "year": 2024}
+    top3 = [{"label": "가", "share": 30.0}, {"label": "나", "share": 20.0},
+            {"label": "다", "share": 10.0}]  # fmt: skip
+    chart = charts.build({**result, "parts": top3})
+    assert chart["type"] == "bar" and [r["value"] for r in chart["rows"]] == [30.0, 20.0, 10.0]
+    assert (
+        chart["note"] == "항목 비율의 합이 60%로 100%가 아니어서 나뉜 막대 대신 막대로 그렸습니다."
+    )
+    overlap = [{"label": "가", "share": 70.0}, {"label": "나", "share": 60.0}]
+    chart = charts.build({**result, "parts": overlap})
+    assert chart["type"] == "bar" and "합이 130%로" in chart["note"]
+    Chart(**chart)
+
+
+def test_parts_rounding_off_100_stay_a_split_bar() -> None:
+    result = {"status": "ok", "indicator": "인구 구성", "unit": "%", "year": 2024}
+    rounded = [{"label": "가", "share": 33.33}, {"label": "나", "share": 33.33},
+               {"label": "다", "share": 33.33}]  # fmt: skip
+    chart = charts.build({**result, "parts": rounded})
+    assert chart["type"] == "parts" and chart["note"] is None
+    # 일부만 고르고 많기까지 하면 두 안내를 함께 단다
+    many = [{"label": f"항목{i}", "share": 3.0} for i in range(20)]
+    chart = charts.build({**result, "parts": many})
+    assert chart["type"] == "bar" and len(chart["rows"]) == charts.MAX_BARS
+    assert "합이 60%로" in chart["note"] and "20개 항목 중" in chart["note"]
+
+
+def test_full_ranking_keeps_the_last_region_the_answer_names() -> None:
+    """11/29 차트 점검: '시도별 고령인구 비율 비교' → 17곳 순위. 답은 '가장 낮은 곳은 세종'인데
+    위에서 15개만 그려 세종이 없었다"""
+    from app.services import qa
+
+    ranking = [{"region": f"지역{i}", "value": 30 - i, "rank": i + 1} for i in range(17)]
+    result = {**BASE, "year": 2024, "order": "높은 순", "level": "시도", "total_regions": 17,
+              "ranking": ranking}  # fmt: skip
+    assert "가장 낮은 곳은 지역16" in qa.summary(result)
+    chart = charts.build(result)
+    labels = [r["label"] for r in chart["rows"]]
+    assert len(labels) == charts.MAX_BARS
+    assert labels == [f"지역{i}" for i in range(charts.MAX_BARS - 1)] + ["지역16"]
+    assert chart["note"] == "전체 17개 지역 중 위에서 14개와 마지막 17위만 그렸습니다."
+    # 상위 N곳만 물었거나(답이 마지막을 말하지 않는다) 특정 지역 순위면 위에서 15개 그대로
+    for other in ({"total_regions": 250}, {"target": {"region": "지역3", "rank": 4}}):
+        labels = [r["label"] for r in charts.build({**result, **other})["rows"]]
+        assert labels == [f"지역{i}" for i in range(charts.MAX_BARS)]
+
+
+def test_ranking_keeps_the_asked_region_below_the_cut() -> None:
+    """11/29 차트 점검: '세종은 시도 중 몇 위?' → 답은 '17위'인데 위에서 15개만 그려
+    세종이 없었다"""
+    from app.services import qa
+
+    ranking = [{"region": f"지역{i}", "value": 30 - i, "rank": i + 1} for i in range(17)]
+    target = {"region": "지역15", "rank": 16, "value": 15}
+    result = {**BASE, "year": 2024, "order": "높은 순", "level": "시도", "total_regions": 17,
+              "ranking": ranking, "target": target}  # fmt: skip
+    assert "16위" in qa.summary(result)
+    chart = charts.build(result)
+    labels = [r["label"] for r in chart["rows"]]
+    assert labels == [f"지역{i}" for i in range(charts.MAX_BARS - 1)] + ["지역15"]
+    assert chart["note"] == "전체 17개 지역 중 위에서 14개와 지역15(16위)만 그렸습니다."
+    # 물은 지역이 위 15개 안에 있으면 위에서 15개 그대로
+    inside = {**result, "target": {"region": "지역5", "rank": 6, "value": 25}}
+    assert charts.build(inside)["note"] == "전체 17개 지역 중 위에서 15개만 그렸습니다."
+    # 값이 빠진 지역이 앞에 있어 물은 지역이 막대 15개 안으로 들어오면 두 번 넣지 않는다
+    ranking[3]["value"] = None
+    labels = [r["label"] for r in charts.build(result)["rows"]]
+    assert len(labels) == charts.MAX_BARS == len(set(labels)) and labels[-1] == "지역15"
+
+
+def test_region_year_pairs_draw_one_bar_each() -> None:
+    parts = [
+        {"status": "ok", "indicator": "총인구", "region": "서울특별시", "year": 2020,
+         "value": 9668465, "unit": "명", "sex": "계"},
+        {"status": "ok", "indicator": "총인구", "region": "부산광역시", "year": 2025,
+         "value": 3241600, "unit": "명", "sex": "계"},
+    ]  # fmt: skip
+    chart = charts.build({"status": "ok", "split": parts, "split_by": "pair"})
+    assert chart["type"] == "bar" and chart["unit"] == "명"
+    assert [r["label"] for r in chart["rows"]] == ["2020년 서울특별시", "2025년 부산광역시"]
+    # 월 기준 값은 막대 이름에도 그 시점 (연간 값과 섞여 보이지 않게)
+    monthly = [parts[0], {**parts[1], "year": 2026, "as_of": "2026년 10월 말"}]
+    chart = charts.build({"status": "ok", "split": monthly, "split_by": "pair"})
+    assert [r["label"] for r in chart["rows"]] == ["2020년 서울특별시", "2026년 10월 말 부산광역시"]
+
+
+def _measure(indicator: str, value, unit: str = "가구", **over) -> dict:
+    return {"status": "ok", "indicator": indicator, "region": "전국", "year": 2020,
+            "value": value, "unit": unit, "sex": "계", **over}  # fmt: skip
+
+
+def test_indicators_with_the_same_unit_draw_one_bar_each() -> None:
+    """지표마다 나눠 답한 값('개 보유 가구' · '고양이 보유 가구')도 단위가 같으면 지표별 막대로
+    그린다: 표 · 그래프로 달라는 이어 묻기가 이 차트로 답한다"""
+    parts = [_measure("개 보유 가구", 2423417), _measure("고양이 보유 가구", 717221)]
+    chart = charts.build({"status": "ok", "split": parts, "split_by": "indicator"})
+    assert chart["type"] == "bar" and chart["unit"] == "가구" and chart["category"] == "지표"
+    assert [r["label"] for r in chart["rows"]] == ["개 보유 가구", "고양이 보유 가구"]
+    assert chart["title"] == "2020년 전국"
+    # 연도가 다르면 막대 이름에 연도를 붙인다
+    other = [_measure("출생아 수", 1, "명"), _measure("사망자 수", 2, "명", year=2021)]
+    chart = charts.build({"status": "ok", "split": other, "split_by": "indicator"})
+    assert [r["label"] for r in chart["rows"]] == ["2020년 출생아 수", "2021년 사망자 수"]
+
+
+def test_indicator_trends_with_the_same_unit_draw_one_line_each() -> None:
+    def trend(name: str, values: list) -> dict:
+        series = [{"year": 2023 + i, "value": v} for i, v in enumerate(values)]
+        return _measure(name, values[-1], "명", series=series)
+
+    parts = [trend("출생아 수", [230028, 238317]), trend("사망자 수", [352511, 358569])]
+    chart = charts.build({"status": "ok", "split": parts, "split_by": "indicator"})
+    assert chart["type"] == "line" and chart["series"] == ["출생아 수", "사망자 수"]
+    assert [r["values"] for r in chart["rows"]] == [[230028, 352511], [238317, 358569]]
+
+
+def test_indicator_charts_keep_each_measures_month_and_sex() -> None:
+    parts = [
+        _measure("출생아 수", 10, "명", as_of="2020년 1월", month_label="1월", sex="남"),
+        _measure("사망자 수", 20, "명", as_of="2020년 2월", month_label="2월", sex="여"),
+    ]
+    result = {"status": "ok", "split": parts, "split_by": "indicator"}
+    bars = charts.build(result)
+    assert bars["title"] == "전국"
+    assert bars["rows"] == [
+        {"label": "2020년 1월 출생아 수 (남)", "value": 10},
+        {"label": "2020년 2월 사망자 수 (여)", "value": 20},
+    ]
+
+    for part in parts:
+        part["series"] = [{"year": y, "value": part["value"]} for y in (2019, 2020)]
+    lines = charts.build(result)
+    assert lines["title"] == "전국 2019~2020년"
+    assert lines["series"] == ["출생아 수 1월 (남)", "사망자 수 2월 (여)"]
+    assert lines["rows"][-1]["values"] == [10, 20]
+
+
+def test_indicators_with_different_units_or_shapes_are_not_one_chart() -> None:
+    """명과 %를 한 축에 놓지 않고, 값 하나와 추이를 한 그래프에 섞지 않는다"""
+    mixed = [_measure("출생아 수", 1, "명"), _measure("고령인구 비율", 20.1, "%")]
+    assert charts.build({"status": "ok", "split": mixed, "split_by": "indicator"}) is None
+    series = [{"year": 2023, "value": 1}, {"year": 2024, "value": 2}]
+    shapes = [_measure("출생아 수", 2, "명", series=series), _measure("사망자 수", 3, "명")]
+    assert charts.build({"status": "ok", "split": shapes, "split_by": "indicator"}) is None
+
+
+SIDO = ["서울특별시", "부산광역시", "대구광역시", "인천광역시", "광주광역시"]
+
+
+def test_views_follow_chart_type() -> None:
+    series = [{"year": 2022, "value": 1.0}, {"year": 2023, "value": 2.0}]
+    line = charts.build({**BASE, "series": series})
+    assert line["views"] == ["line", "bar", "change", "table"]
+    crowded = {"type": "line", "series": [str(i) for i in range(charts.MAX_LINES + 1)]}
+    assert charts.views(crowded) == ["line", "change", "table"]
+    assert charts.views({"type": "parts"}) == ["bar", "pie", "table"]
+    assert charts.views({"type": "scatter"}) == ["scatter", "table"]
+    # 예전에 저장한 차트(views · map 없음)도 같은 기준으로 본다
+    assert charts.view_fits({"type": "bar"}, "bar") and not charts.view_fits({"type": "bar"}, "map")
+    assert charts.default_view({"type": "parts"}) == "bar"
+    Chart(**line)
+
+
+def test_region_bars_carry_all_regions_for_the_map() -> None:
+    items = [{"region": "전국", "value": 100.0}] + [
+        {"region": f"경기도 {i}시", "value": float(i)} for i in range(charts.MAX_BARS + 5)
+    ]
+    chart = charts.build({**BASE, "year": 2024, "values": items})
+    assert len(chart["rows"]) == charts.MAX_BARS  # 막대는 자른다
+    assert chart["map"]["level"] == "시군구"
+    assert len(chart["map"]["rows"]) == charts.MAX_BARS + 5  # 지도는 전국을 빼고 모두
+    assert chart["views"] == ["bar", "map", "table"]
+    Chart(**chart)
+    sido = charts.build({**BASE, "values": [{"region": r, "value": 1.0} for r in SIDO]})
+    assert sido["map"]["level"] == "시도"
+
+
+def test_map_needs_region_names_of_one_level() -> None:
+    assert charts.map_level(SIDO) == "시도"
+    assert charts.map_level(["서울특별시 종로구", "세종특별자치시", "경기도 수원시"]) == "시군구"
+    assert charts.map_level(["서울특별시", "부산광역시"]) is None  # 너무 적다
+    assert charts.map_level([*SIDO, "서울특별시 종로구"]) is None  # 수준이 섞임
+    assert charts.map_level(["2020년", "2021년", "2022년"]) is None
+    assert charts.map_level(["경기도 수원시 장안구", "경기도 성남시", "경기도 고양시"]) is None
+    years = charts.build(
+        {**BASE, "values": [{"region": f"{y}년", "value": 1.0} for y in (1, 2, 3)]}
+    )
+    assert "map" not in years and years["views"] == ["bar", "table"]
+
+
+def _by_region(name: str, unit: str, values: list[float]) -> dict:
+    items = [{"region": r, "value": v} for r, v in zip(SIDO, values, strict=False)]
+    return {"status": "ok", "indicator": name, "unit": unit, "year": 2024, "values": items}
+
+
+def test_two_indicators_over_regions_are_a_scatter() -> None:
+    split = [
+        _by_region("고령인구 비율", "%", [19.4, 23.9, 20.1, 17.5, 15.8]),
+        _by_region("합계출산율", "가임여성 1명당 명", [0.58, 0.68, 0.75, 0.76, 0.79]),
+    ]
+    chart = charts.build({"status": "ok", "split": split, "split_by": "indicator"})
+    assert chart["type"] == "scatter" and chart["views"] == ["scatter", "table"]
+    assert chart["series"] == ["고령인구 비율", "합계출산율"]
+    assert chart["units"] == ["%", "가임여성 1명당 명"]
+    assert chart["rows"][0] == {"label": "서울특별시", "value": None, "values": [19.4, 0.58]}
+    assert chart["title"] == "2024년 고령인구 비율 · 합계출산율"
+    Chart(**chart)
+    # 함께 값이 있는 지역이 적으면 점으로 그리지 않는다
+    few = [_by_region("가", "%", [1.0, 2.0, 3.0]), _by_region("나", "%", [1.0, 2.0, 3.0])]
+    assert charts.build({"status": "ok", "split": few, "split_by": "indicator"}) is None

@@ -132,3 +132,54 @@ def test_plan_conditions_use_understanding_shape() -> None:
     }
     one_year = table_guide._plan_conditions({"year_from": 2023, "year_to": 2023}, whole)
     assert (one_year["year"], one_year["year_end"]) == (2023, None)
+
+
+def _outside_case(scopes: list[str], match: str | None, pick: str = "T1") -> tuple:
+    plan = {
+        "indicators": [{"span": f"지표{i}", "scope": s} for i, s in enumerate(scopes)],
+        "out_of_scope": [f"지표{i}" for i, s in enumerate(scopes) if s == "out"],
+    }
+    result = {"table": {"tbl_id": "T1"}}
+    if match:
+        result["llm_pick"] = {"raw": {"match": match}, "pick": pick}
+    return plan, result
+
+
+def test_review_that_found_the_topic_overrules_an_all_out_plan() -> None:
+    # 계획기는 모두 범위 밖으로 봤지만 표 찾기 검토가 주제를 다루는 표를 골랐다
+    plan, result = _outside_case(["out", "out"], "partial")
+    assert table_guide.plan_outside(plan, result, "ok") == ([], ["지표0", "지표1"])
+    plan, result = _outside_case(["out"], "exact")
+    assert table_guide.plan_outside(plan, result, "partial_match") == ([], ["지표0"])
+
+
+def test_plan_outside_is_kept_without_a_confirming_review() -> None:
+    keep = (["지표0"], [])
+    # 범위 안 지표가 섞였으면 검토가 고른 표는 그 지표의 표일 수 있다
+    plan, result = _outside_case(["in", "out"], "exact")
+    assert table_guide.plan_outside(plan, result, "ok") == (["지표1"], [])
+    # 검토가 없거나 (실패) · 주제를 다루지 않는다고 봤거나 · 다른 표를 골랐으면 계획대로
+    for match, pick in ((None, "T1"), ("none", "T1"), ("exact", "T2")):
+        plan, result = _outside_case(["out"], match, pick)
+        assert table_guide.plan_outside(plan, result, "ok") == keep
+    # 표 찾기가 계산할 수 없는 상태면 계획대로
+    plan, result = _outside_case(["out"], "exact")
+    assert table_guide.plan_outside(plan, result, "clarify") == keep
+
+
+def test_review_none_still_splits_a_planned_ratio() -> None:
+    # 검토가 '비율을 바로 주는 표 없음'(match none)이어도
+    # 계획이 지표를 나눠 계산하면 지표별로 넘긴다
+    multi_result = {"mode": "multi"}
+    none = {"llm_pick": {"raw": {"match": "none", "reason": "비율을 직접 주는 표 없음"}}}
+    ratio = {"combine": {"op": "ratio"}}
+    assert table_guide.review_split(none, "out_of_scope", multi_result, ratio)
+    # 두 조건을 함께 센 대상 · 지표 하나 · 범위 밖 낱말 · 검토 실패 · 다른 상태는 그대로
+    assert not table_guide.review_split(
+        none, "out_of_scope", multi_result, {"combine": {"op": "intersect"}}
+    )
+    assert not table_guide.review_split(none, "out_of_scope", {"mode": "single"}, ratio)
+    off = {"llm_pick": {"off_domain": "집값"}}
+    assert not table_guide.review_split(off, "out_of_scope", multi_result, ratio)
+    assert not table_guide.review_split({}, "out_of_scope", multi_result, ratio)
+    assert not table_guide.review_split(none, "clarify", multi_result, ratio)

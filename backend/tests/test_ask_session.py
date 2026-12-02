@@ -35,6 +35,9 @@ def follow_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "follow_restate", False)
     monkeypatch.setattr(settings, "follow_sure_rules", False)
     monkeypatch.setattr(settings, "follow_llm", "hcx")
+    # .env 에 GEMMA_BASE_URL 이 있으면 답 판정(Gemma)이 실제로 불려 답을 버리기도 한다.
+    # 대화 단위 테스트는 판정 없이 돈다 (판정 경로는 test_answer_judge · test_judged_* 몫)
+    monkeypatch.setattr(settings, "answer_judge", False)
 
 
 @pytest.fixture(autouse=True)
@@ -55,15 +58,21 @@ def names(monkeypatch: pytest.MonkeyPatch) -> None:
         return {"status": "unknown_region", "region": name}
 
     monkeypatch.setattr(stats_db, "_engine", no_db)
+    # '최근 5년'의 끝 연도는 통계 DB 에서 읽는다. no_db 의 pytest.fail 은 except Exception 에
+    # 잡히지 않아 대체값(작년)으로 넘어가지 못하므로 자료 연도를 고정한다
+    monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(indicators, "resolve_region", resolve_region)
     monkeypatch.setattr(lookup, "_table", lambda table: {})
     known = {"출생아 수", "사망자 수", "합계출산율", "고령인구 비율"}
     monkeypatch.setattr(indicators, "canonical_name", lambda n: n if n in known else None)
     aliases = {**dict.fromkeys(known), "65세 이상 비율": "고령인구 비율"}
+    # 실제 find_in_text 처럼 [(시작, 끝, 지표 이름)] (없으면 빈 목록)
     monkeypatch.setattr(
         indicators,
         "find_in_text",
-        lambda t: next((real or n for n, real in aliases.items() if n in t), None),
+        lambda t: [
+            (t.find(n), t.find(n) + len(n), real or n) for n, real in aliases.items() if n in t
+        ],
     )
     monkeypatch.setattr(indicators, "specs", lambda: dict.fromkeys(known, {}))
     monkeypatch.setattr(
@@ -298,10 +307,37 @@ def test_crowded_line_chart_is_not_said_to_be_bars() -> None:
         ("bar", "line", "bar", "꺾은선은 연도별 추이에만 씁니다. 막대그래프로 보여 드립니다."),
         ("parts", "bar", "bar", "구성비 막대그래프로 바꿨습니다."),
         ("parts", "chart", "bar", "구성비 막대그래프로 보여 드립니다."),
-        ("parts", "pie", "bar", "원그래프는 지원하지 않습니다. 구성비 막대그래프로 보여 드립니다."),
-        # 11/27 차트 점검: 산점도는 이유 없이 "막대그래프로 보여 드립니다."만 답했다
-        ("bar", "scatter", "bar", "산점도는 지원하지 않습니다. 막대그래프로 보여 드립니다."),
-        ("line", "scatter", "line", "산점도는 지원하지 않습니다. 꺾은선 그래프로 보여 드립니다."),
+        ("parts", "pie", "pie", "원그래프로 바꿨습니다."),
+        ("line", "change", "change", "증감 막대그래프로 바꿨습니다."),
+        # 못 그리는 모양은 이유를 말하고 그릴 수 있는 기본 모양으로 보여 준다
+        (
+            "bar",
+            "scatter",
+            "bar",
+            "산점도는 여러 지역(4곳 이상)의 두 지표를 함께 본 결과에만 씁니다."
+            " 막대그래프로 보여 드립니다.",
+        ),
+        (
+            "line",
+            "scatter",
+            "line",
+            "산점도는 여러 지역(4곳 이상)의 두 지표를 함께 본 결과에만 씁니다."
+            " 꺾은선 그래프로 보여 드립니다.",
+        ),
+        (
+            "bar",
+            "pie",
+            "bar",
+            "원그래프는 전체를 나눈 구성비(항목 6개까지)에만 씁니다. 막대그래프로 보여 드립니다.",
+        ),
+        (
+            "bar",
+            "map",
+            "bar",
+            "지도는 시도나 시군구마다 값이 있는 결과(3곳 이상)에만 씁니다."
+            " 막대그래프로 보여 드립니다.",
+        ),
+        ("bar", "change", "bar", "증감 막대는 연도별 추이에만 씁니다. 막대그래프로 보여 드립니다."),
     ],
 )
 def test_redraw_shows_a_drawable_view(kind, view, shown, text) -> None:
@@ -312,6 +348,9 @@ def test_redraw_shows_a_drawable_view(kind, view, shown, text) -> None:
 def test_chart_view_and_summary() -> None:
     chart, said = s.redraw(None, "bar", "ok")
     assert chart is None and said.startswith("직전 답은 값이 하나라 그래프로 그릴 수 없습니다.")
+    # 지표마다 나눈 답에 차트가 없으면 단위나 모양이 다른 지표다. 표를 달라면 표로 말한다
+    _, said = s.redraw(None, "table", "ok", "indicator")
+    assert "단위나 모양" in said and "한 표로" in said
     assert s.redraw(None, "chart", "tables") == (None, "직전 답에는 그래프로 그릴 수치가 없습니다.")
     assert s.summary_request("요약해줘") and s.summary_request("한 줄로 정리해 줘")
     for said in (
@@ -336,7 +375,8 @@ def test_parse_delta_falls_back_to_new() -> None:
     assert ok["request_type"] == "change" and ok["changes"] == {"sex": "남"}
     unclear = s.parse_delta('{"request_type": "change", "changes": {}, "unclear": "무엇을?"}')
     assert unclear["unclear"] == "무엇을?"
-    assert s.parse_delta('{"request_type": "chart", "chart": "pie"}')["chart"] is None
+    assert s.parse_delta('{"request_type": "chart", "chart": "pie"}')["chart"] == "pie"
+    assert s.parse_delta('{"request_type": "chart", "chart": "donut"}')["chart"] is None
 
 
 class Talk:
@@ -353,8 +393,8 @@ class Talk:
         self.found: dict = {"status": "ok", "answer": "인구총조사에서 확인할 수 있습니다."}
         self.at = s.now()
         self.sid: str | None = None
-        monkeypatch.setattr(qa, "ask", self._ask)
-        monkeypatch.setattr(qa, "answer", self._answer)
+        monkeypatch.setattr(qa.service, "ask", self._ask)
+        monkeypatch.setattr(qa.service, "answer", self._answer)
         monkeypatch.setattr(s, "extract", self._extract)
         monkeypatch.setattr(s, "load", self._load)
         monkeypatch.setattr(s, "save", self._save)
@@ -686,13 +726,26 @@ def test_chart_with_a_sex_change_recomputes_and_keeps_the_shape(talk: Talk) -> N
     assert talk.answered[-1]["sex"] == "여" and res["chart"]["view"] == "bar"
 
 
-def test_new_question_with_a_chart_shape_keeps_the_shape(talk: Talk) -> None:
+def test_new_question_with_a_chart_shape_keeps_the_shape(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """차트 말과 함께 새 질문을 하면 새 질문 경로가 말한 모양을 버렸다 (11/26 점검)"""
+
+    async def accept_answer(_text: str) -> dict[str, str]:
+        return {"verdict": "ok", "reason": "없음", "missing": ""}
+
+    monkeypatch.setattr(s.answer_judge, "_ask", accept_answer)
     first = talk.say("부산 출생아 최근 5년 막대그래프로 보여 줘")  # 첫 질문
     assert first["request_type"] == "new" and first["chart"]["view"] == "bar"
+
+    talk.parsed = {**BASE, "regions": ["대구"]}
     res = talk.say("대구 출생아 수 최근 5년 막대그래프로", request_type="new")  # 이어 묻는 새 질문
+    assert res["result"]["region"] == "대구"
     assert res["request_type"] == "new" and res["chart"]["view"] == "bar"
+
+    talk.parsed = dict(BASE)
     plain = talk.say("부산 출생아 최근 5년 보여 줘", request_type="new")
+    assert plain["result"]["region"] == "부산"
     assert plain["chart"].get("view") is None  # 모양을 말하지 않으면 기본 차트 그대로
 
 
@@ -890,8 +943,8 @@ def test_storage_failure_still_answers(talk: Talk, monkeypatch: pytest.MonkeyPat
 
 
 def test_api_returns_session_fields(talk: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa, "log_request", lambda *a, **k: None)
-    monkeypatch.setattr(qa, "log_missing", lambda *a, **k: None)
+    monkeypatch.setattr(qa.request_log, "log_request", lambda *a, **k: None)
+    monkeypatch.setattr(qa.request_log, "log_missing", lambda *a, **k: None)
     client = TestClient(main.app)
     first = client.post("/ask", json={"question": "부산 출생아 최근 5년 보여 줘"}).json()
     assert first["request_type"] == "new" and first["applied"][1]["value"] == "부산"
@@ -940,6 +993,64 @@ def test_unsupported_indicator_computed_from_found_table(talk: Talk) -> None:
     }
     saved = talk.store[res["session_id"]][0]["conditions"]
     assert saved["indicator"] == "1인 가구 수" and saved["dynamic_spec"] == spec
+
+
+@pytest.mark.parametrize(("said", "view"), [("표로 줘", "table"), ("차트로 내놔", "chart")])
+def test_chart_request_after_a_table_path_answer(talk: Talk, said: str, view: str) -> None:
+    """표 검색 경로 답(질문 이해 유형 other) 뒤의 그림만 바꾸는 말은 직전 답으로 처리한다"""
+    talk.parsed = {**BASE, "type": "value", "indicator": "반려동물 수"}
+    talk.dynamic = {
+        "status": "ok",
+        "answer": "2020년 전국의 개 키우는 가구는 2,423,417가구입니다.",
+        "parsed": {"type": "other", "indicator": ""},
+        "result": {"status": "ok", "value": 2423417, "method": "dynamic"},
+        "sources": [{"name": "반려동물", "basis": "기준", "tbl_id": "DT_1PH2011", "url": None}],
+        "trace": {},
+    }
+    first = talk.say("강아지나 고양이 키우는 집이 얼마나 돼?")
+    assert talk.store[first["session_id"]][0]["conditions"]["type"] == "other"
+    asked = len(talk.asked)
+    res = talk.say(said)
+    assert res["request_type"] == s.CHART and len(talk.asked) == asked and talk.extracted == []
+    expected_chart, expected_text = s.redraw(first.get("chart"), view, "ok")
+    assert res["status"] == "ok" and res["answer"] == expected_text
+    assert res["chart"] == expected_chart
+
+
+def _two_measures(talk: Talk, units: tuple[str, str]) -> None:
+    talk.parsed = {**BASE, "type": "value", "indicator": "반려동물 수"}
+    parts = [
+        {"status": "ok", "indicator": "개 보유 가구", "value": 2423417, "unit": units[0]},
+        {"status": "ok", "indicator": "고양이 보유 가구", "value": 717221, "unit": units[1]},
+    ]
+    talk.dynamic = {
+        "status": "ok",
+        "answer": "개 보유 가구는 2,423,417가구, 고양이 보유 가구는 717,221가구입니다.",
+        "parsed": {"type": "other", "indicator": ""},
+        "result": {"status": "ok", "split": parts, "split_by": "indicator"},
+        "sources": [{"name": "반려동물", "basis": "기준", "tbl_id": "DT_1PH2011", "url": None}],
+        "trace": {},
+    }
+    talk.say("강아지나 고양이 키우는 집이 얼마나 돼?")
+
+
+def test_chart_or_table_after_an_indicator_split_shows_the_values(talk: Talk) -> None:
+    """'강아지나 고양이 키우는 집이 얼마나 돼?' 뒤 '차트로 내놔' · '표로 줘': 지표마다 나눈 답도
+    단위가 같으면 지표별 막대로 그리고 표로도 바꿔 보여 준다"""
+    _two_measures(talk, ("가구", "가구"))
+    res = talk.say("차트로 내놔")
+    assert res["request_type"] == s.CHART and res["chart"]["type"] == "bar"
+    assert [r["label"] for r in res["chart"]["rows"]] == ["개 보유 가구", "고양이 보유 가구"]
+    res = talk.say("표로 줘", request_type="chart", chart="table")
+    assert res["chart"]["view"] == "table" and res["answer"] == "표로 바꿨습니다."
+
+
+def test_chart_request_after_indicators_of_other_units_says_why(talk: Talk) -> None:
+    """단위가 다른 지표는 한 그래프로 그리지 않고 그 이유를 말한다 ('값이 하나라'가 아니다)"""
+    _two_measures(talk, ("가구", "%"))
+    res = talk.say("차트로 내놔")
+    assert res["request_type"] == s.CHART and res["chart"] is None
+    assert "단위나 모양" in res["answer"] and "값이 하나라" not in res["answer"]
 
 
 def test_cached_plan_answers_without_table_search(talk: Talk) -> None:
@@ -1558,6 +1669,18 @@ def test_rank_follow_ups_change_scope_and_order_without_llm(talk: Talk) -> None:
     assert talk.answered[-1]["sido"] == "서울" and talk.answered[-1].get("top") is None
 
 
+def test_rank_follow_up_reads_the_order_from_the_question(talk: Talk) -> None:
+    """'하위 3곳' 뒤 '상위 5곳은?': 변경 추출이 순서를 빼도 질문 말대로 높은 순이다"""
+    talk.parsed = {**BASE, "type": "rank", "regions": [], "start_year": None, "end_year": None}
+    talk.say("2024년 시도별 혼인 건수 순위")
+    talk.say("하위 3곳은?", request_type="change", changes={"top": 3, "ascending": True})
+    assert talk.answered[-1]["ascending"] is True
+    talk.say("상위 5곳은?", request_type="change", changes={"top": 5})
+    assert talk.answered[-1]["ascending"] is False and talk.answered[-1]["top"] == 5
+    talk.say("2023년은?", request_type="change", changes={"year": 2023})
+    assert talk.answered[-1]["ascending"] is False
+
+
 def test_period_length_follow_up_keeps_conditions_without_llm(talk: Talk) -> None:
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.fail_when = lambda p: bool((p.get("asked") or {}).get("recent"))
@@ -1628,7 +1751,7 @@ def test_invalid_region_chart_has_notice_and_keeps_numeric_answer(talk: Talk, mo
             },
         }
 
-    monkeypatch.setattr(qa, "ask", answer)
+    monkeypatch.setattr(qa.service, "ask", answer)
     res = talk.say("지역별 인구 추이")
     assert res["chart"] is None
     assert res["answer"] == "서울·부산의 계산 결과입니다."
@@ -2051,6 +2174,17 @@ def test_region_not_in_year_is_not_turned_into_table_guide() -> None:
     assert s._year_found_elsewhere({**res, "status": "out_of_range"}, found)
 
 
+def test_year_in_a_table_of_another_survey_is_not_offered(monkeypatch) -> None:
+    """그해 값이 있는 표라도 집계 대상이 다른 조사면 (외국인주민 수 ↔ 인구총조사 외국인)
+    '그해 자료는 아래 통계표에 있다'고 하지 않는다"""
+    res = {"status": "out_of_range", "result": {}}
+    found = {"status": "ok", "handoff": _handoff("exact", True)}
+    monkeypatch.setattr(dynamic_indicator, "other_population", lambda q, tbl_id: "다른 조사")
+    assert s._year_found_elsewhere(res, found, "2025년 외국인주민 수") is None
+    monkeypatch.setattr(dynamic_indicator, "other_population", lambda q, tbl_id: None)
+    assert s._year_found_elsewhere(res, found, "2025년 외국인주민 수")
+
+
 def test_projection_suggestion_and_follow_ups_are_not_searched(talk: Talk, monkeypatch) -> None:
     talk.fail_when = lambda parsed: True
     talk.dynamic = _computed(42)
@@ -2451,7 +2585,7 @@ def test_follow_up_retries_search_when_saved_definition_cannot_read_region(
         fresh = {**stale, "sources": [{"table": "T", "level": "시도"}]}
         return talk._result({**parsed, "dynamic_spec": fresh})
 
-    monkeypatch.setattr(qa, "answer", regional_lookup)
+    monkeypatch.setattr(qa.service, "answer", regional_lookup)
     monkeypatch.setattr(dynamic_indicator, "compute_from_handoff", compute)
     talk.searched.clear()
     res = talk.say("부산은?")
@@ -3016,118 +3150,86 @@ REPORT_STATE = {
     "sources": {},
     "last": {"status": "ok"},
 }
-TURNS = [
-    {"id": 11, "question": "2025년 서울 출생아 수", "response": {
-        "reportable": True, "figure": {"kind": "value"},
-        "summary": {"headline": "2025년 서울 출생아 수는 45,516명입니다."}}},
-    {"id": 12, "question": "사망자도", "response": {
-        "reportable": True, "figure": {"kind": "value"},
-        "answer": "2025년 서울 사망자 수는 52,535명입니다.\n출처 …"}},
-]  # fmt: skip
-
-
-def _report_env(monkeypatch, turns):
-    monkeypatch.setattr(s, "_session_turns", lambda sid, uid: _async(turns))
-    s._session_now.set("sid-1")
 
 
 async def _async(value):
     return value
 
 
-def test_report_turn_without_answers_says_so(monkeypatch) -> None:
-    _report_env(monkeypatch, [])
-    res, _, _ = asyncio.run(s._report_turn(REPORT_STATE, "지금까지 정리해줘", 7))
-    assert res["answer"] == s.REPORT_NO_TURNS and res["request_type"] == s.REPORT
+def _scoped_turn(tid: int, indicator: str, region: str, period: str, headline: str) -> dict:
+    figure = {"kind": "value", "indicator": indicator}
+    figure["conditions"] = {"region": region, "period": period}
+    response = {"reportable": True, "figure": figure, "summary": {"headline": headline}}
+    return {"id": tid, "question": headline, "response": response}
 
 
-def test_report_turn_logged_out_lists_headlines(monkeypatch) -> None:
-    _report_env(monkeypatch, TURNS)
-    res, _, _ = asyncio.run(s._report_turn(REPORT_STATE, "지금까지 정리해줘", None))
-    assert "- 2025년 서울 출생아 수는 45,516명입니다." in res["answer"]
-    assert "- 2025년 서울 사망자 수는 52,535명입니다." in res["answer"]
-    assert s.REPORT_LOGIN in res["answer"] and res["result"]["report"] is None
+SCOPED_TURNS = [
+    _scoped_turn(31, "출생아 수", "서울", "2025년", "2025년 서울 출생아 수는 45,516명입니다."),
+    _scoped_turn(32, "사망자 수", "서울", "2025년", "2025년 서울 사망자 수는 52,535명입니다."),
+    _scoped_turn(33, "출생아 수", "부산", "2021~2025년", "부산 출생아 수는 5년 동안 줄었습니다."),
+]
 
 
-def test_report_turn_logged_in_makes_and_writes_report(monkeypatch) -> None:
-    _report_env(monkeypatch, TURNS)
-    made = {}
+SCOPED_ASK = "지금까지 물어본 서울 사망자 수 정리해줘"
 
-    async def create(user_id, turn_ids=None, session_id=None, **_):
-        made.update(user_id=user_id, turn_ids=turn_ids, session_id=session_id)
-        return {"id": 5}
 
-    async def generate(user_id, report_id):
-        content = {
-            "title": "통계 분석 보고서",
-            "summary": [{"text": "서울 출생아 수는 45,516명입니다."}],
-            "analysis": [{"text": "사망자 수가 출생아 수보다 많습니다."}],
-            "limits": [],
-            "warnings": [],
-        }
-        return {"id": report_id, "status": "ready", "content": content}
+def test_scoped_talk_summary_lists_only_the_named_answers(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """'지금까지 물어본 서울 인구 정리해줘'는 앞 답 중 서울 인구만 정리한다 (가짜 사전이라 지표는
+    사망자 수로). 로그인하지 않은 대화는 대화 상태의 요약 줄로"""
+    talk.user_id = None
+    talk.say("부산 출생아 최근 5년 보여 줘")
+    talk.say("서울은?")
+    talk.store[talk.sid][0]["answered"] = ANSWERED
+    asked_before = len(talk.asked)
+    res = talk.say(SCOPED_ASK, request_type="new")
+    assert res["request_type"] == s.SUMMARY and len(talk.asked) == asked_before
+    assert res["answer"] == "2025년 서울 사망자 수"
+    # 대화에 없는 범위는 새 질문이다
+    res = talk.say("지금까지 물어본 서울 출생아 수 정리해줘", request_type="new")
+    assert res["request_type"] == s.NEW and len(talk.asked) == asked_before + 1
 
-    monkeypatch.setattr(s.reports, "create", create)
-    monkeypatch.setattr(s.reports, "generate", generate)
-    res, _, _ = asyncio.run(s._report_turn(REPORT_STATE, "보고서로 만들어줘", 7))
-    assert made == {"user_id": 7, "turn_ids": [11, 12], "session_id": "sid-1"}
-    assert res["result"]["report"] == {"id": 5, "status": "ready"}
-    assert res["report_ref"] == {"id": 5, "status": "ready"}
-    assert res["answer"].splitlines()[:3] == ["통계 분석 보고서", "", "요약"]
-    assert "- 사망자 수가 출생아 수보다 많습니다." in res["answer"]
+
+def test_logged_in_talk_summary_is_text_not_report(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """'정리 · 요약'은 로그인해도 보고서를 만들지 않고 차트 없는 글로 답한다 (11/30 기능 정의:
+    보고서는 차트 포함 PDF, 요약은 차트 없이 텍스트)"""
+    talk.say("부산 출생아 최근 5년 보여 줘")
+    talk.say("서울은?")
+    talk.store[talk.sid][0]["answered"] = ANSWERED
+    made: list = []
+    monkeypatch.setattr(s.reports, "create", lambda *a, **k: made.append(1))
+    res = talk.say(SCOPED_ASK, request_type="new")
+    assert res["request_type"] == s.SUMMARY and res["answer"] == "2025년 서울 사망자 수"
+    assert res.get("chart") is None and not res.get("report_ref") and made == []
 
 
 def test_scatter_notice_when_last_result_has_no_chart() -> None:
     chart, answer = s.redraw(None, "scatter", "ok")
     assert chart is None
-    assert answer.startswith("산점도는 지원하지 않습니다.")
+    assert answer.startswith("산점도는 여러 지역(4곳 이상)의 두 지표를 함께 본 결과에만 씁니다.")
     assert "값이 하나" in answer and "최근 5년 추이" in answer
 
 
-def test_report_turn_shows_report_error(monkeypatch) -> None:
-    _report_env(monkeypatch, TURNS)
-
-    async def create(*a, **k):
-        raise s.reports.ReportError("not_reportable", "검증된 수치로 답한 결과만 담을 수 있습니다.")
-
-    monkeypatch.setattr(s.reports, "create", create)
-    res, _, _ = asyncio.run(s._report_turn(REPORT_STATE, "보고서로 만들어줘", 7))
-    assert res["answer"] == "검증된 수치로 답한 결과만 담을 수 있습니다."
-
-
-def test_report_choice_from_change_extraction_goes_to_report(monkeypatch) -> None:
-    # 끔(변경 추출)에서 LLM이 report 를 고르면 대화 보고서로 간다
-    state = {
-        **REPORT_STATE,
-        "last": {"status": "ok", "answer": "…"},
-        "recent": ["2025년 서울 출생아 수"],
-    }
-    monkeypatch.setattr(s, "_chat", lambda prompt, system: _async('{"request_type": "report"}'))
-    called = {}
-
-    async def report_turn(st, q, uid):
-        called["q"] = q
-        return {"status": "ok", "answer": "보고서", "request_type": s.REPORT}, {}, None
-
-    monkeypatch.setattr(s, "_report_turn", report_turn)
-    res, _, _ = asyncio.run(s._turn(state, "앞에서 본 결과들 묶어서 정리해줘", None, 7))
-    assert called["q"] == "앞에서 본 결과들 묶어서 정리해줘" and res["request_type"] == s.REPORT
-
-
-def test_whole_talk_summary_falls_back_to_text_when_report_has_no_turns(monkeypatch) -> None:
-    # 로그인 사용자의 '지금까지 정리해줘': 보고서에 담을 답이 없으면 대화 전체 요약 글 (11/27)
+def test_report_choice_in_multi_turn_is_text_summary(monkeypatch) -> None:
+    # 멀티턴 길(_turn)에서 LLM 이 report 를 고르면 늘 차트 없는 글 요약이다
     state = {
         **REPORT_STATE,
         "last": {"status": "ok", "answer": "2025년 서울 출생아 수는 1명입니다."},
         "history": ["2025년 서울 출생아 수는 1명입니다.", "2025년 부산 출생아 수는 2명입니다."],
+        "recent": ["2025년 서울 출생아 수"],
     }
-
-    async def report_turn(st, q, uid):
-        return {"status": "ok", "answer": s.REPORT_NO_TURNS, "request_type": s.REPORT}, {}, None
-
-    monkeypatch.setattr(s, "_report_turn", report_turn)
-    res, _, _ = asyncio.run(s._turn(state, "지금까지 요약해줘", None, 7))
-    assert res["request_type"] == s.SUMMARY and "지금까지 본 내용 2가지" in res["answer"]
+    monkeypatch.setattr(s, "_chat", lambda prompt, system: _async('{"request_type": "report"}'))
+    made: list = []
+    monkeypatch.setattr(s.reports, "create", lambda *a, **k: made.append(1))
+    for q in ("앞에서 본 결과들 묶어서 정리해줘", "앞에서 본 결과들 묶어서 보고서로 만들어줘"):
+        res, _, _ = asyncio.run(s._turn(state, q, None, 7))
+        assert res["request_type"] == s.SUMMARY and res["chart"] is None
+        assert "지금까지 본 내용 2가지" in res["answer"]
+    # 보고서는 보고서 에이전트만 만든다 ('보고서'라는 말은 handle 에서 에이전트가 먼저 받는다)
+    assert made == []
 
 
 def test_parse_requests_keeps_order_and_rejects_bad_items() -> None:
@@ -3205,16 +3307,12 @@ def test_talk_split_question_first_keeps_spoken_order(monkeypatch, ask_sessions)
     assert res["answer"].startswith("새 답") and "지금까지 본 내용 2가지" in res["answer"]
 
 
-def test_talk_summary_and_report_remain_after_new_question_refusal(monkeypatch, ask_sessions):
+def test_talk_summary_remains_after_new_question_refusal(monkeypatch, ask_sessions):
     from app.schemas.ask import AskResponse
 
     question = "지금까지 요약해주고 해운대동 혼인 건수도 구해줘"
     asked = "해운대동 혼인 건수 구해줘"
-    summary = {
-        "answer": "이전 대화 보고서",
-        "request_type": s.REPORT,
-        "report_ref": {"id": 5, "status": "ready"},
-    }
+    summary = {"answer": "이전 대화 요약", "request_type": s.SUMMARY}
     real_turn = s._turn
 
     async def split(q, trace):
@@ -3240,7 +3338,6 @@ def test_talk_summary_and_report_remain_after_new_question_refusal(monkeypatch, 
     async def attach(res, state, q, uid):
         assert q == asked
         res.pop("talk_summary")
-        res.pop("report_ref")
 
     ask_sessions["sessions"]["talk"] = {**_talk_state(), "user_id": 7}
     monkeypatch.setattr(s, "_turn", turn)
@@ -3250,9 +3347,9 @@ def test_talk_summary_and_report_remain_after_new_question_refusal(monkeypatch, 
     response = AskResponse.model_validate(asyncio.run(s.handle("talk", question, 7)))
 
     assert response.status == "no_region_level"
-    assert response.answer.startswith("이전 대화 보고서\n\n")
+    assert response.answer.startswith("이전 대화 요약\n\n")
     assert "해운대동" in response.answer and "읍면동" in response.answer
-    assert response.report_ref.model_dump() == summary["report_ref"]
+    assert response.report_ref is None
     assert response.talk_summary.asked == asked
 
 
@@ -3294,6 +3391,25 @@ def _split(*names: str) -> dict:
     return {"status": "ok", "result": {"status": "ok", "split_by": "indicator", "split": parts}}
 
 
+def test_composite_rate_limit_is_not_replaced_by_the_dictionary_answer(monkeypatch) -> None:
+    """복합 계산이 HCX 호출 제한에 걸리면 사전 답(다른 모양의 답)으로 내려가지 않고 올린다:
+    api 가 '잠시 후 다시'(429)로 답한다"""
+    from app.services import composite
+    from app.services.hcx_client import RATE_LIMIT_CODE, HcxError
+
+    async def found(*args, **kwargs):
+        return {}
+
+    async def limited(*args, **kwargs):
+        raise HcxError(RATE_LIMIT_CODE, "Too many requests", 429)
+
+    monkeypatch.setattr(table_guide, "find_tables", found)
+    monkeypatch.setattr(composite, "answer", limited)
+    res = {"status": "ok", "parsed": {}, "trace": {}}
+    with pytest.raises(HcxError):
+        asyncio.run(s._composite("고령인구 비율이 전국보다 높은 시도는?", res, None))
+
+
 def test_composite_answer_that_drops_an_indicator_keeps_the_dictionary() -> None:
     """11/27 PR 2: '출생아 수와 사망자 수 상위 5개 시도'를 사전이 지표마다 목록으로 냈는데
     복합 계획이 마지막 단계(사망자 수)만 남겼다"""
@@ -3322,26 +3438,68 @@ def test_asks_new_numbers() -> None:
         assert not s.asks_new_numbers(said), said
 
 
+def _answered(indicator: str, region: str, period: str) -> dict:
+    figure = {"indicator": indicator, "conditions": {"region": region, "period": period}}
+    return {"line": f"{period} {region} {indicator}", "figure": figure}
+
+
+ANSWERED = [
+    _answered("사망자 수", "서울", "2025년"),
+    _answered("출생아 수", "부산", "2021~2025년"),
+]
+
+
+def test_named_scope_is_a_summary_only_when_the_talk_has_that_answer() -> None:
+    """지표 · 지역 · 연도를 말한 정리 · 보고서 요청은 그 답이 이 대화에 있으면 그 답들의 정리이고,
+    없으면 새 통계를 묻는 말이다"""
+    for said in ("지금까지 물어본 서울 사망자 수 정리해줘", "앞에서 본 2024년 출생아 수 정리해줘"):
+        assert s.whole_talk_summary_request(said, ANSWERED), said
+        assert not s.asks_new_numbers(said, ANSWERED), said
+    for said in ("지금까지 물어본 서울 출생아 수 정리해줘", "지금까지 2019년 출생아 수 정리해줘"):
+        assert not s.whole_talk_summary_request(said, ANSWERED), said
+        assert s.asks_new_numbers(said, ANSWERED), said
+    assert not s.asks_new_numbers("지금까지 물어본 서울 사망자 수를 보고서로 정리해줘", ANSWERED)
+
+
 def _report_spy(monkeypatch: pytest.MonkeyPatch) -> list:
     called: list = []
 
-    async def report_turn(state, question, user_id):
+    async def talk_summary(state, question, user_id):
         called.append(question)
-        res = s._reuse(state, "보고서", None, s.REPORT)
+        res = s._reuse(state, "요약", None, s.SUMMARY)
         return res, state["sources"], None
 
     async def no_split(question, trace):
         return None
 
-    monkeypatch.setattr(s, "_report_turn", report_turn)
+    monkeypatch.setattr(s, "_talk_summary", talk_summary)
     monkeypatch.setattr(s, "split_talk", no_split)
     return called
+
+
+def test_follow_up_naming_indicator_and_view_is_a_new_question(talk: Talk) -> None:
+    """'시도별 출생아 수 순위는?': 변경 추출이 지표만 바꾸고 유형을 놓쳐도 앞 질문의 모양(값)으로
+    답하지 않는다. 새 질문으로 읽고(질문 이해가 순위로 읽음) 지역 · 기간만 이어받는다"""
+    talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None, "year": 2025}
+    talk.say("2025년 부산 인구")
+    asked = len(talk.asked)
+    talk.parsed = {**BASE, "type": "rank", "level": "시도", "regions": [], "year": None}
+    res = talk.say(
+        "시도별 출생아 수 순위는?", request_type="change", changes={"indicator": "출생아 수"}
+    )
+    assert talk.asked[asked:] == ["시도별 출생아 수 순위는?"]
+    assert res["request_type"] == s.NEW
+    # 유형을 함께 정했으면 전처럼 바꾼 조건으로 다시 계산한다
+    asked = len(talk.asked)
+    changes = {"indicator": "사망자 수", "type": "rank", "level": "시도"}
+    res = talk.say("시도별 사망자 수 순위는?", request_type="change", changes=changes)
+    assert talk.asked[asked:] == [] and res["request_type"] == s.CHANGE
 
 
 def test_report_pick_with_an_indicator_is_a_new_question(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """변경 추출이 '서울 전체 인구 정리해줘'를 report 로 골라 앞 답들의 보고서를 만들었다
+    """변경 추출이 '서울 전체 인구 정리해줘'를 report 로 골라 앞 답들을 정리했다
     (가짜 사전이라 지표는 사망자 수로)"""
     called = _report_spy(monkeypatch)
     talk.say("부산 출생아 최근 5년 보여 줘")
@@ -3350,10 +3508,585 @@ def test_report_pick_with_an_indicator_is_a_new_question(
     assert res["request_type"] == s.NEW and talk.asked[-1] == "서울 전체 사망자 수 정리해줘"
 
 
-def test_report_pick_without_indicator_or_year_still_makes_the_report(
+def test_split_table_answer_follow_up_asks_each_measure() -> None:
+    """표 경로로 지표마다 계산한 답의 이어 묻기는 지표마다 바뀐 조건으로 다시 찾는다"""
+    spec = {"name": "개 보유 가구", "dynamic": True}
+    measures = {
+        "강아지 키우는 집": {**BASE, "type": "value", "regions": ["서울"], "dynamic_spec": spec},
+        "고양이 키우는 집": {**BASE, "type": "value", "regions": ["서울"], "dynamic_spec": spec},
+    }
+    conditions = {**BASE, "indicators": list(measures), "measure_conditions": measures}
+    asks = s.measure_questions(conditions)
+    assert [name for name, _ in asks] == list(measures)
+    assert all("서울" in asked and name in asked for name, asked in asks)
+    # 사전 지표(표 계산이 아닌 것)는 qa.compute 가 지표마다 계산한다
+    plain = {
+        **conditions,
+        "measure_conditions": {k: {**v, "dynamic_spec": None} for k, v in measures.items()},
+    }
+    assert s.measure_questions(plain) == []
+
+
+def test_follow_up_asks_dictionary_and_table_measures_apart() -> None:
+    """사전 지표에 표에서 계산한 지표를 붙인 답도 지표마다 나눠 다시 묻는다. 조건을 남기지 않은
+    지표는 답 전체의 조건으로 묻는다"""
+    spec = {"name": "1인 가구 수", "dynamic": True}
+    table = {**BASE, "type": "value", "regions": ["서울"], "dynamic_spec": spec}
+    conditions = {
+        **BASE,
+        "type": "value",
+        "regions": ["서울"],
+        "indicators": ["출생아 수", "1인 가구 수"],
+        "measure_conditions": {"1인 가구 수": table},
+    }
+    asks = s.measure_questions(conditions)
+    assert [name for name, _ in asks] == ["출생아 수", "1인 가구 수"]
+    assert all("서울" in asked and name in asked for name, asked in asks)
+
+
+def test_also_asked_table_measure_is_asked_again_on_follow_up(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    called = _report_spy(monkeypatch)
-    talk.say("부산 출생아 최근 5년 보여 줘")
-    talk.say("지금까지 본 서울 자료 묶어줘", request_type="report")
-    assert called == ["지금까지 본 서울 자료 묶어줘"]
+    """사전 답에 표에서 계산한 지표를 붙이면 그 지표의 표 조건을 대화에 남긴다. 칸 여러 개를 더한
+    표 계산은 함께 다시 계산하지 못해 이어 묻는 말('부산은?')이 지표마다 나눠 다시 묻는다.
+    붙인 지표의 말은 사전에 없는 이름이어도 앞 지표(출생아 수)를 이어받지 않는다"""
+    value = {**BASE, "type": "value", "year": 2020, "start_year": None, "end_year": None}
+    talk.parsed = {
+        **value,
+        "indicator": "출생아 수",
+        "grounded": False,
+        "also_asked": "개 키우는 가구 수",
+    }
+    plain = talk._result
+
+    def named(parsed, question=""):
+        res = plain(parsed, question)
+        if not parsed.get("indicator"):
+            res["status"] = "unknown_indicator"
+            res["result"] = {"status": "unknown_indicator"}
+            return res
+        region = (parsed.get("regions") or ["전국"])[0]
+        res["result"].update(indicator=parsed["indicator"], region=region, year=2020)
+        return res
+
+    talk._result = named
+    spec = {"name": "개 보유 가구", "fixed": {"type": "parts"}, "parts_op": {"op": "sum"}}
+    one = {"indicator": "개 보유 가구", "region": "서울특별시", "year": 2020, "unit": "가구"}
+    talk.cached = {
+        "status": "ok",
+        "answer": "개 보유 가구",
+        "parsed": {**value, "indicator": "개 보유 가구", "dynamic_spec": spec},
+        "result": {"status": "ok", "value": 7, **one, "method": "dynamic"},
+        "sources": [],
+        "trace": {},
+    }
+    res = talk.say("2020년 서울 출생아 수랑 개 키우는 가구 수 알려줘")
+    assert res["result"]["split_by"] == "indicator"
+    measures = talk.store[talk.sid][0]["conditions"]["measure_conditions"]
+    assert list(measures) == ["출생아 수", "개 키우는 가구 수"]
+    assert measures["개 키우는 가구 수"]["dynamic_spec"] == spec
+    assert not measures["출생아 수"].get("dynamic_spec")
+
+    async def ask(question, adjust=None):
+        talk.asked.append(question)
+        said = "출생아 수" if "출생아" in question else None
+        parsed = {**value, "indicator": said, "regions": ["부산"]}
+        return named(adjust(parsed) if adjust else parsed, question)
+
+    monkeypatch.setattr(qa.service, "ask", ask)
+    asked = len(talk.asked)
+    res = talk.say("부산은?", request_type="change", changes={"regions": {"value": ["부산"]}})
+    assert sorted(talk.asked[asked:]) == ["2020년 부산 개 키우는 가구 수", "2020년 부산 출생아 수"]
+    names = [p.get("indicator") for p in res["result"]["split"]]
+    assert names == ["출생아 수", "개 보유 가구"]
+    # 나눠 물은 답의 지표 조건이 대화에 남는다: 다음 이어 묻기도 지표마다 다시 묻는다
+    measures = talk.store[talk.sid][0]["conditions"]["measure_conditions"]
+    assert list(measures) == ["출생아 수", "개 키우는 가구 수"]
+    assert measures["개 키우는 가구 수"]["dynamic_spec"] == spec
+
+
+def test_lost_measures_are_table_measures_compute_cannot_redo() -> None:
+    fits = {"name": "1인 가구 수", "fixed": {"sex": "계"}}
+    parts = {"name": "개 보유 가구", "fixed": {"type": "parts"}}
+    conditions = {
+        "measure_conditions": {
+            "출생아 수": {**BASE, "dynamic_spec": None},
+            "1인 가구 수": {**BASE, "indicator": "1인 가구 수", "dynamic_spec": fits},
+            "개 키우는 가구 수": {**BASE, "indicator": "개 보유 가구", "dynamic_spec": parts},
+        }
+    }
+    assert s.lost_measures(conditions) == ["개 키우는 가구 수"]
+
+
+def test_split_measure_follow_up_keeps_the_recent_period_and_is_judged(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    talk.user_id = None
+    value = {**BASE, "type": "value", "year": 2020, "start_year": None, "end_year": None}
+    talk.parsed = value
+    first = "2020년 부산 출생아 수"
+    talk.say(first)
+    table_measure = "개 보유 가구"
+    table = {
+        **value,
+        "indicator": table_measure,
+        "dynamic_spec": {"name": table_measure, "fixed": {"type": "parts"}},
+    }
+    measures = {"출생아 수": value, table_measure: table}
+    talk.store[talk.sid][0]["conditions"].update(
+        indicators=list(measures), measure_conditions=measures
+    )
+
+    async def ask(question, adjust=None):
+        talk.asked.append(question)
+        name = table_measure if table_measure in question else "출생아 수"
+        parsed = {**BASE, "indicator": name, "year": 2025, "start_year": 2021, "end_year": 2025}
+        res = talk._result(adjust(parsed) if adjust else parsed, question)
+        res["result"]["sex"] = "계"
+        return res
+
+    judged = []
+
+    async def verdict(question, parsed, result):
+        judged.append((question, parsed["type"], [len(p["series"]) for p in result["split"]]))
+        return {"reason": "없음", "missing": "", "verdict": "ok"}
+
+    monkeypatch.setattr(qa.service, "ask", ask)
+    monkeypatch.setattr(s.answer_judge, "enabled", lambda: True)
+    monkeypatch.setattr(s.answer_judge, "verdict", verdict)
+
+    res = talk.say("최근 5년은?")
+
+    assert res["status"] == "ok" and res["request_type"] == s.CHANGE
+    assert res["changed"] == ["period", "type"]
+    assert talk.asked[1:] == ["최근 5년 부산 출생아 수 추이", "최근 5년 부산 개 보유 가구 추이"]
+    assert judged == [(f"{first} → 이어서: 최근 5년은?", "trend", [5, 5])]
+
+
+def test_measure_question_does_not_inherit_the_previous_indicator() -> None:
+    """지표마다 나눠 묻는 말은 그 지표를 물은 말이다: 사전에 없는 이름이어도 앞 지표를 이어받지
+    않는다. 지역 · 기간은 전처럼 이어받는다"""
+    prev = {**BASE, "type": "value", "indicator": "출생아 수"}
+    parsed = {"type": "value", "indicator": None, "term": None, "regions": [], "year": None}
+    question = "개 키우는 가구 수"
+    sources = s.sources_of(question, parsed)
+    p, _ = s.inherit(parsed, sources, prev, USER, question)
+    assert p["indicator"] == "출생아 수"
+    p, src = s.inherit(parsed, sources, prev, USER, question, subject="개 키우는 가구 수")
+    assert p["indicator"] is None and src.get("indicator") != "inherited"
+    assert p["regions"] == ["부산"]
+
+
+def test_measure_questions_keep_the_rank_shape() -> None:
+    """지표마다 나눠 다시 묻는 말에도 순위의 모양(단위 · 순서 · 개수)을 넣는다. 넣지 않으면
+    '2024년 서울 강아지 키우는 집' 같은 값 질문으로 다시 계산한다"""
+    spec = {"name": "개 보유 가구", "dynamic": True}
+    rank = {**BASE, "type": "rank", "year": 2024, "start_year": None, "end_year": None,
+            "level": "시도", "top": 3, "ascending": False, "dynamic_spec": spec}  # fmt: skip
+    conditions = {
+        **rank,
+        "indicators": ["강아지 키우는 집", "고양이 키우는 집"],
+        "measure_conditions": {"강아지 키우는 집": rank, "고양이 키우는 집": rank},
+    }
+    asks = dict(s.measure_questions(conditions))
+    assert asks["강아지 키우는 집"] == "2024년 시도별 강아지 키우는 집 상위 3곳"
+    low = {**rank, "level": "시군구", "sido": "경기도", "top": None, "ascending": True}
+    assert (
+        s.rank_question({**low, "indicator": "출생아 수"})
+        == "2024년 경기도 시군구별 출생아 수 낮은 순으로 순위"
+    )
+
+
+def test_inherited_question_names_every_split_indicator() -> None:
+    parsed = {
+        "type": "value",
+        "regions": ["서울"],
+        "indicators": ["강아지 키우는 집", "고양이 키우는 집"],
+    }
+    assert s.inherited_question(parsed) == "서울 강아지 키우는 집과 고양이 키우는 집"
+
+
+@pytest.mark.parametrize(
+    ("before", "changes", "within", "sido"),
+    [
+        ({"level": "시군구", "within": "수원시"}, {"level": "시도"}, None, None),
+        ({"level": "시군구", "sido": "경기도"}, {"level": "시도"}, None, None),
+        ({"level": "시군구", "within": "수원시"}, {"level": "시군구"}, "수원시", None),  # 단위 같음
+        ({"level": "시", "within": "수원시"}, {"level": "시군구"}, None, None),
+        ({"level": "시", "sido": "경기도"}, {"level": "시군구"}, None, "경기도"),
+        (
+            {"level": "시군구", "sido": "경기도"},
+            {"level": "시도", "sido": "경기도"},
+            None,
+            "경기도",
+        ),
+    ],
+)
+def test_level_change_clears_the_old_scope(before, changes, within, sido) -> None:
+    """'수원시 구별 …' → '시도별로는?': 앞 범위가 남아 수원시 구 순위가 다시 나왔다 (11/29 #261)"""
+    base = {"type": "rank", "indicator": "총인구", "regions": [], "within": None, "sido": None}
+    out, _ = s.apply_changes({**base, **before}, changes)
+    assert (out["level"], out["within"], out["sido"]) == (changes["level"], within, sido)
+
+
+def test_report_agent_state_survives_a_refusal_turn() -> None:
+    """거절한 보고서 제안 · 보고서 번호가 답변 불가 · 표 안내 답 뒤에도 남는다 (11/29 #256)"""
+    prev = {"turn_no": 3, "report_agent": {"declined": True, "offered": True, "report_id": 7}}
+    refused = {"status": "out_of_scope", "result": {"status": "out_of_scope"}, "question": "q"}
+    valued = {"status": "ok", "result": {"status": "ok", "value": 1}, "parsed": {}, "question": "q"}
+    for res in (refused, valued):
+        after = s.next_state(prev, "q", res, {})
+        assert after["report_agent"]["declined"] is True and after["report_agent"]["report_id"] == 7
+    assert "report_agent" not in s.next_state({"turn_no": 1}, "q", valued, {})
+
+
+def test_follow_up_keeps_the_year_a_latest_annual_answer_used() -> None:
+    """'최신'을 그해 연간 값으로 답했으면 이어 묻는 말도 그해로 (월 값으로 답했으면 최신 그대로)"""
+    latest = {**BASE, "type": "rank", "year": None, "asked": {"latest": True}}
+    annual = s.effective(latest, {"status": "ok", "year": 2025, "ranking": []})
+    assert annual["year"] == 2025 and annual["asked"]["latest"] is False
+    monthly = s.effective(latest, {"status": "ok", "year": 2026, "as_of": "2026년 10월 말"})
+    assert monthly["asked"]["latest"] is True
+
+
+def test_unanswered_turn_after_a_rate_limit_asks_to_retry(talk: Talk, monkeypatch) -> None:
+    """답을 내지 못했는데 그사이 호출 제한에 걸린 단계가 있으면 '계산하지 못했습니다' 대신
+    호출 제한(잠시 뒤 다시)으로 알린다. 답을 냈으면 그 답을 둔다"""
+    from app.services import llm_calls
+    from app.services.hcx_client import HcxError
+
+    status = {"now": "partial_match"}
+
+    async def turn(state, question, selections=None, user_id=None):
+        limited = HcxError("42901", "Too many requests", 429, retry_after=38.0)
+        llm_calls.record(
+            llm="hcx", model="m", ms=1, options={}, attempts=1, waited_ms=0, error=limited
+        )
+        res = {"status": status["now"], "answer": "계산하지 못했습니다.", "request_type": s.NEW}
+        return {**res, "parsed": {}, "result": {"status": status["now"]}, "trace": {}}, {}, None
+
+    monkeypatch.setattr(s, "_turn", turn)
+    with pytest.raises(HcxError) as raised:
+        asyncio.run(s.handle(None, "2024년 출생아 수가 사망자 수보다 많은 시도는?"))
+    assert raised.value.is_rate_limit and raised.value.retry_after == 38.0
+    status["now"] = "ok"
+    assert asyncio.run(s.handle(None, "서울 출생아 수"))["status"] == "ok"
+
+
+def test_rate_limit_after_the_answer_does_not_replace_a_table_guide(
+    talk: Talk, monkeypatch
+) -> None:
+    """답이 정해진 뒤의 단계(답 판정)만 호출 제한에 걸렸으면 통계표 안내 답을 그대로 둔다"""
+    from app.services import llm_calls
+    from app.services.hcx_client import HcxError
+
+    async def turn(state, question, selections=None, user_id=None):
+        with llm_calls.stage("answer_judge"):
+            limited = HcxError("42901", "Too many requests", 429, retry_after=38.0)
+            llm_calls.record(
+                llm="gemma", model="m", ms=1, options={}, attempts=1, waited_ms=0, error=limited
+            )
+        res = {"status": "tables", "answer": "통계표를 안내합니다", "request_type": s.NEW}
+        return {**res, "parsed": {}, "result": {"status": "tables"}, "trace": {}}, {}, None
+
+    monkeypatch.setattr(s, "_turn", turn)
+    assert asyncio.run(s.handle(None, "인구총조사 통계표 알려줘"))["status"] == "tables"
+
+
+def test_rate_limit_during_table_calculation_is_returned_if_still_unanswered(
+    talk: Talk, monkeypatch
+):
+    from app.services import llm_calls
+    from app.services.hcx_client import HcxError
+
+    async def turn(*args):
+        return {"status": "unknown_indicator", "request_type": s.NEW, "result": {}}, {}, None
+
+    async def attach(res, *args):
+        limited = HcxError("42901", "Too many requests", 429, retry_after=12.0)
+        llm_calls.record(
+            llm="hcx", model="m", ms=1, options={}, attempts=1, waited_ms=0, error=limited
+        )
+        res.update(status="tables", answer="통계표 안내", result={"status": "tables"})
+
+    monkeypatch.setattr(s, "_turn", turn)
+    monkeypatch.setattr(s, "_attach_tables", attach)
+    with pytest.raises(HcxError) as raised:
+        asyncio.run(s.handle(None, "저체중아 출생아 수"))
+    assert raised.value.is_rate_limit and raised.value.retry_after == 12.0
+
+
+def test_table_search_cannot_replace_a_pair_sum_failure_with_a_single_value(monkeypatch) -> None:
+    pairs = [["서울", 2024], ["부산", 2025]]
+    res = {
+        "status": "missing_data",
+        "request_type": s.NEW,
+        "answer": "2025년 부산 자료가 없어 요청한 합계를 계산할 수 없습니다.",
+        "parsed": {"pairs": pairs, "aggregate": "sum"},
+        "result": {"status": "missing_data"},
+    }
+
+    async def find(*args):
+        return {"status": "ok", "recommendations": [{"tbl_id": "TEST"}]}
+
+    async def partial(*args):
+        return {"status": "ok", "result": {"year": 2024, "region": "서울", "value": 100}}
+
+    monkeypatch.setattr(table_guide, "find_tables", find)
+    monkeypatch.setattr(dynamic_indicator, "compute_from_handoff", partial)
+    assert asyncio.run(s._search_after(res, None, "서울과 부산의 합계", None))
+    assert res["status"] == "missing_data" and "합계를 계산할 수 없습니다" in res["answer"]
+
+
+def test_follow_up_naming_an_indicator_keeps_the_month(talk: Talk) -> None:
+    """'서울 인구' 뒤 '출생아 수 3월은?': 지표는 변경 추출이 바꾸고, 변경 추출 칸에 없는 달은
+    코드가 읽어 넣는다 (지표를 말했다고 달을 버리지 않는다)"""
+    talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None, "year": 2025}
+    talk.say("2025년 부산 인구")
+    talk.say("출생아 수 3월은?", request_type="change", changes={"indicator": "출생아 수"})
+    asked = talk.answered[-1]
+    assert asked["indicator"] == "출생아 수" and asked["months_each"] == [[3, 3]]
+
+
+def test_month_reply_changes_the_month_like_a_year_reply() -> None:
+    """'12월은?' · '2026년 12월은?' · '상반기는?'은 달(과 연도)만 바꾸는 말이다. 다른 말이 섞이면
+    규칙이 잡지 않는다 (변경 추출로)"""
+    assert s.month_reply("12월은?") == {"months_each": [[12, 12]]}
+    assert s.month_reply("2026년 12월은?") == {"months_each": [[12, 12]], "year": 2026}
+    assert s.month_reply("상반기로 보여줘") == {"months_each": [[1, 6]]}
+    assert s.month_reply("8~10월은?") == {"months_each": [[8, 10]]}
+    assert s.month_reply("부산 12월은?") is None
+    assert s.month_reply("2020년은?") is None
+    value = {**BASE, "type": "value", "start_year": None, "end_year": None, "year": 2026}
+    c, changed = s.apply_changes(
+        {**value, "months_each": [[9, 9]], "asked": {"latest": True}},
+        {"months_each": [[12, 12]]},
+    )
+    assert c["months_each"] == [[12, 12]] and c["year"] == 2026 and "period" in changed
+    assert s.period_text(c) == "2026년 12월"
+    # 연월 범위('2024년 1월부터 2025년 3월까지') 뒤 '6월은?': 추이가 아니라 끝 연도의 6월
+    dated = {**value, "type": "value", "start_year": 2024, "end_year": 2025, "year": 2025,
+             "months": [1, 3], "dated_months": True}  # fmt: skip
+    c, _ = s.apply_changes(dated, {"months_each": [[6, 6]]})
+    assert c["type"] == "value" and (c["start_year"], c["end_year"], c["year"]) == (
+        None,
+        None,
+        2025,
+    )
+
+
+def test_pairs_keep_through_follow_ups_that_do_not_change_region_or_period() -> None:
+    """묶음(2020년 서울 · 2025년 부산)은 성별 · 지표를 바꾸면 그대로, 지역 · 기간을 바꾸면 풀린다"""
+    pairs = {
+        **BASE,
+        "type": "value",
+        "start_year": None,
+        "end_year": None,
+        "year": 2025,
+        "regions": ["서울", "부산"],
+        "pairs": [["서울", 2020], ["부산", 2025]],
+    }
+    assert s.period_text(pairs) == "2020년(서울) · 2025년(부산)"
+    assert s.apply_changes(pairs, {"sex": "남"})[0]["pairs"] == pairs["pairs"]
+    assert "pairs" not in s.apply_changes(pairs, {"year": 2023})[0]
+    assert "pairs" not in s.apply_changes(pairs, {"regions": {"op": "set", "value": ["대구"]}})[0]
+    # 지역을 빼거나 더하면 남은 지역은 제 해를 지킨다 (더한 지역은 묶음의 가장 최근 해)
+    left = s.apply_changes(pairs, {"regions": {"op": "remove", "value": ["부산"]}})[0]
+    assert left["regions"] == ["서울"] and left["year"] == 2020 and "pairs" not in left
+    more = s.apply_changes(pairs, {"regions": {"op": "add", "value": ["대구"]}})[0]
+    assert more["pairs"] == [["서울", 2020], ["부산", 2025], ["대구", 2025]]
+    new = {**pairs, "indicator": "사망자 수", "regions": [], "year": None, "pairs": None}
+    plain = {"indicator": "user", "regions": "default", "period": "default", "sex": "default"}
+    p, src = s.inherit(new, plain, pairs, USER)
+    assert p["pairs"] == pairs["pairs"] and p["type"] == "value"
+    assert src["regions"] == src["period"] == "inherited"
+
+
+def test_removing_a_region_preserves_different_months_of_the_same_year() -> None:
+    pairs = [["서울", 2024, [3, 3]], ["부산", 2024, [5, 5]], ["대구", 2025, [1, 1]]]
+    conditions = {
+        **BASE,
+        "type": "value",
+        "start_year": None,
+        "end_year": None,
+        "regions": ["서울", "부산", "대구"],
+        "pairs": pairs,
+    }
+    out, _ = s.apply_changes(conditions, {"regions": {"op": "remove", "value": ["대구"]}})
+    assert out["year"] == 2024 and out["pairs"] == pairs[:2]
+    assert s.period_text(out) == "2024년 3월(서울) · 2024년 5월(부산)"
+
+
+def test_full_ascending_rank_preserves_order_when_rebuilding_the_question() -> None:
+    text = s.rank_question({"type": "rank", "indicator": "총인구", "ascending": True, "year": 2024})
+    assert "낮은 순" in text and s.qa.ASCENDING.search(text)
+
+
+@pytest.mark.parametrize("kind", ["rank", "trend"])
+def test_rank_or_trend_follow_up_does_not_take_the_pairs(kind: str) -> None:
+    """묶음은 값 질문의 조건이다: '시도별 출생아 수 순위는?' · '출생아 수 추이는?'에 두 값을
+    다시 내지 않는다"""
+    pairs = {
+        **BASE,
+        "type": "value",
+        "start_year": None,
+        "end_year": None,
+        "year": 2025,
+        "regions": ["서울", "부산"],
+        "pairs": [["서울", 2020], ["부산", 2025]],
+    }
+    asked = {"type": kind, "indicator": "출생아 수", "regions": [], "year": None, "pairs": None}
+    plain = {"indicator": "user", "regions": "default", "period": "default", "sex": "default"}
+    p, _ = s.inherit(asked, plain, pairs, USER)
+    assert p["type"] == kind and not p.get("pairs")
+    changed, _ = s.apply_changes(pairs, {"type": kind})
+    assert changed["type"] == kind and "pairs" not in changed
+    assert "pairs" not in s.with_recent(pairs, set(), 5)[0]
+    # 바꾸는 말이 유형 없이 지역 단위만 바꿔도('시도별 출생아 수') 묶음은 맞지 않는다
+    changed, _ = s.apply_changes(pairs, {"indicator": "출생아 수", "level": "시군구"})
+    assert "pairs" not in changed
+
+
+def test_age_change_drops_the_birth_year() -> None:
+    """'1990년생 서울 인구' → '20대는?': 출생 연도가 남아 33세로 다시 계산했다 (11/29 #250)"""
+    born = {"expr": "1990년생", "spans": [[1990, 1990]]}
+    base = {"type": "value", "indicator": "총인구", "ages": [[33, 33]], "born": born}
+    out, changed = s.apply_changes(base, {"ages": [[20, 29]]})
+    assert out["ages"] == [[20, 29]] and "born" not in out and "ages" in changed
+
+
+def _gate_answer(talk: Talk, monkeypatch: pytest.MonkeyPatch, blocked_word: str) -> list:
+    """사전 게이트 흉내: 넘겨받은 말에 사전 표가 담지 못한 낱말이 있으면 gate_reasons 를 단다"""
+    seen: list = []
+
+    async def answer(parsed, trace=None, question=""):
+        seen.append((question, dict(parsed)))
+        res = talk._result(parsed)
+        if blocked_word in question:
+            res["parsed"] = {**parsed, "grounded": False, "gate_reasons": ["사전 표에 없음"]}
+        return res
+
+    monkeypatch.setattr(qa.service, "answer", answer)
+    spec = indicators.spec
+    monkeypatch.setattr(
+        indicators, "spec", lambda name: {"name": name} if name == "조이혼율" else spec(name)
+    )
+    return seen
+
+
+def _after_table_path(talk: Talk) -> None:
+    """앞 질문이 표 경로로 답했다: 조건에 근거 없음 · 게이트 사유 · 표 계산 명세가 남아 있다"""
+    talk.say("2025년 외국인 아내와 이혼한 건 수")
+    talk.store[talk.sid][0]["conditions"].update(
+        grounded=False, gate_reasons=["질문의 '외국인'이 사전 지표 표의 칸에 없음"],
+        dynamic_spec={"name": "외국인 아내 이혼 건수"},
+    )  # fmt: skip
+    talk.asked.clear()
+
+
+def test_follow_up_swapped_to_a_dictionary_indicator_goes_through_the_dictionary_gate(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """변경 추출이 비슷한 사전 지표로 바꿔 넣었는데 말에 그 지표가 담지 못한 조건이 있으면
+    사전 답을 버리고 말 그대로 새 질문 경로로 (11/30 D안)"""
+    _after_table_path(talk)
+    seen = _gate_answer(talk, monkeypatch, "외국인")
+    said = "전체 이혼 수 중 외국인 아내와 이혼한 수의 비율"
+    res = talk.say(said, request_type="change", changes={"indicator": "조이혼율"})
+    assert seen[0][0] == said  # 사용자의 말로 게이트를 돌렸다
+    assert talk.asked == [said] and res["request_type"] == s.NEW
+
+
+def test_follow_up_dictionary_swap_that_passes_the_gate_stays_a_change(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """앞 지표의 게이트 사유를 물려받아 넘기지 않는다: 바뀐 사전 지표로 게이트를 새로 본다"""
+    _after_table_path(talk)
+    seen = _gate_answer(talk, monkeypatch, "외국인")
+    res = talk.say("조이혼율은?", request_type="change", changes={"indicator": "조이혼율"})
+    assert res["request_type"] == s.CHANGE and talk.asked == []
+    carried = seen[0][1]
+    assert not {"grounded", "gate_reasons", "dynamic_spec"} & set(carried)
+
+
+def _shape_turn(monkeypatch, kind: str, read: str | None) -> None:
+    """_turn 은 꺾은선 답을, 판정 고리는 다시 계산한 꺾은선 답(모양 없음)으로 바꾼다"""
+
+    def line() -> dict:
+        return {"type": "line", "series": [{"name": "부산", "points": []}]}
+
+    async def turn(state, question, selections=None, user_id=None):
+        res = {"status": "ok", "answer": "처음 답", "request_type": kind, "trace": {},
+               "chart": line()}  # fmt: skip
+        if read:
+            res[s.CHART_READ] = read
+        return res, {}, None
+
+    async def judged(res, state, question, user_id):
+        kept = res.get("request_type")
+        res.clear()
+        res.update({"status": "ok", "answer": "다시 한 답", "trace": {}, "chart": line()})
+        res["request_type"] = kept
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(s, "_turn", turn)
+    monkeypatch.setattr(s, "_judged", judged)
+    monkeypatch.setattr(s, "_attach_tables", nothing)
+    monkeypatch.setattr(s.refusal, "finalize", nothing)
+
+
+def test_asked_shape_survives_a_judge_replacement(monkeypatch, ask_sessions) -> None:
+    """'부산 출생아 수 최근 5년 막대그래프로': 판정 고리가 답을 바꿔도 말한 모양(막대)으로.
+    전에는 모양을 붙인 뒤에 답이 바뀌어 기본 모양(꺾은선)으로 돌아갔다"""
+    _shape_turn(monkeypatch, s.NEW, None)
+    res = asyncio.run(s.handle(None, "부산 출생아 수 최근 5년 막대그래프로"))
+    assert res["answer"].startswith("다시 한 답") and res["chart"]["view"] == "bar"
+    assert s.CHART_READ not in res
+
+
+def test_change_shape_read_by_extraction_is_kept_to_the_end(monkeypatch, ask_sessions) -> None:
+    """조건 변경에서 변경 추출이 읽은 모양('그래프로'처럼 정하지 않은 말)도 마지막 답에 붙인다"""
+    _shape_turn(monkeypatch, s.CHANGE, "bar")
+    res = asyncio.run(s.handle(None, "남자만 그래프로"))
+    assert res["chart"]["view"] == "bar" and s.CHART_READ not in res
+
+
+def test_no_joint_each_value_is_built_from_the_classified_parts(monkeypatch) -> None:
+    """거절 사유 분류가 낸 두 질문을 각각 계산해 나란히 보이고, 그 대안은 판정하지 않는다"""
+    values = {"등록외국인 수": 1604920, "미혼모 수": 20074}
+
+    async def new(question, state, **_):
+        result = {
+            "status": "ok", "indicator": question, "kind": "count", "unit": "명",
+            "value": values[question], "region": "전국", "year": 2025, "sex": "계",
+            "source": "표", "basis": "기준", "tbl_id": "T", "url": None, "notes": [],
+        }  # fmt: skip
+        return {"status": "ok", "result": result, "parsed": {}}, {}, None
+
+    monkeypatch.setattr(s, "_new", new)
+    monkeypatch.setattr(indicators, "spec", lambda name: {"name": name} if name in values else None)
+    res = {
+        "status": "no_joint_table",
+        "request_type": "new",
+        "question": "외국인 미혼모 몇 명 있어?",
+        "parsed": {},
+        "trace": {"refusal_reason": {"code": "no_joint_table", "parts": list(values)}},
+    }
+    each = asyncio.run(s._each_instead(res, "외국인 미혼모 몇 명 있어?"))
+    assert each["status"] == "ok" and each["request_type"] == "new"
+    assert "그 수는 알 수 없습니다" in each["answer"].split("\n")[0]
+    assert "1,604,920" in each["answer"] and "20,074" in each["answer"]
+    assert not s.judgeable(each)
+    res["trace"]["refusal_reason"]["parts"] = ["등록외국인 수"]
+    assert asyncio.run(s._each_instead(res, "q")) is None  # 조건이 둘이 아니면 거절 그대로
+
+
+def test_unknown_town_goes_on_to_table_search() -> None:
+    """지역 목록에 없는 읍면동('조치원읍')은 거절 전에 통계표 찾기까지 간다 (읍면동 표가 있다)"""
+    town = {"status": "unknown_region", "request_type": s.NEW}
+    assert s.searchable_after({**town, "parsed": {"regions": ["조치원읍"]}})
+    assert s.searchable_after({**town, "parsed": {"regions": ["역삼1동"]}})
+    assert not s.searchable_after({**town, "parsed": {"regions": ["가나다시"]}})
+    assert not s._asks_town({"parsed": {"regions": ["부산 동구"]}})

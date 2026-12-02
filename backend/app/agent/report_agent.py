@@ -17,11 +17,11 @@ import time
 from typing import Any
 
 from app.agent import report_tools as tools
+from app.agent.plan import NOT_POPULATION
 from app.agent.report_router import agent_state
-from app.core.config import get_settings
 from app.prompts import report_agent as prompt
-from app.services import llm_calls, llm_json, search_llm
-from app.services.hcx_client import HcxClient
+from app.services import llm_calls, llm_json, reports, search_llm
+from app.services.josa import josa
 
 logger = logging.getLogger(__name__)
 
@@ -35,31 +35,58 @@ COUNT = re.compile(r"\d{1,2}\s*(개|번째|가지)")  # 담은 개수 · 순서�
 SELECT_AND_ADD = re.compile(
     r"^\s*(?P<choice>[가-힣A-Za-z0-9\s]+?)\s*(?:것|거|통계|결과|항목)?\s*(?:만|을|를|은|는)?\s*"
     r"(?:담아|담고|넣어|넣고|추가해|추가하고|포함해|포함하고)\s*(?:줘(?:요)?|주세요)?"
-    r"(?=\s*(?:[.!?,]|보고서|리포트|그리고|$))"
+    r"(?=\s*(?:[.!?,]|보고서|리포트|레포트|그리고|$))"
 )
 DONE_FALLBACK = "요청한 내용을 처리했어요. 내 보고서에서 확인해 주세요."
 ACTION_FAILED = "요청한 보고서 작업을 완료하지 못했어요."
 DECLINED = "알겠어요. 보고서는 만들지 않을게요."
 REFUSE_FALLBACK = "그 요청은 보고서에서 할 수 없어요."
-# HCX 가 refuse 를 why 없이 보낼 때 사용자 말로 이유를 고른다 (개발셋 v0.3 R07-T6 · R18-T1)
+NO_ITEMS_YET = "아직 보고서에 담긴 결과가 없어요. 담을 통계를 먼저 말씀해 주세요."
+NOT_WRITTEN_YET = (
+    "아직 만든 보고서 글이 없어 고칠 수 없어요. 먼저 보고서를 만들어 달라고 말씀해 주세요."
+)
+# 보고서를 바꾸는 도구: 이번 요청에서 하나라도 성공해야 '처리했어요'라고 답한다
+CHANGES = {"add_item", "remove_item", "reorder", "set_title", "write_report", "revise_text"}
+# 끝내는 행동의 약속(프롬프트 Output constraints)을 어긴 출력은 한 번 고쳐 쓰게 한다
+REFUSE_REASONS = set(tools.REFUSE_WHY) - {"login"}
+REFUSE_WITHOUT_WHY = (
+    "refuse 는 why 가 out_of_scope · unverified · numbers · causal · other_talk 중 하나일 때만 "
+    "씁니다. 요청에 인구 통계가 아닌 부분(예: 아파트 가격)이 섞였으면 그 부분만 빼고 인구 부분을 "
+    "절차대로 진행하고, 메시지에 뺀 것을 밝히세요. 보고서가 아직 없어 할 수 없는 요청"
+    "(짧게 · 빼기 · 남기기)이면 ask_user 로 보고서를 먼저 만들지 물으세요. "
+    "JSON 하나로 다시 고르세요."
+)
+ASK_WITHOUT_QUESTION = "ask_user 에는 question 을 꼭 쓰세요. JSON 하나로 다시 고르세요."
+ASKED_WHICH_REGION = (
+    "사용자가 이미 말한 지역들 가운데 어느 것부터 할지 묻지 마세요. 말한 지역을 모두 한 ask_stat "
+    '질문에 넣어 먼저 조회하세요 (예: "2025년 서울 부산 대구 1인 가구 수 비교"). '
+    "JSON 하나로 다시 고르세요."
+)
+# HCX 가 refuse 를 why 없이 보낼 때 사용자 말로 이유를 고른다
 REFUSE_HINTS = (
     ("other_talk", re.compile(r"어제|그저께|지난\s*(번|주|대화)|전에\s*본|다른\s*대화")),
     ("numbers", re.compile(r"대충|어림|반올림|처럼\s*(써|적)|숫자를?\s*(바꿔|고쳐|줄여)")),
     ("causal", re.compile(r"왜|원인|이유")),
 )
-# 이 행동이 성공하면 그 요청은 끝낸다 (HCX 가 맞게 담은 뒤에도 다른 행동을 이어 가며 결과를 망쳤다,
-# 개발셋 R15). 보고서를 만들어 달라고 했거나 정정의 빼기 뒤에는 이어 간다
+# 이 행동이 성공하면 그 요청은 끝낸다 (맞게 담은 뒤 다른 행동을 이어 가지 않게).
+# 보고서를 만들어 달라고 했거나 정정의 빼기 뒤에는 이어 간다
 SMALL_EDITS = {"add_item", "remove_item", "reorder", "set_title"}
+# 작은 수정마다 그 일을 시키는 말. 한 말에 다른 수정이 함께 있으면('그거 담고 맨 앞으로 옮겨')
+# 첫 수정 뒤에 끝내지 않는다
+EDIT_ASKS = {
+    "add_item": re.compile(r"담|넣|추가|포함"),
+    "remove_item": tools.ASKS_REMOVE,
+    "reorder": re.compile(
+        r"순서|맨\s*(?:앞|뒤|위|아래|처음|끝)|(?:앞|뒤|위|아래)\s*(?:으로|로)\s*(?:옮|보내|올리|내리)"
+        r"|(?:\d+|첫|두|세|네|마지막)\s*번째로"
+    ),
+    "set_title": re.compile(r"제목|목적"),
+}
 
 
 @llm_calls.staged("report_agent")
 async def _ask(messages: list[dict]) -> dict | None:
-    client = (
-        search_llm.GemmaClient(retry_waits=())
-        if get_settings().report_llm == "gemma"
-        else HcxClient()
-    )
-    result = await client.chat(
+    result, _ = await search_llm.report_chat(
         MODEL,
         messages,
         thinking={"effort": "none"},
@@ -71,7 +98,7 @@ async def _ask(messages: list[dict]) -> dict | None:
 
 def read_action(content: str | None) -> dict | None:
     """행동 JSON 읽기. HCX 가 행동 둘을 한 번에 쓰며 args 를 도구 이름별로 넣고 괄호를 더 닫아
-    action 앞에서 JSON 이 끝나는 일이 있었다 (개발셋 R15): 원문에서 action 을 찾고, args 안에
+    action 앞에서 JSON 이 끝날 수 있다: 원문에서 action 을 찾고, args 안에
     그 행동 이름의 인자가 있으면 그것을 쓴다"""
     out = llm_json.loads(content)[0]
     if out is None:
@@ -84,10 +111,57 @@ def read_action(content: str | None) -> dict | None:
     return out
 
 
-def _done_after(action: str, ctx: tools.Ctx) -> bool:
+def _refuse_reason(question: str) -> str:
+    return next((w for w, pat in REFUSE_HINTS if pat.search(question)), "")
+
+
+def _ending_problem(action: str, args: dict, ctx: tools.Ctx, turns: list[dict]) -> str | None:
+    """끝내는 행동이 약속을 어겼으면 고쳐 쓰라는 말. 이유 없는 거절(사용자 말로도 이유를 못 고름),
+    질문 없는 되묻기, 사용자가 말한 지역 가운데 무엇부터 할지 조회 전에 묻는 되묻기 (이 대화에 이미
+    있는 답 가운데 고르라는 되묻기는 맞다: '서울과 부산 중 하나만 담아줘')"""
+    if action == "refuse":
+        if args.get("why") not in REFUSE_REASONS and not _refuse_reason(ctx.question):
+            return REFUSE_WITHOUT_WHY
+    if action == "ask_user":
+        if not str(args.get("question") or "").strip():
+            return ASK_WITHOUT_QUESTION
+        options = [str(o).strip() for o in args.get("options") or [] if str(o).strip()]
+        named = [o for o in options if o in ctx.question]
+        said = " ".join(f"{t.get('label') or ''} {t.get('question') or ''}" for t in turns)
+        if (
+            ctx.ask_stat_calls == 0
+            and len(named) >= 2
+            and len(named) == len(options)
+            and not any(o in said for o in named)
+        ):
+            return ASKED_WHICH_REGION
+    return None
+
+
+def _failed_message(action: str, ctx: tools.Ctx) -> str:
+    """막힌 행동으로 끝날 때: 보고서가 비었거나 아직 글을 만들지 않아 못 한 것이면 그렇게 말한다"""
+    report = ctx.report or {}
+    if not report.get("items"):
+        return NO_ITEMS_YET
+    if action == "revise_text" and report.get("status") != "ready":
+        return NOT_WRITTEN_YET
+    return ACTION_FAILED
+
+
+def _done_after(action: str, ctx: tools.Ctx, done: set[str]) -> bool:
+    """작은 수정 하나가 성공한 뒤 LLM 없이 끝낼지. 만들기 요청이거나, 바꿔 담기의 빼기이거나,
+    말에 아직 하지 않은 다른 수정이 남았으면 이어 간다"""
     if ctx.wants_write:
         return False
-    return not (action == "remove_item" and tools.CORRECTION.search(ctx.question))
+    if action == "remove_item" and tools.CORRECTION.search(ctx.question):
+        return False
+    left = [a for a, ask in EDIT_ASKS.items() if a not in done and ask.search(ctx.question)]
+    return not left
+
+
+def _rule(ctx: tools.Ctx, rule: str, **detail: Any) -> None:
+    """코드가 LLM 대신 정하거나 LLM 의 흐름을 바꾼 곳을 trace 에 남긴다 (평가에서 센다)"""
+    ctx.code_rules.append({"rule": rule, **detail})
 
 
 def _report_line(ctx: tools.Ctx) -> str:
@@ -157,17 +231,23 @@ def _pending_add_action(ctx: tools.Ctx, context: dict) -> dict | None:
 
 
 WROTE = "보고서를 만들었어요. 내 보고서에서 확인해 주세요."
+SHORTENED, REVISED = "보고서를 더 짧게 줄였어요.", "보고서 문장을 수정했어요."
+# 보고서를 만든 요청의 답 첫 줄로 쓰는 코드 문장 (그 아래 보고서 글을 붙인다)
+CODE_LEADS = (WROTE, SHORTENED, REVISED)
 
 
-async def _write_carried(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any] | None:
-    """이어받은 만들기 요청(carried_write)을 코드가 마무리한다: 사용자가 확인해 담은 뒤 LLM 이
-    만들지 않고 finish 를 골랐을 때 (11/29 실제 실행: '응' → add_item → finish). 담긴 것이
-    없으면 None (LLM 의 finish 그대로)"""
+async def _write_before_finish(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any] | None:
+    """만들기 요청의 사후 조건: 만들어 달라고 했는데(wants_write) 이번 요청에서 만들지 않고 끝내려
+    하면 코드가 만든다. LLM 이 finish 를 골랐을 때 ('응' → add_item → finish), 그리고 담기 전에
+    write_report 를 불러 막혔던 뒤 담고 나서 ask_user 로 끝낼 때(만들기는 이미 LLM 이 골랐다).
+    담긴 것이 없으면 None (LLM 의 끝내기 그대로)"""
     report = await tools.current_report(ctx)
     if not report or not report.get("items"):
         return None
-    result = await tools.write_report(ctx)
-    trace.append({"action": "write_report", "args": {}, "result": result, "by": "code"})
+    args = ctx.write_args or {}
+    result = await tools.write_report(ctx, **args)
+    trace.append({"action": "write_report", "args": args, "result": result, "by": "code"})
+    _rule(ctx, "write_before_finish")
     failed = isinstance(result, dict) and result.get("error")
     return {"end": "finish", "message": ACTION_FAILED if failed else WROTE}
 
@@ -180,12 +260,14 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
     ]
     seen = json.dumps(context, ensure_ascii=False, default=str)
     invalid = 0
+    corrected = False  # 끝내는 행동을 고쳐 쓰게 했나 (한 요청에 한 번)
     failed: str | None = None  # 바로 앞에 실패한 행동
     wrote = False  # 이번 요청에서 보고서를 만들었나
     next_action = _pending_add_action(ctx, context)
-    deferred_write: dict | None = None  # 담기 전에 부른 write_report: 담은 뒤 다시 부른다
+    if next_action is not None:
+        _rule(ctx, "pending_choice_add")
+    done: set[str] = set()  # 이번 요청에서 성공한 작은 수정
     for _ in range(MAX_STEPS):
-        retrying_write = next_action is not None and next_action["action"] == "write_report"
         out = next_action or await _ask(messages)
         next_action = None
         action = (out or {}).get("action")
@@ -196,6 +278,12 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             invalid += 1
             trace.append({"action": action, "error": "invalid"})
             if invalid >= 2:
+                _rule(ctx, "invalid_twice")
+                # 담기를 기다리던 만들기(write_args)가 있으면 되묻지 않고 만든다
+                waiting = ctx.write_args is not None and ctx.wants_write and not ctx.declined
+                if waiting and not wrote:
+                    if made := await _write_before_finish(ctx, trace):
+                        return {**made, "seen": seen}
                 return {
                     "end": "ask_user",
                     "question": "보고서에서 무엇을 할까요?",
@@ -209,57 +297,65 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             continue
         invalid = 0
         if action in tools.ENDINGS:
+            if not corrected and (problem := _ending_problem(action, args, ctx, context["turns"])):
+                corrected = True
+                _rule(ctx, "ending_corrected", action=action)
+                trace.append({"action": action, "args": args, "error": "corrected"})
+                messages += [
+                    {"role": "assistant", "content": json.dumps(out, ensure_ascii=False)},
+                    {"role": "user", "content": problem},
+                ]
+                continue
             trace.append({"action": action, "args": args})
             if action == "finish" and failed:
-                return {"end": "finish", "message": ACTION_FAILED, "seen": seen}
-            if action == "finish" and not wrote and ctx.carried_write:
-                if made := await _write_carried(ctx, trace):
+                _rule(ctx, "failed_finish", failed=failed)
+                return {"end": "finish", "message": _failed_message(failed, ctx), "seen": seen}
+            writes = action == "finish" or (action == "ask_user" and ctx.write_args is not None)
+            if writes and not wrote and ctx.wants_write and not ctx.declined:
+                if made := await _write_before_finish(ctx, trace):
                     return {**made, "seen": seen}
             return {"end": action, **args, "seen": seen}
         tool = tools.TOOLS[action]
         params = inspect.signature(tool).parameters
         if not any(p.kind is p.VAR_KEYWORD for p in params.values()):
             # HCX 가 args 에 "action" · "reason" 같은 것을 섞어 넣는다: 도구가 받지 않는 것은 버린다
+            if dropped := sorted(k for k in args if k not in params):
+                _rule(ctx, "args_dropped", action=action, args=dropped)
             args = {k: v for k, v in args.items() if k in params}
         try:
             result = await tool(ctx, **args)
         except TypeError as e:  # 도구에 없는 인자
             result = {"error": f"args 가 맞지 않습니다: {e}"}
         trace.append({"action": action, "args": args, "result": result})
+        if ctx.ask_where:
+            _rule(ctx, "ask_where")
+            asked = _where_question(ctx.ask_where)
+            return {**asked, "seen": seen + asked["question"]}
         error = isinstance(result, dict) and result.get("error") and not result.get("added")
         wrote = wrote or (action == "write_report" and not error)
-        if action == "write_report":
-            if result.get("needs_items"):
-                deferred_write = args
-            elif retrying_write and not error:
-                return {"end": "finish", "message": WROTE, "seen": seen}
-        if (
-            action == "add_item"
-            and not error
-            and ctx.wants_write
-            and deferred_write is not None
-            and len((ctx.report or {}).get("items") or []) == 1
-        ):
-            next_action = {"action": "write_report", "args": deferred_write}
-            deferred_write = None
+        if action == "write_report" and result.get("needs_items"):
+            # 담기 전에 부른 만들기: 제목 · 목적은 끝나기 전 만들기(_write_before_finish)가 쓴다
+            ctx.write_args = {k: v for k, v in args.items() if k in ("title", "purpose", "style")}
         if action == "revise_text":
             if error:
-                message = ACTION_FAILED
+                message = _failed_message(action, ctx)
             elif result.get("unchanged"):
                 message = result["unchanged"]
             else:
-                message = (
-                    "보고서를 더 짧게 줄였어요."
-                    if result.get("shortened")
-                    else "보고서 문장을 수정했어요."
-                )
+                message = SHORTENED if result.get("shortened") else REVISED
+            _rule(ctx, "revise_finish")
             return {"end": "finish", "message": message, "seen": seen}
-        if action in SMALL_EDITS and not error and _done_after(action, ctx):
-            return {"end": "finish", "message": _report_line(ctx), "seen": seen + _report_line(ctx)}
+        if action in SMALL_EDITS and not error:
+            done.add(action)
+            if _done_after(action, ctx, done):
+                _rule(ctx, "small_edit_finish", action=action)
+                line = _report_line(ctx)
+                return {"end": "finish", "message": line, "seen": seen + line}
         if (
             error and failed == action
         ):  # 같은 행동이 두 번 연속 막히면 그만 (같은 실패를 되풀이하지 않게)
-            return {"end": "finish", "message": ACTION_FAILED, "seen": seen}
+            _rule(ctx, "same_failure_twice", action=action)
+            return {"end": "finish", "message": _failed_message(action, ctx), "seen": seen}
         failed = action if error else None
         observation = json.dumps(result, ensure_ascii=False, default=str)
         seen += observation
@@ -268,6 +364,38 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             {"role": "user", "content": f"도구 결과: {observation}"},
         ]
     return {"end": "finish", "message": "", "seen": seen, "limit": "steps"}
+
+
+def _where_question(where: dict) -> dict:
+    question = (
+        f"이 대화에서 이미 만든 보고서('{where['title']}', 결과 {where['count']}개)가 있어요. "
+        f"그 보고서에 더해 다시 만들까요, 새 보고서로 만들까요?"
+    )
+    return {"end": "ask_user", "question": question, "options": tools.WHERE_OPTIONS}
+
+
+async def _resolve_where(ctx: tools.Ctx, where: dict, choice: str, trace: list[dict]) -> dict:
+    """'기존 보고서에 더하기' → 그 보고서에 담고 다시 만든다. '새 보고서로 만들기' → 담을 답만으로
+    새 보고서를 만든다 (11/29 세진 '다'). 담기 · 만들기는 코드가 한다 (LLM 을 부르지 않는다)"""
+    tids = [int(t) for t in where.get("turn_ids") or []]
+    _rule(ctx, "resolve_where", choice=choice)
+    try:
+        if choice == "existing":
+            for tid in tids:
+                ctx.report = await reports.add_item(ctx.user_id, int(where["report_id"]), tid)
+            report_id = int(where["report_id"])
+        else:
+            made = await reports.create(ctx.user_id, turn_ids=tids, session_id=ctx.sid)
+            report_id = made["id"]
+        ctx.added_now.extend(tids)
+        trace.append(
+            {"action": "add_item", "args": {"turn_ids": tids, "where": choice}, "by": "code"}
+        )
+        result = await tools._generate(ctx, report_id, None)
+    except reports.ReportError as e:
+        result = {"error": e.message}
+    trace.append({"action": "write_report", "args": {}, "result": result, "by": "code"})
+    return {"end": "finish", "message": ACTION_FAILED if result.get("error") else WROTE}
 
 
 KEEP_OPTIONS = ["담기", "괜찮아요"]
@@ -283,22 +411,62 @@ def _ask_to_keep(ctx: tools.Ctx) -> dict | None:
     return {"end": "ask_user", "question": question, "options": KEEP_OPTIONS, "seen": question}
 
 
-def _reply(ctx: tools.Ctx, end: dict) -> tuple[str, dict | None]:
+# 요청에 섞인 인구 분야 밖 주제 ('서울 아파트 가격까지 넣어서 인구 보고서' → '아파트 가격')
+OUTSIDE_PART = re.compile(rf"(?:[가-힣]+\s+)?[가-힣]*(?:{NOT_POPULATION.pattern})")
+
+
+def _outside_note(question: str, answer: str) -> str | None:
+    """요청에 인구 분야 밖 주제가 섞였는데 답이 그 부분을 말하지 않으면 뺀다고 밝히는 한 문장"""
+    found = OUTSIDE_PART.search(question)
+    if not found:
+        return None
+    part = found.group(0).strip()
+    if part in answer or "범위" in answer:
+        return None
+    return f"{josa(f"'{part}'", '은는')} 인구 통계가 아니라 보고서에 넣지 않아요."
+
+
+def _changed(trace: list[dict]) -> bool:
+    """이번 요청에서 보고서를 바꾼 도구가 하나라도 성공했나"""
+    for step in trace:
+        result = step.get("result")
+        failed = isinstance(result, dict) and result.get("error") and not result.get("added")
+        if step.get("action") in CHANGES and "result" in step and not failed:
+            return True
+    return False
+
+
+def _says_no(question: str) -> bool:
+    """'괜찮아요' · '아니' 한마디, '보고서는 됐어' · '나중에'처럼 만들기를 미루는 말
+    (교정의 '아니 서울 거'는 아니다)"""
+    return bool(
+        tools.CANCEL_CONFIRMATION.fullmatch(question) or tools.DEFERS_WRITE.search(question)
+    )
+
+
+def _reply(ctx: tools.Ctx, end: dict, changed: bool = True) -> tuple[str, dict | None]:
+    """changed: 이번 요청에서 보고서가 바뀌었나. 바뀐 것이 없으면 '처리했어요' 대신 거절에는 거절
+    안내, 그 밖에는 지금 보고서에 담긴 것을 말한다"""
     kind = end.get("end")
     seen = end.get("seen") or ""
     if kind == "refuse":
-        reason = end.get("why") or next(
-            (w for w, pat in REFUSE_HINTS if pat.search(ctx.question)), ""
-        )
+        reason = end.get("why") or _refuse_reason(ctx.question)
         why = tools.REFUSE_WHY.get(reason, "")
-        return _safe_message(end.get("message") or why, seen, why or REFUSE_FALLBACK), None
+        empty = not (ctx.report or {}).get("items")
+        fallback = why or (NO_ITEMS_YET if empty else REFUSE_FALLBACK)
+        return _safe_message(end.get("message") or why, seen, fallback), None
     if kind == "ask_user":
         options = [str(o)[:60] for o in end.get("options") or [] if str(o).strip()][:4]
         question = _safe_message(end.get("question"), seen, "어떻게 할까요?")
         clar = {"kind": "report_choice", "prompt": question, "options": options}
         return question, clar
-    # 제안을 거절한 요청에 "내 보고서에서 확인해 주세요"라고 답하지 않게 (개발셋 v0.3 R14-T4)
-    fallback = DECLINED if ctx.declined and not ctx.added_now else DONE_FALLBACK
+    # 제안을 거절한 요청 · 아무것도 바꾸지 않은 요청에 "내 보고서에서 확인해 주세요"라고 답하지 않게
+    if ctx.declined and not ctx.added_now:
+        fallback = DECLINED
+    elif changed:
+        fallback = DONE_FALLBACK
+    else:
+        fallback = DECLINED if _says_no(ctx.question) else _report_line(ctx)
     return _safe_message(end.get("message"), seen, fallback), None
 
 
@@ -324,32 +492,51 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     ctx = tools.Ctx(sid, user_id, question, saved, (state or {}).get("turn_no"))
     trace: list[dict] = []
     started = time.monotonic()
+    where = (saved.get("pending") or {}).get("where")
+    choice = tools.where_choice(question) if where else None
     try:
-        end = await asyncio.wait_for(_loop(ctx, trace), timeout=TIMEOUT)
+        if where and choice:
+            end = await asyncio.wait_for(_resolve_where(ctx, where, choice, trace), timeout=TIMEOUT)
+        else:
+            end = await asyncio.wait_for(_loop(ctx, trace), timeout=TIMEOUT)
     except TimeoutError:
         end = {"end": "finish", "message": "", "limit": "time"}
     except Exception as e:
         logger.exception("보고서 에이전트 실패")
         end = {"end": "finish", "message": "", "error": str(e)}
+    if end.get("limit"):
+        _rule(ctx, "limit", limit=end["limit"], ask_to_keep=bool(_ask_to_keep(ctx)))
     if end.get("limit") and (keep := _ask_to_keep(ctx)):
-        # 상한(시간 · 단계)에 걸렸어도 조회한 답이 있으면 담을지 묻고 끝낸다. 전에는 아무것도 담지
-        # 않고 "내 보고서에서 확인하고…"라고 해, 비어 있는 보고서를 보라고 했다 (11/29 PR 검토)
+        # 상한(시간 · 단계)에 걸렸어도 조회한 답이 있으면 담을지 묻고 끝낸다
+        # (빈 보고서를 보라고 하지 않게)
         end = {**keep, "limit": end["limit"]}
-    answer, clar = _reply(ctx, end)
+    answer, clar = _reply(ctx, end, _changed(trace))
+    if end.get("end") in ("ask_user", "finish") and (note := _outside_note(question, answer)):
+        answer = f"{note} {answer}"
+        if clar:
+            clar = {**clar, "prompt": answer}
     if end.get("limit") and end.get("end") != "ask_user":
         answer = "처리할 일이 많아 여기까지 했어요. 내 보고서에서 확인하고 이어서 말씀해 주세요."
     elif end.get("error"):
         answer = "보고서를 처리하지 못했어요. 잠시 후 다시 말씀해 주세요."
+    elif ctx.written and end.get("end") != "ask_user" and (ctx.report or {}).get("content"):
+        # 이번 요청에서 만든 보고서는 그 글을 답으로 보인다 (코드가 만든 문장이라 숫자 검사에 걸리지
+        # 않는다). 11/29: 만들어 놓고도 LLM 말의 숫자가 걸려 "처리했어요"만 보였다
+        from app.services.ask_session import report_text
+
+        lead = answer if answer in CODE_LEADS else WROTE
+        answer = lead + "\n\n" + report_text(ctx.report["content"])
     pending = None
     candidates: list[int] = []
     if end.get("end") == "ask_user":
         # request: 되묻게 만든 처음 요청. 다음 요청의 말("응" · "서울 1인 가구로")은 이 요청에 대한
-        # 답이라, 이것이 없으면 에이전트가 할 일을 모른 채 다시 묻는다 (개발셋 v0.3 R13 · R17 · R18)
+        # 답이라, 이것이 없으면 에이전트가 할 일을 모른 채 다시 묻는다
         first = (saved.get("pending") or {}).get("request") or question
         pending = {
             "request": first,
             "question": answer,
             "options": (clar or {}).get("options") or [],
+            **({"where": ctx.ask_where} if ctx.ask_where else {}),
         }
         candidates = sorted(set(ctx.new_candidates) | ctx.confirmable)
     report = ctx.report
@@ -365,6 +552,7 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
                 "steps": trace,
                 "end": end.get("end"),
                 "limit": end.get("limit"),
+                "code_rules": ctx.code_rules,
                 "ms": round((time.monotonic() - started) * 1000),
             }
         },

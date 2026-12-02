@@ -1,6 +1,6 @@
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from starlette.concurrency import run_in_threadpool
@@ -23,6 +23,8 @@ JUDGE = "judge"  # repick: 판정이 빠졌다고 본 조건 (칸 잇기가 다 
 class Fix:
     binding: Binding
     notice: str | None
+    # 질문 조건보다 넓은 칸으로 답한 것: (질문의 말, 표의 칸) — 답 첫머리에 밝힌다
+    broad: list[tuple[str, str]] = field(default_factory=list)
 
 
 def conditions(
@@ -85,18 +87,14 @@ def _hint_lines(hint: dict | None) -> list[str]:
 
 @llm_calls.staged("recell")
 async def judge(text: str) -> tuple[dict | None, str]:
-    def request(llm: str):
-        messages = [{"role": "system", "content": prompt.SYSTEM}, {"role": "user", "content": text}]
-        return messages, {
-            "thinking": {"effort": "none"},
-            "maxCompletionTokens": MAX_TOKENS,
-            "temperature": 0,
-            "responseFormat": {"type": "json", "schema": prompt.schema()},
-        }
-
-    result, llm = await search_llm.ask(MODEL, request)
+    result, llm = await search_llm.ask_json(MODEL, prompt.SYSTEM, text, prompt.schema(), MAX_TOKENS)
     raw, _ = llm_json.loads(result.content)
     return raw, llm
+
+
+def _cond_of(p: Any, conds: list[Unbound]) -> str | None:
+    no = p.get("no") if isinstance(p, dict) else None
+    return conds[no - 1].cond if isinstance(no, int) and 1 <= no <= len(conds) else None
 
 
 def _names(d: di.Dim, codes: list[str]) -> str:
@@ -121,6 +119,11 @@ def apply(
     covered = False
     read_as: list[tuple[str, str]] = []
     broad: list[tuple[str, str]] = []
+    # topic(지표 이름)은 item 보다 넓은 말이다: item 을 먼저 잇고, 같은 분류에서 item 칸과
+    # 다른 topic 칸은 버린다 ("강아지나 고양이 키우는 집"에 '반려동물보유가구-계'가 끼어
+    # 다 버려지지 않게). item 이 글자로 이어졌든 뜻으로 이어졌든 같다
+    yielded = False
+    picks = sorted(picks, key=lambda p: _cond_of(p, conds) == "topic")
     for p in picks:
         if not isinstance(p, dict):
             continue
@@ -128,6 +131,10 @@ def apply(
         if not isinstance(no, int) or not 1 <= no <= len(conds) or how == prompt.NONE:
             continue
         u = conds[no - 1]
+        if how == prompt.CLASS and u.cond not in ("class", JUDGE):
+            # 나눠 볼 분류는 '무엇별'로 물은 분류 말(class=)뿐이다. 대상 · 항목 말('인구')이
+            # 분류 전체에 이어지면 칸을 좁히지 않는 말이라 표 전체의 말로 본다 (칸끼리 견주지 않음)
+            how = prompt.TABLE
         if how == prompt.TABLE:
             new = Bound(u.cond, u.value, "table", note=NOTE)
             shown = tbl_nm or "표 전체"
@@ -143,6 +150,12 @@ def apply(
                 if not codes or any(c not in d.codes for c in codes):
                     return None
                 same = [x for x in bound if x.dim == d.no and x.by in ("value", "forced")]
+                if u.cond == "topic" and same and all(x.cond == "item" for x in same):
+                    # 질문의 item 이 이미 이 분류의 칸을 정했다: topic 은 이어진 것으로 본다
+                    if u in left:
+                        left.remove(u)
+                    yielded = True
+                    continue
                 if u.cond == JUDGE and same:
                     # repick: 판정이 틀렸다고 본 답의 칸을 판정 지적대로 바꾼다
                     for x in same:
@@ -179,12 +192,12 @@ def apply(
     left = [u for u in left if not (not u.value and u.cond in names)]
     if covered:
         left = [u for u in left if u.cond != "topic"]
-    if left or not (filled or covered):
+    if left or not (filled or covered or yielded):
         return None
     out = Binding(b.tbl_id, bound, [], list(b.skipped))
     lines = [f"질문의 '{a}'을(를) 표의 '{c}'(으)로 보고 계산했습니다" for a, c in read_as]
     lines += [f"질문의 '{a}'은(는) 표에 따로 없어 '{c}' 기준으로 답했습니다" for a, c in broad]
-    return Fix(out, ". ".join(lines) or None)
+    return Fix(out, ". ".join(lines) or None, broad)
 
 
 async def fix(

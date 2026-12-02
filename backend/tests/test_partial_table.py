@@ -246,6 +246,45 @@ def test_sum_follows_lookup_rules() -> None:
 
 
 @pytest.mark.usefixtures("kosis")
+def test_sum_with_required_bands_rejects_missing_and_null_cells() -> None:
+    t = table()
+    fill(t)
+    t.region_rows = [{**m, "valid_from": None} for m in t.region_rows]
+    src = {"table": TBL, "level": "시도", "item_id": "T10", "complete_dims": [3]}
+    filters = {"c2_id": "2", "c3_id": ["01", "03"]}
+
+    def read(year):
+        return lookup._sum(src, ["21"], year, year, "item_id", filters, None)
+
+    assert read(2016) == {}  # '01' 칸이 비공개
+    assert read(2018) == {(2018, "21"): sum(value(2018, "21", "2", c) for c in ("01", "03"))}
+    del t.rows[(2018, "A", ("T10", "21", "2", "01"))]
+    assert read(2018) == {}
+
+
+@pytest.mark.usefixtures("kosis")
+def test_received_hidden_cell_keeps_its_mark_and_blocks_the_sum() -> None:
+    # 칸만 받은 표도 적재 표처럼 X 를 기억한다: 빈 값으로만 남기면 비공개 안내를 못 내고
+    # 나머지 칸만 더한 값이 나간다
+    t = table()
+    fill(t)
+    t.region_rows = [{**m, "valid_from": None} for m in t.region_rows]
+    assert t.rows[(2016, "A", ("T10", "21", "2", "01"))].flag == "X"
+    assert t.rows[(2016, "A", ("T10", "21", "2", "03"))].flag is None
+    src = {"table": TBL, "level": "시도", "item_id": "T10"}
+    filters = {"c2_id": "2", "c3_id": ["01", "03"]}
+    flags: list = []
+    token = lookup.EMPTY_FLAGS.set(flags)
+    try:
+        hidden = lookup._sum(src, ["21"], 2016, 2016, "item_id", filters, None)
+        whole = lookup._sum(src, ["21"], 2017, 2017, "item_id", filters, None)
+    finally:
+        lookup.EMPTY_FLAGS.reset(token)
+    assert hidden == {(2016, "21"): None} and flags == ["X"]
+    assert whole == {(2017, "21"): sum(value(2017, "21", "2", c) for c in ("01", "03"))}
+
+
+@pytest.mark.usefixtures("kosis")
 def test_unit_and_years_from_received_rows() -> None:
     t = table()
     assert lookup._item_years(TBL, ("T10",)) == (2015, 2020)

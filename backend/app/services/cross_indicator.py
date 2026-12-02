@@ -21,13 +21,21 @@ OFFICIAL = {
 KINDS = ("value", "compare", "trend", "rank")
 DIGITS = 2
 
-PER = re.compile(r"^(?P<n>[\d,]+|천|만|백|십)?(?:명|세대|건|가구)?당$")
+# 기준 수: '100' · '1,000' · '천' · '1천' · '10만' (숫자와 자릿수 말을 섞어 쓴 것까지)
+NUM = r"(?:[\d,]+(?:십|백|천|만)*|(?:십|백|천|만)+)"
+PER = re.compile(rf"^(?P<n>{NUM})?(?:명|세대|건|가구)?당$")
+# 'A 인구 100명당 (몇 명)': 분자가 분모 바로 앞에 오고 기준 수가 뒤에 온다
+PER_AFTER = re.compile(rf"^(?P<n>{NUM})(?:명|세대|건|가구)?당")
 VERSUS = re.compile(r"^(?:의|에)?대비$")
-WITHIN = re.compile(r"^(?:중|가운데|중에서|에서)$")
-RATE_AFTER = re.compile(r"^(?:의)?(?:비율|비중|퍼센트|몇퍼센트|몇프로|%)")
+WITHIN = re.compile(r"^(?:중|중에|가운데|중에서|에서)$")
+# 'A 중 B 비율' · 'A에서 B가 차지하는 비중' · 'A 중 B가 몇 % 차지해'
+RATE_AFTER = re.compile(
+    r"^(?:이|가|은|는)?(?:차지하는|차지한|차지하고있는)?(?:의)?"
+    r"(?:비율|비중|퍼센트|몇퍼센트|몇프로|몇%|%)"
+)
 NUMBERS = {"천": 1000, "만": 10000, "백": 100, "십": 10}
 RATE_ANYWHERE = re.compile(r"비율|비중|퍼센트|몇프로|%")
-LEADING_NUMBER = re.compile(r"([\d,]+|천|만|백)$")
+LEADING_NUMBER = re.compile(rf"({NUM})$")
 BARE_HOUSEHOLD = re.compile(r"세대(?!\s*수)(?=\s*(?:[\d,]+|천|만|백)?\s*(?:세대)?\s*당)")
 
 
@@ -51,6 +59,7 @@ class Cross:
     dynamic: str | None = None
     units: dict | None = None
     plus: str | None = None
+    operand_years: tuple[int, int] | None = None
 
     @property
     def verb(self) -> str:
@@ -62,22 +71,29 @@ class Cross:
 
     @property
     def num_label(self) -> str:
+        if self.operand_years:
+            return f"{self.operand_years[0]}년 {self.num}"
         return f"{josa(self.num, '과와')} {self.plus}" if self.plus else self.num
+
+    @property
+    def den_label(self) -> str:
+        return f"{self.operand_years[1]}년 {self.den}" if self.operand_years else self.den
 
     def unit_of(self, name: str) -> str:
         return (self.units or {}).get(name) or _unit(name)
 
     @property
     def name(self) -> str:
-        den, num = DEN_LABEL.get(self.den, self.den), self.num_label
+        den = self.den_label if self.operand_years else DEN_LABEL.get(self.den, self.den)
+        num = self.num_label
         if self.form == "diff":
-            return f"{josa(num, '과와')} {self.den}의 차이"
+            return f"{josa(num, '과와')} {self.den_label}의 차이"
         if self.form == "sum":
-            return f"{josa(num, '과와')} {self.den}의 합"
+            return f"{josa(num, '과와')} {self.den_label}의 합"
         if self.form == "within":
             return f"{self.den} 중 {num} 비율"
         if self.form == "versus":
-            return f"{self.den} 대비 {num}" + (" 비율" if self.scale == 100 else "")
+            return f"{self.den_label} 대비 {num}" + (" 비율" if self.scale == 100 else "")
         if self.scale == 1:
             return f"{den}당 {num}"
         return f"{den} {self.scale:,}{self.unit_of(self.den)}당 {num}"
@@ -95,12 +111,12 @@ class Cross:
     @property
     def formula(self) -> str:
         times = f" × {self.scale:,}" if self.scale != 1 else ""
-        num = f"({self.num} + {self.plus})" if self.plus else self.num
+        num = f"({self.num} + {self.plus})" if self.plus else self.num_label
         if self.form == "diff":
-            return f"{num} − {self.den}"
+            return f"{num} − {self.den_label}"
         if self.form == "sum":
-            return f"{num} + {self.den}"
-        return f"{num} ÷ {self.den}{times}"
+            return f"{num} + {self.den_label}"
+        return f"{num} ÷ {self.den_label}{times}"
 
     def as_dict(self) -> dict:
         out = {"num": self.num, "den": self.den, "scale": self.scale, "form": self.form}
@@ -110,6 +126,8 @@ class Cross:
             out["units"] = self.units
         if self.plus:
             out["plus"] = self.plus
+        if self.operand_years:
+            out["operand_years"] = list(self.operand_years)
         return out
 
     @property
@@ -126,7 +144,9 @@ def _countable(name: str) -> bool:
     return sp.get("unit") in COUNT_UNITS and sp.get("kind") != "composition"
 
 
-BARE_PER_PEOPLE = re.compile(r"(?<![가-힣\d,])((?:[\d,]+|천|만)\s*명\s*당)")
+BARE_PER_PEOPLE = re.compile(
+    r"(?<![가-힣\d,])((?:[\d,]+\s*(?:십|백|천|만)*|(?:십|백|천|만)+)\s*명\s*당)"
+)
 
 
 def _bare_per_people(question: str) -> str:
@@ -147,6 +167,8 @@ INCLUDE_AFTER = re.compile(
 LIVING_PEOPLE = re.compile(r"(?:사는|살고\s*있는)\s*사람(?:들)?")
 INCLUDE_WORDS = re.compile(r"까지\s*(?:다|모두|전부)?\s*(?:포함|합쳐|합치|합하|더해|더하)")
 OFFICIAL_DIFF = {("출생아 수", "사망자 수"): "자연증가 건수"}
+YEAR_BEFORE = re.compile(r"((?:19|20)\d{2})년(?:도)?$")
+YEAR_SUM = re.compile(r"^(?:의|을|를)?(?:합계|합산)")
 
 
 def _diff_or_times(a: str, b: str, between: str, after: str, plus) -> "Cross | None":
@@ -175,6 +197,18 @@ def detect(question: str) -> Cross | None:
     names = list(dict.fromkeys(name for _, _, name in spans))
     text = indicators._norm(question)
     plus = None
+    if len(spans) == 2 and len(names) == 1:
+        (a_start, a_end, name), (b_start, b_end, _) = spans
+        prefix, space, tail = text[:a_start], text[a_end:b_start], text[b_end:]
+        first, second = YEAR_BEFORE.search(prefix), YEAR_BEFORE.search(space)
+        if first and second and first[1] != second[1] and _countable(name):
+            between = space[: second.start()]
+            found = _diff_or_times(name, name, between, tail, None)
+            if found is None and AND_BETWEEN.match(between) and YEAR_SUM.match(tail):
+                found = Cross(name, name, 1, "sum")
+            if found:
+                found.operand_years = (int(first[1]), int(second[1]))
+                return found
     if len(spans) == 3 and len(names) == 3:
         (_, b_end, b_name), (c_start, c_end, c_name) = spans[1], spans[2]
         if not AND_BETWEEN.match(text[b_end:c_start]) or _unit(c_name) != _unit(b_name):
@@ -193,6 +227,12 @@ def detect(question: str) -> Cross | None:
         return _division(b, a, after)
     if found := _diff_or_times(a, b, between, after, plus):
         return found
+    if not between and not plus and (m := PER_AFTER.match(after)):
+        # '이사한 사람 인구 100명당 몇 명': 앞이 분자, 바로 뒤가 기준(분모)
+        scale = _number(m.group("n"))
+        if scale <= 0:
+            return None
+        return Cross(num=a, den=b, scale=scale, form="per", official=OFFICIAL.get((a, b, scale)))
     if not between and not plus and (m := AFTER_VERSUS.match(after)):
         scale = 100 if RATE_ANYWHERE.search(after[m.end() :]) else 1
         official = OFFICIAL.get((a, b, scale))
@@ -202,7 +242,7 @@ def detect(question: str) -> Cross | None:
         n = m.group("n")
         if not n and between == "당" and (pre := LEADING_NUMBER.search(text[:a_start])):
             n = pre.group(1)
-        scale = NUMBERS.get(n) if n in NUMBERS else int(n.replace(",", "")) if n else 1
+        scale = _number(n)
         if scale <= 0:
             return None
     elif VERSUS.match(between):
@@ -223,7 +263,10 @@ def _division(num: str, den: str, after: str) -> Cross:
     return Cross(num=num, den=den, scale=scale, form=form)
 
 
-MARKER = re.compile(r"^(?P<stem>.*?)(?P<n>[\d,]+|천|만|백)?(?P<unit>명|세대|가구|건)?당$")
+MARKER = re.compile(rf"^(?P<stem>.*?)(?P<n>{NUM})?(?P<unit>명|세대|가구|건)?당$")
+NUMBER_TOKEN = re.compile(rf"^{NUM}$")
+# 'A 중 B가 차지하는 비중'의 '가 차지하는': B 이름이 아니다
+SHARE_VERB = re.compile(r"\s*(?:이|가)?\s*차지하(?:는|고\s*있는)\s*(?=(?:의\s*)?(?:비율|비중)$)")
 VERSUS_TOKEN = re.compile(r"^(?P<stem>.*?)(?:의|에)?대비$")
 WITHIN_TOKENS = {"중", "중에", "가운데", "중에서"}
 ENDING = re.compile(
@@ -237,9 +280,15 @@ COUNT_PHRASE = re.compile(r"(?:수|인구|가구|건수|건|사람|세대)$")
 
 
 def _number(n: str | None) -> int:
+    """'1천' → 1000, '10만' → 100000, '천' → 1000, '1,000' → 1000"""
     if not n:
         return 1
-    return NUMBERS.get(n) or int(n.replace(",", ""))
+    text = re.sub(r"[\s,]", "", n)
+    digits = re.match(r"\d*", text).group()
+    value = int(digits) if digits else 1
+    for unit in text[len(digits) :]:
+        value *= NUMBERS[unit]
+    return value
 
 
 def _left_phrase(tokens: list[str]) -> str:
@@ -259,8 +308,8 @@ def _right_phrase(tokens: list[str]) -> str:
 def _names_ratio(phrase: str) -> bool:
     """말 전체가 사전의 비율 지표 이름인가 ("혼자 사는 집 비율" → 1인 가구 비율).
     'A 중 B 비율'에서 A가 사전 지표가 아니고 B 비율이 비율 지표면 B를 떼어 A로 나누지 않는다:
-    "전체 가구 중 혼자 사는 집 비율"을 1인 가구 수 ÷ 가구(총가구, 집단가구 포함)로 나눠 지표 정의와
-    다른 값을 냈다 (11/25). A가 사전 지표면("인구 중 외국인주민 비율") 말한 분모로 나눈다"""
+    "전체 가구 중 혼자 사는 집 비율"을 1인 가구 수 ÷ 가구(총가구, 집단가구 포함)로 나누면
+    지표 정의와 다른 값이 된다. A가 사전 지표면("인구 중 외국인주민 비율") 말한 분모로 나눈다"""
     spans = indicators.find_in_text(phrase) or []
     if len(spans) != 1:
         return False
@@ -289,6 +338,19 @@ def _side(phrase: str) -> tuple[str | None, str | None]:
     return None, phrase
 
 
+def _per_base_tail(phrase: str) -> tuple[tuple[str | None, str | None], str] | None:
+    """'이사 다닌 사람 인구' → (분자 쪽, 분모 지표). 마지막 말이 사전 건수 지표(인구 · 사람)이고
+    그 앞말이 센 대상일 때만"""
+    words = phrase.split()
+    if len(words) < 2:
+        return None
+    den, _ = _side(words[-1])
+    num = _side(" ".join(words[:-1]))
+    if den is None or num == (None, None) or num[0] == den:
+        return None
+    return num, den
+
+
 def detect_partial(question: str, both: bool = False) -> Cross | None:
     if detect(question) is not None:
         return None
@@ -299,7 +361,7 @@ def detect_partial(question: str, both: bool = False) -> Cross | None:
             stem, n = (m["stem"], m["n"]) if m else ("", None)
             if stem:
                 left = [*left, stem]
-            if not n and left and (left[-1] in NUMBERS or left[-1].replace(",", "").isdigit()):
+            if not n and left and NUMBER_TOKEN.match(left[-1]):
                 n = left.pop()
             form, scale = "per", _number(n)
         elif m := VERSUS_TOKEN.match(t):
@@ -314,8 +376,16 @@ def detect_partial(question: str, both: bool = False) -> Cross | None:
             form, scale = "within", 100
         else:
             continue
-        right_phrase = _right_phrase(right)
-        den_name, den_new = _side(_left_phrase(left))
+        right_phrase = SHARE_VERB.sub(" ", _right_phrase(right)).strip()
+        left_phrase = _left_phrase(left)
+        den_name, den_new = _side(left_phrase)
+        if form == "per" and not right_phrase and (split := _per_base_tail(left_phrase)):
+            # '이사 다닌 사람 인구 100명당 몇 명꼴': 뒤에 센 대상이 없으면 기준 앞말이 분자다
+            (num_name, num_new), den_name = split
+            if num_new:
+                return Cross(num=num_new, den=den_name, scale=scale, form=form, dynamic="num")
+            official = OFFICIAL.get((num_name, den_name, scale))
+            return Cross(num=num_name, den=den_name, scale=scale, form=form, official=official)
         if form != "per":
             if not den_name and _names_ratio(right_phrase):
                 # "전체 가구 중 1인 가구 비율": 분모가 사전 지표가 아니면 비율 지표 자체를 물은 것.
@@ -379,6 +449,8 @@ def compute(q: dict, run) -> dict:
         base["regions"] = ["전국"]
     if kind == "rank":
         base["top"] = None
+    if c.operand_years:
+        return _compute_year_operands(c, q, base, run)
 
     names = [*c.num_names, c.den]
 
@@ -410,6 +482,37 @@ def compute(q: dict, run) -> dict:
             return out
     *nums, den = parts
     return combine_parts(c, nums, den, q)
+
+
+def _compute_year_operands(c: Cross, q: dict, base: dict, run) -> dict:
+    asked = {**(q.get("asked") or {}), "latest": False}
+    rows = []
+    for name, year in zip((c.num, c.den), c.operand_years, strict=True):
+        value = run(
+            {
+                **base,
+                "type": "value",
+                "indicator": name,
+                "term": name,
+                "year": year,
+                "asked": asked,
+                "start_year": None,
+                "end_year": None,
+                "time_refs": None,
+                "pairs": None,
+            }
+        )
+        if (
+            value.get("status") != "ok"
+            or value.get("value") is None
+            or value.get("year") != year
+            or value.get("changed_condition")
+        ):
+            return _fail(c, f"{year}년 {name} 자료가 없어 계산할 수 없습니다.")
+        rows.append(value)
+    if rows[0].get("unit") != rows[1].get("unit"):
+        return _fail(c, "두 연도의 값이 같은 단위가 아닙니다.")
+    return combine_value(c, *rows, q, different_years=True)
 
 
 def combine_parts(c: Cross, nums: list[dict], den: dict, q: dict) -> dict:
@@ -468,16 +571,26 @@ def combine_parts(c: Cross, nums: list[dict], den: dict, q: dict) -> dict:
     return out
 
 
-def combine_value(c: Cross, num: dict, den: dict, q: dict) -> dict:
-    if why := _mismatch(num, den, {**q, "type": "value"}) or _part_of_whole(c, num, den):
+def combine_value(
+    c: Cross, num: dict, den: dict, q: dict, *, different_years: bool = False
+) -> dict:
+    why = _mismatch(num, den, {**q, "type": "value"}, different_years=different_years) or (
+        _part_of_whole(c, num, den)
+    )
+    if why:
         return _fail(
-            c, f"{josa(c.num_label, '과와')} {josa(c.den, '을를')} {c.verb} 수 없습니다: {why}."
+            c,
+            f"{josa(c.num_label, '과와')} {josa(c.den_label, '을를')} {c.verb} 수 없습니다: {why}.",
         )
     if gap := _diff_basis(c, num, den):
         return _side_by_side(num, den, gap)
     out = _shell(c, num, den)
     out.update(region=num.get("region"), year=num.get("year"), sex=num.get("sex"))
+    if different_years:
+        out["period_label"] = f"{num['year']}년 · {den['year']}년"
     out["value"] = _calc(c, num.get("value"), den.get("value"))
+    if different_years and out["value"] is None:
+        return _fail(c, f"{josa(c.den_label, '이가')} 0이거나 자료가 없어 나눌 수 없습니다.")
     out["operands"] = [
         {
             "label": c.num_label,
@@ -486,7 +599,7 @@ def combine_value(c: Cross, num: dict, den: dict, q: dict) -> dict:
             "tbl_id": num.get("tbl_id"),
         },
         {
-            "label": c.den,
+            "label": c.den_label,
             "value": den.get("value"),
             "unit": c.unit_of(c.den),
             "tbl_id": den.get("tbl_id"),
@@ -568,7 +681,7 @@ def _side_by_side(num: dict, den: dict, gap: str) -> dict:
     }
 
 
-def _mismatch(num: dict, den: dict, q: dict) -> str | None:
+def _mismatch(num: dict, den: dict, q: dict, *, different_years: bool = False) -> str | None:
     for p in (num, den):
         if p.get("scenario") or "추계" in str(p.get("basis") or ""):
             return "장래 추계 값은 나누지 않습니다"
@@ -578,7 +691,7 @@ def _mismatch(num: dict, den: dict, q: dict) -> str | None:
     if bool(num.get("as_of")) != bool(den.get("as_of")):
         return "한쪽은 최신 달 값이라 연간 값과 섞을 수 없습니다"
     if q.get("type") == "value":
-        if num.get("year") != den.get("year"):
+        if not different_years and num.get("year") != den.get("year"):
             return f"두 값의 연도가 다릅니다 ({num.get('year')}년, {den.get('year')}년)"
         if num.get("region") != den.get("region"):
             return "두 값의 지역이 다릅니다"
@@ -604,7 +717,7 @@ def _shell(c: Cross, num: dict, den: dict) -> dict:
     notes = [
         f"지표 사전에 없는 값이라 {ro(c.formula)} 계산했습니다",
         f"두 통계의 기준: {josa(c.num_label, '은는')} {num.get('basis')}, "
-        f"{josa(c.den, '은는')} {den.get('basis')}",
+        f"{josa(c.den_label, '은는')} {den.get('basis')}",
         *_reference_note(c, num, den),
         *(num.get("notes") or []),
         *(n for n in den.get("notes") or [] if n not in (num.get("notes") or [])),

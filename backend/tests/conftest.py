@@ -6,7 +6,10 @@ import pytest
 
 os.environ.setdefault("API_DOCS", "true")
 
-from app.services import admin_audit, ask_session, population_latest, qa, search_llm
+from app.services import admin_audit, ask_session, llm_pick, population_latest, qa, search_llm
+
+# 표 검토 '주제 없음'의 사유 분류(LLM) 원래 함수: 그 동작을 보는 테스트만 다시 쓴다
+REAL_CONDITION_ONLY = llm_pick._condition_only
 
 
 @pytest.fixture(autouse=True)
@@ -23,6 +26,29 @@ def admin_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 @pytest.fixture(autouse=True)
 def search_llm_is_hcx(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(search_llm.get_settings(), "search_llm", "hcx", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_gemma_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    """개발 .env 의 Gemma 주소로 실제 서버를 부르지 않는다 (답 판정 · 재계획 · 표 검토가 서버가
+    켜졌는지에 따라 결과가 달라진다). Gemma 경로를 보는 테스트는 주소를 직접 넣는다"""
+    monkeypatch.setattr(search_llm.get_settings(), "gemma_base_url", "", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_review_reason_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """표 검토가 '주제 없음'이라 할 때 그 이유를 거절 사유 분류기(LLM)로 다시 보지 않는다
+    (네트워크 없이 지금처럼 범위 밖). 그 동작은 real_condition_only 를 쓰는 테스트 몫"""
+
+    async def no_reason(question, parsed):
+        return None
+
+    monkeypatch.setattr(llm_pick, "_condition_only", no_reason)
+
+
+@pytest.fixture
+def real_condition_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm_pick, "_condition_only", REAL_CONDITION_ONLY)
 
 
 @pytest.fixture(autouse=True)
@@ -59,6 +85,17 @@ def no_talk_split_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_dict_meaning_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """사전 지름길의 뜻 대조(Gemma)는 테스트에서 늘 '같음' (네트워크 없이)"""
+    from app.services import dict_binding
+
+    async def same(question, understanding, spec):
+        return {"same": True, "why": "테스트"}
+
+    monkeypatch.setattr(dict_binding, "same_meaning", same)
+
+
+@pytest.fixture(autouse=True)
 def no_recell_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services import recell
 
@@ -70,8 +107,8 @@ def no_recell_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def request_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(qa, "REQUEST_LOG", tmp_path / "requests.jsonl")
-    monkeypatch.setattr(qa, "MISSING_LOG", tmp_path / "missing.jsonl")
+    monkeypatch.setattr(qa.request_log, "REQUEST_LOG", tmp_path / "requests.jsonl")
+    monkeypatch.setattr(qa.request_log, "MISSING_LOG", tmp_path / "missing.jsonl")
     return tmp_path
 
 
@@ -125,3 +162,14 @@ def no_question_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.core.config import get_settings
 
     monkeypatch.setattr(get_settings(), "question_cache", False)
+
+
+@pytest.fixture(autouse=True)
+def no_answer_judge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """답 판정(Gemma)은 테스트에서 기본으로 끈다 (네트워크 없이). 설정에 Gemma 주소가 있으면
+    대화 테스트가 실제 판정을 불러, 판정이 '틀림'이면 다시 계산하다 실제 통계 DB를 불렀고
+    실행마다 결과가 바뀌었다. 판정 고리는 test_judged_* · test_repick 등이 enabled 와 verdict 를
+    직접 바꿔 본다"""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "answer_judge", False)

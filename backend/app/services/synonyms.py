@@ -107,13 +107,42 @@ def expand(
 
 
 def keyword_text(
-    question: str, table: dict[str, str] | None = None, exclude: list[str] | None = None
+    question: str,
+    table: dict[str, str] | None = None,
+    exclude: list[str] | None = None,
+    whole: list[str] | None = None,
 ) -> str:
+    """검색어. whole 의 말('고령산모' 같은 정의어)은 한 낱말이라 안의 말('고령')을 펼치지 않는다"""
     question = agegroup.native_to_digits(question)
     table = load() if table is None else table
     if agegroup.said(question):
         table = {k: "연령별 출산율" if FERTILITY.fullmatch(k) else v for k, v in table.items()}
-    return expand(clean_query(question), table, exclude, source=question)
+    source = question
+    for word in whole or []:
+        source = source.replace(word, " ")
+    text = expand(clean_query(question), table, exclude, source=source)
+    # 숫자로 말한 결혼 · 동거 기간 ('결혼하고 1년 6개월 안에 태어난'): 사전의 '결혼하고 몇 년'은
+    # 글자로만 맞아 숫자 기간에 걸리지 않는다
+    for pattern, words in DURATION_WORDS:
+        if pattern.search(source) and words not in text:
+            text += f" {words}"
+    return text
+
+
+_SPAN = r"\d+\s*(?:년|개월|달)(?:\s*\d+\s*(?:개월|달))?"
+DURATION_WORDS = [
+    (
+        re.compile(rf"결혼\s*(?:하고|한\s*지|후|뒤)?\s*{_SPAN}[^?]*?(?:낳|태어|출생|출산)"),
+        "결혼생활기간별 출생",
+    ),
+    (
+        re.compile(
+            rf"(?:결혼|같이\s*산|함께\s*산|살림\s*차린)\s*(?:하고|한\s*지|지|후|뒤)?\s*{_SPAN}"
+            r"[^?]*?(?:이혼|갈라|헤어)"
+        ),
+        "혼인지속기간별 이혼 동거기간별",
+    ),
+]
 
 
 if __name__ == "__main__":

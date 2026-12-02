@@ -103,17 +103,9 @@ def parse(raw: str) -> dict | None:
 async def judge(question: str, failures: list[str], alts: list[dict]) -> tuple[dict | None, str]:
     ids = [a["id"] for a in alts]
     user = user_text(question, failures, alts)
-
-    def request(llm: str):
-        messages = [{"role": "system", "content": prompt.SYSTEM}, {"role": "user", "content": user}]
-        return messages, {
-            "thinking": {"effort": "none"},
-            "maxCompletionTokens": MAX_TOKENS,
-            "temperature": 0,
-            "responseFormat": {"type": "json", "schema": prompt.schema(ids)},
-        }
-
-    result, llm = await search_llm.ask(MODEL, request)
+    result, llm = await search_llm.ask_json(
+        MODEL, prompt.SYSTEM, user, prompt.schema(ids), MAX_TOKENS
+    )
     return parse(result.content), llm
 
 

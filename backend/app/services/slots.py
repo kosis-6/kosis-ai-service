@@ -128,7 +128,7 @@ REGION_CLASS = re.compile(
 AGE = re.compile(r"\d+\s*세")
 ANALYSIS = re.compile(
     r"비율|비중|순위|상위\s*\d*\s*(?:개국|개)?|하위\s*\d*\s*(?:개국|개)?|추이|변화|시점별|시계열|"
-    r"가장\s*(?:많은|높은|낮은|적은)"
+    r"가장\s*(?:많은|높은|낮은|적은)|(?<!\d)\d+\s*위\s*(?:까지|안|이내)?(?![가-힣])"
 )
 HOUSEHOLDER_SEX = re.compile(r"(?:남자|남성|여자|여성)\s*가구주")
 
@@ -482,11 +482,6 @@ def birth_spans(question: str) -> list[tuple[int, int]]:
 
 def birth_years(question: str) -> set[int]:
     return {y for lo, hi in birth_spans(question) for y in range(lo, hi + 1)}
-
-
-def birth_age(spans: list[tuple[int, int]], ref_year: int) -> tuple[int, int] | None:
-    bands = birth_ages(spans, ref_year)
-    return bands[0] if len(bands) == 1 else None
 
 
 def birth_ages(spans: list[tuple[int, int]], ref_year: int) -> list[tuple[int, int]]:

@@ -160,3 +160,120 @@ def test_year_already_passed_uses_december(monkeypatch: pytest.MonkeyPatch) -> N
     r = indicators.value("총인구", "서울", hi + 1)
     assert r["status"] == "ok" and r["as_of"] == f"{hi + 1}년 12월 말"
     assert f"{hi + 1}12" in asked
+
+
+@pytest.fixture
+def march(monkeypatch: pytest.MonkeyPatch) -> list:
+    """수집한 해의 3월 말 월별 인구만 있는 KOSIS"""
+    hi = indicators._data_years()[1]
+    comp = population_latest._parse([{**r, "PRD_DE": f"{hi}03"} for r in ROWS])
+    asked = []
+
+    def many(codes, sex="계", period=None):
+        asked.append(period)
+        return dict.fromkeys(codes, comp) if period == f"{hi}03" else {}
+
+    monkeypatch.setattr(population_latest, "components_many", many)
+    return asked
+
+
+def test_asked_month_is_that_month_end_value(march: list) -> None:
+    """'2025년 서울 인구' 뒤 '3월은?': 수집본은 연간(12월 말)이라도 그달 말 값을 KOSIS 월별
+    자료로 받아 답한다 (연간 값을 3월 값처럼 적지 않는다)"""
+    hi = indicators._data_years()[1]
+    base = {"type": "value", "indicator": "총인구", "regions": ["서울"], "year": hi, "sex": "계"}
+    for extra in ({"months_each": [[3, 3]]}, {"months": [3, 3]}):
+        r = qa.compute({**base, **extra})
+        assert r["status"] == "ok" and r["value"] == 9274392
+        assert r["as_of"] == f"{hi}년 3월 말" and not any("연간 값" in n for n in r["notes"])
+        assert qa.summary(r).startswith(f"{hi}년 3월 말 서울특별시의 총인구는 9,274,392명")
+    assert f"{hi}03" in march
+
+
+def test_asked_month_rank_and_ratio(march: list) -> None:
+    hi = indicators._data_years()[1]
+    r = qa.compute({"type": "rank", "indicator": "총인구", "year": hi, "sex": "계",
+                    "months_each": [[3, 3]]})  # fmt: skip
+    assert r["status"] == "ok" and r["as_of"] == f"{hi}년 3월 말"
+    assert r["ranking"][0]["value"] == 9274392
+    old = qa.compute({"type": "value", "indicator": "고령인구 비율", "regions": ["서울"],
+                      "year": hi, "sex": "계", "months_each": [[3, 3]]})  # fmt: skip
+    assert old["as_of"] == f"{hi}년 3월 말" and old["value"] == round(71504 / 9274392 * 100, 2)
+
+
+def test_cross_year_months_and_annual_only_parts_stay_annual(march: list) -> None:
+    """인구는 한 시점의 값이라 해를 넘는 연월 범위('2024년 11월~2025년 2월')를 더하지 않는다.
+    세대수처럼 연간 자료만 있는 값을 쓰는 지표는 그달 인구와 섞지 않는다. 둘 다 연간 값이다"""
+    hi = indicators._data_years()[1]
+    base = {"type": "value", "regions": ["서울"], "year": hi, "sex": "계"}
+    spread = qa.compute({**base, "indicator": "총인구", "months": [11, 2],
+                         "start_year": hi - 1, "end_year": hi})  # fmt: skip
+    assert not spread.get("as_of") and spread["value"] != 9274392
+    assert any("여러 달(11~2월)을 더할 수 없어" in n for n in spread["notes"])
+    homes = qa.compute({**base, "indicator": "세대당 인구", "months_each": [[3, 3]]})
+    assert homes["status"] == "ok" and not homes.get("as_of")
+    assert any("그달 월별 자료가 없어" in n for n in homes["notes"])
+
+
+def test_asked_month_not_yet_published_is_out_of_range(march: list) -> None:
+    hi = indicators._data_years()[1]
+    r = qa.compute({"type": "value", "indicator": "총인구", "regions": ["서울"], "year": hi + 1,
+                    "sex": "계", "months_each": [[3, 3]]})  # fmt: skip
+    assert r["status"] == "out_of_range"
+
+
+@pytest.mark.parametrize("question", ["2025년 3월 서울 인구", "2025년 3월 말 서울 인구"])
+def test_first_question_with_a_month_uses_that_month(march: list, question: str) -> None:
+    """첫 질문의 달('2025년 3월 서울 인구' · '3월 말')도 그달 말 인구다 (연간 값이 아니다)"""
+    hi = indicators._data_years()[1]
+    parsed = {"type": "value", "indicator": "총인구", "regions": ["서울"], "year": hi, "sex": "계"}
+    q = qa.correct(question.replace("2025", str(hi)), parsed)
+    assert q["months_each"] == [[3, 3]]
+    r = qa.compute(q)
+    assert r["as_of"] == f"{hi}년 3월 말" and r["value"] == 9274392
+
+
+@pytest.mark.parametrize(
+    "question", ["2025년 1~3월 서울 인구", "2025년 1월부터 2025년 3월까지 서울 인구"]
+)
+def test_month_range_of_population_is_each_month_end(march: list, question: str) -> None:
+    """인구는 한 시점의 값이라 달 범위를 더하지 않는다: 달마다 그달 말 값 (받은 달만 값)"""
+    hi = indicators._data_years()[1]
+    parsed = {"type": "value", "indicator": "총인구", "regions": ["서울"], "year": hi, "sex": "계"}
+    q = qa.correct(question.replace("2025", str(hi)), parsed)
+    assert q["months_each"] == [[1, 1], [2, 2], [3, 3]] and not q.get("months")
+    r = qa.compute(q)
+    leaves = [x for x in qa._leaves(r) if x.get("as_of")]
+    assert [x["as_of"] for x in leaves] == [f"{hi}년 3월 말"] and leaves[0]["value"] == 9274392
+
+
+def test_month_range_follow_up_is_each_month_end(march: list) -> None:
+    """이어 묻기('1~3월은?')는 보정을 거치지 않고 달 범위를 붙인다: 계산에서 달마다 나눈다"""
+    hi = indicators._data_years()[1]
+    q = {"type": "value", "indicator": "총인구", "regions": ["서울"], "year": hi, "sex": "계",
+         "months_each": [[1, 3]]}  # fmt: skip
+    r = qa.compute(q)
+    assert [x.get("as_of") for x in qa._leaves(r)][-1] == f"{hi}년 3월 말"
+    assert not any("여러 달" in n for x in qa._leaves(r) for n in x.get("notes") or [])
+
+
+def test_latest_year_is_the_latest_year_all_regions_share(monkeypatch: pytest.MonkeyPatch) -> None:
+    """연도 없는 비교: 올해 월별 값이 있는 지역과 지난해 통합 · 폐지된 지역을 견주면 둘이 함께 있는
+    마지막 해로 본다 (첫 지역만 보고 올해로 정하면 '그해에 없는 지역'으로 거절된다)"""
+    from app.services import indicators, population_latest
+
+    regions = {
+        "서울": {"status": "ok", "region_code": "11", "valid_to": None},
+        "통합된 도": {"status": "ok", "region_code": "46", "valid_to": 2025},
+    }
+    monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
+    monkeypatch.setattr(
+        indicators, "resolve_region", lambda name, year=None, sigungu=False: regions[name]
+    )
+    monkeypatch.setattr(
+        population_latest, "components", lambda code, sex="계": {"year": 2026, "month": 10}
+    )
+    assert indicators.latest_year(["서울"]) == 2026
+    assert indicators.latest_year(["서울", "통합된 도"]) == 2025
+    assert indicators.latest_year(["통합된 도", "서울"]) == 2025
+    assert indicators.latest_year([]) == 2026
