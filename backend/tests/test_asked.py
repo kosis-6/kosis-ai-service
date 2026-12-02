@@ -272,6 +272,9 @@ def test_same_target():
     assert not asked.same_target("쌍태아 출생아 수", "출생아 수")
     assert not asked.same_target("이십대 여성", "20대 인구")
     assert not asked.same_target("삼십대", "20대 인구")
+    # 'X별'은 나눠 보는 방식이다: 연령대로 나눈 '인구 구성' 답이 '연령대별 인구 구성'을 담았다
+    assert asked.same_target("연령대별 인구 구성", "인구 구성")
+    assert asked.same_target("시도별 출생아 수", "출생아 수")
 
 
 def test_gap_checks_the_indicator_not_the_count(monkeypatch):
@@ -483,6 +486,18 @@ def test_fill_skips_a_target_that_turns_out_to_be_the_same_cell(monkeypatch):
     assert placed == []
     assert res["result"]["indicator"] == "출생아 수" and "also_missing" not in res
     assert res["trace"]["asked_same_cell"] == ["태어난 아이 수"]
+
+
+def test_fill_skips_a_target_with_the_same_value_from_another_table(monkeypatch):
+    """다른 표에서 같은 숫자(같은 지역 · 연도 · 단위)가 나오면 이름만 달랐던 같은 대상이다
+    ('둘째 아이 이상 출생 수' ↔ '둘째 이상 출생아 수'가 한 답에 두 번 나왔다)"""
+    res = _res()
+    res["result"]["source_cell"] = "출생아 수"
+    same = _one("출생 아이 수", 47445, "출산순위 2아 + 3아 이상")
+    placed = _fill(monkeypatch, res, ["출생 아이 수"], {"출생 아이 수": same})
+    assert placed == []
+    assert res["result"]["indicator"] == "출생아 수" and "also_missing" not in res
+    assert res["trace"]["asked_same_value"] == ["출생 아이 수"]
 
 
 def test_fill_says_which_missing_target_it_could_not_compute(monkeypatch):

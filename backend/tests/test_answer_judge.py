@@ -49,6 +49,22 @@ def test_describe_ranking_says_how_many_are_shown() -> None:
     assert "전체 17곳 중 상위 3곳을 답함" in high
 
 
+def test_describe_ranking_of_every_region_is_a_list_of_values() -> None:
+    # '시도별 고령인구 비율': 모든 시도 값을 정렬해 보인 답을 '순위'로만 적으면 판정이 막는다
+    ranking = [{"region": f"시도{i}"} for i in range(17)]
+    result = {
+        "status": "ok",
+        "indicator": "고령인구 비율",
+        "level": "시도",
+        "order": "높은 순",
+        "total_regions": 17,
+        "ranking": ranking,
+        "year": 2025,
+    }
+    text = answer_judge.describe(result)
+    assert "형태: 시도별 값 전부 — 17곳 모두의 값을 높은 순으로 정렬해 보임" in text
+
+
 def test_describe_split_answer_and_single_value() -> None:
     one = {"status": "ok", "indicator": "사망자 수", "year": 2024, "sex": "남", "unit": "명"}
     other = {**one, "sex": "여"}

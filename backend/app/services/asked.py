@@ -232,11 +232,12 @@ def _covered(t: dict[str, Any], parsed: dict[str, Any]) -> bool:
 
 
 GENERIC_WORD = re.compile(r"(?:인구|사람|명|수)$")
+BY_WORD = re.compile(r"[가-힣]별$")
 
 
 def _core(text: str) -> str:
-    """연령 표현과 일반어(인구 · 사람 · 명 · 수)를 뺀 나머지 ('이십대' → '', '외국인 수' → '외국인',
-    '쌍태아 출생아 수' → '쌍태아출생아')"""
+    """연령 표현 · 'X별' · 일반어(인구 · 사람 · 명 · 수)를 뺀 나머지 ('이십대' → '',
+    '외국인 수' → '외국인', '쌍태아 출생아 수' → '쌍태아출생아')"""
     from app.services import agegroup
     from app.services.qa import parsing
 
@@ -246,7 +247,8 @@ def _core(text: str) -> str:
     chars = list(t)
     for a, b in spans:
         chars[a:b] = " " * (b - a)
-    words = [GENERIC_WORD.sub("", w) for w in "".join(chars).split()]
+    # 'X별'은 대상이 아니라 나눠 보는 방식이다 ('연령대별 인구 구성' ↔ 연령대로 나눈 '인구 구성')
+    words = [GENERIC_WORD.sub("", w) for w in "".join(chars).split() if not BY_WORD.search(w)]
     return indicators._norm("".join(w for w in words if w))
 
 

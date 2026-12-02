@@ -78,10 +78,18 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         # 낮은 순 순위의 앞 N곳은 하위 N곳이다. '상위'로 적으면 판정이 "하위를 물었는데 상위를
         # 답함"으로 막는다
         end = "하위" if "낮은" in order else "상위"
+        total = p.get("total_regions")
         line = (
             f"형태: {p.get('level') or ''} 순위 ({order}), "
-            f"전체 {p.get('total_regions')}곳 중 {end} {shown}곳을 답함 (위에서부터 {names})"
+            f"전체 {total}곳 중 {end} {shown}곳을 답함 (위에서부터 {names})"
         )
+        if total and shown >= total:
+            # 모든 지역의 값을 정렬해 보인 답 ('시도별 고령인구 비율'): '순위'로만 적으면 판정이
+            # "비율 값을 물었으나 순위 형태로 답함"으로 막는다
+            line = (
+                f"형태: {p.get('level') or ''}별 값 전부 — {total}곳 모두의 값을 {order}으로 "
+                f"정렬해 보임 (지역마다 값을 답함, 위에서부터 {names})"
+            )
         if len(tied) > 1:
             # 값이 같아 공동 1위인 지역들: "하나를 물었는데 둘을 답함"으로 막지 않게
             line += f" — 1위 {len(tied)}곳은 값이 같은 공동 1위"

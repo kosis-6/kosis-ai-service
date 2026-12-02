@@ -353,6 +353,15 @@ def test_judge_question_for_follow_up_shows_the_previous_question() -> None:
     assert ask_session.judge_question(new, state, "서울 인구") == ("서울 인구", "서울 인구")
 
 
+def test_judge_question_for_other_indicator_follow_up_shows_the_previous_question() -> None:
+    # '이혼은?'은 앞 대화의 지역 · 기간을 붙여 계산했다: 말만 보이면 판정이 기간 변화를 막는다
+    state = {"recent": ["최근 5년 서울 혼인 건수 추이"]}
+    res = {**_first_answer(), "question": "이혼은?", "follow_restated": "2021~2025년 서울 이혼은?"}
+    shown, searched = ask_session.judge_question(res, state, "이혼은?")
+    assert shown == "최근 5년 서울 혼인 건수 추이 → 이어서: 이혼은?"
+    assert searched == "2021~2025년 서울 이혼은?"
+
+
 def _run_follow(res: dict) -> dict:
     flow.start()
     asyncio.run(ask_session._judged(res, {"recent": ["서울 강남3구 인구"]}, "부산은?", None))

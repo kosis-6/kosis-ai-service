@@ -2935,7 +2935,9 @@ async def _turn(
 
     if asked := other_subject_question(question, state["conditions"]):
         flow.add("다른 지표 후속 질문", "직전 지역 · 기간을 붙임", asked)
-        return await _new(asked, state, said_alone=question)
+        res, sources, notice = await _new(asked, state, said_alone=question)
+        res["follow_restated"] = asked  # 판정 · 다시 계산이 앞 대화의 지역 · 기간을 보게
+        return res, sources, notice
     return await _new(question, state)
 
 
@@ -3780,9 +3782,13 @@ def judge_question(res: dict, state: dict | None, question: str) -> tuple[str, s
     표 찾기에는 이어받은 조건으로 만든 질문(search_question).
     짧은 말('부산은?')로 찾으면 앞 조건을 잃는다"""
     asked = res.get("question") or question
+    recent = (state or {}).get("recent") or []
+    if restated := res.get("follow_restated"):
+        # 다른 지표 이어 묻기('이혼은?'): 앞 대화의 지역 · 기간을 붙여 계산했다. 말만 보이면 판정이
+        # "단순히 건수를 물었는데 기간 변화로 답함"으로 막는다
+        return (f"{recent[-1]} → 이어서: {question}" if recent else restated), restated
     if res.get("request_type") != CHANGE or asked != question:
         return asked, asked
-    recent = (state or {}).get("recent") or []
     shown = f"{recent[-1]} → 이어서: {question}" if recent else question
     searched = res.get("search_question") or inherited_question(res.get("parsed") or {}) or question
     return shown, searched
@@ -4984,6 +4990,11 @@ async def _fill_missing(
         if cell and cell in cells:
             trace.setdefault("asked_same_cell", []).append(span)
             continue
+        if any(_same_figure(r.get("result"), (computed or {}).get("result")) for _, r in have):
+            # 다른 표에서 같은 지역 · 연도 · 단위의 같은 숫자: 이름만 달랐던 같은 대상이다
+            # ('둘째 아이 이상 출생 수' ↔ 사전 '둘째 이상 출생아 수'가 한 답에 두 번 나왔다)
+            trace.setdefault("asked_same_value", []).append(span)
+            continue
         cells.add(cell)
         added.append((span, computed))
     both = (
@@ -5056,6 +5067,11 @@ async def _axis_rank(asked: str, parsed: dict, trace: dict) -> dict | None:
             trace["axis_rank"] = {"tbl_id": src["table"], "axis": parsed.get("rank_axis")}
             return part
     return None
+
+
+def _same_figure(a: dict | None, b: dict | None) -> bool:
+    """두 결과의 숫자 · 단위 · 연도와 지역이 모두 같은가"""
+    return same_numbers(a, b) and (a or {}).get("region") == (b or {}).get("region")
 
 
 def same_number(a: dict | None, b: dict | None) -> bool:
