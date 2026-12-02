@@ -159,6 +159,10 @@ def correct(question, parsed, today=None):
         kind = "compare" if len(parsed.get("regions") or []) > 1 else "value"
         if COMPOSITION_WORDS.search(question) and re.search(rf"남녀|{SEX_WORD}|연령", question):
             kind = "composition"
+        elif kind == "value" and CHANGE_ASK.search(question):
+            # 질문 이해가 유형을 못 정한 통계 질문을 살릴 때 늘 값 하나로 살렸다. 변화를 물은
+            # 말('얼마나 줄었어')이면 추이다: 기간은 아래 규칙이 최근 6개 연도로 채운다
+            kind = "trend"
         fix("type", kind, "통계를 묻는 질문")
         if indicators.spec(parsed.get("indicator")) is None:
             parsed["unsupported"] = True

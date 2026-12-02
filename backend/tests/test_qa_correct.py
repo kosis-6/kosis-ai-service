@@ -2387,3 +2387,12 @@ def test_family_groups_only_the_same_subject(monkeypatch) -> None:
     assert not same("전입자 수", "전출자 수") and not same("순이동", "전출자 수")
     assert not same("외국인주민 수", "등록외국인 수") and not same("출생아 수", "다문화 출생아 수")
     assert not same("1인 가구 수", "1인 가구 수") and not same("총인구", "고령인구 비율")
+
+
+def test_revived_statistics_question_that_asks_a_change_is_a_trend() -> None:
+    """질문 이해가 유형을 못 정한(other) 통계 질문을 살릴 때 늘 값 하나로 살렸다. 변화를 물은
+    말이면 추이로 살린다 (기간은 최근 연도들로 채운다)"""
+    p = qa.correct("인구 얼마나 늘었어?", parsed(type="other"), TODAY)
+    assert p["type"] == "trend"
+    p = qa.correct("인구 몇 명이야?", parsed(type="other"), TODAY)
+    assert p["type"] == "value"
