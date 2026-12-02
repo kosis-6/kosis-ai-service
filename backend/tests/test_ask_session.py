@@ -162,6 +162,28 @@ def test_new_question_inherits_region_and_same_kind_period() -> None:
     assert p["regions"] == ["부산"] and p["year"] == 2025 and src["period"] == "default"
 
 
+def test_latest_word_keeps_a_new_question_a_latest_value() -> None:
+    """추이 뒤 '그럼 요즘 이혼 건수는 몇 건이야?': 연도 숫자가 없어 기간 출처가 기본값이라 앞
+    추이(2020~2024)와 보는 방식을 이어받아 최근 값 대신 추이로 답했다"""
+    plain = {"indicator": "user", "regions": "default", "period": "default", "sex": "default"}
+    value = {
+        **BASE,
+        "indicator": "이혼 건수",
+        "type": "value",
+        "regions": [],
+        "year": None,
+        "start_year": None,
+        "end_year": None,
+    }
+    p, src = s.inherit(value, plain, BASE, USER, "요즘 이혼 건수는?")
+    assert p["type"] == "value" and (p["year"], p["start_year"], p["end_year"]) == (None,) * 3
+    assert src["period"] == "default" and p["regions"] == ["부산"]  # 지역은 그대로 이어받는다
+    # 시점을 말하지 않으면 지금처럼 앞 보는 방식 · 기간을 이어받는다 (연도 없는 값 질문에도
+    # asked.latest 가 붙는다: 그 표시만으로는 시점을 말했다고 보지 않는다)
+    p, src = s.inherit({**value, "asked": {"latest": True}}, plain, BASE, USER, "이혼 건수는?")
+    assert p["type"] == "trend" and src["period"] == "inherited"
+
+
 def test_no_inherit_for_said_conditions_rank_or_default_period() -> None:
     said = {**BASE, "regions": ["서울"]}
     src = {"indicator": "user", "regions": "user", "period": "user", "sex": "default"}
@@ -601,6 +623,214 @@ def test_age_only_follow_up(said: str, changes: dict | None) -> None:
     """변경 추출 형식에 연령이 없어 '65세 이상만'을 HCX가 지표('고령인구')로 바꾸거나 새 질문으로
     읽어 앞 조건을 잃었다 (11/26 점검)"""
     assert s.age_only_changes(said, {"indicator": "총인구", "type": "trend"}) == changes
+
+
+@pytest.mark.parametrize(
+    ("said", "before", "changes"),
+    [
+        # '~도 같이'는 앞 연령에 더한다 (바꾸면 앞 연령 값이 빠졌다)
+        ("50대도 같이 보여줘", [[20, 29]], {"ages": [[20, 29], [50, 59]]}),
+        ("30대도 함께 알려줘", [[60, 69]], {"ages": [[60, 69], [30, 39]]}),
+        ("50대는?", [[20, 29]], {"ages": [[50, 59]]}),  # 더한다는 말이 없으면 바꾼다
+        ("50대도 같이 보여줘", None, {"ages": [[50, 59]]}),  # 앞 연령이 없으면 그 연령만
+        # '~만 보면?'도 연령만 바꾸는 말 (지표 '고령인구'로 읽혀 표 안내로 끝났다)
+        ("70세 이상만 보면?", None, {"ages": [[70, None]]}),
+    ],
+)
+def test_age_only_follow_up_adds_or_narrows(said: str, before, changes: dict) -> None:
+    conditions = {"indicator": "총인구", "type": "value", "ages": before}
+    assert s.age_only_changes(said, conditions) == changes
+
+
+@pytest.mark.parametrize(
+    ("said", "changes", "expected"),
+    [
+        ("남녀 따로 알려줘", {"sex": "여"}, {"split_sex": True}),
+        ("남자 여자 각각 보여줘", {}, {"split_sex": True}),
+        ("성별로 구분해 줘", {"sex": "남", "year": 2021}, {"year": 2021, "split_sex": True}),
+        ("여자만", {"sex": "여"}, None),
+        ("남녀 합계로", {"sex": "계"}, None),
+        ("남녀 출생아 수는?", {"indicator": "출생아 수"}, None),  # 지표를 바꾸는 말은 변경 추출대로
+    ],
+)
+def test_sex_split_follow_up(said: str, changes: dict, expected: dict | None) -> None:
+    """변경 추출의 성별 칸은 계 · 남 · 여 하나라 '남녀 따로'를 한 성별로 적었다"""
+    assert s.sex_split_changes(said, changes) == expected
+
+
+def test_sex_split_follow_up_answers_both_sexes(talk: Talk) -> None:
+    talk.say("부산 출생아 최근 5년 보여 줘")
+    res = talk.say("남녀 따로 알려줘", request_type="change", changes={"sex": "여"})
+    assert res["request_type"] == "change"
+    asked = talk.answered[-1]
+    assert asked["split_sex"] is True and asked["sex"] == "계" and asked["regions"] == ["부산"]
+    talk.say("여자만", request_type="change", changes={"sex": "여"})
+    assert talk.answered[-1]["sex"] == "여" and "split_sex" not in talk.answered[-1]
+
+
+def test_adding_a_province_keeps_its_district(monkeypatch: pytest.MonkeyPatch) -> None:
+    """'서울 전체도 같이': 글자로만 보면 '서울'이 '서울 마포구' 안에 있어 같은 곳으로 보고
+    더하지 않았다. 지역 코드로 본다"""
+    codes = {"서울": "11", "서울특별시": "11", "서울 마포구": "11440", "마포구": "11440"}
+    monkeypatch.setattr(
+        indicators,
+        "resolve_region",
+        lambda name, *a, **k: (
+            {"status": "ok", "region_code": codes[name]}
+            if name in codes
+            else {"status": "unknown_region"}
+        ),
+    )
+    before = {"indicator": "총인구", "regions": ["서울 마포구"], "year": 2023, "type": "value"}
+    add = lambda *names: {"regions": {"op": "add", "value": list(names)}}  # noqa: E731
+    assert s.apply_changes(before, add("서울"))[0]["regions"] == ["서울 마포구", "서울"]
+    assert s.apply_changes(before, add("마포구"))[0]["regions"] == ["서울 마포구"]
+    seoul = {**before, "regions": ["서울"]}
+    assert s.apply_changes(seoul, add("서울특별시"))[0]["regions"] == ["서울"]
+    # '서울 평균이랑 견줘 봐': 비교로 바꾸며 말한 지역을 변경 추출이 빠뜨리면 더한다
+    added = s.compare_region_changes("서울 평균이랑 견줘 봐", before, {"type": "compare"})
+    assert added == {"type": "compare", **add("서울")}
+    assert s.compare_region_changes("서울 평균이랑 견줘 봐", seoul, {"type": "compare"}) is None
+    assert s.compare_region_changes("비교해 줘", before, {"type": "compare"}) is None
+
+
+def test_up_to_the_data_after_out_of_range_is_one_year() -> None:
+    """범위 밖 연도(2070) 뒤 '자료 있는 데까지': 변경 추출이 준 끝 연도만 보고 앞 연도를 시작으로
+    이어받아 2025~2070 기간이 됐다. 끝 연도 한 해로 본다"""
+    state = {"last": {"status": "out_of_range"}, "conditions": {"year": 2070}}
+    assert s.out_of_range_period({"end_year": 2025}, state) == {"year": 2025}
+    answered = {**state, "last": {"status": "ok"}}
+    assert s.out_of_range_period({"end_year": 2025}, answered) == {"end_year": 2025}
+    span = {**state, "conditions": {"start_year": 2050, "end_year": 2070}}
+    assert s.out_of_range_period({"end_year": 2025}, span) == {"end_year": 2025}
+
+
+@pytest.mark.parametrize(
+    ("said", "conditions", "changes"),
+    [
+        ("그럼 제일 최신 값만 보여줘", {"type": "value"}, {"latest": True}),
+        ("현재 기준으로 알려줘", {"type": "value"}, {"latest": True}),
+        ("최근 자료로 바꿔 줘", {"type": "value"}, {"latest": True}),
+        ("최근 값만 알려줘", {"type": "trend"}, {"latest": True, "type": "value"}),
+        ("최근 10년 보여줘", {"type": "value"}, None),  # 기간 길이: 다른 규칙
+        ("요즘 추이는?", {"type": "value"}, None),
+        ("지금 대구는?", {"type": "value"}, None),  # 지역도 바꾼다
+    ],
+)
+def test_latest_data_follow_up(said: str, conditions: dict, changes: dict | None) -> None:
+    """예측 · 범위 밖 답 뒤 '그럼 최신 값만': 변경 추출이 연도를 비우거나 새 질문으로 읽어 같은
+    거절이 되풀이되거나 지역 · 지표를 잃었다"""
+    assert s.latest_changes(said, {"indicator": "혼인 건수", **conditions}) == changes
+
+
+def test_latest_after_a_prediction_drops_the_prediction() -> None:
+    before = {
+        "indicator": "혼인 건수",
+        "regions": ["서울"],
+        "type": "trend",
+        "prediction": True,
+        "start_year": 2026,
+        "end_year": 2035,
+    }
+    after, changed = s.apply_changes(before, {"latest": True})
+    assert "prediction" not in after and after["type"] == "value" and changed == {"period"}
+    assert after["year"] is None and after["start_year"] is None and after["end_year"] is None
+    assert after["regions"] == ["서울"] and after["indicator"] == "혼인 건수"
+    out_of_range = {"indicator": "혼인 건수", "regions": ["서울"], "type": "value", "year": 2031}
+    assert s.apply_changes(out_of_range, {"latest": True})[0]["year"] is None
+
+
+def test_latest_after_a_prediction_keeps_place_without_llm(talk: Talk) -> None:
+    talk.say("부산 출생아 최근 5년 보여 줘")
+    res = talk.say("그럼 제일 최신 값만 보여줘")
+    assert res["request_type"] == "change" and talk.extracted == []
+    asked = talk.answered[-1]
+    assert asked["regions"] == ["부산"] and asked["type"] == "value" and asked["year"] is None
+
+
+@pytest.mark.parametrize(
+    ("said", "changes", "expected"),
+    [
+        # 변경 추출이 연령 말을 사전에 없는 지표로 적었다 → 표 안내
+        ("어르신 인구도 알려 줘", {"indicator": "고령인구"}, {"ages": [[65, None]]}),
+        # 사람 수를 물었는데 비율 지표로 바꿨다
+        ("그 구 노인은 몇 명이야?", {"indicator": "고령인구 비율"}, {"ages": [[65, None]]}),
+        ("유소년 인구는?", {"indicator": "유소년 인구", "year": 2022}, {"ages": [[0, 14]]}),
+        ("노인 비율은?", {"indicator": "고령인구 비율"}, None),  # 비율을 물었다
+        ("어르신은 몇 퍼센트야?", {"indicator": "고령인구 비율"}, None),
+        ("사망자는?", {"indicator": "사망자 수"}, None),
+    ],
+)
+def test_age_word_indicator_becomes_population_with_ages(
+    said: str, changes: dict, expected: dict | None
+) -> None:
+    out = s.age_indicator_changes(said, changes)
+    if expected is None:
+        assert out is None
+    else:
+        assert out == {**changes, "indicator": "총인구", **expected}
+
+
+def test_comparing_with_a_place_after_a_nationwide_answer_keeps_nationwide() -> None:
+    """지역을 말하지 않은 앞 질문(전국) 뒤 '서울 평균이랑 견줘 봐': 지역 칸이 비어 있어 서울만
+    더하면 전국이 빠지고 서울 값 하나가 된다"""
+    added = s.compare_region_changes("서울 평균이랑 견줘 봐", {"regions": []}, {"type": "compare"})
+    assert added == {"type": "compare", "regions": {"op": "add", "value": ["전국", "서울"]}}
+
+
+def test_new_indicator_after_a_why_question_is_a_value() -> None:
+    """'요즘 왜 결혼을 늦게 해?'(원인 질문, 거절) 뒤 '그럼 혼인 건수라도': 원인 유형이 남아 다시
+    거절했다"""
+    before = {"indicator": "", "type": "causal", "regions": []}
+    after, _ = s.apply_changes(before, {"indicator": "출생아 수"})
+    assert after["type"] == "value" and after["indicator"] == "출생아 수"
+    trend = s.apply_changes(before, {"indicator": "출생아 수", "type": "trend"})[0]
+    assert trend["type"] == "trend"
+
+
+def test_age_change_after_a_split_by_sex_keeps_both_sexes() -> None:
+    """'광주 서구 남녀 중 어느 쪽이 많아?'의 질문 분해가 '남녀'를 빠진 대상으로 세어 표 계산 지표로
+    채웠다. 뒤에 '노인만 보면?'이 지표마다 따로 다시 묻느라 남 · 여 나눠 보기를 잃었다"""
+    before = {
+        "indicator": "총인구",
+        "term": "총인구",
+        "sex": "계",
+        "split_sex": True,
+        "regions": ["광주 서구"],
+        "type": "value",
+        "indicators": ["남녀", "총인구"],
+        "measure_conditions": {
+            "남녀": {"indicator": "남자인구수", "term": "남녀", "dynamic_spec": {"table": "T"}},
+            "총인구": {"indicator": "총인구", "term": "총인구"},
+        },
+    }
+    after, changed = s.apply_changes(before, {"ages": [[65, None]]})
+    assert after["split_sex"] is True and after["ages"] == [[65, None]] and changed == {"ages"}
+    assert list(after["measure_conditions"]) == ["총인구"] and after["indicators"] == ["총인구"]
+    assert s.measure_questions(after) == []
+    # 나눠 보기가 아니면 성별 이름의 지표도 그대로 둔다
+    kept = s.apply_changes({**before, "split_sex": None}, {"ages": [[65, None]]})[0]
+    assert list(kept["measure_conditions"]) == ["남녀", "총인구"]
+
+
+def test_there_after_a_ranking_is_the_first_region() -> None:
+    """순위 뒤 '거기 혼인 건수는?': 변경 추출이 '거기'를 비워 두면 순위 유형이 남아 새 지표의
+    순위로 답했다. 앞 답의 1위 지역 한 곳의 값으로"""
+    ranked = {"ranking": [{"region": "세종특별자치시", "rank": 1}, {"region": "서울", "rank": 2}]}
+    assert s.ranked_regions(ranked) == ["세종특별자치시", "서울"]
+    state = {
+        "conditions": {"indicator": "합계출산율", "type": "rank", "level": "시도", "top": 1},
+        "last": {"ranked": ["세종특별자치시", "서울"]},
+    }
+    one = {"regions": {"op": "set", "value": ["세종특별자치시"]}, "type": "value"}
+    for said in ("거기 혼인 건수는?", "그 지역은 사망자가 몇 명이야?", "1위 지역 출생아 수는?"):
+        changes = {"indicator": "출생아 수", "type": "rank", "top": 1}
+        assert s.pointed_region_changes(said, state, changes) == {"indicator": "출생아 수", **one}
+    assert s.pointed_region_changes("부산 출생아 수는?", state, {}) is None  # 지역을 말함
+    assert s.pointed_region_changes("출생아 수는?", state, {}) is None
+    assert s.pointed_region_changes("거기는?", {**state, "last": {}}, {}) is None
+    value = {**state, "conditions": {**state["conditions"], "type": "value"}}
+    assert s.pointed_region_changes("거기는?", value, {}) is None  # 순위 뒤에만
 
 
 def test_age_change_is_applied_like_inheritance() -> None:
