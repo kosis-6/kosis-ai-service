@@ -4521,9 +4521,10 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
                 continue
             flow.add("다시 계산", "실패", f"{how}: 계산하지 못함 → 다음 행동")
             continue
-        if not no_value and same_numbers(cur.get("result"), again.get("result")):
-            # 다른 칸 · 표 · 계획으로 다시 했는데 숫자가 지금 답과 같다: 판정을 다시 부르지 않고
-            # 다음 행동으로 (같은 숫자를 다른 표에서 다시 가져온 경우)
+        if not no_value and same_answer(cur.get("result"), again.get("result")):
+            # 다른 칸 · 계획으로 다시 했는데 숫자도 출처 표도 지금 답과 같다: 판정을 다시 부르지
+            # 않고 다음 행동으로. 숫자가 같아도 출처 표가 바뀌었으면 다른 답이라 아래에서 다시
+            # 판정한다 (틀린 표의 답을 맞는 표에서 다시 계산한 답이 버려졌다, #297 리뷰)
             flow.add("다시 계산", "같은 답", f"{how}: 숫자가 지금 답과 같음 → 다음 행동")
             attempt["same"] = True
             continue
@@ -4794,6 +4795,17 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
         return False
     if need and need.get("same_one"):
         res.setdefault("trace", {})["asked_gap"] = need  # 이름만 다른 같은 대상으로 봤다
+    if need and need.get("same"):
+        # 글자 · 규칙은 다르다 했지만 뜻으로 같은 대상인지 물은 짝 (ASKED_SAME_LLM): 빠진 것이
+        # 없어도 무엇을 같다 · 다르다고 봤는지 남긴다
+        res.setdefault("trace", {})["asked_same"] = need["same"]
+        flow.add(
+            "질문 분해",
+            "뜻 맞추기",
+            " · ".join(
+                f"'{x['span']}' {'=' if x['answered'] else '≠'} {x['answer']}" for x in need["same"]
+            )[:200],
+        )
     if not need or not (need["missing"] or need["out"] or need.get("extra")):
         return False
     trace = res.setdefault("trace", {})
@@ -4859,6 +4871,7 @@ async def _fill_missing(
         trace["asked_dropped"] = [name for name, _ in have if name in drop]
         have = kept
     cells = {multi_indicator._cell_key(r["result"]) for _, r in have}
+    values = {v for _, r in have if (v := _value_key(r.get("result") or {}))}
     added: list[tuple[str, dict]] = []
     missed: list[tuple[str, dict | None]] = []
     for span in spans:
@@ -4871,6 +4884,11 @@ async def _fill_missing(
         cell = multi_indicator._cell_key((computed or {}).get("result") or {})
         if cell and cell in cells:
             trace.setdefault("asked_same_cell", []).append(span)
+            continue
+        value = _value_key((computed or {}).get("result") or {})
+        if value and value in values:
+            # 표는 달라도 같은 지역 · 같은 해의 같은 값이다: 두 번 말하지 않는다
+            trace.setdefault("asked_same_value", []).append(span)
             continue
         cells.add(cell)
         added.append((span, computed))
@@ -4889,6 +4907,14 @@ async def _fill_missing(
     for span, found in missed:
         res["answer"] = f"{res.get('answer') or ''}\n※ {_also_asked_note(span, found)}"
         res["also_missing"] = res.get("also_missing") or span
+
+
+def _value_key(result: dict) -> tuple | None:
+    """값 하나짜리 답의 (지역, 연도, 값). 값이 하나가 아니면(추이 · 순위 · 나눈 답) None"""
+    value = result.get("value")
+    if isinstance(value, bool) or not isinstance(value, int | float) or result.get("series"):
+        return None
+    return (result.get("region"), result.get("year"), round(float(value), 4))
 
 
 def _over_limit_note(spans: list[str], limit: int) -> str:
@@ -4978,6 +5004,20 @@ def same_numbers(a: dict | None, b: dict | None) -> bool:
         return True
     na, nb = _numbers(a), _numbers(b)
     return na is not None and na == nb
+
+
+def _source_tables(result: dict | None) -> frozenset:
+    """결과가 값을 읽은 통계표들 (지표 · 지역마다 나눈 답은 부분마다)"""
+    return frozenset(
+        str(p.get("tbl_id") or p.get("source"))
+        for p in answer_judge.leaves(result or {})
+        if p.get("tbl_id") or p.get("source")
+    )
+
+
+def same_answer(a: dict | None, b: dict | None) -> bool:
+    """다시 계산한 답이 지금 답과 같은 답인가: 숫자가 같고 값을 읽은 통계표도 같다"""
+    return same_numbers(a, b) and _source_tables(a) == _source_tables(b)
 
 
 def _one_indicator(computed: dict | None) -> bool:

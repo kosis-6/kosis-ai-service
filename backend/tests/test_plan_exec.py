@@ -288,6 +288,58 @@ def test_aggregate_years_and_every_year_filter_on_a_year_range() -> None:
     assert out.regions() == ["가"] and out.meta["every"] is True
 
 
+def _sum_plan(regions) -> dict:
+    return {
+        "indicators": [{}, {}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": regions, "years": ["latest"]},
+            {"op": "aggregate", "of": 0, "how": "sum", "over": "regions"},
+        ],
+    }
+
+
+def test_aggregate_of_named_regions_fails_when_one_has_no_value(monkeypatch) -> None:
+    """'서울 · 부산 합'에 부산 값이 없으면 서울만 더해 답하지 않는다 (#297 리뷰).
+    값이 None 인 줄이든, 가져온 표에 그 지역이 아예 없든 같다"""
+    monkeypatch.setitem(DATA[0], "부산", {"2019": 28.0, "2024": None})
+    with pytest.raises(pe.PlanError) as e:
+        _run(_sum_plan(["서울", "부산"]))
+    assert e.value.code == "missing_data" and "부산 자료가 없어 합을 낼 수 없음" in e.value.why
+    with pytest.raises(pe.PlanError) as e:
+        _run(_sum_plan(["서울", "없는 곳"]))
+    assert "없는 곳 자료가 없어" in e.value.why
+    out, _, _ = _run(_sum_plan(["서울", "대구"]))
+    assert out.rows == {"서울·대구 합": {"2024": 73.0}}
+
+
+def test_aggregate_of_regions_picked_by_a_step_fails_when_one_has_no_value(monkeypatch) -> None:
+    """앞 step 이 고른 지역(상위 2곳)의 다른 지표 값을 모을 때도 하나라도 없으면 모으지 않는다"""
+    monkeypatch.setitem(DATA[1], "부산", {"2019": 6.0, "2024": None})
+    plan = {
+        "indicators": [{}, {}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "rank", "of": 0, "top": 2},
+            {"op": "get", "indicator": 1, "regions": {"from_step": 1}, "years": ["latest"]},
+            {"op": "aggregate", "of": 2, "how": "sum", "over": "regions"},
+        ],
+    }
+    with pytest.raises(pe.PlanError) as e:
+        _run(plan)
+    assert e.value.step == 3 and "부산 자료가 없어" in e.value.why
+
+
+def test_aggregate_of_all_regions_skips_the_empty_ones_and_records_them(monkeypatch) -> None:
+    """전체 지역을 모을 때는 그해 값이 없는 지역(출범 전 등)을 빼고 모으고, 뺀 지역을 남긴다"""
+    monkeypatch.setitem(DATA[0], "인천", {"2019": 25.0, "2024": None})
+    out, _, _ = _run(_sum_plan("all"))
+    assert out.rows == {"서울·부산·대구 합": {"2024": 108.0}}
+    assert out.meta["agg"]["skipped"] == ["인천"]
+    monkeypatch.undo()
+    out, _, _ = _run(_sum_plan("all"))
+    assert "skipped" not in out.meta["agg"]
+
+
 def test_filter_above_a_value_from_an_earlier_step() -> None:
     """기준이 앞 step 의 값 하나 ({"from_step": k}): '지역 평균보다 높은 곳'"""
     plan = {

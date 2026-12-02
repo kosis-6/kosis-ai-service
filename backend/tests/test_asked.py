@@ -570,3 +570,131 @@ def test_fill_default_covers_three_asked_indicators(monkeypatch):
     placed = _fill(monkeypatch, res, names, {n: _one(n, i, n) for i, n in enumerate(names, 1)})
     assert [span for span, _ in placed[0]][1:] == names
     assert "이번 답에 넣지 못했습니다" not in res["answer"]
+
+
+# ── 뜻 맞추기 (ASKED_SAME_LLM): 글자 · 사전 이름으로 못 맞춘 짝을 Gemma 에게 묻는다 ──────────
+
+
+def _meaning(monkeypatch, verdicts, on=True):
+    """뜻 맞추기를 켜고 Gemma 답을 정해 둔다. 물은 글을 돌려준다"""
+    from app.core.config import get_settings
+    from app.services import prefetch
+
+    seen = []
+
+    async def llm(text):
+        seen.append(text)
+        return verdicts.pop(0) if verdicts else None
+
+    monkeypatch.setattr(get_settings(), "asked_same_llm", on)
+    monkeypatch.setattr(prefetch, "usable", lambda: True)
+    monkeypatch.setattr(asked, "_same_llm", llm)
+    return seen
+
+
+# 규칙(same_target)이 못 잡는 짝: 구절의 말이 지표 이름 안에 없다
+MOVED_IN = {"span": "이사 온 사람", "search": "지역별 이동", "scope": "in"}
+MOVED_IN_ANSWER = {
+    "status": "ok",
+    "indicator": "전입자 수",
+    "formula": "KOSIS 공표 값 (항목 총전입)",
+    "region": "부산광역시",
+    "year": 2025,
+    "value": 1,
+}
+
+
+def test_gap_asks_the_meaning_when_only_the_wording_differs(monkeypatch):
+    """물은 대상은 사용자의 말('이사 온 사람'), 답의 지표는 시스템 이름('전입자 수'): 글자도
+    다르고 규칙도 못 잡지만 같은 것이다. 빠졌다고 보면 다른 표의 값을 한 번 더 구해 덧붙인다"""
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(MOVED_IN)))
+    seen = _meaning(monkeypatch, [{"answered": True, "why": "들어온 사람 수"}])
+    parsed = {"indicator": "전입자 수", "term": "이사"}
+    need = asyncio.run(asked.gap("부산으로 이사 온 사람 몇 명", parsed, MOVED_IN_ANSWER))
+    assert need["missing"] == [] and "extra" not in need
+    assert need["same"] == [
+        {"span": "이사 온 사람", "answer": "전입자 수", "answered": True, "why": "들어온 사람 수"}
+    ]
+    # 지표 이름만이 아니라 답에 실린 조건(계산 · 지역 · 연도)과 질문 이해가 읽은 말을 보여 준다
+    assert "물은 대상: 이사 온 사람" in seen[0] and "항목 총전입" in seen[0]
+    assert "질문 이해가 읽은 말: '이사' → 전입자 수" in seen[0]
+
+
+def test_gap_keeps_the_target_missing_when_the_answer_is_something_else(monkeypatch):
+    """낸 답이 물은 대상보다 넓으면(전체 ↔ 그 일부) 답한 것이 아니다: 지금처럼 따로 채운다"""
+    first = {"span": "첫째로 태어난 아이", "search": "출산순위별 출생", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(first)))
+    _meaning(monkeypatch, [{"answered": False, "why": "전체 출생아 수"}])
+    result = {"status": "ok", "indicator": "출생아 수", "value": 1}
+    need = asyncio.run(asked.gap("q", {"indicator": "출생아 수"}, result))
+    assert need["missing"] == ["첫째로 태어난 아이"]
+    assert need["same"][0]["answered"] is False
+
+
+def test_gap_does_not_ask_when_off_or_no_verdict_or_names_surely_differ(monkeypatch):
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(MOVED_IN)))
+    # 끔: 묻지 않는다 (지금 동작)
+    seen = _meaning(monkeypatch, [{"answered": True, "why": ""}], on=False)
+    assert asyncio.run(asked.gap("q", {}, MOVED_IN_ANSWER))["missing"] == ["이사 온 사람"]
+    assert seen == []
+    # 판단을 못 받음: 지금처럼 빠진 것으로
+    _meaning(monkeypatch, [])
+    need = asyncio.run(asked.gap("q", {}, MOVED_IN_ANSWER))
+    assert need["missing"] == ["이사 온 사람"] and "same" not in need
+    # 계획이 사전 이름을 적었고 답도 다른 사전 지표: 뜻을 물을 것 없이 다르다
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(BIRTH, HOME)))
+    seen = _meaning(monkeypatch, [{"answered": True, "why": ""}])
+    other = {
+        "status": "ok",
+        "split_by": "indicator",
+        "split": [
+            {"status": "ok", "indicator": "출생아 수"},
+            {"status": "ok", "indicator": "사망자 수"},
+        ],
+    }
+    need = asyncio.run(asked.gap("q", {}, other))
+    assert need["missing"] == ["1인 가구 수"] and need["extra"] == ["사망자 수"]
+    assert seen == []
+
+
+def test_gap_without_gemma_keeps_the_current_matching(monkeypatch):
+    from app.services import prefetch
+
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(MOVED_IN)))
+    seen = _meaning(monkeypatch, [{"answered": True, "why": ""}])
+    monkeypatch.setattr(prefetch, "usable", lambda: False)
+    assert asyncio.run(asked.gap("q", {}, MOVED_IN_ANSWER))["missing"] == ["이사 온 사람"]
+    assert seen == []
+
+
+def test_fill_records_the_meaning_match_and_leaves_the_answer(monkeypatch):
+    """뜻으로 같은 대상이면 채우지 않고 답을 그대로 둔다. 무엇을 같다고 봤는지는 기록한다"""
+    from app.services import ask_session
+
+    async def gap(question, parsed, result):
+        same = [{"span": "이사 온 사람", "answer": "전입자 수", "answered": True, "why": ""}]
+        return {"missing": [], "out": [], "targets": 1, "same": same}
+
+    monkeypatch.setattr(asked, "gap", gap)
+    res = _res()
+    before = res["answer"]
+    assert not asyncio.run(ask_session._fill_asked(res, None, "q", None))
+    assert res["answer"] == before and res["trace"]["asked_same"][0]["span"] == "이사 온 사람"
+
+
+def test_fill_skips_a_target_that_is_the_same_value_from_another_table(monkeypatch):
+    """표가 달라 다른 칸이지만 같은 지역 · 같은 해의 같은 값이다: 같은 것을 두 번 말하지 않는다"""
+    res = _res()
+    res["result"].update(region="서울특별시", year=2020, source_cell="출생아 수")
+    again = _one("출생", 47445, "출생")
+    again["result"].update(region="서울특별시", year=2020)
+    placed = _fill(monkeypatch, res, ["태어난 아이"], {"태어난 아이": again})
+    assert placed == []
+    assert res["trace"]["asked_same_value"] == ["태어난 아이"]
+    # 해가 다르면 다른 값이다: 지금처럼 나란히 놓는다
+    res = _res()
+    res["result"].update(region="서울특별시", year=2020, source_cell="출생아 수")
+    other = _one("출생", 47445, "출생")
+    other["result"].update(region="서울특별시", year=2019)
+    placed = _fill(monkeypatch, res, ["태어난 아이"], {"태어난 아이": other})
+    assert [span for span, _ in placed[0]] == ["출생아 수", "태어난 아이"]

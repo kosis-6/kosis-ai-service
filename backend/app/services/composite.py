@@ -565,6 +565,9 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
     if (agg := table.meta.get("agg")) and agg.get("over") == "regions":
         members = agg.get("members") or []
         base["notes"].append(f"{plan_exec.AGG_KO[agg['how']]}을 낸 지역: {', '.join(members)}")
+        if skipped := agg.get("skipped"):
+            # 전체 지역을 모을 때 그해 값이 없는 지역(출범 전 등)은 빼고 모았다는 것을 밝힌다
+            base["notes"].append(f"자료가 없어 빼고 계산한 지역: {', '.join(skipped)}")
     if len(regions) == 1 and table.order is None:
         r = regions[0]
         return {**base, "region": r, "value": table.single(r)}
