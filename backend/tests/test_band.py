@@ -222,7 +222,8 @@ def test_measure_asks_read_ranges_within_and_points() -> None:
 
 
 def test_nearest_cover_picks_the_closest_boundaries() -> None:
-    """경계 차이가 가장 작은 이어진 칸 묶음. 같으면 물은 구간을 다 품는 묶음"""
+    """경계 차이가 가장 작은 이어진 칸 묶음. 같으면 한쪽 끝만 말한 구간('1년 6개월 안에')은 물은
+    구간을 다 품는 묶음, 양 끝을 말한 구간('30~35주')은 물은 구간 안쪽의 묶음"""
     ask = band.measure_asks("3.2kg 이상")[0][0]
     assert band.nearest_cover(WEIGHT, ask) == (["50", "60", "70", "80"], "3.0kg 이상")
     ask = band.measure_asks("1년 6개월 안에")[0][0]
@@ -232,7 +233,7 @@ def test_nearest_cover_picks_the_closest_boundaries() -> None:
         "2년 미만",
     )
     ask = band.measure_asks("30~35주")[0][0]
-    assert band.nearest_cover(WEEKS, ask) == (["T13", "T14"], "28~35주")
+    assert band.nearest_cover(WEEKS, ask) == (["T14"], "32~35주")
     assert band.nearest_cover(WEEKS, ask, single=True) == (["T14"], "32~35주")
     # 한 점은 그 점을 담은 칸 하나 ('20년이상'처럼 다른 칸을 품는 넓은 칸은 보지 않는다)
     ask = band.measure_asks("7년 반 만에")[0][0]

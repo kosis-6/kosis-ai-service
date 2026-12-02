@@ -225,7 +225,7 @@ def _dim_labels_db(tbl_id, dim):
 
 def _age_codes(src, band):
     lo, hi = band
-    if hi is None and lo <= src.get("age_min", 0):
+    if hi is None and lo <= src.get("age_min", 0) and src.get("age_total"):
         return [src["age_total"]]
     starts = {}
     for code, name in _dim_labels(src["table"], src["age_dim"]):
@@ -248,13 +248,17 @@ def _age_codes(src, band):
 
 
 def _cell_filters(src, item_key, filters, age_codes):
-    pairs = [("v.item_key", 0, src.get(item_key) or src.get("item_id"))]
+    age_dim = _dim_no(src["age_dim"]) if src.get("age_dim") and age_codes is not None else None
+    pairs = []
+    if age_dim != 0:
+        pairs.append(("v.item_key", 0, src.get(item_key) or src.get("item_id")))
     for col, val in filters.items():
         dim = _dim_no(col)
         pairs.append((f"v.c{dim}", dim, val))
-    if src.get("age_dim") and age_codes is not None:
-        dim = _dim_no(src["age_dim"])
-        pairs.append((f"v.c{dim}", dim, age_codes))
+    if age_dim is not None:
+        # 연령이 항목 칸인 표('모의 연령별출산율:15-19세' · '20-24세')는 항목 열로 거른다
+        column = "v.item_key" if age_dim == 0 else f"v.c{age_dim}"
+        pairs.append((column, age_dim, age_codes))
     return [(column, dim, val if isinstance(val, list) else [val]) for column, dim, val in pairs]
 
 
@@ -648,13 +652,17 @@ def _ages(src, ages):
     if not ages:
         if src.get("age_default"):
             return list(src["age_default"]), "", []
+        if src.get("age_dim") and not src.get("age_total"):
+            raise AgeMismatch  # 전 연령 칸이 없는 표('연령별 출산율'): 연령 구간을 말해야 한다
         return (([src["age_total"]] if src.get("age_dim") else None), "", [])
     if not src.get("age_dim"):
         raise AgeMismatch
     band = tuple(ages[0])
     codes = _age_codes(src, band)
+    if src.get("age_single") and len(codes) != 1:
+        raise AgeMismatch  # 비율 칸('연령별 출산율')은 연령 칸 여럿을 더할 수 없다
     notes = []
-    if codes == [src["age_total"]]:
+    if src.get("age_total") and codes == [src["age_total"]]:
         age = src["age_min"]
         notes.append(f"표에 {age}세 미만이 없어 {age}세 이상 전체로 계산했습니다")
         return codes, "", notes
@@ -669,7 +677,6 @@ def _band_mismatch(spec, src, ages):
             "indicator": name,
             "reason": f"{josa(name, '은는')} 연령으로 나눈 자료가 없습니다.",
         }
-    lo, hi = ages[0]
     bands = sorted(
         {
             b
@@ -678,6 +685,18 @@ def _band_mismatch(spec, src, ages):
         },
         key=lambda b: b[0],
     )
+    if not ages:
+        labels = [ind_mod.age_label(b) for b in bands]
+        return {
+            "status": "band_mismatch",
+            "indicator": name,
+            "reason": f"{josa(name, '은는')} 연령 구간마다 값이 있어 볼 연령 구간을 말해 "
+            "주셔야 합니다.",
+            "available_bands": labels,
+            "available_band_ranges": [list(b) for b in bands],
+            "alternative": f"볼 수 있는 구간: {', '.join(labels)}",
+        }
+    lo, hi = ages[0]
     top = hi if hi is not None else lo + 10
     near = [b for b in bands if b[0] <= top + 5 and (b[1] is None or b[1] >= lo - 5)]
     labels = [ind_mod.age_label(b) for b in (near or bands)]

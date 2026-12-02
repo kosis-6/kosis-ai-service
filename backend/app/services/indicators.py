@@ -705,6 +705,34 @@ def _years_of(ind):
     return lo, hi, True
 
 
+# 1세별 주민등록인구 표(POP_TABLE)보다 앞선 해의 총인구: 같은 주민등록인구의 시군구 총인구 표
+# (1992년부터, 두 표가 겹치는 해의 값이 같다)
+OLDER_TOTAL = {
+    "name": "총인구",
+    "unit": "명",
+    "sources": [
+        {
+            "table": "DT_1B040A3",
+            "level": "시군구",
+            "by_sex": {
+                "계": {"item_id": "T20"},
+                "남": {"item_id": "T21"},
+                "여": {"item_id": "T22"},
+            },
+        }
+    ],
+}
+
+
+def _older_total(name, ind, bad, y0, ages) -> bool:
+    """1세별 표보다 앞선 해를 물은 총인구인가 (연령 · 면적 없이). 그러면 시군구 총인구 표로 답한다.
+    그해에 없던 지역(region_not_in_year)처럼 다른 까닭의 거절은 그대로 둔다"""
+    if name != "총인구" or ages or ind.get("band") or ind.get("area"):
+        return False
+    lo, _, _ = _years_of(ind)
+    return (bad or {}).get("status") == "out_of_range" and y0 < lo
+
+
 def _attach_area(comps, codes, y1):
     marks = ", ".join("?" for _ in codes)
     rows = _rows(
@@ -1195,6 +1223,10 @@ def value(indicator, region, year, sex="계", ages=None):
         return err
     reg = regs[0]
     if bad := _check(name, ind, reg, year, year):
+        if _older_total(name, ind, bad, year, ages):
+            from app.services import lookup
+
+            return lookup.value(OLDER_TOTAL, reg["display"], year, sex)
         return bad
     comps = _components(
         [reg["region_code"]], year, year, sex, ind.get("band"), ind.get("area"), ind
@@ -1237,6 +1269,10 @@ def trend(indicator, region, start_year, end_year, sex="계", ages=None):
     if bad := _check(
         name, ind, reg, start_year, end_year, monthly_available=True if deferred else None
     ):
+        if _older_total(name, ind, bad, start_year, ages):
+            from app.services import lookup
+
+            return lookup.trend(OLDER_TOTAL, reg["display"], start_year, end_year, sex)
         return bad
     comps = _components(
         [reg["region_code"]], start_year, end_year, sex, ind.get("band"), ind.get("area"), ind

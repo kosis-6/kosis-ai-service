@@ -203,6 +203,22 @@ def _unasked(name: str, want: list[dict[str, Any]]) -> bool:
     return not any(_same(t["name"], name) or _same(t["span"], name) for t in want)
 
 
+def _said_by_answer(question: str, t: dict[str, Any], answered: set[str]) -> bool:
+    """대상 구절이 질문에서 답한 지표의 별칭과 겹치는가: 그 구절은 답한 지표를 가리킨다
+    ('30대 초반 여성 1천 명이 아기 몇 명 낳아'의 '아기 몇 명 낳아' ↔ 연령별 출산율 별칭
+    '여성 1천 명이 아기')"""
+    span = indicators._norm(t.get("span") or "")
+    text = indicators._norm(question)
+    if not span or not answered or (pos := text.find(span)) < 0:
+        return False
+    end = pos + len(span)
+    # 답한 이름에는 연령 · 성별 같은 조건이 붙는다 ('30~34세 연령별 출산율')
+    return any(
+        any(name in done for done in answered) and a < end and pos < b
+        for a, b, name in indicators.find_in_text(question)
+    )
+
+
 def _covered(t: dict[str, Any], parsed: dict[str, Any]) -> bool:
     """답이 두 지표를 나눈 값이면, 그 두 지표(분자 · 분모)만 말한 대상은 이름이 달라도 그 답에
     들었다 ('등록된 외국인 중 결혼이민자' ↔ 결혼이민자 수 ÷ 등록외국인 수). 대상 하나에 답 하나인
@@ -263,6 +279,8 @@ async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | No
     parts = answered(result)
     pairs, left = match(parts, inside)
     left = [t for t in left if not _covered(t, parsed)]
+    answered_names = {str(x.get("indicator") or "") for x in parts} - {""}
+    left = [t for t in left if not _said_by_answer(question, t, answered_names)]
     extra = [
         name
         for part, hit in pairs

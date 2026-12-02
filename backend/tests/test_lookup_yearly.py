@@ -289,3 +289,25 @@ def test_rule_path_picks_the_household_composition_cell(tbl, question, parsed, i
         tbl, question, {"type": "value", **parsed}, None, {"conditions": {"items": items}}
     )
     assert why is None and cell in spec["cells"]
+
+
+@pytest.mark.needs_data
+def test_total_population_before_single_age_table_uses_the_older_total_table() -> None:
+    """1세별 표(2008년~)보다 앞선 해의 총인구는 시군구 총인구 표로 답한다. 연령을 물으면 그대로
+    범위 밖, 그해에 없던 지역은 그대로 '그해 없던 지역'"""
+    assert indicators.value("총인구", "계룡시", 2003)["value"] == 31058
+    assert indicators.value("총인구", "인천광역시 남동구", 1992)["value"] == 373025
+    series = indicators.trend("총인구", "인천광역시 남동구", 1992, 2002)["series"]
+    assert (series[0]["year"], series[-1]["value"]) == (1992, 403574)
+    assert indicators.value("총인구", "서울", 2005, ages=[[20, 29]])["status"] == "out_of_range"
+    assert indicators.value("총인구", "계룡시", 1990)["status"] == "region_not_in_year"
+
+
+@pytest.mark.needs_data
+def test_age_specific_fertility_reads_the_item_coded_age_cell() -> None:
+    """연령이 항목 칸인 표: 물은 연령 구간의 칸 하나로 답한다. 칸 여럿(비율)은 더하지 않고 구간
+    불일치, 연령을 말하지 않으면 구간을 말해 달라고 한다"""
+    spec = indicators.spec("연령별 출산율")
+    assert lookup.value(spec, "전국", 2025, "계", [[30, 34]])["value"] == 73.1
+    assert lookup.value(spec, "전국", 2025, "계", [[25, 34]])["status"] == "band_mismatch"
+    assert lookup.value(spec, "전국", 2025, "계", None)["status"] == "band_mismatch"

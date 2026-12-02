@@ -1621,7 +1621,14 @@ def band_fit(question: str, tbl_id: str, spec: dict) -> "str | BandMiss | substi
         if fit is not None and fit.exact:
             continue
         cover = _cover(question, d)
-        nearer = bool(fit and cover and band.cover_gap(d, ask, cover["codes"]) < fit.gap)
+        # 경계 차이가 같으면 칸 묶음 고르기 규칙(band.nearest_cover)을 따른다: 양 끝을 말한
+        # 구간('30~35주')은 바깥 칸(28~29주)을 더하지 않은 안쪽 묶음
+        nearer = bool(
+            fit
+            and cover
+            and set(cover["codes"]) != set(codes)
+            and band.cover_gap(d, ask, cover["codes"]) <= fit.gap
+        )
         if fit is None or not fit.overlaps or nearer:
             # 고른 칸이 없거나 겹치지 않거나, 더 가까운 칸 묶음이 있다 ('1년 6개월 안에'의 '1년'
             # 글자로 '1년' 칸만 고름 → '2년 미만'): 가장 가까운 칸 묶음으로 대안 답변

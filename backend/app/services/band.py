@@ -351,14 +351,16 @@ def _spans(dim: Dim, ask: Band):
 
 def nearest_cover(dim: Dim, ask: Band, single: bool = False) -> tuple[list[str], str] | None:
     """질문 구간을 칸으로 정확히 덮을 수 없을 때 가장 가까운 이어진 칸 묶음 → (칸 코드, 이름).
-    아래 · 위 경계 차이의 합이 가장 작은 묶음. 같으면 질문 구간을 다 품는 묶음, 그다음 칸이 적은
-    묶음. single: 칸 하나만 (더할 수 없는 비율 · 평균 칸)"""
+    아래 · 위 경계 차이의 합이 가장 작은 묶음. 같으면 한쪽 끝만 말한 구간('1년 6개월 이내')은
+    질문 구간을 다 품는 묶음, 양 끝을 말한 구간('30~35주')은 질문 구간 안쪽의 묶음(바깥 칸을 더하지
+    않는다), 그다음 칸이 적은 묶음. single: 칸 하나만 (더할 수 없는 비율 · 평균 칸)"""
     if (moved := axis_ask(dim, ask)) is None:
         return None
     spans, step = _spans(dim, moved)
     if not spans:
         return None
     lo, hi, point = _ask_ends(moved, step, spans[0][1], spans[-1][2])
+    closed = moved.lo is not None and moved.hi is not None and not point
     best: tuple | None = None
     for i in range(len(spans)):
         for j in range(i, len(spans)):
@@ -367,7 +369,10 @@ def nearest_cover(dim: Dim, ask: Band, single: bool = False) -> tuple[list[str],
             a, z = spans[i][1], spans[j][2]
             if (point and not a <= lo < z) or (not point and min(z, hi) <= max(a, lo)):
                 continue
-            key = (_gap(a, lo) + _gap(z, hi), not (a <= lo and z >= hi), j - i)
+            covers = a <= lo and z >= hi
+            inside = a >= lo and z <= hi
+            prefer = not inside if closed else not covers
+            key = (_gap(a, lo) + _gap(z, hi), prefer, j - i)
             if best is None or key < best[0]:
                 best = (key, i, j)
     if best is None or math.isinf(best[0][0]):

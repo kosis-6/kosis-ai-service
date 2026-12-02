@@ -610,3 +610,14 @@ def test_gap_does_not_refill_one_unnamed_target_answered_once(monkeypatch):
     monkeypatch.setattr(asked, "plan", _fixed(_plan_with(HOME)))
     other = {"status": "ok", "indicator": "출생아 수", "value": 1}
     assert asyncio.run(asked.gap("q", {}, other))["missing"] == ["1인 가구 수"]
+
+
+def test_target_overlapping_the_answered_alias_is_not_missing(monkeypatch):
+    """'30대 초반 여성 1천 명이 아기 몇 명 낳아?': 계획이 '아기 몇 명 낳아'를 대상으로 따로 세워도,
+    질문에서 답한 지표(연령별 출산율)의 별칭 '여성 1천 명이 아기'와 겹치면 빠진 대상이 아니다"""
+    target = {"span": "아기 몇 명 낳아", "search": "출생아 수", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(target)))
+    monkeypatch.setattr(asked.indicators, "find_in_text", lambda text: [(5, 13, "연령별 출산율")])
+    one = {"status": "ok", "indicator": "30~34세 연령별 출산율", "value": 73.1}
+    need = asyncio.run(asked.gap("30대 초반 여성 1천 명이 아기 몇 명 낳아?", {}, one))
+    assert need["missing"] == []
