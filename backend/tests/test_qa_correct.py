@@ -1830,7 +1830,8 @@ def test_lookup_pick_skips_sources_without_years(monkeypatch: pytest.MonkeyPatch
         ),
         ("작년에 이사 들어온 사람 몇 명이야?", "총인구", "전입자 수"),
         ("경북 구미시 작년에 이사 나간 사람이 들어온 사람보다 많아?", "순이동", "순이동"),
-        ("작년에 서울에서 이사 나간 사람들 제일 많이 간 시도 3곳", "순이동", "전출자 수"),
+        # 서울에서 나간 사람들이 간 곳(전입지) 순위: 서울 → 시도별 이동자 수
+        ("작년에 서울에서 이사 나간 사람들 제일 많이 간 시도 3곳", "순이동", "이동자 수"),
     ],
 )
 def test_hcx_indicator_kept_with_real_aliases(

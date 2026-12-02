@@ -241,6 +241,29 @@ def _age_grounded(question, name):
     return base is None or said is None or said == base
 
 
+# 두 성별의 비로 정해지는 지표와 그 기준(분모) 성별: '여성 100명에 남성 몇 명꼴' = 성비
+SEX_DEFINED = {"성비": "여"}
+BASE_SEX = re.compile(rf"(여성|여자|남성|남자)\s*(?:인구\s*)?{PER_BASE_NUMBER}\s*명")
+
+
+def _sex_ratio_grounded(question, name):
+    base = SEX_DEFINED.get(name)
+    if base is None or not _both_sexes(question) or not patterns.asks_per_base(question):
+        return False
+    said = BASE_SEX.search(question)
+    return said is not None and ("여" if said[1] in ("여성", "여자") else "남") == base
+
+
+def defined_grounded(question, name):
+    """이름 대신 지표를 정하는 집단(연령 구간 · 성별)과 값의 꼴(기준 N명당 · 몇 배)을 말했는가"""
+    return _age_grounded(question, name) or _sex_ratio_grounded(question, name)
+
+
+def sex_ratio_indicators(question):
+    """질문의 두 성별과 기준 N명으로 정해지는 사전 지표"""
+    return {name for name in SEX_DEFINED if _sex_ratio_grounded(question, name)}
+
+
 def age_ratio_indicators(question):
     """질문의 두 연령 구간과 값의 꼴(기준 N명당 · 몇 배)로 정해지는 사전 지표. 기준 구간이 있는
     지표만 보고, 하나로 정해질 때만 돌려준다"""
@@ -370,7 +393,7 @@ def _guard_indicator(question, parsed, names, fix):
         sp["method"] == "computed"
         and sp["name"] != "총인구"
         and sp["name"] not in names
-        and not _age_grounded(question, sp["name"])
+        and not defined_grounded(question, sp["name"])
     )
     if (k in ("ratio", "index") and asks_count) or ungrounded:
         if _asks_age_population(question, parsed):

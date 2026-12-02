@@ -469,3 +469,25 @@ def test_fill_default_covers_three_asked_indicators(monkeypatch):
     placed = _fill(monkeypatch, res, names, {n: _one(n, i, n) for i, n in enumerate(names, 1)})
     assert [span for span, _ in placed[0]][1:] == names
     assert "이번 답에 넣지 못했습니다" not in res["answer"]
+
+
+def test_gap_counts_a_two_indicator_answer_as_its_operands(monkeypatch):
+    # '등록된 외국인 중 결혼이민자 비중': 두 지표를 나눈 답에는 분자 · 분모 두 지표가 다 들었다.
+    # 대상 이름이 답 이름과 달라도 빠졌다고 보고 다른 표로 다시 계산하지 않는다
+    target = {"span": "등록된 외국인 중 결혼이민자", "search": "결혼이민자 비중", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(target, op="compare")))
+    parsed = {"cross": {"num": "결혼이민자 수", "den": "등록외국인 수", "scale": 100}}
+    result = {"status": "ok", "indicator": "등록외국인 수 중 결혼이민자 수 비율", "value": 1}
+    assert asyncio.run(asked.gap("q", parsed, result))["missing"] == []
+
+
+def test_gap_does_not_refill_one_unnamed_target_answered_once(monkeypatch):
+    # 대상 하나('외국인 인구', 사전에 없는 이름)에 답도 하나면 같은 것을 달리 부른 것일 수 있다
+    target = {"span": "외국인 인구", "search": "외국인 인구", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(target)))
+    result = {"status": "ok", "indicator": "외국인주민 수", "value": 1}
+    assert asyncio.run(asked.gap("q", {}, result))["missing"] == []
+    # 사전 이름이 있는 다른 지표를 물었으면 지금처럼 빠진 것으로 본다
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(HOME)))
+    other = {"status": "ok", "indicator": "출생아 수", "value": 1}
+    assert asyncio.run(asked.gap("q", {}, other))["missing"] == ["1인 가구 수"]

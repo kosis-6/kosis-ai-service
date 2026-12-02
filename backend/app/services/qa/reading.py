@@ -15,6 +15,8 @@ from app.services.qa.patterns import (
     BOTH_ENDS,
     CAUSAL,
     CHANGE_ASK,
+    CHANGE_RANK,
+    CHANGED,
     DECREASE,
     DESCENDING,
     DIRECTION_WORDS,
@@ -41,6 +43,7 @@ from app.services.qa.patterns import (
     THESE_DAYS,
     TOP_N,
     UNTIL,
+    WHICH_LARGER,
     YEAR,
     YEAR_EXTREME,
 )
@@ -114,6 +117,18 @@ def _read_question(question, parsed, fix):
     if PER_YEAR.search(question):
         asked["per_year"] = True
     by_year = {"extreme", "streak", "rebound", "per_year"} & set(asked)
+    if (
+        kind == "value"
+        and not by_year
+        and CHANGED.search(question)
+        and not RANK_ASK.search(question)
+        and not CHANGE_RANK.search(question)
+        and len(parsed.get("regions") or []) <= 1
+    ):
+        # '작년에 몇 명이나 늘었어?' · '요새 많아졌어?': 한 시점의 값이 아니라 그동안 바뀐 정도다.
+        # 기간은 아래 시점 보정이 정한다 (낱말 시점 하나면 그해의 전년 대비, 없으면 최근 추이)
+        fix("type", "trend", "바뀐 정도를 물음")
+        kind = "trend"
     if not fixed_end and (m := RECENT.search(question)):
         asked["recent"] = int(m[2])
     elif (
@@ -196,6 +211,8 @@ def _read_question(question, parsed, fix):
             fix("end_year", year, "전년 대비")
     if RATIO_ASK.search(question):
         asked["ratio"] = True
+    if WHICH_LARGER.search(question):
+        asked["which_larger"] = True
     parsing._add_survey_conditions(question, parsed, asked)
     focus = [label for word, label in FOCUS_WORDS.items() if word in question]
     if focus:
@@ -203,8 +220,10 @@ def _read_question(question, parsed, fix):
     if asked:
         parsed["asked"] = asked
 
+    # 변화를 묻지 않는데 추이로 읽은 것도 순위다 ('작년에 … 제일 많이 남는 시도 3곳')
+    readable = ("value", "compare") + (() if CHANGE_ASK.search(question) else ("trend",))
     if (
-        parsed.get("type") in ("value", "compare")
+        parsed.get("type") in readable
         and RANK_ASK.search(question)
         and not by_year
         and len(parsed.get("regions") or []) <= 1

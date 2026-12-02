@@ -55,6 +55,7 @@ from app.services.qa.patterns import (
     PCT_ASK,
     PEOPLE_COUNT,
     PER_WOMAN_BIRTH,
+    RANK_ASK,
     REVERSE_BIRTH_SEX_RATIO,
     SEX_IMPLIED,
     SEX_SPLIT,
@@ -197,6 +198,14 @@ def correct(question, parsed, today=None):
 
     if kind not in ("other", "parse_error"):
         names = {name for *_, name in indicators.find_in_text(question)}
+        if (
+            "외국인주민 수" in names
+            and parsing._only_basis_terms(question, "외국인주민 수")
+            and parsing._past_foreign_residents(question, today)
+        ):
+            # 기준이 여럿인 '외국인 수 · 외국인 몇 명'도 단독 '외국인'과 같이 본다: 외국인주민
+            # 통계에 없는 연도를 물으면 외국인주민 수로 정하지 않는다 (질문 이해의 읽기를 둔다)
+            names.discard("외국인주민 수")
         if not names - {"총인구"}:
             names |= {
                 name
@@ -213,6 +222,9 @@ def correct(question, parsed, today=None):
                 # 두 연령 구간의 비로 정해지는 지표
                 # ('일하는 연령 100명이 부양하는 노인' = 노년부양비)
                 names |= grounding.age_ratio_indicators(question)
+            if not names - {"총인구"}:
+                # 두 성별의 비로 정해지는 지표 ('여성 100명에 남성 몇 명꼴' = 성비)
+                names |= grounding.sex_ratio_indicators(question)
             if not names - {"총인구"} and (ages or parsed.get("age_group")):
                 if (
                     PEOPLE_COUNT.search(question)
@@ -275,9 +287,9 @@ def correct(question, parsed, today=None):
         kind = parsed.get("type")
         chosen = indicators.canonical_name(parsed.get("indicator") or "")
         parsed["grounded"] = (chosen in names) if chosen else None
-        if parsed["grounded"] is False and grounding._age_grounded(question, chosen):
-            # 이름 대신 지표를 정하는 연령 구간과 값의 꼴을 말했다
-            # ('일하는 연령 100명이 부양하는 노인')
+        if parsed["grounded"] is False and grounding.defined_grounded(question, chosen):
+            # 이름 대신 지표를 정하는 집단과 값의 꼴을 말했다
+            # ('일하는 연령 100명이 부양하는 노인' · '여성 100명에 남성 몇 명꼴')
             parsed["grounded"] = True
         parsed.pop("ungrounded_by", None)
         if parsed["grounded"] is False:
@@ -328,8 +340,9 @@ def correct(question, parsed, today=None):
     by_region_change = (
         not is_comp and not group_compare and grounding._read_region_list(question, parsed, fix)
     )
-    kind = parsed.get("type")
     reading._read_question(question, parsed, fix)
+    # 질문 문장으로 읽은 유형(순위 · 추이 · 원인)을 아래 시점 보정이 그대로 본다
+    kind = parsed.get("type")
 
     gender_question = HOUSEHOLD_MEMBER_GENDER.sub("가구", question)
     if sp and sp["name"] in BIRTH_RATIO_OPPOSITE:
@@ -559,6 +572,23 @@ def correct(question, parsed, today=None):
             parsed["movement_reason"] = next(iter(reasons)) if len(reasons) == 1 else ""
         if PCT_ASK.search(question):
             parsed["movement_ratio"] = True
+    elif (
+        (one_end := _movement_one_end(question))
+        and not parsed.get("indicators")
+        and not parsed.get("cross")
+        and parsed.get("type") in ("value", "compare", "rank")
+    ):
+        # 한쪽 끝(전출지 또는 전입지)만 정하고 다른 쪽을 순위로 물었다: 그 끝에서 오간 이동자 수의
+        # 시도 순위 ('서울에서 전출한 사람들이 가장 많이 옮겨 간 시도 세 군데')
+        parsed["movement_route"] = one_end
+        fix("indicator", "이동자 수", "한쪽 끝을 정한 이동의 다른 쪽 순위")
+        if parsed.get("type") != "rank":
+            fix("type", "rank", "한쪽 끝을 정한 이동의 다른 쪽 순위")
+        fix("regions", [r for r in one_end if r], "질문의 전출지 · 전입지")
+        if parsed.get("level") != "시도":
+            fix("level", "시도", "전출지 · 전입지별 이동은 시도 단위")
+        parsed["grounded"] = True
+        parsed.pop("unsupported", None)
     if mref and "y0" in mref and parsed.get("type") in ("value", "trend", "compare"):
         fix("type", "value", "시작 연월부터 종료 연월까지의 합계")
         fix("start_year", mref["y0"], "질문의 시작 연월")
@@ -637,6 +667,30 @@ def _movement_route(question):
     ):
         if question[end:start].strip() == "에서" and MOVE_TO.match(question, dest_end):
             return [origin, destination]
+    return None
+
+
+# '서울에서 전출한 사람들이 … 옮겨 간 시도' · '경기로 이사 온 사람은 어디에서 왔어'
+FROM_END = re.compile(r"\s*에서\s*(?:\S+\s*){0,3}?(?:전출|이사|이주|떠나|떠난|빠져|옮겨|나간|간\s)")
+TO_END = re.compile(r"\s*(?:으로|로)\s*(?:\S+\s*){0,3}?(?:전입|이사|이주|옮겨|온\s|들어)")
+OTHER_END = re.compile(r"어디(?:로|에서|서)|어느\s*(?:시도|지역|곳)")
+
+
+def _movement_one_end(question):
+    """전출지나 전입지 하나만 말하고 다른 쪽 지역을 순위로 묻는 이동 질문이면
+    [전출지, None] 또는 [None, 전입지]"""
+    if not MOVE_WORD.search(question) or MOVE_OTHER_TOPIC.search(question):
+        return None
+    mentions = indicators.region_mentions(question)
+    if len(mentions) != 1:
+        return None
+    rest = question[mentions[0][1] :]
+    if not (RANK_ASK.search(question) or OTHER_END.search(question)):
+        return None
+    if FROM_END.match(rest):
+        return [mentions[0][2], None]
+    if TO_END.match(rest):
+        return [None, mentions[0][2]]
     return None
 
 

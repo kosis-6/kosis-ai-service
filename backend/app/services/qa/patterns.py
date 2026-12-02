@@ -156,6 +156,22 @@ def asks_per_base(question: str) -> bool:
     return bool(PER_BASE_ANY.search(question))
 
 
+BASE_UNITS = {"십": 10, "백": 100, "천": 1000, "만": 10000}
+
+
+def asked_base(question: str) -> int | None:
+    """물은 기준 N ('인구 10만 명당' → 100000, '1천 명이' → 1000). 없으면 None"""
+    m = PER_BASE_ANY.search(question)
+    if not m:
+        return None
+    text = re.sub(r"[\s,]", "", re.match(PER_BASE_NUMBER, m.group().lstrip()).group())
+    digits = re.match(r"\d*", text).group()
+    value = int(digits) if digits else 1
+    for unit in text[len(digits) :]:
+        value *= BASE_UNITS[unit]
+    return value
+
+
 def asks_rate(question: str) -> bool:
     """건수가 아니라 비율 · 비중 · 기준 N명당 값을 묻는가"""
     return bool(PCT_ASK.search(question) or SHARE_ASK.search(question)) or asks_per_base(question)
@@ -220,6 +236,11 @@ PER_YEAR = re.compile(r"해마다|매년|연평균|1년에|한 해에")
 # 재작년 · 지지난해 안의 작년 · 지난해는 아님 ('재작년보다'는 전년 대비가 아니다)
 PREV_YEAR = re.compile(r"(?<![재지])(작년|전년|지난해)\s*(보다|대비|에 비해)")
 RATIO_ASK = re.compile(r"몇\s*배")
+# 두 값 가운데 어느 것이 큰지를 묻는 말 ('출생아랑 사망자 중 어느 쪽이 더 많았어?')
+WHICH_LARGER = re.compile(
+    r"(?:어느\s*(?:쪽|것|게|거|편)|뭐가|무엇이|어떤\s*(?:게|것)|누가|둘\s*중)"
+    r"[^?]*?(?:많|적|높|낮|크|작)"
+)
 REGISTERED_POPULATION = re.compile(r"주민\s*등록")
 SURVEY_ASK = [
     (
@@ -250,7 +271,8 @@ LEVEL_CITY = re.compile(r"전국\s*(의\s*)?시\s*(중|가운데)|시\s*단위")
 ASCENDING = re.compile(
     r"꼴찌|최하위|가장\s*(낮|적)|제일\s*(낮|적)|(?:낮은|적은|작은)\s*순|오름차순"
 )
-DESCENDING = re.compile(r"(높|많)(은|게|을)|상위|1등|1위|top", re.I)
+# '제일 많이 남는 시도'의 '많이'도 큰 순이다
+DESCENDING = re.compile(r"(높|많)(은|게|을|이)|상위|1등|1위|top", re.I)
 DECREASE = re.compile(r"낮|적은|적게|감소|줄|유출|빠져")
 TOP_N = re.compile(r"(상위|하위)\s*(\d+)|(\d+)\s*(곳|개|위까지)(?!\s*\S*\s*중)")
 RECENT = timeref.RECENT_N_YEARS
@@ -259,7 +281,16 @@ FEW_YEARS = r"요\s*몇\s*년|몇\s*년\s*(새|사이|동안)|근\s*몇\s*년"
 LATEST = re.compile(rf"최근|최신|현재|요즘|요새|지금|{FEW_YEARS}")
 THESE_DAYS = re.compile(rf"요즘|요새|{FEW_YEARS}")
 LATEST_KINDS = ("value", "compare", "rank")
-CHANGE_ASK = re.compile(r"추이|변화|변동|흐름|증감|추세|늘|줄|증가|감소|동안|사이|년간|그래프")
+# 바뀐 정도를 묻는 말 (이미 바뀐 것: '늘었어' · '많아졌어' · '증가했어'). 앞으로의 일('늘어날까')은
+# 예측(PREDICT)이다
+CHANGED = re.compile(
+    r"늘었|늘어났|늘어난|줄었|줄어들었|줄어든|증가했|증가한|감소했|감소한|"
+    r"많아졌|많아진|적어졌|적어진|높아졌|높아진|낮아졌|낮아진|올랐|떨어졌"
+)
+CHANGE_ASK = re.compile(
+    r"추이|변화|변동|흐름|증감|추세|늘|줄|증가|감소|동안|사이|년간|그래프"
+    rf"|{CHANGED.pattern}"
+)
 SPAN = re.compile(
     r"((?:19|20)\d{2})\s*년?\s*(대비|부터|에서|이랑|랑|하고|과|와|및)\s*((?:19|20)\d{2})\s*년"
 )

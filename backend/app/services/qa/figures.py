@@ -358,7 +358,78 @@ def _compute_lookup(q, sp, kind, regions, year, sex, ages):
     return {"status": "parse_error", "reason": f"알 수 없는 질문 유형: {kind}"}
 
 
+MOVE_TABLE = "DT_1B26003_A01"
+
+
+def _movement_rank(q, kind, sex, ages):
+    """전출지(또는 전입지) 하나를 정하고 다른 쪽 시도를 이동자 수로 줄 세운다.
+    전출지 · 전입지별 이동자수 표에서 다른 쪽 시도마다 값을 읽는다 (자기 시도 안 이동은 뺀다)"""
+    from app.services import dynamic_indicator as di
+
+    origin, destination = q["movement_route"]
+    fixed = origin or destination
+    if kind != "rank" or sex != "계" or ages or q.get("months") or q.get("months_each"):
+        return {
+            "status": "band_mismatch",
+            "reason": "전출지·전입지별 이동자 수 표에서 요청하신 조건의 순위를 계산할 수 없습니다.",
+        }
+    year = q.get("year")
+    reg = indicators.resolve_region(fixed, year)
+    if reg["status"] != "ok":
+        return reg
+    if reg["kind"] != "시도":
+        return {
+            "status": "no_region_level",
+            "final": True,
+            "reason": "전출지·전입지를 나눈 이동자 수는 시도 단위로 제공됩니다.",
+        }
+    dims, region_dim, _ = di.schema(MOVE_TABLE)
+    other = next(d for d in dims if d.no not in (0, region_dim))
+    base = {"table": MOVE_TABLE, "item_id": "T70", "level": "시도"}
+    when = year or lookup._years(base)[1]
+    sp = indicators.spec("이동자 수")
+    rows, first = [], None
+    for code, name in other.codes.items():
+        if code == "00" or code == reg["region_code"]:
+            continue
+        if origin:
+            # 전출지(표의 지역)를 정하고 전입지 칸마다
+            src, where = {**base, "filters": {f"c{other.no}_id": code}}, reg["display"]
+        else:
+            # 전입지 칸을 정하고 전출지(표의 지역)마다
+            src, where = {**base, "filters": {f"c{other.no}_id": reg["region_code"]}}, name
+        got = lookup.value({**sp, "sources": [src], "monthly_sources": []}, where, when, sex)
+        if got.get("status") != "ok" or got.get("value") is None:
+            continue
+        first = first or got
+        rows.append({"region": name, "value": got["value"]})
+    if not rows:
+        return {"status": "missing_data", "reason": "전출지·전입지별 이동자 수 자료가 없습니다."}
+    rows.sort(key=lambda r: -r["value"])
+    for i, r in enumerate(rows, 1):
+        r["rank"] = i
+    top = q.get("top") or len(rows)
+    side = "전입지" if origin else "전출지"
+    place = reg["display"]
+    label = f"{place}에서 옮겨 간 이동자 수" if origin else f"{_ro(place)} 옮겨 온 이동자 수"
+    return {
+        **{k: first[k] for k in ("source", "basis", "tbl_id", "url") if k in first},
+        "status": "ok",
+        "indicator": label,
+        "year": first.get("year", when),
+        "unit": first.get("unit") or "명",
+        "level": "시도",
+        "order": "높은 순",
+        "ranking": rows[:top],
+        "total_regions": len(rows),
+        "notes": [f"{reg['display']} 안에서 옮긴 사람은 빼고 {side}(시도)마다 센 값입니다"],
+        "asked": {**(q.get("asked") or {}), "top": q.get("top")},
+    }
+
+
 def _compute_movement(q, kind, sex, ages):
+    if None in q["movement_route"]:
+        return _movement_rank(q, kind, sex, ages)
     origin, destination = q["movement_route"]
     reason = q.get("movement_reason")
     if (
@@ -628,6 +699,45 @@ def _combine(parts, by=None):
     if by:
         out["split_by"] = by
     return out
+
+
+SEX_LABEL = {"남": "남자", "여": "여자"}
+
+
+def _larger_label(row, by_sex):
+    return SEX_LABEL.get(row.get("sex"), "") if by_sex else str(row.get("indicator") or "")
+
+
+def _with_larger(result, q):
+    """'어느 쪽이 더 많아'를 물었으면 두 값 가운데 큰 쪽 · 차이 · 몇 배를 첫 줄(lead)로 둔다.
+    지표 둘(출생아 · 사망자)이나 남녀 둘의 한 시점 값이고 단위 · 연도 · 지역이 같을 때만"""
+    if not (q.get("asked") or {}).get("which_larger") or result.get("status") != "ok":
+        return result
+    parts = result.get("split") or []
+    rows = [_leaves(p) for p in parts]
+    if len(parts) != 2 or any(len(r) != 1 for r in rows):
+        return result
+    a, b = rows[0][0], rows[1][0]
+    same = ("unit", "year", "region", "as_of")
+    if a.get("value") is None or b.get("value") is None or any(a.get(k) != b.get(k) for k in same):
+        return result
+    by_sex = result.get("split_by") != "indicator"
+    if not (_larger_label(a, by_sex) and _larger_label(b, by_sex)):
+        return result
+    big, small = (a, b) if a["value"] >= b["value"] else (b, a)
+    hi, lo = _larger_label(big, by_sex), _larger_label(small, by_sex)
+    gap = big["value"] - small["value"]
+    gap = round(gap, 2) if isinstance(gap, float) else gap
+    head = f"{_josa(str(a.get('indicator') or ''), '은는')} " if by_sex else ""
+    if gap == 0:
+        line = f"{head}{josa(hi, '과와')} {lo}가 같습니다."
+    else:
+        times = f" ({round(big['value'] / small['value'], 2)}배)" if small["value"] else ""
+        diff = wording._num(gap, big.get("unit") or "")
+        line = f"{head}{josa(hi, '이가')} {lo}보다 {diff} 많습니다{times}."
+    result["lead"] = line
+    result["verdict"] = {"larger": hi, "smaller": lo, "gap": gap}
+    return result
 
 
 def _common_year(parts):

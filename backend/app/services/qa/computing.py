@@ -265,9 +265,8 @@ def compute(q):
                 ]
             )
     if q.get("split_sex") and _splits_by_sex(q):
-        return figures._combine(
-            [compute({**q, "sex": s, "split_sex": False}) for s in ("남", "여")]
-        )
+        parts = [compute({**q, "sex": s, "split_sex": False}) for s in ("남", "여")]
+        return figures._with_larger(figures._combine(parts), q)
     result = _compute(q)
     result = _original_census_value(q, result)
     asked = q.get("asked") or {}
@@ -567,7 +566,7 @@ def _compute(q):
         if q.get("aggregate") == "sum" and kind == "value" and whole:
             if total := figures._sum_indicators(ok, q):
                 return total
-        result = figures._combine(ok, by="indicator")
+        result = figures._with_larger(figures._combine(ok, by="indicator"), q)
         if (q.get("asked") or {}).get("birth_pair"):
             ok[0].setdefault("notes", []).insert(0, BIRTH_PAIR_NOTE)
         missed = [n for n, p in zip(names, parts, strict=False) if p.get("status") != "ok"]

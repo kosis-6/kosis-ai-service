@@ -95,7 +95,10 @@ KINDS = (
     "until_now",
 )
 _N = r"(?<![\d~])(\d{1,2})\s*"
-SPAN_FROM = re.compile(r"((?:19|20)\d{2})\s*년\s*부터\s*(\d{1,2})\s*(?:개년|년)\s*(?:간|동안)")
+# 'Y년부터 · 이후 · 이래 N년 동안'
+SPAN_FROM = re.compile(
+    r"((?:19|20)\d{2})\s*년\s*(?:부터|이후|이래)\s*(\d{1,2})\s*(?:개년|년)\s*(?:간|동안)"
+)
 SPAN_UNTIL = re.compile(
     rf"(?:(?<!\d)(?P<year>(?:19|20)\d{{2}})(?:\s*년도?)?|"
     rf"(?P<relative>{'|'.join(word for word, _ in WORDS)}|(?<!\d)\d{{1,2}}\s*년\s*{AGO}))"

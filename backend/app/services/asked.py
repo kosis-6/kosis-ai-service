@@ -168,6 +168,21 @@ def _unasked(name: str, want: list[dict[str, Any]]) -> bool:
     return not any(_same(t["name"], name) or _same(t["span"], name) for t in want)
 
 
+def _covered(t: dict[str, Any], parsed: dict[str, Any], n_asked: int, n_parts: int) -> bool:
+    """이름이 달라도 답에 든 대상인가.
+    - 답이 두 지표를 나눈 값이면, 그 두 지표(분자 · 분모)만 말한 대상은 그 답에 들었다
+      ('등록된 외국인 중 결혼이민자' ↔ 결혼이민자 수 ÷ 등록외국인 수)
+    - 대상 하나를 물었고 답도 하나인데 대상 이름이 사전에 없으면 같은 것을 달리 부른 것일 수
+      있다. 다른 지표라는 근거가 없으니 빠졌다고 보지 않는다 ('외국인' ↔ 외국인주민 수)"""
+    cross = parsed.get("cross") or {}
+    operands = {cross.get(k) for k in ("num", "den", "plus")} - {None}
+    if operands:
+        said = {name for *_, name in indicators.find_in_text(t.get("span") or "")}
+        if t.get("name") in operands or (said and said <= operands):
+            return True
+    return n_asked == 1 and n_parts == 1 and not t.get("name")
+
+
 async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | None) -> dict | None:
     """물은 대상 가운데 답에 없는 것. 계획이 없거나 나란히 놓는 결합이 아니면 None (지금 경로).
     missing: 범위 안인데 답에 없는 대상의 구절, out: 범위 밖 대상의 구절,
@@ -184,6 +199,7 @@ async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | No
     inside = [t for t in want if t["scope"] != "out"]
     parts = answered(result)
     pairs, left = match(parts, inside)
+    left = [t for t in left if not _covered(t, parsed, len(inside), len(parts))]
     extra = [
         name
         for part, hit in pairs

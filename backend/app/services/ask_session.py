@@ -3233,6 +3233,10 @@ async def _table_for_asked_year(
     if not computed or computed.get("status") != "ok" or computed.get("clarification"):
         flow.add("대안 답변", "표 먼저", f"{cc.get('from')} 값을 통계표에서 못 냄 → 대안 그대로")
         return False
+    if other := _other_dictionary_indicator(parsed.get("indicator"), computed):
+        # 물은 해 · 연령의 값이라도 다른 지표를 센 칸이면 답이 아니다 ('출생아 수' ↔ '인구 수')
+        flow.add("대안 답변", "표 먼저", f"통계표 값이 다른 지표({other}) → 대안 그대로")
+        return False
     flow.add("대안 답변", "표 먼저", f"{cc.get('from')} 값이 있는 통계표로 답함 (대안 버림)")
     trace["replaced"] = {
         "indicator": parsed.get("indicator"),
@@ -3302,6 +3306,17 @@ def _year_found_elsewhere(res: dict, found: dict, asked: str = "") -> str | None
         return f"{when} 아래 통계표에 있습니다."
     have = f"기본 통계의 {name} 자료는 {span[0]}~{span[1]}년만 있지만"
     return f"{have}, {when} 아래 통계표에 있습니다."
+
+
+def _other_dictionary_indicator(asked: str | None, computed: dict) -> str | None:
+    """통계표로 계산한 답의 이름이 물은 사전 지표와 다른 사전 지표를 가리키면 그 이름.
+    이름이 사전에 없으면(표의 칸 이름) 다르다고 볼 근거가 없어 None"""
+    want = indicators.canonical_name(asked or "")
+    got = str((computed.get("result") or {}).get("indicator") or "")
+    named = {name for *_, name in indicators.find_in_text(got)}
+    if not want or not named or want in named:
+        return None
+    return ", ".join(sorted(named))
 
 
 async def _search_after(
