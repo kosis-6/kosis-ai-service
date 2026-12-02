@@ -62,6 +62,58 @@ def test_unitless_integer_in_answer_does_not_match_decimal():
     assert not dg.same_number(dg.numbers("0.799")[0], dg.numbers("1월 1일")[0])
 
 
+def _values(text):
+    return [(n.value, n.date) for n in dg.numbers(text)]
+
+
+def test_date_numbers_are_marked_not_dropped():
+    text = "2025년 전국의 총인구는 51,117,378명입니다. (각 연도 12월 31일 기준)"
+    assert _values(text) == [(2025, True), (51117378, False), (12, True), (31, True)]
+    # '12월 31일 기준'의 12를 정답 12.0으로 보지 않는다 (12/01)
+    exp = dg.expected_numbers("인구 통계 지표", "인구이동률 12.0% (인구 100명당 이동자)")
+    assert not dg.find_number(exp[0], dg.numbers(text), text)
+    # 기간 범위의 앞 숫자도 날짜다
+    assert _values("2021~2025년 1~8월 누적") == [(2021, True), (2025, True), (1, True), (8, True)]
+    # '월' 뒤가 아닌 'n일'은 기간 값이다
+    assert _values("평균 입원 12일") == [(12, False)]
+    # 날짜가 아닌 '년 · 세' 단위 값은 그대로 값이다
+    assert [v for v, _ in _values("차이 5.8년, 중위연령 51.9세, 1년 미만 46,835명")] == [
+        5.8,
+        51.9,
+        1,
+        46835,
+    ]
+
+
+def test_date_answer_matches_date():
+    # 정답 자체가 연도 · 달이면 날짜끼리 견준다
+    exp = dg.expected_numbers("", "2015년")
+    assert exp[0].num.value == 2015
+    assert dg.find_number(exp[0], dg.numbers("가장 많았던 해는 2015년입니다"), "")
+    month = dg.expected_numbers("", "1월")
+    text = "출생아가 가장 많은 달은 1월입니다"
+    assert dg.find_number(month[0], dg.numbers(text), text)
+    # 연도와 값이 함께 있으면 값이 정답이다
+    assert dg.expected_numbers("", "2015년 438,420명")[0].num.value == 438420
+
+
+def test_ratio_needs_times_unit():
+    exp = dg.expected_numbers(
+        "비교", "주간인구 405,978명, 상주인구 116,631명. 차이 289,347명, 3.48배"
+    )
+    ratio = next(e for e in exp if e.label == "배수")
+    good, bad = "낮 인구는 밤 인구의 3.48배입니다", "낮 인구는 밤 인구의 3.48%입니다"
+    assert dg.find_number(ratio, dg.numbers(good), good)
+    assert not dg.find_number(ratio, dg.numbers(bad), bad)
+
+
+def test_only_ratio_asked():
+    assert dg.only_ratio_asked("2010년 서울 중구 낮 인구가 밤 인구의 몇 배였어?")
+    assert not dg.only_ratio_asked("출생아랑 사망자 중 어느 쪽이 몇 배 더 많아?")
+    assert not dg.only_ratio_asked("서울과 부산 인구 차이는 몇 명이고 몇 배야?")
+    assert not dg.only_ratio_asked("서울과 부산 인구 비교해줘")
+
+
 def test_ratio_not_found_from_source_text():
     exp = dg.expected_numbers("비교", "서울 0.632명, 부산 0.739명. 차이 +0.107명 (부산이 1.17배)")
     answer = "부산이 0.107명 높습니다. ※ 가임여성 1명당 명 · 각 연도 1월 1일 기준"
