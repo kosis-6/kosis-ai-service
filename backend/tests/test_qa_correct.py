@@ -2388,3 +2388,15 @@ def test_second_and_later_births_over_birth_order_share(monkeypatch, question: s
     p = qa.correct(question, parsed(indicator="출산순위별 출생 구성", type="composition"), TODAY)
     assert p["indicator"] == "둘째 이상 출생아 수"
     assert p["type"] == "value"
+
+
+def test_group_scope_is_shared_with_the_other_measure(monkeypatch) -> None:
+    # '시도별'이 뒤 지표에 이어지지 않으면 합계출산율은 전국 값 하나가 되어 산점도를 못 그린다
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    q = "2025년 시도별 고령인구 비율과 합계출산율 산점도로"
+    pairs = dict(qa.separate_measures(q))
+    assert pairs["합계출산율 산점도로"] == "2025년 시도별 합계출산율 산점도로 알려줘"
+    assert pairs["시도별 고령인구 비율"] == "2025년 시도별 고령인구 비율 알려줘"
+    assert qa.measure_question(q, "합계출산율") == "2025년 시도별 합계출산율 산점도로"
+    # '연도별'의 '도별'은 지역 묶음이 아니다
+    assert qa.measure_question("연도별 출생아 수와 사망자 수", "사망자 수") == "사망자 수"
