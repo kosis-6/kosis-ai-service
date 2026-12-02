@@ -30,11 +30,34 @@ RECENT_N_YEARS = re.compile(
 )
 
 
+RELATIVE_SPANS = ("recent", "span", "compare_ago")
+
+
+def relative_start(q: dict, hi: int) -> int | None:
+    """길이만 말한 기간('5년 동안' · '최근 5년' · '5년 전이랑 비교')의 시작 해를 이 자료의 마지막
+    해(hi)에서 다시 센다. 질문 이해는 지표를 모른 채 전체 자료의 마지막 해(data_end)에서 세어
+    시작을 적어 두는데, 자료가 그보다 일찍 끝나는 지표는 끝만 당겨지고 시작은 그대로라 한 해가
+    빠진다 (2025년 기준 '5년 동안' = 2021~, 자료가 2024년까지면 2021~2024 네 해). 끝이 밀린 만큼
+    시작도 같이 민다. 사용자가 시작 · 끝 해를 말했으면(○년부터 N년 · ○년까지) None"""
+    if q.get("end_year"):
+        return None
+    refs = [r for r in q.get("time_refs") or [] if r.get("kind") in RELATIVE_SPANS and r.get("n")]
+    if len(refs) != 1:
+        return None
+    ref = refs[0]
+    whole = ref["kind"] != "compare_ago"  # '5년 전'은 마지막 해에서 5를 빼고, '5년 동안'은 5개 해
+    if q.get("start_year") != data_end() - ref["n"] + whole:
+        return None  # 질문 이해가 이 표현에서 센 시작이 아니다 (다른 근거로 정해진 해)
+    return hi - ref["n"] + whole
+
+
 def lookup_trend_years(q: dict, lo: int, hi: int, year: int) -> tuple[int, int]:
     asked = q.get("asked") or {}
     if recent := asked.get("recent"):
         return hi - recent + 1, hi
     end = hi if asked.get("since") else min(q.get("end_year") or year, hi)
+    if (moved := relative_start(q, hi)) is not None:
+        return moved, end
     if start := q.get("start_year"):
         return start, end
     if asked.get("streak") or asked.get("from_start"):
