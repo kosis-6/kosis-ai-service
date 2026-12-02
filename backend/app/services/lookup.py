@@ -610,12 +610,28 @@ def _pick(spec, level, y0, y1, sex):
             "available_years": [lo, hi],
             "latest_month": [y, m],
         }
-    return None, {
+    out = {
         "status": "out_of_range",
         "indicator": spec["name"],
         "reason": f"{spec['name']} 자료는 {lo}~{hi}년만 있습니다.",
         "available_years": [lo, hi],
     }
+    if y0 == y1 > hi and kind_of(spec) == "count" and (m := _ytd_month(spec, level, y1, sex)):
+        # 연간 자료가 아직 없는 해: 월별 자료가 공표된 달 (대안 답변이 1월~그달 합으로 답한다)
+        out["latest_month"] = [y1, m]
+    return None, out
+
+
+def _ytd_month(spec, level, year, sex) -> int | None:
+    """그해 월별 자료가 공표된 마지막 달. 그해 월별 값이 없거나 월별 출처가 없으면 None"""
+    src = _pick_monthly(spec, level, sex)
+    if src is None:
+        return None
+    try:
+        _, last = _month_range(src["table"], _items(src))
+    except (StatsTableMissing, StatsNotLoadedError):
+        return None  # 월별 표가 적재되지 않음: 연간 범위 안내만
+    return last % 100 if last and last // 100 == year else None
 
 
 def _latest_month(sources) -> int | None:

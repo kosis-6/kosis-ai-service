@@ -56,7 +56,8 @@ def _single_year(q: dict) -> int | None:
 
 
 def year_swap(q: dict, result: dict) -> Swap | None:
-    """그해에 없던 지역 → 생긴 해, 수록 기간 전 연도 → 첫해. 미래 연도는 바꾸지 않는다"""
+    """그해에 없던 지역 → 생긴 해, 수록 기간 전 연도 → 첫해, 연간 자료가 아직 없는 해 → 월별
+    자료가 공표된 달까지의 합. 월별 자료도 없는 미래 연도는 바꾸지 않는다"""
     y = _single_year(q)
     if y is None:
         return None
@@ -69,7 +70,16 @@ def year_swap(q: dict, result: dict) -> Swap | None:
         why = f"{josa(where, '은는')} {born}년에 생겼고"
         return Swap("연도", f"{y}년", f"{born}년", {"year": born}, lead, why=why, because=status)
     if status == "out_of_range" and (span := result.get("available_years")):
-        lo, _ = span
+        lo, hi = span
+        last = result.get("latest_month") or []
+        this_year = len(last) == 2 and last[0] == y and not q.get("months")
+        if isinstance(hi, int) and y > hi and this_year:
+            # 연간 자료가 아직 없는 해: 월별 자료가 공표된 달까지의 합 (건수 지표만 lookup 이 단다)
+            m = last[1]
+            span_text = f"1~{m}월" if m > 1 else "1월"
+            lead = f"{y}년 연간 자료는 아직 없어 공표된 {y}년 {span_text} 누적 값으로 답합니다."
+            change = {"months": [1, m]}
+            return Swap("기간", f"{y}년 연간", f"{y}년 {span_text}", change, lead, because=status)
         if not isinstance(lo, int) or y >= lo:
             return None
         what = result.get("indicator") or "이 통계"

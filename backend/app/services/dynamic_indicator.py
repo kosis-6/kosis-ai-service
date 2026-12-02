@@ -33,7 +33,8 @@ from app.services import (
     table_cache,
 )
 from app.services.memory_cache import MISSING, MemoryCache
-from app.services.qa.patterns import SUPPRESSED_GUIDE, SUPPRESSED_WHY
+from app.services.qa import measures as qa_measures
+from app.services.qa.patterns import CHANGE_ASK, SUPPRESSED_GUIDE, SUPPRESSED_WHY
 
 logger = logging.getLogger(__name__)
 HIDDEN_TEXT = "비공개(X)"  # 값이 'X'(비밀보호)인 칸을 답에 적는 말 ('자료 없음'과 나눈다)
@@ -1496,12 +1497,18 @@ class BandMiss:
     dim_name: str
     labels: list[str]
     dim_no: int = -1
+    # 가장 가까운 칸 묶음 {"codes", "label", "asked"} (대안 답변이 이 칸으로 다시 계산한다)
+    cover: dict | None = None
+    # 연령 구간 축의 칸 구간들 (substitute.band_swap 이 가장 가까운 연령 구간을 고른다)
+    ranges: list[list[int | None]] | None = None
 
     def __str__(self) -> str:
         return f"'{self.item}'에 맞는 {self.dim_name} 구간 없음"
 
 
 MEASURE_UNIT = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d+)?\s*(kg|cm|개월|년(?:\s*반)?|g)(?!도)", re.I)
+# 때를 말하는 말 뒤의 '년' · '개월' 조건은 기간이다 ('최근 3년 이내')
+PERIOD_BEFORE = re.compile(r"(?:최근|최신|지난|요즘|요새|앞으로|향후|과거)\s*$")
 
 
 def _unit_norm(text: str) -> str:
@@ -1512,6 +1519,36 @@ def _band_unions(plan: Plan) -> list[band.Union]:
     return [band.Union(no, tuple(codes), label) for no, (codes, label) in plan.bands.items()]
 
 
+def condition_asks(text: str) -> list[tuple[band.Band, str]]:
+    """글의 단위 있는 조건 (체중 · 임신 주수 · 혼인 · 동거 기간). 연도 범위와 때를 말하는 '년'
+    구간('최근 3년 이내' · '23~24년')은 기간이라 뺀다"""
+    out = []
+    for b, shown in band.measure_asks(text):
+        if b.unit in ("년", "개월"):
+            if b.unit == "년" and any(v is not None and v >= 1900 for v in (b.lo, b.hi)):
+                continue
+            point = b.lo is not None and b.lo == b.hi  # 한 점은 '두 해 사이' 기간이 아니다
+            if not point and shown in text and qa_measures._period_band(text, b, shown):
+                continue
+            head = shown.split()[0]
+            if (at := text.find(head)) > 0 and PERIOD_BEFORE.search(text[:at]):
+                continue
+            # 바로 뒤가 변화를 말하면 기간이다 ('3년 이상 연속 감소' · '5년 넘게 줄어든')
+            rest = text[text.find(shown) + len(shown) :].split() if shown in text else []
+            if rest and (rest[0].startswith("연속") or CHANGE_ASK.search(rest[0])):
+                continue
+        out.append((b, shown))
+    return out
+
+
+def _cover(text: str, d: Dim) -> dict | None:
+    """글의 조건 중 이 분류의 구간 축에 해당하는 것의 가장 가까운 칸 묶음"""
+    for ask, shown in condition_asks(text):
+        if band.axis_ask(d, ask) is not None and (got := band.nearest_cover(d, ask)):
+            return {"codes": got[0], "label": got[1], "asked": shown}
+    return None
+
+
 def _band_miss(texts: list[str], dims: list[Dim], region_dim: int | None) -> BandMiss | None:
     for text in texts:
         for m in MEASURE_UNIT.finditer(_unit_norm(text)):
@@ -1519,10 +1556,95 @@ def _band_miss(texts: list[str], dims: list[Dim], region_dim: int | None) -> Ban
             for d in dims:
                 if d.no == region_dim or d.is_age():
                     continue
-                named = [n for c, n in d.codes.items() if c != d.total() and unit in _unit_norm(n)]
+                # 숫자와 단위로 된 구간 칸만 ('1년미만' · '3.0 - 3.4㎏'). 낱말 속 글자('유소년')는
+                # 아니다
+                named = [
+                    n
+                    for c, n in d.codes.items()
+                    if c != d.total() and re.search(rf"\d\s*{unit}", _unit_norm(n))
+                ]
                 if len(named) >= 2:
-                    return BandMiss(m[0], d.name, named, d.no)
+                    return BandMiss(m[0], d.name, named, d.no, cover=_cover(text, d))
     return None
+
+
+def band_fit(question: str, tbl_id: str, spec: dict) -> "str | BandMiss | substitute.Swap | None":
+    """계산할 칸이 질문의 단위 있는 조건('3.2kg 이상' · '7년 6개월 만에')과 맞는가.
+    - 표에 그 단위의 분류가 아예 없으면 이유 (조건을 버린 전체 값을 내지 않게)
+    - 그 분류에서 칸을 고르지 않았거나(합계) 고른 칸이 조건과 겹치지 않으면 BandMiss (가장 가까운
+      칸 묶음을 담아 대안 답변으로)
+    - 고른 칸이 조건과 겹치지만 같지 않으면 바꾼 조건 (첫 문장에 밝힌다)"""
+    asks = condition_asks(question)
+    if not asks:
+        return None
+    dims, region_dim, _ = schema(tbl_id)
+    try:
+        title = lookup._table(tbl_id)["tbl_nm"]
+    except Exception:
+        title = ""
+    src = (spec.get("sources") or [{}])[0]
+    parts = spec.get("parts_op") or {}
+    axes = [
+        next((x for x in dims if x.no != region_dim and band.axis_ask(x, ask) is not None), None)
+        for ask, _ in asks
+    ]
+    for (ask, shown), d in zip(asks, axes, strict=True):
+        if d is not None and sum(x is d for x in axes) > 1:
+            continue  # 한 분류의 구간 여럿 ('2.5kg 미만과 4kg 이상'): 견주기 · 나열은 보지 않는다
+        if d is None:
+            said = [title, *(n for x in dims if x.no != region_dim for n in x.codes.values())]
+            unit = re.escape(ask.unit)
+            if not any(re.search(rf"\d\s*{unit}|\(\s*{unit}\s*\)", _unit_norm(t)) for t in said):
+                return f"질문의 '{shown}' 조건으로 나눈 분류가 이 표에 없음"
+            continue
+        if parts.get("col") == d.col:
+            if parts.get("op") != "sum":
+                continue  # 칸마다 이름을 단 답 (비교 · 나열): 칸 이름이 조건을 밝힌다
+            codes = list(parts.get("codes") or [])
+        else:
+            got = src.get("item_id") if d.no == 0 else (src.get("filters") or {}).get(d.col)
+            codes = [got] if isinstance(got, str) else list(got or [])
+        fit = band.cover_fit(d, ask, codes) if codes and codes != [d.total()] else None
+        if fit is not None and fit.exact:
+            continue
+        cover = _cover(question, d)
+        nearer = bool(fit and cover and band.cover_gap(d, ask, cover["codes"]) < fit.gap)
+        if fit is None or not fit.overlaps or nearer:
+            # 고른 칸이 없거나 겹치지 않거나, 더 가까운 칸 묶음이 있다 ('1년 6개월 안에'의 '1년'
+            # 글자로 '1년' 칸만 고름 → '2년 미만'): 가장 가까운 칸 묶음으로 대안 답변
+            labels = [n for c, n in d.codes.items() if c != d.total()]
+            return BandMiss(shown, d.name, labels, d.no, cover=cover)
+        return _band_swap(shown, band.cover_label(d, codes, band.axis_ask(d, ask).unit))
+    return None
+
+
+def _item_age_band(
+    parsed: dict, dims: list[Dim], region_dim: int | None
+) -> "tuple[list[str], str] | BandMiss | None":
+    """연령 구간이 분류가 아니라 항목 칸인 표('모의 연령별 출생아수(명):15-19세' · '20-24세(명)'):
+    물은 연령 구간을 그 항목 칸들의 합으로 잇는다 → (칸 코드, 이름). 정확히 덮지 못하면 표의
+    연령 구간들을 담은 BandMiss (가장 가까운 구간으로 대안 답변)"""
+    ages = parsed.get("ages") or []
+    if len(ages) != 1 or region_dim == 0 or _has_age_dim(dims, region_dim):
+        return None
+    item = dims[0]
+    ranges = sorted(
+        {b for n in item.codes.values() if (b := lookup.parse_age(n))}, key=lambda b: b[0]
+    )
+    if len(ranges) < 2:
+        return None
+    lo, hi = ages[0]
+    asked = indicators.age_label((lo, hi))
+    ask = band.Band(float(lo), None if hi is None else float(hi), "세")
+    if codes := band.union_codes(item, ask, age=True):
+        return list(codes), asked
+    labels = [n for n in item.codes.values() if lookup.parse_age(n)]
+    return BandMiss(asked, "연령", labels, 0, ranges=[list(b) for b in ranges])
+
+
+def _band_swap(asked: str, label: str) -> "substitute.Swap":
+    lead = f"표에 {asked} 구간이 없어 가장 가까운 {label} 값으로 답합니다."
+    return substitute.Swap("구간", asked, label, {}, lead, because="band_mismatch")
 
 
 def uncovered(
@@ -1761,7 +1883,9 @@ def _item_left(
     if any(word in r or r in word for r in read):
         return False
     is_age = lookup.parse_age(item) or qa.extract_ages(item)
-    if is_age and parsed.get("ages") and plan.age_dim is not None:
+    # 연령은 연령 분류나, 연령 구간이 항목 칸인 표의 항목 칸 묶음(_item_age_band)이 담았다
+    item_ages = 0 in plan.bands and lookup.parse_age(plan.bands[0][1])
+    if is_age and parsed.get("ages") and (plan.age_dim is not None or item_ages):
         return False
     return not (
         any(word in w for w in ("남자", "여자", "남성", "여성")) and plan.sex_dim is not None
@@ -2336,6 +2460,8 @@ def build(
         # 구간 말의 경계 수만 칸 이름과 맞았다 ('37주 미만'의 '37주' 칸): 구간 밖 칸이다
         or not set(literal[u.dim_no]) & set(u.codes)
     }
+    for no, (codes, label) in ((slots or {}).get("band_cover") or {}).items():
+        bands[int(no)] = (list(codes), label)  # 대안 답변: 가장 가까운 구간의 칸 묶음
     for no, (codes, tiled) in _child_count_cells(question, dims, {region_dim}, tbl_nm).items():
         if tiled and no not in bands:
             # 자녀 수 범위를 나눠 덮은 칸들 ('3명 이상' → 3명 + 4명 + 5명 이상): 구간 합으로 더한다
@@ -2364,6 +2490,12 @@ def build(
     # 숫자 구간('3kg 이상')도 정의어처럼 조건이다: 그 단위의 축이 없는 표는 조건을 버린 값을 낸다
     if unplaced := band.unplaced_asks(" ".join([question, *items]), dims, region_dim):
         return None, f"질문의 '{unplaced[0]}'을 이 표의 칸으로 만들 수 없음"
+    item_ages = None if 0 in bands else _item_age_band(parsed, dims, region_dim)
+    if isinstance(item_ages, BandMiss):
+        return None, item_ages
+    if item_ages:
+        bands[0] = item_ages
+        choose_parsed = {**choose_parsed, "ages": None}  # 연령은 항목 칸이 담았다
     plan, why = choose(
         question,
         choose_parsed,
@@ -2447,6 +2579,8 @@ def build(
     unit, whole = _unit(tbl_id, plan.pick[0], _unit_cells(plan, dims, region_dim))
     unit = _member_unit(plan, dims, _name_unit(plan, dims, unit or ""))
     counted = unit in COUNT_UNITS and whole
+    if item_ages and len(item_ages[0]) > 1 and not counted:
+        return None, "비율 · 평균 칸은 연령 구간 여럿을 더할 수 없음"
     picked_names = [d.codes[c] for d in dims if (c := plan.pick.get(d.no)) in d.codes]
     if (
         counted
@@ -2498,6 +2632,7 @@ def build(
         **projection,
         **({"couple": True} if plan.couple else {}),
         **({"elsewhere": elsewhere} if (elsewhere := _elsewhere(parsed, places, mentions)) else {}),
+        **({"ages_in_filters": True} if item_ages else {}),
     }
     if len(child_counts := agegroup.child_counts(question)) == 1:
         spec["child_count"] = list(next(iter(child_counts)))
@@ -2536,8 +2671,14 @@ def build(
                 codes = lookup._age_codes(src, tuple(parsed["ages"][0]))
             except lookup.AgeMismatch:
                 codes = None
-            if codes and (
-                why := part_within_whole(src, src["age_dim"] + "_id", codes, src["age_total"])
+            if codes and not counted and len(codes) > 1:
+                return None, "비율 · 평균 칸은 연령 구간 여럿을 더할 수 없음"
+            # 칸 여럿을 더하는 건수만 부분 ≤ 전체를 본다: 비율 칸 하나(65~69세 사망률)는 전체
+            # 연령 비율보다 클 수 있다
+            if (
+                codes
+                and counted
+                and (why := part_within_whole(src, src["age_dim"] + "_id", codes, src["age_total"]))
             ):
                 return None, why
             if codes:
@@ -3513,6 +3654,8 @@ async def _compute_target(
             "table_words": [entry.get("tbl_nm"), entry.get("target")],
             "topic": u.get("topic"),
         }
+        if cover := entry.get("band_cover"):  # 대안 답변: 가장 가까운 구간의 칸 묶음
+            slots["band_cover"] = cover
         return slots, handoff_notice(entry, u, combine, found.get("notice"))
 
     def wants_llm(res, ask, sub: dict) -> bool:
@@ -4024,9 +4167,11 @@ async def _compute_target(
             name = entry.get("tbl_nm") or entry["tbl_id"]
             return ask_answer(question, q, entry["tbl_id"], name, ask)
 
-    for res, _, _ in outcomes:
-        if res and (res.get("result") or {}).get("population_limit"):
-            return res
+    limited = next(
+        (r for r, _, _ in outcomes if r and (r.get("result") or {}).get("population_limit")), None
+    )
+    if limited is not None and (multi or _population_swap(question, limited) is None):
+        return limited
 
     if multi:
         for entry, (res, _, _) in zip(entries, outcomes, strict=True):
@@ -4067,8 +4212,10 @@ async def _compute_target(
         return res
 
     computed = {e["tbl_id"]: res for e, (res, _, _) in zip(entries, outcomes, strict=True)}
-    if (swapped := await _substituted(entries, q, run, trace, computed)) is not None:
+    if (swapped := await _substituted(entries, q, run, trace, computed, question)) is not None:
         return swapped
+    if limited is not None:
+        return limited
 
     attempts = [
         {"entry": e, "res": res, "skip": (sub["dynamic"] or [{}])[0].get("skip")}
@@ -4093,10 +4240,36 @@ async def _compute_target(
 MAX_SUBSTITUTE = 3  # 대안 답변을 찾아볼 후보 표 수 (순위 순)
 
 
-def _band_mismatch_swap(q: dict, res: dict | None):
-    """물은 조건 그대로 계산한 답이 연령 구간 불일치면 가장 가까운 구간 (사전 경로와 같은 규칙)"""
+def _population_swap(question: str, res: dict | None) -> "substitute.Swap | None":
+    """표가 일정 나이 이상만 집계해 막힌 비율. 질문이 모집단을 말하지 않았으면('… 중' · '전체' ·
+    나이가 없음) 표가 집계하는 사람 안의 비율로 답하고 첫 문장에 밝힌다 ('출퇴근할 때 자가용 쓰는
+    사람 비율' → 15세 이상 통근 인구 중). 모집단을 말했으면 그 모집단이 아니라 답변 불가로 둔다"""
     result = (res or {}).get("result") or {}
-    if (res or {}).get("status") != "band_mismatch" or not result.get("available_band_ranges"):
+    limit = result.get("population_limit")
+    if not limit or not PCT_ASK.search(question or ""):
+        return None
+    if (
+        len(WITHIN.split(question, maxsplit=1)) == 2
+        or WHOLE_POPULATION.search(question)
+        or qa.resolved_ages(question)
+    ):
+        return None
+    name = result.get("source") or "이 통계"
+    lead = f"'{name}' 표는 {limit}만 집계해 {limit} 기준으로 답합니다."
+    return substitute.Swap(
+        "모집단", "전체", limit, {"population_ok": True}, lead, because="population_limit"
+    )
+
+
+def _band_mismatch_swap(q: dict, res: dict | None):
+    """물은 조건 그대로 계산한 답이 구간 불일치면 가장 가까운 구간. 연령은 사전 경로와 같은 규칙,
+    단위 있는 구간(체중 · 기간)은 계산이 고른 가장 가까운 칸 묶음 (band_cover)"""
+    result = (res or {}).get("result") or {}
+    if (res or {}).get("status") != "band_mismatch":
+        return None
+    if cover := result.get("band_cover"):
+        return _band_swap(cover["asked"], cover["label"])
+    if not result.get("available_band_ranges"):
         return None
     swap = substitute.band_swap(q, result)
     if swap is None or swap.before == swap.after:
@@ -4124,11 +4297,17 @@ def _latest_old_table(entry: dict, now_asked: bool) -> "substitute.Swap":
 
 
 async def _substituted(
-    entries: list[dict], q: dict, run, trace: dict, computed: dict | None = None
+    entries: list[dict],
+    q: dict,
+    run,
+    trace: dict,
+    computed: dict | None = None,
+    question: str = "",
 ) -> dict | None:
-    """후보 표가 조건 하나(연령 구간 · 지역 단위)만 못 맞추면 그 조건을 가장 가까운 것으로 바꿔
-    계산한다 (대안 답변, docs/clarify_refusal_spec_2026-11-27.md). computed: 표마다 물은 조건
-    그대로 계산한 답 — 검사는 통과했는데 계산이 연령 구간 불일치(band_mismatch)로 끝난 표도 본다"""
+    """후보 표가 조건 하나(연령 구간 · 단위 있는 구간 · 지역 단위 · 나이 제한 모집단)만 못
+    맞추면 그 조건을 가장 가까운 것으로 바꿔 계산한다 (대안 답변,
+    docs/clarify_refusal_spec_2026-11-27.md). computed: 표마다 물은 조건 그대로 계산한 답 —
+    검사는 통과했는데 계산이 구간 불일치(band_mismatch)로 끝난 표도 본다"""
     from app.core.config import get_settings
 
     if not get_settings().alternative_answer or q.get("substituted"):
@@ -4142,7 +4321,10 @@ async def _substituted(
         if swap is None and age_items:
             bands = await run_in_threadpool(_age_bands, entry["tbl_id"])
             swap = substitute.table_band_swap(q, checks, bands, name)
-        if swap is None and (swap := _band_mismatch_swap(q, (computed or {}).get(entry["tbl_id"]))):
+        computed_res = (computed or {}).get(entry["tbl_id"])
+        if swap is None:
+            swap = _population_swap(question, computed_res)
+        if swap is None and (swap := _band_mismatch_swap(q, computed_res)):
             # 검사는 연령 ✔였는데 계산해 보니 표 구간과 안 맞음 ('23~27세' · 5세 구간 표).
             # 사전 경로처럼 표 경로도 가까운 구간으로 대안을 낸다
             age_items = [
@@ -4156,7 +4338,17 @@ async def _substituted(
         if swap.name == "연령":
             fixed["checks"].update((f"item:{item}", True) for item in age_items)
             fixed["swap_items"] = dict.fromkeys(age_items, swap.after)
-        else:
+        elif swap.name == "구간":
+            # 단위 있는 구간: 계산이 고른 가장 가까운 칸 묶음으로, 그 조건을 말한 검색 항목은 새
+            # 구간 이름으로 바꿔 칸 잇기에 넘긴다
+            cover = computed_res["result"]["band_cover"]
+            fixed["band_cover"] = {cover["dim_no"]: (cover["codes"], cover["label"])}
+            asked = _unit_norm(cover["asked"].removesuffix(" 이내"))
+            items = [k.removeprefix("item:") for k in checks if k.startswith("item:")]
+            changed = [i for i in items if asked in _unit_norm(i)]
+            fixed["checks"].update((f"item:{item}", True) for item in changed)
+            fixed["swap_items"] = dict.fromkeys(changed, cover["label"])
+        elif swap.name == "지역":
             fixed["checks"]["region_level"] = True
         before = len(trace.get("dynamic") or [])
         res = await run(fixed, {**q, **swap.change, "substituted": True})
@@ -4458,6 +4650,8 @@ async def _try(
     parts = [tbl_id, f"칸={step['cells']} ({how})" if step.get("cells") else ""]
     if got := step.get("partial"):
         parts.append(f"칸만 바로 받음 (요청 {got['requests']}번)")
+    if changed := step.get("band_changed"):
+        parts.append(f"구간 {changed}")
     parts.append(step.get("skip") or "")
     flow.add("표 칸으로 계산", outcome, " · ".join(p for p in parts if p))
     return res, ask
@@ -4468,7 +4662,9 @@ async def _try_once(
 ):
     step = {"tbl_id": tbl_id, **({"forced": forced} if forced else {})}
     trace["dynamic"].append(step)
-    if _checks_population(question, kind := parsed.get("type")):
+    kind = parsed.get("type")
+    # population_ok: 표의 나이 제한을 밝히고 그 모집단으로 답하는 대안 답변 (_population_swap)
+    if not parsed.get("population_ok") and _checks_population(question, kind):
         tbl_nm = (slots or {}).get("table_name")
         if not tbl_nm:
             try:
@@ -4483,6 +4679,18 @@ async def _try_once(
             return population_limit_answer(parsed, tbl_id, org_id, tbl_nm, limit), None
     extra = {"fetch_sem": fetch_sem} if fetch_sem is not None else {}
     spec, why = await _build(tbl_id, org_id, question, parsed, step, forced, slots, **extra)
+    band_changed = None
+    if spec is not None:
+        # 고른 칸(규칙 · 칸 고르기 LLM · 잇기)이 질문의 단위 있는 구간 조건과 맞는지 한 곳에서 본다
+        try:
+            fit = await run_in_threadpool(band_fit, question, tbl_id, spec)
+        except Exception:
+            logger.exception("구간 조건 확인 실패: %s", tbl_id)
+            fit = None
+        if isinstance(fit, substitute.Swap):
+            band_changed = fit
+        elif fit is not None:
+            spec, why = None, fit
     if isinstance(why, BandMiss):
         step["skip"] = str(why)
         return await run_in_threadpool(band_answer, parsed, tbl_id, why), None
@@ -4501,6 +4709,10 @@ async def _try_once(
             step["named"] = {"rule": nc["rule"], "llm": spec["name"]}
     if spec.get("ignore_ages") and notice:
         notice = AGE_NOTICE.sub("", notice).strip(" .") or None  # 연령 칸 없는 표라 연령을 뺐다
+    if band_changed and notice:
+        # 바꾼 구간은 첫 문장이 밝힌다: 표 찾기의 '그 조건을 충족하지 않습니다' 안내는 뺀다
+        kept = [s for s in notice.split(". ") if band_changed.before not in s]
+        notice = ". ".join(kept) or None
     notice = table_notice(notice, bool(spec.get("couple")))
     if notice and (notice := notice.strip(" .")):
         spec["note"] = f"{spec['note'].rstrip(' .')}. {notice}"
@@ -4511,7 +4723,7 @@ async def _try_once(
         res["trace"] = trace
         step["status"] = res["status"]
         if res["status"] == "ok":
-            return res, None
+            return _band_marked(res, band_changed, step), None
         step["skip"] = res.get("answer", "")[:60]
         step["skip_kind"] = SKIP_MISSING if res["status"] == "missing_data" else SKIP_CELLS
         if (got := res.get("result") or {}).get("suppressed"):
@@ -4547,9 +4759,19 @@ async def _try_once(
             except Exception:
                 logger.exception("비공개 칸의 더 넓은 구분 값 읽기 실패: %s", tbl_id)
         return None, None
-    if res["status"] in ("ok", "out_of_range", "band_mismatch"):
+    if res["status"] == "ok":
+        return _band_marked(res, band_changed, step), None
+    if res["status"] in ("out_of_range", "band_mismatch"):
         return res, None
     return None, None
+
+
+def _band_marked(res: dict, swap: "substitute.Swap | None", step: dict) -> dict:
+    """질문의 구간과 다른 칸으로 계산했으면 바꾼 조건을 첫 문장에 밝힌다 (대안 답변)"""
+    if swap is None:
+        return res
+    step["band_changed"] = f"{swap.before} → {swap.after}"
+    return substitute.mark_response(res, swap)
 
 
 TOP_N = re.compile(r"(?:top|상위)\s*(\d+)|(\d+)\s*(?:위|개|가지)까지", re.I)
@@ -4930,6 +5152,12 @@ def band_answer(parsed: dict, tbl_id: str, miss: BandMiss) -> dict:
         "url": indicators.kosis_url(tbl_id),
         "method": "dynamic",
     }
+    if miss.cover:
+        result["band_cover"] = {"dim_no": miss.dim_no, **miss.cover}
+    if miss.ranges:
+        result["available_band_ranges"] = miss.ranges
+        # 비율인지(가장 가까운 구간을 하나만 고를지)는 표 이름이 아니라 물은 지표로 본다
+        result["indicator"] = parsed.get("indicator") or tbl["tbl_nm"]
     return {
         "status": "band_mismatch",
         "answer": f"{qa.summary(result)}\n\n{qa.render(result)}".strip(),

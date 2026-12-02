@@ -3989,3 +3989,19 @@ def test_total_plus_a_non_sex_cell_refused_when_data_does_not_tell(fake_table, m
     q = "2006년 경상남도 국제결혼 이주자에 그 자녀까지 다 합치면 몇 명이었어?"
     spec, why = d.build("MIG", q, {**BASE, "regions": ["경상남도"], "year": 2006})
     assert spec is None and "합계에 들었는지 알 수 없음" in why
+
+
+def test_rate_cell_of_one_age_band_skips_the_part_within_whole_check(fake_table) -> None:
+    """비율 칸(65~69세 사망률)은 전체 연령 비율보다 클 수 있다: 칸 하나면 부분 ≤ 전체를 보지
+    않고, 비율 칸 여럿은 더하지 않는다. 건수는 그대로 본다"""
+    fake_table["units"]["DT_1PL1502"] = ("십만명당", False)
+    fake_table["rows"]["rows"] = [(9.0, 2.0)]
+    q = {**BASE, "ages": [[65, 69]]}
+    spec, why = d.build("DT_1PL1502", "2020년 서울 65~69세 1인가구", q)
+    assert spec is not None, why
+    spec, why = d.build("DT_1PL1502", "2020년 서울 65~74세 1인가구", {**q, "ages": [[65, 74]]})
+    assert spec is None and why == "비율 · 평균 칸은 연령 구간 여럿을 더할 수 없음"
+    fake_table["units"]["DT_1PL1502"] = ("가구", True)
+    d.CHECKS.clear()
+    spec, why = d.build("DT_1PL1502", "2020년 서울 65~69세 1인가구", q)
+    assert spec is None and "분자가 분모보다 큰" in why
