@@ -1588,3 +1588,17 @@ def test_cells_split_by_sex_count_as_male_and_female_values() -> None:
 def test_unmarried_parent_words_reach_unmarried_parent_tables(word) -> None:
     # '미혼'만 보고 혼인상태 표로 펼치면 미혼모 · 미혼부 표를 놓친다
     assert "미혼모 미혼부" in se.synonyms.keyword_text(f"세종시 20대 초반 {word} 몇 명이야?")
+
+
+@pytest.mark.parametrize(
+    ("question", "words"),
+    [
+        ("결혼하고 1년 6개월 안에 태어난 아기 몇 명이야?", "결혼생활기간별 출생"),
+        ("결혼 후 2년 안에 낳은 아이", "결혼생활기간별 출생"),
+        ("같이 산 지 7년 6개월 만에 갈라선 부부 몇 쌍이야?", "혼인지속기간별 이혼"),
+    ],
+)
+def test_marriage_durations_said_in_numbers_reach_duration_tables(question, words) -> None:
+    # 사전의 '결혼하고 몇 년'은 글자로만 맞아 숫자로 말한 기간에 걸리지 않았다
+    assert words in se.synonyms.keyword_text(question)
+    assert "결혼생활기간" not in se.synonyms.keyword_text("부산에서 10년 살다 이사")

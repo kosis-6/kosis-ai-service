@@ -269,3 +269,16 @@ def test_duration_band_swap_is_a_disclosed_change_for_the_judge() -> None:
     }
     assert ask_session._disclosed_change(swapped, {"verdict": "retry", "reason": "조건이 빠짐"})
     assert not ask_session._disclosed_change(swapped, {"verdict": "retry", "reason": "기간이 다름"})
+
+
+def test_region_change_named_in_a_shape_verdict_is_disclosed() -> None:
+    """판정이 이름표를 '형태가 다름'으로 붙였어도 바꾼 지역(충청북도)을 짚었으면 밝힌 대안이다.
+    바꾼 값을 짚지 않은 '형태가 다름'은 지금처럼 다시 본다"""
+    from app.services import ask_session
+
+    cc = {"name": "지역", "from": "충청북도 청주시", "to": "충청북도"}
+    res = {"status": "ok", "result": {"changed_condition": cc}}
+    named = {"reason": "형태가 다름", "missing": "청주시의 값을 물었으나 충청북도 전체 값으로 답함"}
+    assert ask_session._disclosed_change(res, named)
+    other = {"reason": "형태가 다름", "missing": "순위를 물었으나 값 하나로 답함"}
+    assert not ask_session._disclosed_change(res, other)

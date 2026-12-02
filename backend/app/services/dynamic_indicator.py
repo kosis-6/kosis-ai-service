@@ -4323,6 +4323,15 @@ def _band_mismatch_swap(q: dict, res: dict | None):
     return swap
 
 
+def _province_only(tbl_id: str) -> bool:
+    """표의 지역이 시도 단위까지만 있는가"""
+    try:
+        return schema(tbl_id)[2] == "시도"
+    except Exception:
+        logger.exception("표의 지역 단위 확인 실패: %s", tbl_id)
+        return False
+
+
 def _age_bands(tbl_id: str) -> list[tuple[int, int | None]]:
     dims, region_dim, _ = schema(tbl_id)
     for d in dims:
@@ -4363,6 +4372,11 @@ async def _substituted(
         checks = entry.get("checks") or {}
         name = entry.get("tbl_nm") or ""
         swap = substitute.table_region_swap(q, checks, indicators.resolve_region, name)
+        if swap is None and not checks and await run_in_threadpool(_province_only, entry["tbl_id"]):
+            # 통계표 찾기가 조건을 확인하지 않은 후보(검토가 '주제 없음'이라 했지만 이유가 지역
+            # 단위였다): 표가 시도까지만 있으면 시군구 질문은 지역 단위만 ✘로 본다
+            no_level = {"region_level": False}
+            swap = substitute.table_region_swap(q, no_level, indicators.resolve_region, name)
         age_items = substitute.age_band_items(checks)
         if swap is None and age_items:
             bands = await run_in_threadpool(_age_bands, entry["tbl_id"])
@@ -4412,9 +4426,10 @@ async def _substituted(
             flow.add(
                 "대안 답변", "비공개", f"{entry['tbl_id']} {swap.before} → {swap.after} 칸이 X"
             )
-            return await run_in_threadpool(
+            res = await run_in_threadpool(
                 _suppressed_from, {**q, **swap.change}, entry["tbl_id"], hidden
             )
+            return _swapped_before_suppressed(res, swap)
         if ok:
             trace["substitute"] = log
             trace.setdefault("handoff", {})["used"] = {
@@ -5324,6 +5339,16 @@ def _suppressed_from(parsed: dict, tbl_id: str, step: dict) -> dict:
     if step.get("x_reason"):
         extra["reason"] = step["x_reason"]
     return suppressed_answer(parsed, tbl_id, cells, **extra)
+
+
+def _swapped_before_suppressed(res: dict, swap: "substitute.Swap") -> dict:
+    """조건을 가장 가까운 칸으로 바꿔 봤는데 그 칸도 비공개(X)다: 바꿔 본 사실을 첫 줄에 밝힌다
+    ('17~19세' → '15~19세' 칸이 X). 밝히지 않으면 안내의 칸이 질문과 다른 까닭을 알 수 없다"""
+    lead = f"표에 {swap.before} 칸이 없어 가장 가까운 {swap.after} 칸을 보았습니다."
+    res["answer"] = f"{lead} {res.get('answer') or ''}".strip()
+    if isinstance(res.get("result"), dict):
+        res["result"]["tried_instead"] = {"name": swap.name, "from": swap.before, "to": swap.after}
+    return res
 
 
 def ask_answer(question, parsed, tbl_id, tbl_nm, ask: Ask, forced=None) -> dict:

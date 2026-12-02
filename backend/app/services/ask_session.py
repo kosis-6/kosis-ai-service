@@ -3648,6 +3648,8 @@ def _keep(found: dict) -> dict:
 
 
 # 대안 답변에서 바꾼 조건 → 그 조건 때문에 판정이 낼 이유
+# 바꾼 값을 판정 글이 짚었으면 밝힌 대안으로 보는 이유 이름표 (_disclosed_change)
+SHAPE_OR_TARGET = frozenset({"조건이 빠짐", "대상이 다름", "형태가 다름"})
 CHANGE_REASONS = {
     "연도": {"기간이 다름"},
     "연령": {"조건이 빠짐", "대상이 다름"},
@@ -3683,6 +3685,15 @@ def _disclosed_change(res: dict, verdict: dict) -> bool:
     나눈 답은 값마다 같은 조건을 바꿨을 때 (substitute.common_change)"""
     cc = substitute.common_change(res.get("result")) or {}
     if verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set()):
+        return True
+    # 이유 이름표는 다르게 붙였지만('형태가 다름') 판정 글이 바꾼 값을 짚었다 ('청주시를 물었으나
+    # 충청북도 전체 값으로 답함'): 밝힌 대안에 관한 것이다
+    said = f"{verdict.get('missing') or ''} {verdict.get('reason') or ''}"
+    if (
+        cc.get("to")
+        and verdict.get("reason") in SHAPE_OR_TARGET
+        and str(cc["to"]).replace("년", "") in said
+    ):
         return True
     # 질문 조건보다 넓은 칸으로 답하고 밝혔다 (조정 이혼 → 재판이혼, di._mark_broader)
     if (res.get("result") or {}).get("broader") and verdict.get("reason") in {

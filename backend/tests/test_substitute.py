@@ -411,7 +411,9 @@ def test_table_alternative_stops_when_the_first_swapped_cell_is_suppressed(monke
         {"tbl_id": "T2", "tbl_nm": "옛 표", "kind": "a", "checks": dict(checks)},
     ]
     out = asyncio.run(dynamic_indicator._substituted(entries, {"ages": [[18, 23]]}, run, trace))
-    assert out == {"status": "missing_data", "suppressed": "T1", "cells": "항목 가"}
+    # 바꿔 본 칸을 첫 줄에 밝힌다 (_swapped_before_suppressed)
+    lead = "표에 18~23세 칸이 없어 가장 가까운 20~24세 칸을 보았습니다."
+    assert out == {"status": "missing_data", "suppressed": "T1", "cells": "항목 가", "answer": lead}
     assert ran == ["T1"] and trace["handoff"]["suppressed"] == "T1"
 
 
@@ -549,3 +551,12 @@ def test_dictionary_answer_with_asked_conditions_beats_a_table_alternative():
     assert not ask_session._exact_over_alternative(exact, {"status": "ok", "result": {"value": 1}})
     assert not ask_session._exact_over_alternative(swapped, swapped)
     assert not ask_session._exact_over_alternative(exact, None)
+
+
+def test_suppressed_alternative_says_which_cell_was_tried():
+    """가장 가까운 칸으로 바꿔 봤는데 그 칸도 비공개면, 바꿔 본 칸을 첫 줄에 밝힌다"""
+    swap = sb.Swap("연령", "17~19세", "15~19세", {"ages": [[15, 19]]}, "")
+    res = {"status": "missing_data", "answer": "질문한 조건의 칸은 값이 'X'입니다.", "result": {}}
+    out = dynamic_indicator._swapped_before_suppressed(res, swap)
+    assert out["answer"].startswith("표에 17~19세 칸이 없어 가장 가까운 15~19세 칸을 보았습니다.")
+    assert out["result"]["tried_instead"] == {"name": "연령", "from": "17~19세", "to": "15~19세"}
