@@ -160,6 +160,64 @@ def test_case1_mixed_value_and_failure_keeps_first_answer(monkeypatch: pytest.Mo
     assert res["answer"].endswith(ask_session.CAUTION)
 
 
+def _partial_answer() -> dict:
+    """지표 둘 중 하나만 계산하고, 못 구한 지표는 답 끝에 밝힌 답"""
+    res = _first_answer()
+    res["answer"] = (
+        "2020년 서울 출생아 수는 47,445명입니다.\n"
+        "※ 고령자 가구 비율은 통계표에서 바로 계산하지 못했습니다"
+    )
+    res["result"] = {"status": "ok", "value": 47445, "missed": ["고령자 가구 비율"]}
+    return res
+
+
+MISSED = {
+    "reason": "대상이 다름",
+    "missing": "고령자 가구 비율에 대한 정보가 누락됨",
+    "verdict": "retry",
+}
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        (None, "다음 후보 표", {"status": "partial_match", "clarification": None}),
+        (
+            {
+                **_first_answer(),
+                "status": "no_joint_table",
+                "answer": "함께 담은 표 없음",
+                "trace": {},
+            },
+            "다음 후보 표",
+            None,
+        ),
+    ],
+)
+def test_disclosed_missing_measure_keeps_the_answered_one(monkeypatch, outcome) -> None:
+    """판정이 짚은 것이 못 구했다고 밝힌 지표면, 다시 찾아도 못 구했을 때 답한 지표를 버리지 않는다
+    (다시 찾은 것이 값 없음 · 답변 불가 어느 쪽이든)"""
+    _judge(monkeypatch, MISSED)
+    _actions(monkeypatch, agent_action.RETABLE)
+    _retry(monkeypatch, outcome)
+    res = _run(_partial_answer())
+    assert (
+        res["status"] == "ok"
+        and "47,445" in res["answer"]
+        and "계산하지 못했습니다" in res["answer"]
+    )
+    assert res["trace"]["answer_judge"]["end"]["case"] == "처음 답 그대로 (밝히고 못 구한 지표)"
+
+
+def test_other_complaints_on_a_partial_answer_still_become_a_refusal(monkeypatch) -> None:
+    """판정이 밝힌 지표가 아닌 다른 것을 짚고 다시 계산도 값을 못 내면 지금처럼 답변 불가다"""
+    _judge(monkeypatch, RETRY)
+    _actions(monkeypatch, agent_action.RETABLE)
+    _retry(monkeypatch, (None, "다음 후보 표", {"status": "partial_match", "clarification": None}))
+    res = _run(_partial_answer())
+    assert res["status"] == "partial_match" and "47,445" not in res["answer"]
+
+
 def test_no_attempt_at_all_keeps_first_answer_with_caution(monkeypatch: pytest.MonkeyPatch) -> None:
     """첫 행동이 give_up 이면 값을 못 낸 것이 아니라 시도하지 않은 것 → 답변 불가로 바꾸지 않는다"""
     _judge(monkeypatch, RETRY)

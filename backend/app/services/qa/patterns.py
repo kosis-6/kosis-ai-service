@@ -275,6 +275,18 @@ ASCENDING = re.compile(
 DESCENDING = re.compile(r"(높|많)(은|게|을|이)|상위|1등|1위|top", re.I)
 DECREASE = re.compile(r"낮|적은|적게|감소|줄|유출|빠져")
 TOP_N = re.compile(r"(상위|하위)\s*(\d+)|(\d+)\s*(곳|개|위까지)(?!\s*\S*\s*중)")
+
+
+def said_order(question: str) -> bool | None:
+    """질문 말이 정한 순위 순서: 낮은 순이면 True, 높은 순이면 False, 말이 없으면 None.
+    새 질문과 이어 묻기가 같은 말로 순서를 정한다 (변경 추출이 순서를 빼면 앞 순서가 남는다)"""
+    if ASCENDING.search(question) or ((m := TOP_N.search(question)) and m[1] == "하위"):
+        return True
+    if DESCENDING.search(question) and not DECREASE.search(question):
+        return False
+    return None
+
+
 RECENT = timeref.RECENT_N_YEARS
 UNIT_SUFFIX = re.compile(r"\s*\([^()]*\)\s*$")
 FEW_YEARS = r"요\s*몇\s*년|몇\s*년\s*(새|사이|동안)|근\s*몇\s*년"

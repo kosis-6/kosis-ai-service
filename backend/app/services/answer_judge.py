@@ -74,9 +74,13 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         shown = top or len(p["ranking"])
         names = ", ".join(str(x.get("region")) for x in p["ranking"][:3])
         tied = [x for x in p["ranking"] if x.get("rank") == 1]
+        order = p.get("order") or "높은 순"
+        # 낮은 순 순위의 앞 N곳은 하위 N곳이다. '상위'로 적으면 판정이 "하위를 물었는데 상위를
+        # 답함"으로 막는다
+        end = "하위" if "낮은" in order else "상위"
         line = (
-            f"형태: {p.get('level') or ''} 순위 ({p.get('order') or '높은 순'}), "
-            f"전체 {p.get('total_regions')}곳 중 상위 {shown}곳을 답함 (위에서부터 {names})"
+            f"형태: {p.get('level') or ''} 순위 ({order}), "
+            f"전체 {p.get('total_regions')}곳 중 {end} {shown}곳을 답함 (위에서부터 {names})"
         )
         if len(tied) > 1:
             # 값이 같아 공동 1위인 지역들: "하나를 물었는데 둘을 답함"으로 막지 않게
@@ -315,15 +319,7 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
             f"함께 물었지만 뺀 지표: {names} (인구 통계 제공 범위 밖이라 빼고 답 끝에 밝힘)"
         )
     if len(parts) > 1:
-        if len({p.get("sex") for p in parts}) > 1:
-            how = "남 · 여 따로"
-        elif len({p.get("region") for p in parts}) > 1:
-            how = "지역마다"
-        elif len({p.get("indicator") for p in parts}) > 1:
-            how = "지표마다"
-        else:
-            how = "여러 값"
-        lines.insert(0, f"(답을 {how} 계산해 함께 보여 줌: {len(parts)}개)")
+        lines.insert(0, f"(답을 {_split_how(parts)} 계산해 함께 보여 줌: {len(parts)}개)")
         if v := result.get("verdict"):
             # which_larger (multi_indicator._larger): 어느 쪽이 큰지 판정까지 한 답
             lines.append(f"형태: 두 값 비교 — 큰 쪽 판정 ({v.get('line')})")
@@ -337,11 +333,32 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
     return "\n".join(lines)
 
 
+def _split_how(parts: list[dict[str, Any]]) -> str:
+    """나눠 답한 값들이 무엇으로 나뉘었는가. 남 · 여는 값들에 남과 여가 함께 있을 때만이다: 지표가
+    다른 값('출생아 수'와 '개 보유 가구')은 성별 칸이 '계'와 빈 값으로 달라도 남녀로 나눈 것이
+    아니다 (남녀로 나눴다고 적으면 판정이 '전체 수로 답해야 함'으로 막는다)"""
+    axes = []
+    if len({p.get("indicator") for p in parts}) > 1:
+        axes.append("지표")
+    if len({p.get("region") for p in parts}) > 1:
+        axes.append("지역")
+    if {"남", "여"} <= {p.get("sex") for p in parts}:
+        axes.append("남 · 여")
+    if axes == ["남 · 여"]:
+        return "남 · 여 따로"
+    return f"{' · '.join(axes)}마다" if axes else "여러 값"
+
+
+BOTH_AND_COMPARE = "형태: 두 값을 각각 답하고 비교도 덧붙임"
+
+
 def _two_values(parts: list[dict[str, Any]]) -> str | None:
     """값 두 개를 따로 답한 결과(남 · 여, 지역 둘)의 큰 쪽 · 차이 한 줄. 아니면 None.
     대상(지표)이 같을 때만 비교한다: 단위만 같은 다른 지표('출생아 수랑 외국인주민 수', 둘 다
     명)에 '큰 쪽 · 차이'를 붙이면 판정이 '두 값을 물었는데 비교로 답함 → 형태가 다름'으로 걸어
-    다시 계산하고 보고서에 담을 수 없는 답이 됐다 (11/29)"""
+    다시 계산하고 보고서에 담을 수 없는 답이 됐다 (11/29).
+    두 값을 각각 답한 위에 비교를 덧붙인 것이라고 적는다: '두 값 비교'라고만 적으면 판정이 두 값을
+    물은 질문('서울 인구와 부산 인구')을 "비교로 답함 → 형태가 다름"으로 막는다"""
     if len(parts) != 2 or any(not isinstance(p.get("value"), (int, float)) for p in parts):
         return None
     a, b = parts
@@ -356,11 +373,11 @@ def _two_values(parts: list[dict[str, Any]]) -> str | None:
         return str(p.get("region") or p.get("indicator") or "값")
 
     if a["value"] == b["value"]:
-        return f"형태: 두 값 비교 — {label(a)}와 {label(b)}가 같음"
+        return f"{BOTH_AND_COMPARE} — {label(a)}와 {label(b)}가 같음"
     hi, lo = (a, b) if a["value"] > b["value"] else (b, a)
     gap = hi["value"] - lo["value"]
     gap_text = f"{gap:,}" if float(gap).is_integer() else f"{round(gap, 2):,}"
-    return f"형태: 두 값 비교 — 큰 쪽 {label(hi)} (차이 {gap_text}{hi.get('unit') or ''})"
+    return f"{BOTH_AND_COMPARE} — 큰 쪽 {label(hi)} (차이 {gap_text}{hi.get('unit') or ''})"
 
 
 def time_read(parsed: dict[str, Any] | None, result: dict[str, Any] | None) -> str:

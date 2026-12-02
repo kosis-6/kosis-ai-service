@@ -1669,6 +1669,18 @@ def test_rank_follow_ups_change_scope_and_order_without_llm(talk: Talk) -> None:
     assert talk.answered[-1]["sido"] == "서울" and talk.answered[-1].get("top") is None
 
 
+def test_rank_follow_up_reads_the_order_from_the_question(talk: Talk) -> None:
+    """'하위 3곳' 뒤 '상위 5곳은?': 변경 추출이 순서를 빼도 질문 말대로 높은 순이다"""
+    talk.parsed = {**BASE, "type": "rank", "regions": [], "start_year": None, "end_year": None}
+    talk.say("2024년 시도별 혼인 건수 순위")
+    talk.say("하위 3곳은?", request_type="change", changes={"top": 3, "ascending": True})
+    assert talk.answered[-1]["ascending"] is True
+    talk.say("상위 5곳은?", request_type="change", changes={"top": 5})
+    assert talk.answered[-1]["ascending"] is False and talk.answered[-1]["top"] == 5
+    talk.say("2023년은?", request_type="change", changes={"year": 2023})
+    assert talk.answered[-1]["ascending"] is False
+
+
 def test_period_length_follow_up_keeps_conditions_without_llm(talk: Talk) -> None:
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.fail_when = lambda p: bool((p.get("asked") or {}).get("recent"))
@@ -3377,6 +3389,25 @@ def test_talk_split_summary_only_follows_the_old_rule(monkeypatch) -> None:
 def _split(*names: str) -> dict:
     parts = [{"status": "ok", "indicator": n, "ranking": []} for n in names]
     return {"status": "ok", "result": {"status": "ok", "split_by": "indicator", "split": parts}}
+
+
+def test_composite_rate_limit_is_not_replaced_by_the_dictionary_answer(monkeypatch) -> None:
+    """복합 계산이 HCX 호출 제한에 걸리면 사전 답(다른 모양의 답)으로 내려가지 않고 올린다:
+    api 가 '잠시 후 다시'(429)로 답한다"""
+    from app.services import composite
+    from app.services.hcx_client import RATE_LIMIT_CODE, HcxError
+
+    async def found(*args, **kwargs):
+        return {}
+
+    async def limited(*args, **kwargs):
+        raise HcxError(RATE_LIMIT_CODE, "Too many requests", 429)
+
+    monkeypatch.setattr(table_guide, "find_tables", found)
+    monkeypatch.setattr(composite, "answer", limited)
+    res = {"status": "ok", "parsed": {}, "trace": {}}
+    with pytest.raises(HcxError):
+        asyncio.run(s._composite("고령인구 비율이 전국보다 높은 시도는?", res, None))
 
 
 def test_composite_answer_that_drops_an_indicator_keeps_the_dictionary() -> None:

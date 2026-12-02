@@ -127,8 +127,11 @@ def test_definition_word_axis_by_title_or_other_names(monkeypatch) -> None:
     )  # fmt: skip
     title = "시군구/ 모의 평균 출산연령, 모의 연령별(5세간격) 출생"
     assert band.find(["고령산모 출생아 수"], [items], None) == []
+    # 맨 위 칸이 '45-49세'에서 끝나면 35세 이상을 다 덮지 못한다 (50세 이상이 빠진다)
+    assert band.find(["고령산모 출생아 수"], [items], None, title) == []
+    items.codes["T9"] = "50세이상(명)"
     assert band.find(["고령산모 출생아 수"], [items], None, title) == [
-        band.Union(0, ("T6", "T7", "T8"), "고령산모(35세 이상)", defined=True)
+        band.Union(0, ("T6", "T7", "T8", "T9"), "고령산모(35세 이상)", defined=True)
     ]
     # 숫자 범위는 정의어가 아니다
     assert band.find(["동거 20년 이상 이혼"], [COHABIT], None)[0].defined is False
@@ -152,3 +155,16 @@ def test_defined_words_point_to_their_axes() -> None:
     assert band.defined_axes(["2024년 서울 고령산모 비율"]) == ["모의 연령"]
     assert band.defined_axes(["황혼이혼 건수"]) == ["결혼생활기간", "동거기간"]
     assert band.defined_axes(["2024년 서울 고령인구 비율"]) == []
+
+
+def test_open_range_without_an_axis_in_its_unit_is_unplaced() -> None:
+    """'3kg 이상'인데 표에 kg 축이 없으면 그 조건을 칸으로 만들 수 없다. 사람 나이('세')와 양쪽이
+    닫힌 범위('2016~2025년', 연도일 수 있음)는 보지 않는다"""
+    items = Dim(0, "항목", {"T1": "출생아수(명)", "T2": "합계출산율"})
+    weight = Dim(
+        2, "출생시 체중별", {"0": "계", "1": "2.5㎏미만", "2": "2.5 - 2.9㎏", "3": "3.0㎏이상"}
+    )
+    assert band.unplaced_asks("2024년 3kg 이상 출생아 수", [items], None) == ["3kg 이상"]
+    assert band.unplaced_asks("2024년 3kg 이상 출생아 수", [items, weight], None) == []
+    assert band.unplaced_asks("65세 이상 인구", [items], None) == []
+    assert band.unplaced_asks("2016~2025년 출생아 수", [items], None) == []

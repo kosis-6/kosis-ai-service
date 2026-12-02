@@ -24,6 +24,54 @@ def test_gate_reads_the_llm_verdict_and_fails_closed(monkeypatch) -> None:
     assert "error" in trace["composite_gate"]
 
 
+def test_rate_limit_is_raised_instead_of_answering_another_shape(monkeypatch) -> None:
+    """HCX 호출 제한이면 복합인지 · 어떻게 계산할지 모르는 채로 지금 경로의 답을 내지 않고 올린다.
+    다른 실패(응답 오류 등)는 지금처럼 복합이 아니라고 보거나 None"""
+    from app.services.hcx_client import RATE_LIMIT_CODE, HcxError
+
+    def limited():
+        return HcxError(RATE_LIMIT_CODE, "Too many requests", 429, retry_after=3)
+
+    async def gate_limited(question):
+        raise limited()
+
+    monkeypatch.setattr(composite, "_gate", gate_limited)
+    with pytest.raises(HcxError):
+        asyncio.run(composite.is_composite("질문", {}))
+
+    found = {"handoff": {"status": "ok", "targets": [{"span": "인구", "scope": "in"}]}}
+
+    async def plan_limited(question, spans, record):
+        raise limited()
+
+    async def plan_broken(question, spans, record):
+        raise HcxError("50000", "server error", 500)
+
+    monkeypatch.setattr(composite, "plan", plan_limited)
+    with pytest.raises(HcxError):
+        asyncio.run(composite.answer("인구 증가율 상위 3개 시군구", {}, found, {}))
+    monkeypatch.setattr(composite, "plan", plan_broken)
+    assert asyncio.run(composite.answer("인구 증가율 상위 3개 시군구", {}, found, {})) is None
+
+    async def two_steps(question, spans, record):
+        return {
+            "steps": [
+                {"op": "get", "indicator": 0, "regions": "all", "years": ["2025"]},
+                {"op": "filter", "of": 0, "cond": {"above": "전국"}},
+            ],
+            "answer": {"step": 1},
+        }
+
+    class LimitedGetter(composite.Getter):
+        async def __call__(self, ind, regions, years, sex=None):
+            raise limited()
+
+    monkeypatch.setattr(composite, "plan", two_steps)
+    monkeypatch.setattr(composite, "Getter", LimitedGetter)
+    with pytest.raises(HcxError):
+        asyncio.run(composite.answer("인구가 전국보다 높은 시도는?", {}, found, {}))
+
+
 def test_simple_plan_goes_back_to_the_usual_path() -> None:
     one_sum = [
         {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
@@ -293,7 +341,9 @@ def test_answer_runs_plan_and_falls_back_to_none_on_failure(monkeypatch) -> None
         and out["result"]["value"] == 1.0
         and out["result"]["region"] == "서울"
     )
-    assert "상위 1: 서울" in out["answer"] and out["parsed"]["composite"] is True
+    # 앞 단계 결과는 계획의 설명(why)이 아니라 실행한 계산으로 적는다
+    assert "지표0 변화 높은 순 상위 1곳: 서울" in out["answer"]
+    assert out["parsed"]["composite"] is True
     assert [s["tbl_id"] for s in out["sources"]] == ["DT_0", "DT_1"]
     assert trace["composite"]["gets"] == 2
     assert asyncio.run(composite.answer("하위 1개 시도의 B 비중", {}, found, {})) is None
@@ -384,6 +434,43 @@ def test_filter_result_is_a_condition_list_not_a_ranking() -> None:
     assert r0["as_of"] == "2021년→2025년" and r0["ranking"] == []
     assert "0건 초과인 시도는 없습니다 (전체 16곳 중)" in qa.summary(r0)
     assert "latest" not in qa.summary(r0)
+
+
+def test_answer_without_a_year_says_it_used_the_latest_data(monkeypatch) -> None:
+    """연도를 말하지 않은 질문은 단순 답처럼 가장 최근 자료로 답했다고 밝히고, 판정도 그 시점을
+    본다"""
+    from app.services import answer_judge
+
+    found = {"handoff": {"status": "ok", "targets": [{"span": "고령인구 비율", "scope": "in"}]}}
+
+    async def fake_plan(question, spans, record):
+        return {
+            "steps": [
+                {"op": "get", "indicator": 0, "regions": "all", "years": ["2025"]},
+                {"op": "filter", "of": 0, "cond": {"above": "전국"}},
+            ],
+            "answer": {"step": 1},
+        }
+
+    class FakeGetter(composite.Getter):
+        async def __call__(self, ind, regions, years, sex=None):
+            self.calls += 1
+            rows = {"전남": {"2025": 28.46}, "서울": {"2025": 19.4}, "전국": {"2025": 21.21}}
+            return Table(rows, unit="%", label="고령인구 비율")
+
+    monkeypatch.setattr(composite, "plan", fake_plan)
+    monkeypatch.setattr(composite, "Getter", FakeGetter)
+    monkeypatch.setattr(composite, "_is_sido", lambda name: True)  # 지역 마스터(DB) 없이
+    note = "가장 최근 자료인 2025년 기준으로 답했습니다"
+    q = "고령인구 비율이 전국보다 높은 시도는?"
+    out = asyncio.run(composite.answer(q, {"level": "시도"}, found, {}))
+    assert note in out["result"]["notes"] and note in out["answer"]
+    judged = answer_judge.user_text(q, {}, out["result"])
+    assert f"실제로 쓴 자료 시점: {note}" in judged
+
+    said = "2025년 고령인구 비율이 전국보다 높은 시도는?"
+    out = asyncio.run(composite.answer(said, {"level": "시도", "year": 2025}, found, {}))
+    assert note not in out["result"]["notes"]
 
 
 def test_filter_question_is_recognized_without_the_gate() -> None:
