@@ -234,6 +234,19 @@ def _both_sides(current: str | None, name: str, question: str) -> bool:
     return True
 
 
+def ratio_pair(count_name: str | None) -> str | None:
+    """수 지표의 비율 짝 ('1인 가구 수' → '1인 가구 비율'). 사전에 없으면 None"""
+    sp = indicators.spec(count_name) if count_name else None
+    if sp is None or lookup.kind_of(sp) != "count":
+        return None
+    base = re.sub(r"\s*수$", "", sp["name"])
+    for name in (f"{base} 비율", f"{base} 비중"):
+        sibling = indicators.canonical_name(name)
+        if sibling and sibling != sp["name"] and sibling in indicators.specs():
+            return sibling
+    return None
+
+
 def _ratio_sibling(question, parsed, fix):
     current = indicators.canonical_name(parsed.get("indicator") or "")
     sp = indicators.spec(current) if current else None

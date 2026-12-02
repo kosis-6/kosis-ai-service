@@ -2355,3 +2355,21 @@ def test_qualified_population_phrase_is_not_total_population() -> None:
     assert other("참전유공자 인구")
     assert not other("전체 인구")
     assert not other("인구 증감률")
+
+
+def test_ratio_pair_chosen_by_understanding_is_not_overwritten_with_the_count(monkeypatch) -> None:
+    """질문의 글자는 수 지표의 별칭인데 질문 이해가 그 비율 짝을 골랐다: 수와 비율 가운데 무엇을
+    물었는지는 뜻을 읽어야 안다. 수로 덮어쓰면 비율을 물은 말에 수만 답한다"""
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    p = qa.correct("1인 가구 중 비율은?", parsed(indicator="1인 가구 비율"), TODAY)
+    assert p["indicator"] == "1인 가구 비율"
+    # 질문 이해가 수를 골랐으면 그대로 수
+    p = qa.correct("1인 가구 몇 가구야?", parsed(indicator="1인 가구 수"), TODAY)
+    assert p["indicator"] == "1인 가구 수"
+    # 짝이 아닌 다른 지표로 샌 것은 지금처럼 글자로 찾은 지표로 바꾼다
+    p = qa.correct("1인 가구 몇 가구야?", parsed(indicator="합계출산율"), TODAY)
+    assert p["indicator"] == "1인 가구 수"
+    # 지표 안의 일부를 나눠 묻는 말('○○ 중 여성 비율')은 그 지표의 비율 짝이 아니다: 지금처럼
+    # 수로 두고 통계표의 칸으로 계산하게 넘긴다
+    p = qa.correct("1인 가구 중 여성 비율은?", parsed(indicator="1인 가구 비율", sex="여"), TODAY)
+    assert p["indicator"] == "1인 가구 수" and p.get("unsupported") is True
