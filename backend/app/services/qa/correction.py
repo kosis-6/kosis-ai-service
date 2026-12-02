@@ -247,14 +247,12 @@ def correct(question, parsed, today=None):
             )
             if parsing._both_sides(current, name, question):
                 names = names | {current}
-            elif (
-                current
-                and current == parsing.ratio_pair(name)
-                and not (parsing._within_after(question, name) and _splits_group(parsed, ages))
-            ):
-                # 질문의 글자는 수 지표의 별칭('혼자 사는 집')인데 질문 이해가 그 비율 짝(1인 가구
-                # 비율)을 골랐다: 같은 대상의 수와 비율 가운데 무엇을 물었는지는 글자가 아니라 뜻을
-                # 읽어야 안다. 수로 덮어쓰지 않는다 ('많아?' · '○○ 중 비율은?'에 가구 수만 답했다)
+            elif parsing.same_family(current, name) and not parsing.splits_after(question, name):
+                # 질문의 글자로 찾은 지표와 질문 이해가 고른 지표가 사전의 같은 묶음이다 ('혼자 사는
+                # 집' = 1인 가구 수의 별칭, 질문 이해는 1인 가구 비율): 같은 대상의 수와 비율 가운데
+                # 무엇을 물었는지는 글자가 아니라 뜻을 읽어야 안다. 글자로 찾은 쪽으로 덮어쓰지
+                # 않는다 ('많아?' · '○○ 중 비율은?' · 이어 묻는 '그럼 비율은?'에 수만 답했다).
+                # 지표 뒤 '중' 다음에 성별 · 연령이 오면 그 지표 안의 일부 비율이라 덮어쓴다
                 names = names | {current}
             elif not said and (
                 name != "총인구" or current is None or (ages and not PCT_ASK.search(question))
@@ -783,11 +781,6 @@ def _plain_token(token):
             if indicators.resolve_region(form).get("status") == "ok":
                 return True
     return False
-
-
-def _splits_group(parsed, ages) -> bool:
-    """질문이 집단을 나눌 조건(성별 · 연령)을 말했는가"""
-    return parsed.get("sex") in ("남", "여") or bool(ages or parsed.get("age_group"))
 
 
 def _hard_ungrounded(parsed, why):

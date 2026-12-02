@@ -234,17 +234,16 @@ def _both_sides(current: str | None, name: str, question: str) -> bool:
     return True
 
 
-def ratio_pair(count_name: str | None) -> str | None:
-    """수 지표의 비율 짝 ('1인 가구 수' → '1인 가구 비율'). 사전에 없으면 None"""
-    sp = indicators.spec(count_name) if count_name else None
-    if sp is None or lookup.kind_of(sp) != "count":
-        return None
-    base = re.sub(r"\s*수$", "", sp["name"])
-    for name in (f"{base} 비율", f"{base} 비중"):
-        sibling = indicators.canonical_name(name)
-        if sibling and sibling != sp["name"] and sibling in indicators.specs():
-            return sibling
-    return None
+def same_family(a: str | None, b: str | None) -> bool:
+    """두 지표가 사전에서 같은 묶음(family)인가: 같은 대상을 수와 비율로 잰 지표들
+    ('1인 가구 수' · '1인 가구 비율', '다문화 혼인 건수' · '다문화 혼인 비중').
+    묶음은 사전(catalog_notes.toml)에 직접 적는다. 이름이 비슷해도 다른 대상(전입 · 전출 · 순이동,
+    외국인주민 · 등록외국인)은 묶지 않는다"""
+    sa = indicators.spec(a) if a else None
+    sb = indicators.spec(b) if b else None
+    if sa is None or sb is None or sa["name"] == sb["name"]:
+        return False
+    return bool(sa.get("family")) and sa.get("family") == sb.get("family")
 
 
 def _ratio_sibling(question, parsed, fix):
@@ -274,6 +273,22 @@ def _within_after(question, indicator):
     text = indicators._norm(question)  # find_in_text 의 위치는 공백을 뺀 문장 기준
     for _start, end, name in indicators.find_in_text(question) or []:
         if name == indicator and re.match(r"(?:중|가운데)", text[end:]):
+            return True
+    return False
+
+
+def splits_after(question, indicator) -> bool:
+    """지표 이름 · 별칭 뒤의 '중 · 가운데' 다음에 그 집단을 나눌 조건(성별 · 연령)이 오는가.
+    "1인 가구 중 여성 비율"은 그 지표 안의 일부를 묻고, "30대 미혼 인구 중 비율"은 나눌 조건
+    없이 그 지표 자체의 비율을 묻는다 (앞의 '30대'는 대상을 좁힌 조건이지 나눌 조건이 아니다)"""
+    text = indicators._norm(question)
+    for _start, end, name in indicators.find_in_text(question) or []:
+        if name != indicator or not (m := re.match(r"(?:중|가운데)", text[end:])):
+            continue
+        tail = text[end + m.end() :]
+        if slots.MALE.search(tail) or slots.FEMALE.search(tail):
+            return True
+        if extract_ages(tail) or agegroup.resolve(tail):
             return True
     return False
 

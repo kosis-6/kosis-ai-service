@@ -2373,3 +2373,17 @@ def test_ratio_pair_chosen_by_understanding_is_not_overwritten_with_the_count(mo
     # 수로 두고 통계표의 칸으로 계산하게 넘긴다
     p = qa.correct("1인 가구 중 여성 비율은?", parsed(indicator="1인 가구 비율", sex="여"), TODAY)
     assert p["indicator"] == "1인 가구 수" and p.get("unsupported") is True
+    # 이름 꼴이 달라도('건수' ↔ '비중', '인구' ↔ '비율') 사전에 같은 묶음으로 적혀 있으면 같다
+    p = qa.correct("다문화 혼인 얼마나 돼?", parsed(indicator="다문화 혼인 비중"), TODAY)
+    assert p["indicator"] == "다문화 혼인 비중"
+
+
+def test_family_groups_only_the_same_subject(monkeypatch) -> None:
+    """묶음은 같은 대상의 수와 비율만이다. 방향이 다른 이동 · 기준이 다른 외국인 통계는 따로다"""
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    same = qa.parsing.same_family
+    assert same("1인 가구 수", "1인 가구 비율") and same("다문화 혼인 건수", "다문화 혼인 비중")
+    assert same("미혼 인구", "미혼 비율") and same("다문화 출생아 수", "다문화 출생 비중")
+    assert not same("전입자 수", "전출자 수") and not same("순이동", "전출자 수")
+    assert not same("외국인주민 수", "등록외국인 수") and not same("출생아 수", "다문화 출생아 수")
+    assert not same("1인 가구 수", "1인 가구 수") and not same("총인구", "고령인구 비율")
