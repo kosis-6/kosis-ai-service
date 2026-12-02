@@ -4794,6 +4794,17 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
         return False
     if need and need.get("same_one"):
         res.setdefault("trace", {})["asked_gap"] = need  # 이름만 다른 같은 대상으로 봤다
+    if need and need.get("same"):
+        # 글자 · 규칙은 다르다 했지만 뜻으로 같은 대상인지 물은 짝 (ASKED_SAME_LLM): 빠진 것이
+        # 없어도 무엇을 같다 · 다르다고 봤는지 남긴다
+        res.setdefault("trace", {})["asked_same"] = need["same"]
+        flow.add(
+            "질문 분해",
+            "뜻 맞추기",
+            " · ".join(
+                f"'{x['span']}' {'=' if x['answered'] else '≠'} {x['answer']}" for x in need["same"]
+            )[:200],
+        )
     if not need or not (need["missing"] or need["out"] or need.get("extra")):
         return False
     trace = res.setdefault("trace", {})
@@ -4859,6 +4870,7 @@ async def _fill_missing(
         trace["asked_dropped"] = [name for name, _ in have if name in drop]
         have = kept
     cells = {multi_indicator._cell_key(r["result"]) for _, r in have}
+    values = {v for _, r in have if (v := _value_key(r.get("result") or {}))}
     added: list[tuple[str, dict]] = []
     missed: list[tuple[str, dict | None]] = []
     for span in spans:
@@ -4871,6 +4883,11 @@ async def _fill_missing(
         cell = multi_indicator._cell_key((computed or {}).get("result") or {})
         if cell and cell in cells:
             trace.setdefault("asked_same_cell", []).append(span)
+            continue
+        value = _value_key((computed or {}).get("result") or {})
+        if value and value in values:
+            # 표는 달라도 같은 지역 · 같은 해의 같은 값이다: 두 번 말하지 않는다
+            trace.setdefault("asked_same_value", []).append(span)
             continue
         cells.add(cell)
         added.append((span, computed))
@@ -4889,6 +4906,14 @@ async def _fill_missing(
     for span, found in missed:
         res["answer"] = f"{res.get('answer') or ''}\n※ {_also_asked_note(span, found)}"
         res["also_missing"] = res.get("also_missing") or span
+
+
+def _value_key(result: dict) -> tuple | None:
+    """값 하나짜리 답의 (지역, 연도, 값). 값이 하나가 아니면(추이 · 순위 · 나눈 답) None"""
+    value = result.get("value")
+    if isinstance(value, bool) or not isinstance(value, int | float) or result.get("series"):
+        return None
+    return (result.get("region"), result.get("year"), round(float(value), 4))
 
 
 def _over_limit_note(spans: list[str], limit: int) -> str:

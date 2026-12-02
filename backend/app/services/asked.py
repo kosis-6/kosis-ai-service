@@ -18,11 +18,14 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import re
 from typing import Any
 
-from app.services import indicators, prefetch
+from app.core.config import get_settings
+from app.prompts import asked_same
+from app.services import indicators, llm_calls, prefetch
 from app.services.josa import josa
 
 logger = logging.getLogger(__name__)
@@ -101,6 +104,7 @@ def targets(p: dict[str, Any] | None, parsed: dict[str, Any]) -> list[dict[str, 
         out = [
             {
                 "name": _name(i),
+                "dict": i.get("dict"),
                 "span": i.get("span") or i.get("search") or "",
                 "scope": i.get("scope") or "in",
                 "override": i.get("override") or {},
@@ -234,6 +238,120 @@ def same_target(span: str, name: str) -> bool:
     return not rest or rest in _core(name)
 
 
+# 한 질문에서 뜻을 묻는 짝의 상한 (짝마다 Gemma 1회)
+SAME_ASK_MAX = 4
+
+
+@llm_calls.staged("asked_same")
+async def _same_llm(text: str) -> dict[str, Any] | None:
+    from app.services import search_llm
+
+    result = await search_llm.GemmaClient(retry_waits=()).chat(
+        "HCX-007",
+        [
+            {"role": "system", "content": asked_same.SYSTEM},
+            {"role": "user", "content": text},
+        ],
+        thinking={"effort": "none"},
+        maxCompletionTokens=120,
+        temperature=0,
+        responseFormat={"type": "json", "schema": asked_same.SCHEMA},
+    )
+    try:
+        out = json.loads(result.content)
+    except (TypeError, ValueError):
+        return None
+    return out if isinstance(out, dict) else None
+
+
+def _answer_text(part: dict[str, Any], parsed: dict[str, Any]) -> str:
+    """뜻을 물을 때 보여 줄 답의 내용. 지표 이름만 보여 주면 조건이 실린 답('총인구' 이름의
+    65세 이상 값)을 다른 것으로 본다: 판정에 보여 주는 요약(지표 · 계산 · 연령 · 성별 · 지역 ·
+    연도)을 그대로 쓰고, 사전 지표면 정의를 붙인다"""
+    from app.services import answer_judge
+
+    text = answer_judge._part(part, parsed.get("top"))
+    spec = indicators.spec(str(part.get("indicator") or "")) or {}
+    if definition := spec.get("definition") or spec.get("desc"):
+        text += f" / 정의: {definition}"
+    return text
+
+
+def _read_as(parsed: dict[str, Any], single: bool) -> str | None:
+    """질문 이해가 질문의 어느 말을 이 답의 지표로 옮겼는가 ('외국인' → 외국인주민 수).
+    답이 하나일 때만 안다 (지표마다 나눈 답은 어느 말이 어느 지표인지 기록이 없다)"""
+    term, name = parsed.get("term"), parsed.get("indicator")
+    if not single or not term or not name:
+        return None
+    return f"'{term}' → {name}"
+
+
+def _certainly_other(target: dict[str, Any], name: str) -> bool:
+    """계획이 사전 지표 이름을 직접 적었고(dict) 답의 지표도 사전 이름인데 서로 다르다:
+    뜻을 물을 것 없이 다른 지표다 ('출생아 수 · 1인 가구 수'를 물었는데 '사망자 수')"""
+    from app.agent import plan as planner
+
+    return (
+        bool(target.get("dict"))
+        and bool(planner.dict_name(name))
+        and not _same(target["dict"], name)
+    )
+
+
+async def same_by_meaning(
+    question: str,
+    parsed: dict[str, Any],
+    target: dict[str, Any],
+    part: dict[str, Any],
+    single: bool = True,
+) -> dict[str, Any] | None:
+    """이 답이 그 대상에 대한 답인가 (Gemma 1회). 판단을 못 받으면 None (지금처럼 빠진 것으로)"""
+    text = asked_same.user_text(
+        question, target["span"], _answer_text(part, parsed), _read_as(parsed, single)
+    )
+    try:
+        out = await _same_llm(text)
+    except Exception as e:
+        logger.warning("질문 분해 뜻 맞추기 실패: %s: %s", type(e).__name__, e)
+        return None
+    if out is None or "answered" not in out:
+        return None
+    return {"answered": bool(out["answered"]), "why": str(out.get("why") or "")[:160]}
+
+
+async def match_by_meaning(
+    question: str,
+    parsed: dict[str, Any],
+    pairs: list[tuple[dict, dict | None]],
+    left: list[dict],
+) -> tuple[list[tuple[dict, dict | None]], list[dict], list[dict]]:
+    """글자 · 사전 이름 · 규칙(same_target)으로 못 맞춘 (답, 대상) 짝을 뜻으로 한 번 더 맞춘다
+    (ASKED_SAME_LLM). 물은 대상은 사용자의 말이고 답의 지표는 시스템이 붙인 이름이라 글자는 대개
+    다르고, 규칙은 연령 표현 · 일반어를 뺀 나머지가 이름 안에 있을 때만 잡는다.
+    Gemma 를 못 쓰면 묻지 않는다 (지금 동작 그대로). 돌려주는 것: (짝, 남은 대상, 물은 기록)"""
+    if not prefetch.usable():
+        return pairs, left, []
+    left, out, asked_log = list(left), [], []
+    budget = SAME_ASK_MAX
+    for part, hit in pairs:
+        if hit is None:
+            name = str(part.get("indicator") or part.get("subject") or "")
+            for t in list(left):
+                if budget <= 0 or _certainly_other(t, name):
+                    continue
+                budget -= 1
+                said_ = await same_by_meaning(question, parsed, t, part, len(pairs) == 1)
+                if said_ is None:
+                    continue
+                asked_log.append({"span": t["span"], "answer": name, **said_})
+                if said_["answered"]:
+                    hit = t
+                    left.remove(t)
+                    break
+        out.append((part, hit))
+    return out, left, asked_log
+
+
 async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | None) -> dict | None:
     """물은 대상 가운데 답에 없는 것. 계획이 없거나 나란히 놓는 결합이 아니면 None (지금 경로).
     missing: 범위 안인데 답에 없는 대상의 구절, out: 범위 밖 대상의 구절,
@@ -273,9 +391,22 @@ async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | No
         # 지은 같은 대상이다. 빠졌다고 보고 표에서 또 계산하면 질문 하나에 값이 둘 나오고 표에서
         # 계산한 값이 첫 줄에 온다 (12/01)
         return {"missing": [], "out": out, "targets": len(want), "same_one": left[0]["span"]}
+    same: list[dict[str, Any]] = []
+    if left and get_settings().asked_same_llm:
+        # 글자 · 사전 이름 · 규칙이 모두 못 맞춘 짝만 뜻으로 묻는다. 맞춰진 답은 묻지 않은 지표가
+        # 아니니 extra 를 다시 센다
+        pairs, left, same = await match_by_meaning(question, parsed, pairs, left)
+        if any(x["answered"] for x in same):
+            extra = [
+                name
+                for part, hit in pairs
+                if hit is None and _unasked(name := str(part.get("indicator") or ""), want)
+            ]
     need = {"missing": [t["span"] for t in left], "out": out, "targets": len(want)}
     if extra:
         need["extra"] = extra
+    if same:
+        need["same"] = same
     return need
 
 

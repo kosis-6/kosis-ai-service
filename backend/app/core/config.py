@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     # 표 찾기 · LLM 호출이 든다). 3이면 지표 3개까지 물은 질문은 사전 답이 모두 놓쳐도 다 채운다.
     # 넘친 대상은 계산하지 않고 답 끝에 알린다 (ASKED_FILL_MAX)
     asked_fill_max: int = 3
+    # 질문 분해가 물은 대상과 답한 지표를 맞출 때, 글자 · 사전 이름 · 규칙(asked.same_target)으로
+    # 못 맞춘 짝을 Gemma 에게 뜻으로 한 번 더 묻는다 (asked.match_by_meaning). 물은 대상은 사용자의
+    # 말이고 답의 지표는 시스템 이름이라, 끄면 규칙이 못 잡는 말을 빠진 대상으로 세어 다른 표 값을
+    # 덧붙인다. Gemma 를 못 쓰면 묻지 않는다 (ASKED_SAME_LLM=false 로 끔)
+    asked_same_llm: bool = True
     # 답 판정 입력에 "고른 항목이 그 표의 합계 칸일 때 같은 축의 다른 칸 이름"을 더한다. 판정은 고른
     # 칸 이름만 봐서, 조건을 버린 전체 값('가구-계')을 표 제목만 보고 통과시켰다
     # (JUDGE_SIBLING_CELLS)
