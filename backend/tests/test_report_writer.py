@@ -241,7 +241,7 @@ def run_write(monkeypatch, outputs, figs=None, title="서울 1인 가구", *, co
         out = outputs.pop(0)
         if isinstance(out, Exception):
             raise out
-        return out
+        return out, "hcx"
 
     monkeypatch.setattr(w, "_ask", ask)
     figs = figs or [
@@ -350,14 +350,55 @@ def test_gemma_setting_picks_gemma_client(monkeypatch):
             return SimpleNamespace(content='{"summary": [], "analysis": []}', usage={})
 
     monkeypatch.setattr(w.search_llm, "GemmaClient", type("GemmaClient", (Fake,), {}))
-    monkeypatch.setattr(w, "HcxClient", type("HcxClient", (Fake,), {}))
+    monkeypatch.setattr(w.search_llm, "HcxClient", type("HcxClient", (Fake,), {}))
     monkeypatch.setenv("REPORT_LLM", "gemma")
     get_settings.cache_clear()
     try:
-        asyncio.run(w._ask([{"role": "user", "content": "x"}]))
+        _, how = asyncio.run(w._ask([{"role": "user", "content": "x"}]))
     finally:
         get_settings.cache_clear()
     assert used == ["GemmaClient"]
+    assert how == "gemma"
+
+
+@pytest.mark.parametrize(
+    ("gemma_url", "gemma_fails", "expected", "how"),
+    [
+        ("http://gemma", False, ["GemmaClient"], "gemma"),
+        ("http://gemma", True, ["GemmaClient", "HcxClient"], "hcx"),
+        ("", False, ["HcxClient"], "hcx"),
+    ],
+)
+def test_auto_setting_falls_back_to_hcx(monkeypatch, gemma_url, gemma_fails, expected, how):
+    """기본(auto): Gemma 를 먼저 쓰고, 오류거나 주소가 없으면 HCX-007"""
+    from types import SimpleNamespace
+
+    from app.services.hcx_client import HcxError
+
+    used = []
+
+    class Fake:
+        def __init__(self, *a, **k):
+            used.append(type(self).__name__)
+
+        async def chat(self, *a, **k):
+            if type(self).__name__ == "GemmaClient" and gemma_fails:
+                raise HcxError("gemma_unreachable", "down")
+            return SimpleNamespace(content='{"summary": [], "analysis": []}', usage={})
+
+    monkeypatch.setattr(w.search_llm, "GemmaClient", type("GemmaClient", (Fake,), {}))
+    monkeypatch.setattr(w.search_llm, "HcxClient", type("HcxClient", (Fake,), {}))
+    monkeypatch.setattr(w.search_llm, "_down_until", 0.0)
+    monkeypatch.delenv("REPORT_LLM", raising=False)
+    monkeypatch.setenv("GEMMA_BASE_URL", gemma_url)
+    get_settings.cache_clear()
+    try:
+        assert get_settings().report_llm == "auto"
+        _, got = asyncio.run(w._ask([{"role": "user", "content": "x"}]))
+    finally:
+        get_settings.cache_clear()
+    assert used == expected
+    assert got == how
 
 
 # ---- 실제 HCX 시험에서 나온 문제 ------------------------------------------------------
@@ -826,3 +867,50 @@ def test_answer_with_two_indicators_is_two_results_without_repeating_its_headlin
     assert [(i["id"], i["turn_id"], i["shared"]) for i in its] == [("r1", 7, True), ("r2", 7, True)]
     lines = [x["text"] for x in w._fallback(its)["summary"]]
     assert lines == ["2020년 서울 출생아 수: 47,445명", "2020년 서울 1인가구: 1,390,701가구"]
+
+
+@pytest.mark.parametrize(
+    ("error", "skips_gemma"),
+    [
+        (("gemma_400", "bad request", 400), False),
+        (("gemma_bad_response", "not json", 200), False),
+        (("gemma_unreachable", "ReadTimeout", None), True),
+        (("gemma_503", "busy", 503), True),
+        (("gemma_429", "rate", 429), True),
+    ],
+)
+def test_auto_marks_gemma_down_only_when_gemma_itself_fails(monkeypatch, error, skips_gemma):
+    """이 요청만의 오류(400 · 이상한 응답)는 HCX 로 넘기되, 다른 질문의 Gemma 사용은 막지 않는다"""
+    from types import SimpleNamespace
+
+    from app.services.hcx_client import HcxError
+
+    timeouts = []
+
+    class Gemma:
+        def __init__(self, *a, timeout=None, **k):
+            timeouts.append(timeout)
+
+        async def chat(self, *a, **k):
+            raise HcxError(*error)
+
+    class Hcx:
+        async def chat(self, *a, **k):
+            return SimpleNamespace(content='{"summary": [], "analysis": []}', usage={})
+
+    monkeypatch.setattr(w.search_llm, "GemmaClient", Gemma)
+    monkeypatch.setattr(w.search_llm, "HcxClient", Hcx)
+    monkeypatch.setattr(w.search_llm, "_down_until", 0.0)
+    monkeypatch.delenv("REPORT_LLM", raising=False)
+    monkeypatch.setenv("GEMMA_BASE_URL", "http://gemma")
+    monkeypatch.setenv("GEMMA_TIMEOUT", "30")
+    monkeypatch.setenv("REPORT_TIMEOUT", "30")
+    get_settings.cache_clear()
+    try:
+        _, how = asyncio.run(w._ask([{"role": "user", "content": "x"}]))
+    finally:
+        get_settings.cache_clear()
+    assert how == "hcx"
+    # 보고서 생성 제한 30초 안에 HCX 로 넘어갈 시간을 남긴다
+    assert timeouts == [10.0]
+    assert (w.search_llm._down_until > 0) is skips_gemma

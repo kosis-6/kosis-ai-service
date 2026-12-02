@@ -18,10 +18,8 @@ from typing import Any
 
 from app.agent import report_tools as tools
 from app.agent.report_router import agent_state
-from app.core.config import get_settings
 from app.prompts import report_agent as prompt
 from app.services import llm_calls, llm_json, reports, search_llm
-from app.services.hcx_client import HcxClient
 
 logger = logging.getLogger(__name__)
 
@@ -50,16 +48,22 @@ REFUSE_HINTS = (
 # 이 행동이 성공하면 그 요청은 끝낸다 (맞게 담은 뒤 다른 행동을 이어 가지 않게).
 # 보고서를 만들어 달라고 했거나 정정의 빼기 뒤에는 이어 간다
 SMALL_EDITS = {"add_item", "remove_item", "reorder", "set_title"}
+# 작은 수정마다 그 일을 시키는 말. 한 말에 다른 수정이 함께 있으면('그거 담고 맨 앞으로 옮겨')
+# 첫 수정 뒤에 끝내지 않는다
+EDIT_ASKS = {
+    "add_item": re.compile(r"담|넣|추가|포함"),
+    "remove_item": tools.ASKS_REMOVE,
+    "reorder": re.compile(
+        r"순서|맨\s*(?:앞|뒤|위|아래|처음|끝)|(?:앞|뒤|위|아래)\s*(?:으로|로)\s*(?:옮|보내|올리|내리)"
+        r"|(?:\d+|첫|두|세|네|마지막)\s*번째로"
+    ),
+    "set_title": re.compile(r"제목|목적"),
+}
 
 
 @llm_calls.staged("report_agent")
 async def _ask(messages: list[dict]) -> dict | None:
-    client = (
-        search_llm.GemmaClient(retry_waits=())
-        if get_settings().report_llm == "gemma"
-        else HcxClient()
-    )
-    result = await client.chat(
+    result, _ = await search_llm.report_chat(
         MODEL,
         messages,
         thinking={"effort": "none"},
@@ -84,10 +88,20 @@ def read_action(content: str | None) -> dict | None:
     return out
 
 
-def _done_after(action: str, ctx: tools.Ctx) -> bool:
+def _done_after(action: str, ctx: tools.Ctx, done: set[str]) -> bool:
+    """작은 수정 하나가 성공한 뒤 LLM 없이 끝낼지. 만들기 요청이거나, 바꿔 담기의 빼기이거나,
+    말에 아직 하지 않은 다른 수정이 남았으면 이어 간다"""
     if ctx.wants_write:
         return False
-    return not (action == "remove_item" and tools.CORRECTION.search(ctx.question))
+    if action == "remove_item" and tools.CORRECTION.search(ctx.question):
+        return False
+    left = [a for a, ask in EDIT_ASKS.items() if a not in done and ask.search(ctx.question)]
+    return not left
+
+
+def _rule(ctx: tools.Ctx, rule: str, **detail: Any) -> None:
+    """코드가 LLM 대신 정하거나 LLM 의 흐름을 바꾼 곳을 trace 에 남긴다 (평가에서 센다)"""
+    ctx.code_rules.append({"rule": rule, **detail})
 
 
 def _report_line(ctx: tools.Ctx) -> str:
@@ -162,15 +176,18 @@ SHORTENED, REVISED = "보고서를 더 짧게 줄였어요.", "보고서 문장�
 CODE_LEADS = (WROTE, SHORTENED, REVISED)
 
 
-async def _write_carried(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any] | None:
-    """이어받은 만들기 요청(carried_write)을 코드가 마무리한다: 사용자가 확인해 담은 뒤 LLM 이
-    만들지 않고 finish 를 골랐을 때 ('응' → add_item → finish). 담긴 것이
-    없으면 None (LLM 의 finish 그대로)"""
+async def _write_before_finish(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any] | None:
+    """만들기 요청의 사후 조건: 만들어 달라고 했는데(wants_write) 이번 요청에서 만들지 않고 끝내려
+    하면 코드가 만든다. LLM 이 finish 를 골랐을 때 ('응' → add_item → finish), 그리고 담기 전에
+    write_report 를 불러 막혔던 뒤 담고 나서 ask_user 로 끝낼 때(만들기는 이미 LLM 이 골랐다).
+    담긴 것이 없으면 None (LLM 의 끝내기 그대로)"""
     report = await tools.current_report(ctx)
     if not report or not report.get("items"):
         return None
-    result = await tools.write_report(ctx)
-    trace.append({"action": "write_report", "args": {}, "result": result, "by": "code"})
+    args = ctx.write_args or {}
+    result = await tools.write_report(ctx, **args)
+    trace.append({"action": "write_report", "args": args, "result": result, "by": "code"})
+    _rule(ctx, "write_before_finish")
     failed = isinstance(result, dict) and result.get("error")
     return {"end": "finish", "message": ACTION_FAILED if failed else WROTE}
 
@@ -186,9 +203,10 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
     failed: str | None = None  # 바로 앞에 실패한 행동
     wrote = False  # 이번 요청에서 보고서를 만들었나
     next_action = _pending_add_action(ctx, context)
-    deferred_write: dict | None = None  # 담기 전에 부른 write_report: 담은 뒤 다시 부른다
+    if next_action is not None:
+        _rule(ctx, "pending_choice_add")
+    done: set[str] = set()  # 이번 요청에서 성공한 작은 수정
     for _ in range(MAX_STEPS):
-        retrying_write = next_action is not None and next_action["action"] == "write_report"
         out = next_action or await _ask(messages)
         next_action = None
         action = (out or {}).get("action")
@@ -199,6 +217,12 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             invalid += 1
             trace.append({"action": action, "error": "invalid"})
             if invalid >= 2:
+                _rule(ctx, "invalid_twice")
+                # 담기를 기다리던 만들기(write_args)가 있으면 되묻지 않고 만든다
+                waiting = ctx.write_args is not None and ctx.wants_write and not ctx.declined
+                if waiting and not wrote:
+                    if made := await _write_before_finish(ctx, trace):
+                        return {**made, "seen": seen}
                 return {
                     "end": "ask_user",
                     "question": "보고서에서 무엇을 할까요?",
@@ -214,15 +238,19 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
         if action in tools.ENDINGS:
             trace.append({"action": action, "args": args})
             if action == "finish" and failed:
+                _rule(ctx, "failed_finish", failed=failed)
                 return {"end": "finish", "message": ACTION_FAILED, "seen": seen}
-            if action == "finish" and not wrote and ctx.carried_write:
-                if made := await _write_carried(ctx, trace):
+            writes = action == "finish" or (action == "ask_user" and ctx.write_args is not None)
+            if writes and not wrote and ctx.wants_write and not ctx.declined:
+                if made := await _write_before_finish(ctx, trace):
                     return {**made, "seen": seen}
             return {"end": action, **args, "seen": seen}
         tool = tools.TOOLS[action]
         params = inspect.signature(tool).parameters
         if not any(p.kind is p.VAR_KEYWORD for p in params.values()):
             # HCX 가 args 에 "action" · "reason" 같은 것을 섞어 넣는다: 도구가 받지 않는 것은 버린다
+            if dropped := sorted(k for k in args if k not in params):
+                _rule(ctx, "args_dropped", action=action, args=dropped)
             args = {k: v for k, v in args.items() if k in params}
         try:
             result = await tool(ctx, **args)
@@ -230,24 +258,14 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             result = {"error": f"args 가 맞지 않습니다: {e}"}
         trace.append({"action": action, "args": args, "result": result})
         if ctx.ask_where:
+            _rule(ctx, "ask_where")
             asked = _where_question(ctx.ask_where)
             return {**asked, "seen": seen + asked["question"]}
         error = isinstance(result, dict) and result.get("error") and not result.get("added")
         wrote = wrote or (action == "write_report" and not error)
-        if action == "write_report":
-            if result.get("needs_items"):
-                deferred_write = args
-            elif retrying_write and not error:
-                return {"end": "finish", "message": WROTE, "seen": seen}
-        if (
-            action == "add_item"
-            and not error
-            and ctx.wants_write
-            and deferred_write is not None
-            and len((ctx.report or {}).get("items") or []) == 1
-        ):
-            next_action = {"action": "write_report", "args": deferred_write}
-            deferred_write = None
+        if action == "write_report" and result.get("needs_items"):
+            # 담기 전에 부른 만들기: 제목 · 목적은 끝나기 전 만들기(_write_before_finish)가 쓴다
+            ctx.write_args = {k: v for k, v in args.items() if k in ("title", "purpose", "style")}
         if action == "revise_text":
             if error:
                 message = ACTION_FAILED
@@ -255,12 +273,18 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
                 message = result["unchanged"]
             else:
                 message = SHORTENED if result.get("shortened") else REVISED
+            _rule(ctx, "revise_finish")
             return {"end": "finish", "message": message, "seen": seen}
-        if action in SMALL_EDITS and not error and _done_after(action, ctx):
-            return {"end": "finish", "message": _report_line(ctx), "seen": seen + _report_line(ctx)}
+        if action in SMALL_EDITS and not error:
+            done.add(action)
+            if _done_after(action, ctx, done):
+                _rule(ctx, "small_edit_finish", action=action)
+                line = _report_line(ctx)
+                return {"end": "finish", "message": line, "seen": seen + line}
         if (
             error and failed == action
         ):  # 같은 행동이 두 번 연속 막히면 그만 (같은 실패를 되풀이하지 않게)
+            _rule(ctx, "same_failure_twice", action=action)
             return {"end": "finish", "message": ACTION_FAILED, "seen": seen}
         failed = action if error else None
         observation = json.dumps(result, ensure_ascii=False, default=str)
@@ -284,6 +308,7 @@ async def _resolve_where(ctx: tools.Ctx, where: dict, choice: str, trace: list[d
     """'기존 보고서에 더하기' → 그 보고서에 담고 다시 만든다. '새 보고서로 만들기' → 담을 답만으로
     새 보고서를 만든다 (11/29 세진 '다'). 담기 · 만들기는 코드가 한다 (LLM 을 부르지 않는다)"""
     tids = [int(t) for t in where.get("turn_ids") or []]
+    _rule(ctx, "resolve_where", choice=choice)
     try:
         if choice == "existing":
             for tid in tids:
@@ -369,6 +394,8 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     except Exception as e:
         logger.exception("보고서 에이전트 실패")
         end = {"end": "finish", "message": "", "error": str(e)}
+    if end.get("limit"):
+        _rule(ctx, "limit", limit=end["limit"], ask_to_keep=bool(_ask_to_keep(ctx)))
     if end.get("limit") and (keep := _ask_to_keep(ctx)):
         # 상한(시간 · 단계)에 걸렸어도 조회한 답이 있으면 담을지 묻고 끝낸다
         # (빈 보고서를 보라고 하지 않게)
@@ -411,6 +438,7 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
                 "steps": trace,
                 "end": end.get("end"),
                 "limit": end.get("limit"),
+                "code_rules": ctx.code_rules,
                 "ms": round((time.monotonic() - started) * 1000),
             }
         },
