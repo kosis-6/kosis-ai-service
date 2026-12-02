@@ -699,7 +699,7 @@ def _mean_of_regions(q):
     if within:
         within = (indicators.resolve_region(within) or {}).get("display") or within
     scope = f"{within} " if within else ""
-    unit_name = {"시도": "시도", "시": "시"}.get(q.get("level") or "시도", "시군구")
+    unit_name = indicators.rank_level(q.get("level") or "시도")
     out = {k: v for k, v in r.items() if k not in ("ranking", "order", "level", "total_regions")}
     out.update(
         value=round(mean, 1 if r.get("kind") == "count" else 2),
