@@ -4499,7 +4499,7 @@ async def _compute_target(
             if is_ok(res):
                 entry = entries[i]
                 trace["handoff"]["used"] = {"tbl_id": entry["tbl_id"], "kind": entry["kind"]}
-                swap = _latest_old_table(entry, now_asked)
+                swap = _latest_old_table(entry, now_asked, (q.get("asked") or {}).get("recent"))
                 flow.add("대안 답변", "ok", f"{entry['tbl_id']} 연도 {swap.before} → {swap.after}")
                 return substitute.mark_response(res, swap)
 
@@ -4596,12 +4596,14 @@ def _age_bands(tbl_id: str) -> list[tuple[int, int | None]]:
     return []
 
 
-def _latest_old_table(entry: dict, now_asked: bool) -> "substitute.Swap":
-    """최근 자료가 없는 통계를 가장 최근 조사 해로 답한 대안 (연도 하나를 바꿈)"""
+def _latest_old_table(entry: dict, now_asked: bool, recent: int | None) -> "substitute.Swap":
+    """최근 자료가 없는 통계를 가장 최근 조사 해로 답한 대안 (연도 하나를 바꿈).
+    recent: '최근 N년'을 물었으면 그 N (마지막 해까지의 N개 해로 답했다)"""
     end = entry["end_year"]
     name = entry.get("tbl_nm") or "이 통계"
     asked = "지금" if now_asked else "최신"
-    lead = f"'{name}' 통계는 {end}년 자료까지만 있어 가장 최근인 {end}년 값으로 답합니다."
+    used = f"{end}년까지의 {recent}년" if recent else f"가장 최근인 {end}년 값"
+    lead = f"'{name}' 통계는 {end}년 자료까지만 있어 {used}으로 답합니다."
     return substitute.Swap("연도", asked, f"{end}년", {"year": end}, lead, because="old_table")
 
 
