@@ -660,7 +660,7 @@ export interface components {
             session_id?: string | null;
             /**
              * Selections
-             * @description 통계표 선택지 버튼으로 고른 값 (family_id / target / sex). /search와 같다
+             * @description 통계표 선택지 버튼으로 고른 값 (family_id / target / sex / edition). /search와 같다
              */
             selections?: {
                 [key: string]: string;
@@ -1325,7 +1325,7 @@ export interface components {
             session_id?: string | null;
             /**
              * Selections
-             * @description 화면 버튼으로 고른 값 (family_id / target / sex / edition=tbl_id). 있으면 답 문자열 매칭 대신 쓴다
+             * @description 화면 버튼으로 고른 값 (family_id / target / sex / edition=선택지의 연도 또는 tbl_id). 있으면 답 문자열 매칭 대신 쓴다
              * @example {
              *       "sex": "여",
              *       "target": "혼인 귀화자"
@@ -1370,7 +1370,7 @@ export interface components {
             };
             /**
              * Clarify
-             * @description clarify면 멤버·판 선택지 (level=member, axes), ambiguous면 패밀리 선택지 (level=family, families)
+             * @description clarify면 멤버·판 선택지 (level=member, axes, combos=표가 있는 조합), ambiguous면 패밀리 선택지 (level=family, families)
              */
             clarify: {
                 [key: string]: unknown;
