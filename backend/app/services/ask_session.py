@@ -1336,7 +1336,8 @@ def pointed_region_changes(question: str, state: dict, changes: dict) -> dict | 
     dropped = ("regions", "type", "top", "ascending", "level", "sido", "within")
     rest = {k: v for k, v in changes.items() if k not in dropped}
     kind = changes.get("type")
-    kind = kind if kind in TYPES and kind != "rank" else "value"
+    if kind not in TYPES or kind in ("value", "rank"):
+        kind = "compare" if len(ranked) > 1 else "value"
     return {**rest, "regions": {"op": "set", "value": list(ranked)}, "type": kind}
 
 

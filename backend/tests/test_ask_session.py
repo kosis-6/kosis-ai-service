@@ -881,12 +881,13 @@ def test_there_after_a_ranking_keeps_rank_numbers_ties_and_trend() -> None:
         {"region": "광주", "rank": 3},
     ]
     assert s.ranked_regions({"ranking": rows}) == ["대전", "울산"]
-    both = s.pointed_region_changes("1위 지역들 이혼 건수는?", state, {"indicator": "이혼 건수"})
-    assert both == {
-        "indicator": "이혼 건수",
-        "regions": {"op": "set", "value": ["대전", "울산"]},
-        "type": "value",
-    }
+    for changes in ({"indicator": "이혼 건수"}, {"indicator": "이혼 건수", "type": "value"}):
+        both = s.pointed_region_changes("1위 지역들 이혼 건수는?", state, changes)
+        assert both == {
+            "indicator": "이혼 건수",
+            "regions": {"op": "set", "value": ["대전", "울산"]},
+            "type": "compare",
+        }
     # 변경 추출이 추이로 적었으면 추이와 기간을 지키고 지역만 채운다
     trend = {"indicator": "이혼 건수", "type": "trend", "start_year": 2014, "end_year": 2023}
     kept = s.pointed_region_changes("그 지역 이혼 건수 흐름은?", state, trend)
