@@ -61,7 +61,6 @@ def _judged(res: dict) -> dict:
     async def run():
         flow.start()
         ask_session._found_now.set(None)
-        ask_session._retry_found.set(None)
         await ask_session._judged(res, None, res["question"], None)
 
     asyncio.run(run())
@@ -114,7 +113,6 @@ def test_tables_of_rejected_answers_are_not_picked_again() -> None:
     again = _answer(SECOND, 200, "남자")
 
     async def run():
-        ask_session._retry_found.set(None)
         return ask_session._now_fixing(first, again, record)
 
     cur = asyncio.run(run())
@@ -128,8 +126,7 @@ def test_replan_package_becomes_this_turns_package() -> None:
 
     async def run(found):
         ask_session._found_now.set({"handoff": {}, "search_session": "옛"})
-        ask_session._retry_found.set(found)
-        ask_session._now_fixing(_first(), _answer(SECOND, 1, "계"), {})
+        ask_session._now_fixing(_first(), _answer(SECOND, 1, "계"), {}, found)
         return ask_session._found_now.get()
 
     assert asyncio.run(run(new_found)) is new_found

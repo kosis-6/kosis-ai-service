@@ -4093,12 +4093,44 @@ DICTIONARY_ANSWERED = (
 
 # 이 턴의 통계표 찾기 결과 (답 판정이 다시 계산할 때 다시 찾지 않게). handle 이 턴마다 비운다
 _found_now: ContextVar[dict | None] = ContextVar("ask_found_now", default=None)
-# 다시 계산이 값을 못 냈을 때 그 이유 (status · 되묻기).
-# _retable · _repick_compute · _replan_compute 가 두고 _judged 가 읽는다
-_retry_outcome: ContextVar[dict | None] = ContextVar("ask_retry_outcome", default=None)
-# 다시 계산이 새로 찾은 꾸러미 (replan 의 새 계획으로 찾은 것). 그 답을 다음 회차에 고칠 때
-# _now_fixing 이 이 턴의 꾸러미로 삼는다 (repick 이 옛 꾸러미의 1위 표로 가지 않게)
-_retry_found: ContextVar[dict | None] = ContextVar("ask_retry_found", default=None)
+
+
+class Tried(tuple):
+    """다시 계산 한 번의 결과. (답, 방법) 으로 풀어 쓸 수 있다 (again, how = tried).
+    outcome  값을 못 냈을 때 그 이유 (_outcome_of: status · 되묻기). _judged 가 읽는다
+    found    다시 계산이 새로 찾은 꾸러미 (replan 의 새 계획으로 찾은 것). 그 답을 다음 회차에
+             고칠 때 _now_fixing 이 이 턴의 꾸러미로 삼는다 (repick 이 옛 꾸러미의 1위 표로 가지
+             않게). 값을 냈을 때만 둔다"""
+
+    outcome: dict | None
+    found: dict | None
+
+    def __new__(
+        cls,
+        answer: dict | None,
+        how: str,
+        *,
+        outcome: dict | None = None,
+        found: dict | None = None,
+    ) -> "Tried":
+        self = super().__new__(cls, (answer, how))
+        self.outcome, self.found = outcome, found
+        return self
+
+    @property
+    def answer(self) -> dict | None:
+        return self[0]
+
+    @property
+    def how(self) -> str:
+        return self[1]
+
+
+def _tried(result: tuple) -> Tried:
+    """행동이 돌려준 (답, 방법) 을 Tried 로 (이유 · 꾸러미 없이 돌려준 행동도 같은 모양으로)"""
+    return result if isinstance(result, Tried) else Tried(*result)
+
+
 # 고리 끝 경우 1 (값은 냈는데 판정이 거절, 처음 답 유지)에 붙이는 한 줄
 CAUTION = "※ 이 답은 질문의 조건과 다를 수 있습니다."
 NO_VALUE_ENTRY = "값 없음"  # 판정 고리에 값 없는 실패로 들어온 답 (record["entry"])
@@ -4324,8 +4356,7 @@ async def _retable(
     base = {**parsed, "dynamic_spec": None}
     computed = await dynamic_indicator.compute_from_handoff(asked, base, rest, trace)
     if not computed or computed.get("status") != "ok" or computed.get("clarification"):
-        _retry_outcome.set(_outcome_of(computed))
-        return None, how
+        return Tried(None, how, outcome=_outcome_of(computed))
     again = dict(computed)
     again.setdefault("trace", trace)
     again["search_session"] = sid
@@ -4562,8 +4593,7 @@ async def _repick_compute(
     log.update(trace.get("repick") or {})
     log["llm"] = bool((log.get("recell_log") or {}).get("recell"))
     if not computed or computed.get("status") != "ok" or computed.get("clarification"):
-        _retry_outcome.set(_outcome_of(computed))
-        return None, how
+        return Tried(None, how, outcome=_outcome_of(computed))
     again = dict(computed)
     again.setdefault("trace", trace)
     sid = res.get("search_session") or (found or {}).get("search_session")
@@ -4673,7 +4703,6 @@ async def _replan_compute(
     if computed is None:
         computed = await dynamic_indicator.compute_from_handoff(asked, base, found2, trace)
     if not computed or computed.get("status") != "ok" or computed.get("clarification"):
-        _retry_outcome.set(_outcome_of(computed))
         record["replan"]["computed"] = {
             "via": trace.get("by") or ("handoff" if targets else "none"),
             "targets": len(targets),
@@ -4685,12 +4714,12 @@ async def _replan_compute(
             "clarification": bool((computed or {}).get("clarification")),
             "dynamic": [d.get("skip") or d.get("reason") for d in trace.get("dynamic") or []][-3:],
         }
-        return None, how
+        return Tried(None, how, outcome=_outcome_of(computed))
     again = dict(computed)
     again.setdefault("trace", trace)
     again["search_session"] = sid
-    _retry_found.set(found2)  # 값을 냈을 때만 (같은 회 대체 행동이 이 꾸러미를 잇지 않게)
-    return again, how
+    # 꾸러미는 값을 냈을 때만 (같은 회 대체 행동이 이 꾸러미를 잇지 않게)
+    return Tried(again, how, found=found2)
 
 
 def _outcome_of(computed: dict | None) -> dict:
@@ -4810,48 +4839,48 @@ async def _retry(
     asked: str,
     user_id: int | None,
     done: set[str] | None = None,
-) -> tuple[dict | None, str]:
+) -> Tried:
     """행동대로 한 번 다시 계산. 다시 계산하지 못하면 같은 회에 대체 행동(action.fallback)을 한다.
     done: 쓴 행동 (대체도 적는다)"""
-    again, how = await _act(action.name, res, verdict, state, asked, user_id)
-    if again is not None or action.fallback is None:
-        return again, how
+    tried = _tried(await _act(action.name, res, verdict, state, asked, user_id))
+    if tried.answer is not None or action.fallback is None:
+        return tried
+    how = tried.how
     flow.add("다시 계산", "대체", f"{how}: 다시 계산하지 못함 → {action.fallback}")
     if done is not None:
         done.add(action.fallback)  # 대체 행동으로 떨어졌다: 그 행동도 쓴 것으로
-    first = _retry_outcome.get() or {}
-    _retry_outcome.set(None)
+    first = tried.outcome or {}
     try:
-        again, how = await _act(action.fallback, res, verdict, state, asked, user_id)
+        tried = _tried(await _act(action.fallback, res, verdict, state, asked, user_id))
     except Exception:
         if not first.get("clarification"):
             raise
         logger.exception("대체 계산 실패 → 먼저 찾은 되묻기 유지")
-        _retry_outcome.set(first)
-        return None, how
-    if again is None:
-        last = _retry_outcome.get() or first
+        return Tried(None, how, outcome=first)
+    if tried.answer is None:
+        last = tried.outcome or first
         if first.get("clarification"):
             # 앞 행동(더 좁은 것)의 되묻기를 남긴다: 대체 행동의 되묻기로 덮지 않는다
             last = {**last, "clarification": first["clarification"]}
-        _retry_outcome.set(last)
-    return again, how
+        return Tried(None, tried.how, outcome=last)
+    return tried
 
 
 FROM_TABLES = "tables"
 
 
-def _now_fixing(cur: dict, again: dict, record: dict) -> dict:
+def _now_fixing(cur: dict, again: dict, record: dict, found: dict | None = None) -> dict:
     """다시 한 답(again)이 판정에 걸렸다: 다음 회차는 이 답을 고친다 (_judged 의 cur).
     지금까지 걸린 답들의 표를 record["tried_tables"] 에 모아 retable · replan 이 다시 고르지 않게
     하고, again 의 기록 칸을 같은 판정 기록으로 이어 행동들의 기록이 한곳에 남게 한다.
-    replan 이 새로 찾은 꾸러미로 낸 답이면 그 꾸러미를 이 턴의 꾸러미로 삼는다"""
+    replan 이 새로 찾은 꾸러미(found = Tried.found)로 낸 답이면 그 꾸러미를 이 턴의 꾸러미로
+    삼는다"""
     tried = record.setdefault("tried_tables", [])
     for tbl in sorted(t for t in used_tables(cur) if t):
         if tbl not in tried:
             tried.append(tbl)
     again.setdefault("trace", {})["answer_judge"] = record
-    if (found := _retry_found.get()) is not None:
+    if found is not None:
         _keep(found)
     return again
 
@@ -5035,14 +5064,12 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             return timed_out()
         done.add(action.name)
         tried += 1
-        _retry_outcome.set(None)
-        _retry_found.set(None)
         # 행동 하나에 남은 시간만 준다: 상한 확인이 행동을 시작할 때만이면, 시작한 행동(표 여러 개를
         # 새로 불러오는 retable 등)이 몇 분을 써도 끊기지 않는다 (11/30: 한 행동이 250초)
         try:
             # 상한은 시작 전에만 보면 그 안의 일(후보 칸마다 계산 · 판정)이 상한을 넘긴다
             async with asyncio.timeout(left()):
-                again, how = await _retry(action, cur, verdict, state, asked, user_id, done)
+                step = _tried(await _retry(action, cur, verdict, state, asked, user_id, done))
         except TimeoutError:
             attempt["how"], attempt["computed"] = "timeout", False
             return timed_out()
@@ -5052,6 +5079,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             record.setdefault("retry", {"error": True})
             flow.add("다시 계산", "실패", f"{action.name}: 예외 발생 → 다음 행동")
             continue
+        again, how = step
         attempt.update(how=how, computed=again is not None)
         if again is not None:  # 버려도 무엇이었는지 · 판정이 무엇을 봤는지 남긴다
             attempt["answer"] = lead(again.get("answer") or "")[:200]
@@ -5059,7 +5087,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         if len(attempts) == 1:
             record["retry"] = {k: v for k, v in attempt.items() if k != "action"}
         if again is None:
-            outcome = _retry_outcome.get() or {}
+            outcome = step.outcome or {}
             if outcome.get("status"):
                 attempt["fail_status"] = outcome["status"]
             if outcome.get("clarification"):
@@ -5131,7 +5159,8 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
                     flow.add("다시 계산", "refuse 무시", "처음 판정은 답할 수 있는 질문")
                 elif second:
                     verdict = second  # 새 판정 이유로 다음 행동을 고른다
-                    cur = _now_fixing(cur, again, record)  # 그 판정을 받은 답을 고친다
+                    # 그 판정을 받은 답을 고친다
+                    cur = _now_fixing(cur, again, record, step.found)
                 continue
         await dynamic_indicator.finish_plan_cache(
             again, "ok" if second and second.get("verdict") == "ok" else None
