@@ -2400,3 +2400,44 @@ def test_group_scope_is_shared_with_the_other_measure(monkeypatch) -> None:
     assert qa.measure_question(q, "합계출산율") == "2025년 시도별 합계출산율 산점도로"
     # '연도별'의 '도별'은 지역 묶음이 아니다
     assert qa.measure_question("연도별 출생아 수와 사망자 수", "사망자 수") == "사망자 수"
+
+
+def test_ratio_pair_chosen_by_understanding_is_not_overwritten_with_the_count(monkeypatch) -> None:
+    """질문의 글자는 수 지표의 별칭인데 질문 이해가 그 비율 짝을 골랐다: 수와 비율 가운데 무엇을
+    물었는지는 뜻을 읽어야 안다. 수로 덮어쓰면 비율을 물은 말에 수만 답한다"""
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    p = qa.correct("1인 가구 중 비율은?", parsed(indicator="1인 가구 비율"), TODAY)
+    assert p["indicator"] == "1인 가구 비율"
+    # 질문 이해가 수를 골랐으면 그대로 수
+    p = qa.correct("1인 가구 몇 가구야?", parsed(indicator="1인 가구 수"), TODAY)
+    assert p["indicator"] == "1인 가구 수"
+    # 짝이 아닌 다른 지표로 샌 것은 지금처럼 글자로 찾은 지표로 바꾼다
+    p = qa.correct("1인 가구 몇 가구야?", parsed(indicator="합계출산율"), TODAY)
+    assert p["indicator"] == "1인 가구 수"
+    # 지표 안의 일부를 나눠 묻는 말('○○ 중 여성 비율')은 그 지표의 비율 짝이 아니다: 지금처럼
+    # 수로 두고 통계표의 칸으로 계산하게 넘긴다
+    p = qa.correct("1인 가구 중 여성 비율은?", parsed(indicator="1인 가구 비율", sex="여"), TODAY)
+    assert p["indicator"] == "1인 가구 수" and p.get("unsupported") is True
+    # 이름 꼴이 달라도('건수' ↔ '비중', '인구' ↔ '비율') 사전에 같은 묶음으로 적혀 있으면 같다
+    p = qa.correct("다문화 혼인 얼마나 돼?", parsed(indicator="다문화 혼인 비중"), TODAY)
+    assert p["indicator"] == "다문화 혼인 비중"
+
+
+def test_family_groups_only_the_same_subject(monkeypatch) -> None:
+    """묶음은 같은 대상의 수와 비율만이다. 방향이 다른 이동 · 기준이 다른 외국인 통계는 따로다"""
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    same = qa.parsing.same_family
+    assert same("1인 가구 수", "1인 가구 비율") and same("다문화 혼인 건수", "다문화 혼인 비중")
+    assert same("미혼 인구", "미혼 비율") and same("다문화 출생아 수", "다문화 출생 비중")
+    assert not same("전입자 수", "전출자 수") and not same("순이동", "전출자 수")
+    assert not same("외국인주민 수", "등록외국인 수") and not same("출생아 수", "다문화 출생아 수")
+    assert not same("1인 가구 수", "1인 가구 수") and not same("총인구", "고령인구 비율")
+
+
+def test_revived_statistics_question_that_asks_a_change_is_a_trend() -> None:
+    """질문 이해가 유형을 못 정한(other) 통계 질문을 살릴 때 늘 값 하나로 살렸다. 변화를 물은
+    말이면 추이로 살린다 (기간은 최근 연도들로 채운다)"""
+    p = qa.correct("인구 얼마나 늘었어?", parsed(type="other"), TODAY)
+    assert p["type"] == "trend"
+    p = qa.correct("인구 몇 명이야?", parsed(type="other"), TODAY)
+    assert p["type"] == "value"

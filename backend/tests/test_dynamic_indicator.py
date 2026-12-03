@@ -4060,3 +4060,69 @@ def test_handoff_drops_generation_word_read_as_age() -> None:
     assert out.get("ages") is None
     out, _ = d.to_parsed({"conditions": {}, "age": {"lo": 30, "hi": 39}}, {}, question="30대 인구")
     assert out["ages"] == [[30, 39]]
+
+
+def test_filled_period_is_not_measured_from_the_placeholder_cell_of_a_ranked_axis() -> None:
+    """국적별 순위처럼 한 분류의 칸 여럿을 견줄 때, 그 분류에 자리만 채운 칸으로 기간을 재지
+    않는다"""
+    src = {"table": "DT_X", "item_id": "T1", "filters": {"c1_id": "A01", "c3_id": "TOT"}}
+    ranked = d._period_probes(src, (1, ["A01", "A02"], "rank"))
+    assert [p["filters"] for p in ranked] == [{"c1_id": ["A01", "A02"], "c3_id": "TOT"}]
+    assert d._period_probes(src, None) == [src]  # 칸 하나 값은 그 칸의 기간으로
+    assert d._period_probes(src, (0, ["T1", "T2"], "sum")) == [src]  # 항목 축은 그대로
+    # 비교 · 합계는 견주는 칸마다 따로 잰다
+    both = d._period_probes(src, (1, ["A01", "A02"], "compare"))
+    assert [p["filters"]["c1_id"] for p in both] == ["A01", "A02"]
+
+
+def test_filled_period_of_compared_cells_ignores_the_cells_not_compared(monkeypatch) -> None:
+    """비교 · 합계는 견주는 칸에 모두 값이 있는 해까지다. 견주지 않는 칸에만 최근 값이 있다고
+    기간 제한을 풀면, 견주는 칸에 값이 없는 해를 골라 '자료 없음'이 된다.
+    순위는 칸마다 값이 있는 만큼 견주므로 견주는 칸들 가운데 가장 늦은 해까지다"""
+    from app.services import lookup
+
+    ends = {"A01": (2015, 2021), "A02": (2016, 2021), "A03": (2015, 2025)}
+
+    def filled(tbl_id, items, filters):
+        codes = dict(filters)["c1_id"]
+        codes = [codes] if isinstance(codes, str) else list(codes)
+        return min(ends[c][0] for c in codes), max(ends[c][1] for c in codes)
+
+    monkeypatch.setattr(d, "_filled_years_db", filled)
+    monkeypatch.setattr(lookup, "_years", lambda src: (2015, 2025))
+    src = {"table": "DT_X", "item_id": "T1", "filters": {"c1_id": "A01"}}
+    # 두 칸 모두 2021년까지: 다른 칸(A03)의 2025년 값에 끌려가지 않는다
+    assert d._filled_years(src, (1, ["A01", "A02"], "compare")) == (2016, 2021)
+    assert d._filled_years(src, (1, ["A01", "A02"], "sum")) == (2016, 2021)
+    # 한 칸이라도 일찍 끝나면 그해까지
+    assert d._filled_years(src, (1, ["A01", "A03"], "compare")) == (2015, 2021)
+    # 순위: 견주는 칸 가운데 표의 마지막 해까지 값이 있는 칸이 있으면 제한하지 않는다
+    assert d._filled_years(src, (1, ["A01", "A03"], "rank")) is None
+    assert d._filled_years(src, (1, ["A01", "A02"], "rank")) == (2015, 2021)
+    # 분류별 목록도 순위처럼 보이는 칸 가운데 가장 늦은 해까지: 칸마다 공표 시점이 달라도
+    # 최신 값이 있는 칸이 있으면 이전 해로 돌아가지 않는다
+    assert d._filled_years(src, (1, ["A01", "A03"], "list")) is None
+    assert d._filled_years(src, (1, ["A01", "A02"], "list")) == (2015, 2021)
+    # 칸 하나 값은 그 칸의 기간
+    assert d._filled_years(src) == (2015, 2021)
+
+
+def test_filled_period_query_keeps_a_list_of_cells_as_a_list(monkeypatch) -> None:
+    """칸 여럿의 기간을 한 번에 잴 때 칸 목록이 조건에 목록으로 간다. 캐시 키의 튜플째로 가면
+    칸 코드 하나로 읽혀 조건이 'false'가 되고, 기간을 못 재 순위가 값이 없는 해를 고른다"""
+    from app.services import lookup
+
+    seen = {}
+
+    def conds(src, item_key, filters, age_codes):
+        seen.update(filters)
+        return ["true"], []
+
+    monkeypatch.setattr(lookup, "_conds", conds)
+    monkeypatch.setattr(lookup, "_tbl_key", lambda tbl_id: 1)
+    monkeypatch.setattr(d, "_rows", lambda sql, params: [{"lo": 2015, "hi": 2021}])
+    d._filled_years_db.cache_clear()
+    src = {"table": "DT_LIST", "item_id": "T1", "filters": {"c1_id": ["A01", "A02"], "c3_id": "T"}}
+    assert d._filled_span(src) == (2015, 2021)
+    assert seen == {"c1_id": ["A01", "A02"], "c3_id": "T"}
+    d._filled_years_db.cache_clear()

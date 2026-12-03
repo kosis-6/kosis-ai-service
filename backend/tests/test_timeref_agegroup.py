@@ -249,3 +249,42 @@ def test_not_yet_age_is_under(text: str, bands: list) -> None:
     from app.services import qa
 
     assert qa.extract_ages(text) == bands
+
+
+def _span_question(kind: str, n: int, start: int, **more) -> dict:
+    return {"start_year": start, "time_refs": [{"expr": "x", "kind": kind, "n": n}], **more}
+
+
+def test_relative_span_keeps_its_length_when_the_data_ends_early(monkeypatch) -> None:
+    """질문 이해는 전체 자료의 마지막 해(2025)에서 '5년 동안'을 2021부터로 적어 둔다. 자료가
+    2024년까지인 지표는 끝만 2024로 당겨져 2021~2024 네 해가 됐다: 끝이 밀린 만큼 시작도 민다"""
+    monkeypatch.setattr(timeref, "data_end", lambda today=None: 2025)
+    q = _span_question("span", 5, 2021)
+    assert timeref.lookup_trend_years(q, 2015, 2024, 2024) == (2020, 2024)
+    # 자료가 2025년까지면 그대로
+    assert timeref.lookup_trend_years(q, 2015, 2025, 2025) == (2021, 2025)
+    # 'N년 전이랑 비교'는 마지막 해에서 N을 뺀 해
+    ago = _span_question("compare_ago", 5, 2020)
+    assert timeref.lookup_trend_years(ago, 2015, 2024, 2024) == (2019, 2024)
+
+
+def test_relative_span_leaves_years_the_user_said(monkeypatch) -> None:
+    monkeypatch.setattr(timeref, "data_end", lambda today=None: 2025)
+    # '○년부터 N년 동안'은 시작을 사용자가 말했다
+    said = {"start_year": 2021, "time_refs": [{"expr": "x", "kind": "span_from", "n": 5}]}
+    assert timeref.lookup_trend_years(said, 2015, 2024, 2024) == (2021, 2024)
+    # 시작 해가 이 표현에서 센 값이 아니면(다른 근거로 정해진 해) 건드리지 않는다
+    other = _span_question("span", 5, 2018)
+    assert timeref.lookup_trend_years(other, 2015, 2024, 2024) == (2018, 2024)
+    # 끝 해를 말했으면 건드리지 않는다
+    pinned = _span_question("span", 5, 2021, end_year=2023)
+    assert timeref.lookup_trend_years(pinned, 2015, 2024, 2024) == (2021, 2023)
+    # 기간 표현이 둘이면 어느 것이 시작을 정했는지 몰라 그대로 둔다
+    two = {
+        "start_year": 2021,
+        "time_refs": [
+            {"expr": "a", "kind": "span", "n": 5},
+            {"expr": "b", "kind": "recent", "n": 3},
+        ],
+    }
+    assert timeref.lookup_trend_years(two, 2015, 2024, 2024) == (2021, 2024)
