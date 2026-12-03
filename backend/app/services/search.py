@@ -921,6 +921,9 @@ def choose(
         excluded = [v for w in slots.get("exclude") or [] for v in variants(w)]
         named = {n for n in named if not (n and any(v in norm(n) for v in excluded))}
         match = [r for r in rows if r["target"] in named]
+        if slots.get("target_picked"):
+            # 되묻기에서 고른 이름 그대로: 동의어로 풀면 '강원'을 골라도 '강원도' 표가 잡힌다
+            match = [r for r in rows if r["target"] == slots["target"]] or match
         if slots.get("target") == "전체":
             match = [r for r in rows if r["target"] == "전체"]
         if not match:
@@ -935,7 +938,9 @@ def choose(
                 missing.append("sex")
             match = [r for r in rows if r["sex"] == "계"] or rows
         rows = match
-    rows = [r for r in rows if r["edition"] == slots.get("edition")] or rows
+    edition = slots.get("edition")
+    in_edition = [r for r in rows if r["edition"] == edition]
+    rows = in_edition or rows
     if c.get("region_level"):
         rows = [r for r in rows if c["region_level"] in (r.get("region_levels") or [])] or rows
 
@@ -965,6 +970,8 @@ def choose(
                 notes.append(
                     f"{said}을 담은 판이 없어 가장 가까운 {best['edition']}년 판을 골랐습니다"
                 )
+    if edition and not in_edition:
+        notes.append(f"고른 대상에는 {edition}년 판이 없어 {best['edition']}년 판을 골랐습니다")
     return best, missing, notes
 
 
@@ -1133,6 +1140,17 @@ def clarify_axes(
     return asked
 
 
+def clarify_combos(
+    family: list[dict[str, Any]], slots: dict[str, Any], asked: list[dict[str, Any]]
+) -> list[dict[str, str]]:
+    """표가 실제로 있는 선택지 조합. 축마다 따로 고르면 없는 표(혼인 귀화자 × 2015~2024년)를
+    고를 수 있어, 화면이 이 조합 안에서만 고르게 한다"""
+    rows = [r for r in family if r["edition"] == slots.get("edition")] or family
+    axes = [a["axis"] for a in asked]
+    combos = [{x: "전체" if x == "sex" and r[x] == "계" else r[x] for x in axes} for r in rows]
+    return list({tuple(c.values()): c for c in combos}.values())
+
+
 def finish(
     result: dict[str, Any],
     tables: list[dict[str, Any]],
@@ -1158,6 +1176,7 @@ def finish(
             "score": score,
             "family": info,
             "clarify_axes": asked,
+            "clarify_combos": clarify_combos(family, slots, asked),
             "missing_axes": missing,
             "reason": "패밀리 안에서 표를 고를 조건이 부족합니다",
         }
