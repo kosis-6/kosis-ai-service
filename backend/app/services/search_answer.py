@@ -228,7 +228,10 @@ def answer_text(
         for n, a in zip(NUMBERS, axes, strict=False):
             options = [f"{o}년" if a["axis"] == "edition" else o for o in a["options"]]
             lines.append(f"{n} {AXIS_LABELS[a['axis']]}: {' / '.join(options)}")
-        lines.append("예) “혼인 귀화자, 여, 2010년” 또는 “아무거나”")
+        combos = result.get("clarify_combos") or [{}]
+        example = [f"{v}년판" if x == "edition" else v for x, v in combos[-1].items()]
+        shown = f"“{', '.join(example)}” 또는 " if example else ""
+        lines.append(f"예) {shown}“아무거나”")
         return "\n".join(lines)
 
     slots = result["slots"]
@@ -252,7 +255,8 @@ def answer_text(
     if slots.get("analysis"):
         lines.append(f"직접 계산: {', '.join(slots['analysis'])} — 표의 값으로 계산해야 합니다.")
     if "target" in result.get("missing_axes", []) or slots.get("target_default"):
-        lines.append("대상을 지정하지 않아 ‘전체’ 표를 안내합니다.")
+        target = ((rec.get("family") or {}).get("current") or {}).get("target") or "전체"
+        lines.append(f"대상을 지정하지 않아 ‘{target}’ 표를 안내합니다.")
     others = other_versions(rec["family"])
     if others:
         lines.append(f"같은 표의 다른 버전: {others}")
@@ -295,6 +299,7 @@ def respond(
             "family_id": result["family"]["family_id"],
             "family_name": result["family"]["family_name"],
             "axes": result["clarify_axes"],
+            "combos": result.get("clarify_combos") or [],
         }
     elif status == "ambiguous":
         diffs = option_diffs(result["options"], by_id)
