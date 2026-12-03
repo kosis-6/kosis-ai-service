@@ -85,9 +85,14 @@ CHART_VIEWS = charts.VIEWS
 NO_CONDITIONS = {"other", "parse_error", None}
 
 # 순서대로 본다: '막대그래프'는 bar, 모양을 말하지 않은 '그래프로'는 chart(직전 차트의 기본 모양).
-# '증감 막대'는 bar보다 먼저, '지도로 그려'는 chart보다 먼저 본다
+# '증감 막대 · 누적 막대'는 bar보다 먼저, '지도로 그려'는 chart보다 먼저 본다
 CHART_WORDS = {
     "table": re.compile(r"표\s*로|표\s*형태|표로\s*정리|테이블"),
+    "pyramid": qa.patterns.PYRAMID_WORDS,
+    "stack": re.compile(
+        r"(?:누적|쌓은|쌓아\s*올린)\s*(?:(?:가로|세로)\s*)?(?:막대|그래프|차트)(?:\s*그래프)?"
+        r"|쌓아서?(?=\s*(?:보여|그려|볼))"
+    ),
     "change": re.compile(
         r"(?:증감|늘고\s*준|변화량|증감폭)\s*(?:막대|그래프|차트)"
         r"|증감\s*으로(?=\s*(?:보여|그려|바꿔|볼))"
@@ -111,6 +116,7 @@ CHART_MAX_CHARS = 40
 _CHART_FILLER = (
     r"그럼|그러면|그렇다면|혹시|이거|그거|이걸|그걸|이것|그것|이건|그건|지금|이번엔|이번에는"
     r"|(?:이|그|위|앞선|직전)?\s*결과|다시|한\s*번|좀|형태|모양|말고|대신|아니고|아니라"
+    r"|묶음|묶은|나란한|나란히"
 )
 _CHART_VERB = (
     r"보여(?:줘요?|주세요|줄래요?|줄|주라|봐)?|바꿔(?:서|줘요?|주세요|줄래요?|줄|봐)?|바꿀|바꾸어"
@@ -131,6 +137,9 @@ CHART_NAMES = {
     "change": "증감 막대그래프",
     "scatter": "산점도",
     "map": "지도",
+    "group": "묶음 막대그래프",
+    "stack": "누적 막대그래프",
+    "pyramid": "인구 피라미드",
 }
 CHART_CANNOT = {
     "line": "꺾은선은 연도별 추이에만 씁니다",
@@ -142,9 +151,13 @@ CHART_CANNOT = {
         " 함께 본 결과에만 씁니다"
     ),
     "map": f"지도는 시도나 시군구마다 값이 있는 결과({charts.MIN_MAP_REGIONS}곳 이상)에만 씁니다",
+    "stack": "누적 막대는 지역별 · 연령대별로 남녀를 나눈 사람 수에만 씁니다",
+    "pyramid": "인구 피라미드는 지역 하나의 연령대별 남녀 인구에만 씁니다",
 }
 # 그래프 종류를 정하는 보기 (막대 · 꺾은선 · 표는 차트 종류에 따라 이름이 달라진다)
-NAMED_VIEWS = ("pie", "change", "scatter", "map")
+NAMED_VIEWS = ("pie", "change", "scatter", "map", "stack", "pyramid")
+# 막대로 보면 이름이 달라지는 차트 (꺾은선 → 막대, 인구 피라미드 → 남녀 묶음 막대)
+BAR_OF = {"line": "bar", "pyramid": "group"}
 SUMMARY_REQUEST = re.compile(
     r"^\s*((한|두|세)\s*줄로|짧게|간단히|간단하게|간략히)?\s*(요약|정리)\s*"
     r"(좀\s*)?(해\s*(줘요?|주세요|줄래요?|봐요?|주라)?|부탁\s*(해요?|합니다|드려요)?)?\s*[.!?~]*$"
@@ -437,12 +450,13 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         _clear_period_questions(c)
         _clear_dated_months(c)
         c.pop("time_refs", None)
+        c.pop("years_said", None)
         c.pop("pairs", None)  # 묶음마다 연도가 달랐다: 기간을 바꾸면 한 기간으로
     if "indicator" in changed or "regions" in changed:
         for key in ("movement_route", "movement_routes", "movement_reason", "movement_ratio"):
             c.pop(key, None)
 
-    if changes.get("split_sex") is True and c.get("type") != "composition":
+    if changes.get("split_sex") is True and (changes.get("type") or c.get("type")) != "composition":
         # '성별로 나눠서': 첫 질문의 '남녀 각각'과 같게 합계 대신 남 · 여를 따로 계산한다
         c["sex"], c["split_sex"] = "계", True
         changed.add("sex")
@@ -454,11 +468,19 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
                 c["term"] = _without_gender(term, old_sex)
         c["sex"] = changes["sex"]
         c.pop("split_sex", None)  # 한 성별을 고르면 나눠 보기를 그만둔다
+        if c.get("by") == qa.patterns.AGE_SEX and c["sex"] != "계":
+            # 인구 피라미드 뒤의 '남자만': 그 성별의 연령대별 인구
+            c["by"], c["age_step"] = "age", c.get("age_step") or 5
         changed.add("sex")
 
     if (bands := changes.get("ages")) and isinstance(bands, list):
         # 새 질문 경로의 이어받기(inherit)와 같게: 연령 구간을 바꾸고 지표 이름을 기준 말로
         c["ages"] = [list(band) for band in bands]
+        if c.get("type") == "composition" and c.get("by") in (None, "age", qa.patterns.AGE_SEX):
+            # 연령대별 인구 뒤의 '20대는?': 그 연령의 인구 (남녀로 나눈 답이었으면 남녀로)
+            c["type"], c["split_sex"] = "value", c.get("by") == qa.patterns.AGE_SEX
+            c["by"] = None
+            c.pop("age_step", None)
         # 출생 연도(born)도 지운다: 남으면 계산이 출생 연도로 연령을 다시 정해 바꾼 연령을 버린다
         # (11/29 PR 검토 #250: '1990년생 서울 인구' → '20대는?'이 다시 33세 값)
         for key in ("age_group", "age_note", "born"):
@@ -469,6 +491,10 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
 
     if changes.get("type") in TYPES:
         c["type"] = changes["type"]
+        if changes.get("by") or c.get("by") == qa.patterns.AGE_SEX:
+            c["by"] = changes.get("by")
+        if c.get("by") != qa.patterns.AGE_SEX:
+            c.pop("age_step", None)
         changed.add("view")
     if isinstance(changes.get("top"), int) and 0 < changes["top"] <= 300:
         c["top"] = changes["top"]
@@ -1094,8 +1120,92 @@ def composition_request(question: str) -> bool:
     )
 
 
+SEX_VIEW_WORDS = re.compile(
+    r"남녀\s*별?|(?<![구특])성별|나눠서?|나누어서?|나눈|구분해서?|따로|비교(?:해서?)?|각각|알려"
+)
+
+
+def only_sex_view_words(question: str) -> bool:
+    """남녀로 나눠 보자는 말과 그림 말뿐인가. 다른 조건이 있으면 변경 추출에 맡긴다"""
+    if not qa.SEX_SPLIT.search(question) or len(question) > CHART_MAX_CHARS:
+        return False
+    rest = SEX_VIEW_WORDS.sub(" ", question)
+    for pattern in [*CHART_WORDS.values(), CHART_NOUN]:
+        rest = pattern.sub(" ", rest)
+    return bool(CHART_ONLY_REST.fullmatch(rest))
+
+
+def only_splits_by_sex(question: str, state: dict) -> bool:
+    """직전 답을 남녀로 나누라는 말뿐인가 ('남녀로 나눠줘' · '남녀 묶음 막대로').
+    이미 나눈 답이면 아니다: 그림만 바꾸면 된다"""
+    chart = (state.get("last") or {}).get("chart") or {}
+    if chart.get("type") in ("group", "pyramid") or state["conditions"].get("split_sex"):
+        return False
+    return only_sex_view_words(question)
+
+
+def region_sex_changes(question: str, conditions: dict) -> dict | None:
+    """직전 지표를 지역별 · 남녀로 함께 나누라는 말의 지역 변경 ('시도별로 남녀 비교해줘')"""
+    if not (by_region := REGION_SPLIT.search(question)):
+        return None
+    if not only_sex_view_words(REGION_SPLIT.sub(" ", question)):
+        return None
+    return region_split_changes(by_region[0], conditions)
+
+
+def sex_split_question(question: str, state: dict) -> str | None:
+    """남녀로 나눌 자료가 사전 표에 없는 지표면 앞 조건을 붙인 온전한 질문
+    ('2025년 시도별 남녀 사망자 수 순위'). 성별 구분이 있는 다른 표는 새 질문 경로가 찾는다"""
+    c = state["conditions"]
+    if sex_view_changes(question, state):
+        return None
+    if by_region := region_sex_changes(question, c):
+        c, _ = apply_changes(c, by_region)
+    elif not only_splits_by_sex(question, state):
+        return None
+    name = c.get("term") or c.get("indicator")
+    if not name or c.get("indicators") or c.get("type") not in qa.computing.SEX_SPLIT_KINDS:
+        return None
+    if indicators.canonical_name(c.get("indicator") or "") in qa.computing.NO_SEX_SPLIT:
+        return None
+    asked = {**c, "term": f"남녀 {name}", "indicator": f"남녀 {name}", "sex": "계"}
+    if c["type"] == "rank":
+        return rank_question(asked)
+    return f"{inherited_question(asked)}{' 추이' if c['type'] == 'trend' else ''}"
+
+
+def sex_view_changes(question: str, state: dict) -> dict | None:
+    """직전 답을 남녀로 나눠 보자는 말의 조건 변경 ('남녀로 나눠줘' · '남녀 묶음 막대로' ·
+    '인구 피라미드로'). 이미 그렇게 나눈 답이면 None: 그림만 바꾸면 된다"""
+    q, conditions = question.strip(), state["conditions"]
+    chart = (state.get("last") or {}).get("chart") or {}
+    if qa.patterns.PYRAMID.search(q):
+        if chart.get("type") == "pyramid" or chart_request(q) != "pyramid":
+            return None
+        if indicators.canonical_name(conditions.get("indicator") or "") != "총인구":
+            return None
+        changes: dict[str, Any] = {"type": "composition", "by": qa.patterns.AGE_SEX}
+        if not conditions.get("regions"):
+            changes["regions"] = {"op": "set", "value": [conditions.get("sido") or "전국"]}
+        return changes
+    if by_region := region_sex_changes(q, conditions):
+        listed, _ = apply_changes(conditions, by_region)
+        splits = qa.computing._splits_by_sex({**listed, "sex": "계"})
+        return {**by_region, "split_sex": True} if splits else None
+    if not only_splits_by_sex(q, state):
+        return None
+    if conditions.get("type") == "composition" and conditions.get("by") in (None, "age"):
+        # 연령대로 나눈 인구를 남녀로도 나눈다
+        people = indicators.canonical_name(conditions.get("indicator") or "") == "총인구"
+        return {"type": "composition", "by": qa.patterns.AGE_SEX} if people else None
+    # 남자만 본 뒤의 '남녀로 나눠줘'도 나눈다
+    splits = qa.computing._splits_by_sex({**conditions, "sex": "계"})
+    return {"split_sex": True} if splits else None
+
+
 BY_GU = re.compile(r"(시군구|구|군)\s*(별|마다)")
 BY_SIDO = re.compile(r"(시도|지역)\s*(별|마다)")
+REGION_SPLIT = re.compile(r"(?<![가-힣])(?:시군구|구|군|시도|지역)\s*(?:별|마다)(?:로)?")
 REGION_SPLIT_ONLY = re.compile(
     r"(?:시군구|구|군|시도|지역)\s*(?:별|마다)(?:로)?\s*"
     r"(?:(?:더\s*)?(?:자세히|자세하게|상세히|상세하게|구체적으로)\s*)?"
@@ -1514,14 +1624,21 @@ def ratio_followup(question: str, state: dict) -> str | None:
 PEOPLE_WORDS = re.compile(r"사람|인구|주민")
 
 
+def says_both_sexes(question: str) -> bool:
+    return bool(qa.SEX_SPLIT.search(question)) and not qa.patterns.SEX_TOTAL.search(question)
+
+
 def asks_new_view(question: str, changes: dict) -> bool:
     """지표 이름과 보는 방식('순위' · '추이' · '비교' …)을 함께 말한 이어 묻는 말인데 변경
-    추출이 유형을 정하지 않았다"""
-    return (
-        "type" not in (changes or {})
-        and bool(VIEW_ASK.search(question))
-        and bool(indicators.find_in_text(question))
-    )
+    추출이 유형을 정하지 않았거나, 함께 말한 나누는 방식을 놓쳤다 ('시도별 남녀 인구 비교해줘'를
+    남자 인구 하나로: 변경 추출에는 남녀를 나누는 칸이 없다)"""
+    if not indicators.find_in_text(question):
+        return False
+    kind = (changes or {}).get("type")
+    if kind is None and VIEW_ASK.search(question):
+        return True
+    by_region = qa.patterns.BY_REGION.search(question) and kind != "rank"
+    return bool(by_region) or says_both_sexes(question)
 
 
 def asks_other_people(question: str, conditions: dict) -> bool:
@@ -1826,21 +1943,25 @@ def redraw(
         return shown, "표로 바꿨습니다."
     if view == "chart":
         return shown, f"{chart_name(shown)}로 보여 드립니다."
-    return shown, f"{chart_name(shown, view)}로 바꿨습니다."
+    return shown, f"{chart_name(shown)}로 바꿨습니다."
 
 
-def chart_name(chart: dict, view: str | None = None) -> str:
-    view = view or chart.get("view")
+def chart_name(chart: dict) -> str:
+    view = chart.get("view")
     if view in NAMED_VIEWS:
         return CHART_NAMES[view]
     if charts.crowded(chart):
         return "지역별 꺾은선 그래프"
-    return CHART_NAMES["bar" if view == "bar" and chart["type"] == "line" else chart["type"]]
+    if view == "bar":
+        return CHART_NAMES[BAR_OF.get(chart["type"], chart["type"])]
+    return CHART_NAMES[chart["type"]]
 
 
 def reshape(chart: dict, view: str) -> tuple[dict, str | None]:
     """차트를 view 모양으로 → (차트, 못 그린 이유). 못 그리면 그릴 수 있는 기본 모양으로 둔다"""
     kind = chart["type"]
+    if view == "stack" and kind == "parts":
+        view = "bar"  # 구성비 막대가 전체를 쌓아 나눈 막대다
     shown = {**chart, "view": charts.default_view(chart)}
     if view == "chart":
         return shown, None
@@ -2938,6 +3059,15 @@ async def _turn(
     has_last = bool((state.get("last") or {}).get("answer"))
     view = chart_request(question) if has_last else None
     delta = None
+    by_sex = await asyncio.to_thread(sex_view_changes, question, state) if has_last else None
+    if by_sex:
+        view = None  # 그림만 바꿀 수 없다: 남녀로 나눠 다시 계산한다
+    elif has_last and (asked := await asyncio.to_thread(sex_split_question, question, state)):
+        # 새 질문으로 둔다: 성별이 있는 통계표는 새 질문만 찾는다 (ungrounded)
+        flow.add("후속 질문", "새 질문으로", asked)
+        res, sources, notice = await _new(asked, state)
+        res["question"] = asked
+        return res, sources, notice
     if has_last and view is None and has_talk_request:
         # 대화 정리 말이 있으면 LLM 이 요청 목록으로 나눈다: 정리만이면 정리, 정리 + 새
         # 질문이면 둘 다 (정규식은 어순이 섞인 말을 놓친다). LLM 이 실패하면 규칙대로
@@ -3011,6 +3141,9 @@ async def _turn(
                 "chart": None,
                 "unclear": None,
             }
+        elif by_sex:
+            delta = {"request_type": CHANGE, "changes": by_sex, "chart": None, "unclear": None}
+            flow.add("후속 질문", "남녀로 나눔", str(by_sex))
         elif year_reply := YEAR_ONLY_REPLY.fullmatch(question):
             delta = {
                 "request_type": CHANGE,
@@ -3073,6 +3206,14 @@ async def _turn(
                 # 답한다: 새 질문으로 읽고 지역 · 기간만 이어받는다
                 flow.add("후속 질문", NEW, "지표와 보는 방식을 함께 말함 → 새 질문")
                 delta["request_type"] = NEW
+            if (
+                delta["request_type"] == CHANGE
+                and (delta.get("changes") or {}).get("sex") in ("남", "여")
+                and says_both_sexes(question)
+            ):
+                # '남녀'를 한 성별로 적었다: 남녀로 나눠 다시 계산한다
+                rest = {k: v for k, v in delta["changes"].items() if k != "sex"}
+                delta["changes"] = {**rest, "split_sex": True}
             changes = delta.get("changes") or {}
             if (
                 delta["request_type"] == CHANGE

@@ -4043,6 +4043,7 @@ def test_rate_cell_of_one_age_band_skips_the_part_within_whole_check(fake_table)
     q = {**BASE, "ages": [[65, 69]]}
     spec, why = d.build("DT_1PL1502", "2020년 서울 65~69세 1인가구", q)
     assert spec is not None, why
+    assert spec["unit"] == "10만 명당 명"  # 값은 '10만 명당 9명'으로 쓴다
     spec, why = d.build("DT_1PL1502", "2020년 서울 65~74세 1인가구", {**q, "ages": [[65, 74]]})
     assert spec is None and why == "비율 · 평균 칸은 연령 구간 여럿을 더할 수 없음"
     fake_table["units"]["DT_1PL1502"] = ("가구", True)

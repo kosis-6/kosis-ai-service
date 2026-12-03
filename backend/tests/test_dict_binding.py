@@ -24,8 +24,9 @@ def test_question_patterns(question: str, sub_year: bool, from_to: bool) -> None
     assert bool(dict_binding.FROM_TO.search(question)) is from_to
 
 
-def _run(monkeypatch, question, parsed, result, dims, understanding):
+def _run(monkeypatch, question, parsed, result, dims, understanding, vocab=None):
     monkeypatch.setattr(dict_binding.indicators, "find_in_text", lambda text: [])
+    monkeypatch.setattr(dict_binding.indicators, "find_regions", lambda text: [])
     monkeypatch.setattr(binding.lookup, "_table", lambda tbl_id: {"tbl_nm": "가상 표"})
     monkeypatch.setattr(binding.di, "couple_counted", lambda tbl_id: False)
     monkeypatch.setattr(d, "schema", lambda tbl_id: (dims, None, "시도"))
@@ -34,11 +35,11 @@ def _run(monkeypatch, question, parsed, result, dims, understanding):
     async def cond(q):
         return understanding
 
-    async def no_vocabulary():
-        return None
+    async def vocabulary():
+        return vocab
 
     monkeypatch.setattr(dict_binding, "_conditions", cond)
-    monkeypatch.setattr(dict_binding, "_vocabulary", no_vocabulary)
+    monkeypatch.setattr(dict_binding, "_vocabulary", vocabulary)
     return asyncio.run(dict_binding.shadow(question, parsed, result))
 
 
@@ -255,6 +256,28 @@ def test_age_breakdown_asked_by_a_composition_split_by_age_keeps_the_answer(monk
     rec = _run(monkeypatch, q, parsed, one, [POP_ITEMS, AGES], u)
     assert rec["decision"] == dict_binding.HAND_OFF
     assert any("지표 사전이 쓰지 않는 칸" in r for r in rec["reasons"])
+
+
+def test_age_breakdown_split_by_sex_keeps_the_answer(monkeypatch) -> None:
+    """인구 피라미드는 남 · 여 결과로 나뉘어 있어 맨 위에는 나눈 방식이 없다"""
+    _pop_spec(monkeypatch)
+    u = {"topic": "인구 피라미드", "conditions": {"items": [], "classes": ["연령"]}}
+    pyramid = {**RESULT, "split": [{**AGE_SHARES, "sex": sex} for sex in ("남", "여")]}
+    parsed = {"indicator": "총인구", "term": "인구 피라미드"}
+    q = "2025년 전국 인구 피라미드 보여줘"
+    rec = _run(monkeypatch, q, parsed, pyramid, [POP_ITEMS, AGES], u)
+    assert rec["decision"] == dict_binding.KEEP and rec["reasons"] == []
+
+
+def test_words_for_the_age_breakdown_itself_are_not_missing_conditions(monkeypatch) -> None:
+    """다른 통계표에 '구성비' 칸이 있어도 연령 구성으로 낸 답은 그 말을 담았다"""
+    _pop_spec(monkeypatch)
+    u = {"topic": "인구", "conditions": {"items": [], "classes": ["연령대"]}}
+    parsed = {"indicator": "총인구", "term": "인구"}
+    vocab = {"구성비", "연령대", "기혼"}
+    for question, kept in (("연령대별 인구 구성비", True), ("기혼 연령대별 인구 구성비", False)):
+        rec = _run(monkeypatch, question, parsed, AGE_SHARES, [POP_ITEMS, AGES], u, vocab)
+        assert (rec["decision"] == dict_binding.KEEP) is kept
 
 
 def test_composition_parts_dim_covers_only_that_breakdown(monkeypatch) -> None:

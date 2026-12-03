@@ -123,6 +123,10 @@ def targets(p: dict[str, Any] | None, parsed: dict[str, Any]) -> list[dict[str, 
                     indicators._norm(_without_conditions(t["span"])),
                 ):
                     t["name"] = indicator
+        for t in out:
+            # 조건만 말한 구절('시도별 남녀 비교'의 '남녀')은 따로 물은 지표가 아니다
+            if not t["name"] and t["span"] and not _without_conditions(t["span"]):
+                t["name"] = indicator
         return out
     names = parsed.get("indicators") or [parsed.get("indicator")]
     return [

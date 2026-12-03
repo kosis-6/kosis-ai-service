@@ -115,7 +115,8 @@ changes에는 바뀌는 항목만 적는다. 말하지 않은 항목은 적지 �
 - "level": 순위 단위. "시도" | "시군구".  "sido": 특정 시도 안의 시군구 순위일 때 그 시도 이름
 
 chart: request_type이 "chart"일 때 "line"(꺾은선) | "bar"(막대) | "table"(표) | "pie"(원그래프)
-| "change"(증감 막대) | "scatter"(산점도) | "map"(지도). 아니면 null.
+| "change"(증감 막대) | "scatter"(산점도) | "map"(지도) | "stack"(누적 막대)
+| "pyramid"(인구 피라미드). 아니면 null.
 unclear: 무엇을 바꾸려는지 확실하지 않으면 그 이유를 한 문장으로. 확실하면 null. 추측하지 않는다."""
 
 

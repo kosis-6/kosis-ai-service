@@ -372,6 +372,8 @@ def _name_unit(plan: Plan, dims: list[Dim], unit: str) -> str:
     return unit
 
 
+# 세는 말 없이 기준만 적은 비율 단위. 값을 '10만 명당 747.2명'으로 쓴다
+PER_UNITS = {"천명당": "1천 명당", "십만명당": "10만 명당"}
 MEMBER_UNITS = {"가구": "명", "천가구": "천명", "세대": "명"}
 
 
@@ -2733,6 +2735,8 @@ def build(
         target,
         counted,
     )
+    if base := PER_UNITS.get(unit):
+        display_unit = f"{base} {'건' if re.search(r'혼인|이혼', name) else '명'}"
     spec = {
         "name": name,
         "unit": display_unit,

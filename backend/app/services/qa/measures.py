@@ -14,6 +14,7 @@ from app.services import band as unit_band
 from app.services.qa import computing, grounding, parsing, patterns
 from app.services.qa.patterns import (
     AND_WORDS,
+    BY_AGE,
     BY_REGION,
     CHANGE_ASK,
     COMMON_WORD_REGIONS,
@@ -79,6 +80,7 @@ def population_modifier(question):
         question = question.replace(group[0], " ")
     if sub := patterns.find_sub_area(question):
         question = question.replace(sub[0], " ")
+    question = BY_AGE.sub(" ", question)  # '장애인 연령별 인구'는 장애인 인구를 나눈 것이다
     for m in POPULATION_NOUN.finditer(question):
         if BY_REGION.fullmatch(m[1]):
             continue

@@ -19,6 +19,7 @@ from app.services.josa import josa, ro
 from app.services.qa import correction, figures, parsing, wording
 from app.services.qa.patterns import (
     AGE_DECADE_PART,
+    AGE_SEX,
     BIRTH_PAIR_NOTE,
     BIRTH_RATIO_OPPOSITE,
     CROSS_DYNAMIC,
@@ -93,12 +94,14 @@ def decade_part_note(question):
 
 
 NO_SEX_SPLIT = frozenset({"성비", "세대당 인구", "인구밀도"})
+SEX_TOTAL_CELL = re.compile(r"(성별) 계(?=[,)])")
+SEX_SPLIT_KINDS = ("value", "trend", "compare", "rank")
 
 
 def _splits_by_sex(q):
-    if q.get("type") not in ("value", "trend", "compare") or q.get("sex") in ("남", "여"):
+    if q.get("type") not in SEX_SPLIT_KINDS or q.get("sex") in ("남", "여"):
         return False
-    sp = indicators.spec(q.get("indicator"))
+    sp = q["dynamic_spec"] if figures._dynamic_fits(q) else indicators.spec(q.get("indicator"))
     if sp is None or sp["name"] in NO_SEX_SPLIT:
         return False
     if sp.get("method") == "lookup":
@@ -166,7 +169,7 @@ def _annual_only(name):
     """인구 계산 지표: 한 달을 물으면 KOSIS 월별 자료의 그달 말 값이고(기준 시점 as_of),
     그 값을 받지 못했거나 여러 달을 물으면 연간(12월 말) 값이다 (lookup 지표는 월별 자료를
     쓰거나 값 없음으로 끝난다)"""
-    if name == "인구 구성":
+    if name in ("인구 구성", indicators.AGE_BANDS):
         return True
     sp = indicators.spec(name or "")
     return bool(sp) and sp.get("method") != "lookup"
@@ -265,6 +268,10 @@ def compute(q):
                 ]
             )
     if q.get("split_sex") and _splits_by_sex(q):
+        if spec := q.get("dynamic_spec"):
+            # 계산식은 칸을 고를 때 '성별 계'로 적었다
+            formula = SEX_TOTAL_CELL.sub(r"\1 남 · 여", spec.get("formula") or "")
+            q = {**q, "dynamic_spec": {**spec, "formula": formula}}
         parts = [compute({**q, "sex": s, "split_sex": False}) for s in ("남", "여")]
         return figures._with_larger(figures._combine(parts), q)
     result = _compute(q)
@@ -675,6 +682,10 @@ def _compute(q):
         try:
             if (q.get("asked") or {}).get("latest"):
                 year = indicators.latest_year(regions[:1])
+            if q.get("by") == AGE_SEX:
+                return figures._age_bands(q, regions, year, ("남", "여"))
+            if by == "age" and q.get("age_step"):
+                return figures._age_bands(q, regions, year, (sex,))
             return indicators.composition(regions[0], year, by, sex)
         except StatsTableMissing as e:
             if e.tbl_id:

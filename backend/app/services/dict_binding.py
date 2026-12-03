@@ -78,7 +78,8 @@ def _source(
             decided[int(m[1])] = set(codes)
             if len(codes) == 1:
                 forced[int(m[1])] = codes[0]
-    return tbl_id, forced, decided, sp, _split_dims(tbl_id, result, source)
+    # 남녀로도 나눈 구성(인구 피라미드)은 남 · 여 결과가 같은 분류를 쓴다
+    return tbl_id, forced, decided, sp, _split_dims(tbl_id, qa._leaves(result)[0], source)
 
 
 def _split_dims(tbl_id: str, result: dict, source: dict) -> dict[int, set[str]]:
@@ -259,6 +260,11 @@ async def _conditions(question: str) -> dict[str, Any]:
     return table_guide._understanding(found)
 
 
+COMPOSITION_SAID = re.compile(
+    r"(?<![가-힣])(?:인구\s*)?(?:구성비?|분포|구조)(?:를|을|는|은)?(?![가-힣])"
+)
+
+
 def judge(
     question: str, parsed: dict, result: dict, u: dict, vocab: set[str] | None = None
 ) -> dict[str, Any] | None:
@@ -290,7 +296,10 @@ def judge(
     b = binding.bind(tbl_id, question, {**parsed, "sex": None}, slots, forced)
     words = _indicator_words(sp, parsed)
     reasons = _unbound_reasons(b, parsed, words) + _ignored(b, tbl_id, decided, words, split)
-    if vocab and (missed := unreflected_words(question, tbl_id, words, vocab)):
+    # 연령대로 나눈 구성이면 '연령별' · '구성비'는 답이 담은 말이다
+    by_age = all(r.get("by") == "age" for r in qa._leaves(result))
+    said = COMPOSITION_SAID.sub(" ", qa.patterns.BY_AGE.sub(" ", question)) if by_age else question
+    if vocab and (missed := unreflected_words(said, tbl_id, words, vocab)):
         reasons.append(f"질문의 '{', '.join(missed)}'이 사전 지표 표의 칸에 없음")
     requested = None
     if age_changed:

@@ -316,6 +316,42 @@ def test_describe_composition_lists_its_parts_not_one_value() -> None:
     ) in text
 
 
+def test_describe_composition_shows_the_counts_the_answer_shows() -> None:
+    """답은 '807,478명 (8.68%)'인데 비중만 보이면 '연령별 인구'를 물은 답이 막힌다"""
+    res = {
+        "status": "ok",
+        "indicator": "인구 구성",
+        "unit": "%",
+        "by": "age",
+        "parts": [
+            {"label": "유소년인구(0~14세)", "count": 807478, "share": 8.68},
+            {"label": "고령인구(65세 이상)", "count": 1900102, "share": 20.43},
+        ],
+    }
+    text = answer_judge.describe(res, {"type": "composition"})
+    assert "항목마다 수(명)와 비중(%)을 함께 답함 (유소년인구(0~14세) 807,478명 · 8.68%" in text
+    assert "단위: 명, %" in text
+
+
+def test_describe_age_bands_by_sex_as_people_not_shares() -> None:
+    """비중으로 적으면 판정이 "인구 수를 물었는데 구성비로 답함"으로 막는다"""
+    part = {
+        "indicator": "연령대별 인구",
+        "unit": "명",
+        "region": "전국",
+        "year": 2025,
+        "by": "age",
+        "parts": [
+            {"label": "0~4세", "count": 642614, "share": 2.53},
+            {"label": "5~9세", "count": 874056, "share": 3.44},
+        ],
+    }
+    res = {"status": "ok", "split": [{**part, "sex": sex} for sex in ("남", "여")]}
+    text = answer_judge.describe(res, {"type": "composition", "by": "age_sex"})
+    assert "2개 구분마다의 사람 수 (0~4세 642,614명, 5~9세 874,056명)" in text
+    assert "구성비" not in text and "%" not in text
+
+
 def test_describe_month_sum_says_all_months_were_added() -> None:
     # 달 묶음 합: 달 이름을 넷만 적으면 판정이 "1~4월만 더함"으로 봤다 → 범위와 달 수를 적는다
     res = {
