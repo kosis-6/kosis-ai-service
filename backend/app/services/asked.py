@@ -207,12 +207,41 @@ def _unasked(name: str, want: list[dict[str, Any]]) -> bool:
     return not any(_same(t["name"], name) or _same(t["span"], name) for t in want)
 
 
+def _said_by_answer(question: str, t: dict[str, Any], answered: set[str]) -> bool:
+    """대상 구절이 질문에서 답한 지표의 별칭과 겹치는가: 그 구절은 답한 지표를 가리킨다
+    ('30대 초반 여성 1천 명이 아기 몇 명 낳아'의 '아기 몇 명 낳아' ↔ 연령별 출산율 별칭
+    '여성 1천 명이 아기')"""
+    span = indicators._norm(t.get("span") or "")
+    text = indicators._norm(question)
+    if not span or not answered or (pos := text.find(span)) < 0:
+        return False
+    end = pos + len(span)
+    # 답한 이름에는 연령 · 성별 같은 조건이 붙는다 ('30~34세 연령별 출산율')
+    return any(
+        any(name in done for done in answered) and a < end and pos < b
+        for a, b, name in indicators.find_in_text(question)
+    )
+
+
+def _covered(t: dict[str, Any], parsed: dict[str, Any]) -> bool:
+    """답이 두 지표를 나눈 값이면, 그 두 지표(분자 · 분모)만 말한 대상은 이름이 달라도 그 답에
+    들었다 ('등록된 외국인 중 결혼이민자' ↔ 결혼이민자 수 ÷ 등록외국인 수). 대상 하나에 답 하나인
+    경우는 same_target 이 가른다"""
+    cross = parsed.get("cross") or {}
+    operands = {cross.get(k) for k in ("num", "den", "plus")} - {None}
+    if not operands:
+        return False
+    said = {name for *_, name in indicators.find_in_text(t.get("span") or "")}
+    return t.get("name") in operands or bool(said and said <= operands)
+
+
 GENERIC_WORD = re.compile(r"(?:인구|사람|명|수)$")
+BY_WORD = re.compile(r"[가-힣]별$")
 
 
 def _core(text: str) -> str:
-    """연령 표현과 일반어(인구 · 사람 · 명 · 수)를 뺀 나머지 ('이십대' → '', '외국인 수' → '외국인',
-    '쌍태아 출생아 수' → '쌍태아출생아')"""
+    """연령 표현 · 'X별' · 일반어(인구 · 사람 · 명 · 수)를 뺀 나머지 ('이십대' → '',
+    '외국인 수' → '외국인', '쌍태아 출생아 수' → '쌍태아출생아')"""
     from app.services import agegroup
     from app.services.qa import parsing
 
@@ -222,7 +251,8 @@ def _core(text: str) -> str:
     chars = list(t)
     for a, b in spans:
         chars[a:b] = " " * (b - a)
-    words = [GENERIC_WORD.sub("", w) for w in "".join(chars).split()]
+    # 'X별'은 대상이 아니라 나눠 보는 방식이다 ('연령대별 인구 구성' ↔ 연령대로 나눈 '인구 구성')
+    words = [GENERIC_WORD.sub("", w) for w in "".join(chars).split() if not BY_WORD.search(w)]
     return indicators._norm("".join(w for w in words if w))
 
 
@@ -370,6 +400,9 @@ async def gap(question: str, parsed: dict[str, Any], result: dict[str, Any] | No
     inside = [t for t in want if t["scope"] != "out"]
     parts = answered(result)
     pairs, left = match(parts, inside)
+    left = [t for t in left if not _covered(t, parsed)]
+    answered_names = {str(x.get("indicator") or "") for x in parts} - {""}
+    left = [t for t in left if not _said_by_answer(question, t, answered_names)]
     extra = [
         name
         for part, hit in pairs

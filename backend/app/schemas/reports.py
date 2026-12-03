@@ -3,6 +3,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.schemas.ask import ChartViewName
 from app.services.reports import MAX_ITEMS, PURPOSE_MAX, TITLE_MAX
 
 
@@ -50,6 +51,6 @@ class ReportCreate(BaseModel):
     generate: bool = Field(
         default=False, description="true면 만들고 바로 문장까지 생성 (대화창 [보고서] 버튼)"
     )
-    chart_views: dict[int, Literal["line", "bar", "table"]] = Field(
+    chart_views: dict[int, ChartViewName] = Field(
         default_factory=dict, max_length=MAX_ITEMS, description="선택한 답의 차트 표시 방식"
     )

@@ -265,9 +265,8 @@ def compute(q):
                 ]
             )
     if q.get("split_sex") and _splits_by_sex(q):
-        return figures._combine(
-            [compute({**q, "sex": s, "split_sex": False}) for s in ("남", "여")]
-        )
+        parts = [compute({**q, "sex": s, "split_sex": False}) for s in ("남", "여")]
+        return figures._with_larger(figures._combine(parts), q)
     result = _compute(q)
     result = _original_census_value(q, result)
     asked = q.get("asked") or {}
@@ -567,7 +566,7 @@ def _compute(q):
         if q.get("aggregate") == "sum" and kind == "value" and whole:
             if total := figures._sum_indicators(ok, q):
                 return total
-        result = figures._combine(ok, by="indicator")
+        result = figures._with_larger(figures._combine(ok, by="indicator"), q)
         if (q.get("asked") or {}).get("birth_pair"):
             ok[0].setdefault("notes", []).insert(0, BIRTH_PAIR_NOTE)
         missed = [n for n, p in zip(names, parts, strict=False) if p.get("status") != "ok"]
@@ -587,9 +586,14 @@ def _compute(q):
     if refusal:
         if not (q.get("dynamic_spec") or indicators.spec(ind)) or q.get("unsupported"):
             return figures._limit_result(refusal, None)
+        # 예측은 그 지역(말하지 않았으면 전국)의 지금까지 변화를 대신 보인다. 원인 질문은 지역이
+        # 없으면 지역별 값을 견준다. 미래 연도는 자료가 없으니 자료 마지막 해로 둔다
+        if refusal == "prediction_question" and not regions:
+            regions = ["전국"]
         kind = "trend" if regions else "rank"
-        q = {**q, "prediction": False, "start_year": None, "end_year": None}
-        q["year"] = None if kind == "trend" else q.get("year")
+        q = {**q, "prediction": False, "start_year": None, "end_year": None, "regions": regions}
+        future = (q.get("year") or 0) > indicators._data_years()[1]
+        q["year"] = None if kind == "trend" or future else q.get("year")
 
     if area := q.get("sub_area"):
         out = {

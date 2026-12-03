@@ -11,7 +11,7 @@ DATA_GAP = {
     "no_region_level",
     "data_loading",
 }
-REQUESTS_DIR = Path(__file__).resolve().parents[2] / "data" / "requests"
+REQUESTS_DIR = Path(__file__).resolve().parents[3] / "data" / "requests"
 MISSING_LOG = REQUESTS_DIR / "missing.jsonl"
 REQUEST_LOG = REQUESTS_DIR / "requests.jsonl"
 

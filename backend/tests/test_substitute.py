@@ -54,6 +54,15 @@ def test_follow_goes_on_to_first_collected_year():
     assert swap.lead.startswith("계룡시는 2003년에 생겼고 자료는 2008년부터 있어 1990년 대신")
     # 마지막 값(2008년)은 사전 자료 범위가 정했다: 지표마다 다른 까닭
     assert swap.record()["because"] == "out_of_range"
+    # 처음 까닭(그해에 없던 지역)도 남긴다: 다른 표가 값을 못 내면 이 사전 답을 둔다
+    assert swap.record()["first_because"] == "region_not_in_year"
+    kept = {"status": "ok", "result": {"changed_condition": swap.record()}}
+    assert ask_session._dictionary_kept_without_value(kept, None) == "changed_condition"
+    # 사전 자료 범위로만 한 번 바꾼 답은 지금처럼 표 결과로 바꾼다
+    once = sb.plan(q, again)
+    only = {"status": "ok", "result": {"changed_condition": once.record()}}
+    assert "first_because" not in once.record()
+    assert ask_session._dictionary_kept_without_value(only, None) is None
 
 
 def test_nearest_band_prefers_most_overlap_by_ratio():
@@ -402,5 +411,172 @@ def test_table_alternative_stops_when_the_first_swapped_cell_is_suppressed(monke
         {"tbl_id": "T2", "tbl_nm": "옛 표", "kind": "a", "checks": dict(checks)},
     ]
     out = asyncio.run(dynamic_indicator._substituted(entries, {"ages": [[18, 23]]}, run, trace))
-    assert out == {"status": "missing_data", "suppressed": "T1", "cells": "항목 가"}
+    # 바꿔 본 칸을 첫 줄에 밝힌다 (_swapped_before_suppressed)
+    lead = "표에 18~23세 칸이 없어 가장 가까운 20~24세 칸을 보았습니다."
+    assert out == {"status": "missing_data", "suppressed": "T1", "cells": "항목 가", "answer": lead}
     assert ran == ["T1"] and trace["handoff"]["suppressed"] == "T1"
+
+
+D = dynamic_indicator
+WEIGHT_DIMS = [
+    D.Dim(0, "항목", {"T1": "출생"}),
+    D.Dim(1, "시도별", {"00": "전국", "11": "서울특별시"}),
+    D.Dim(4, "출생시 체중별", {"00": "계", "40": "2.5 - 2.9㎏", "50": "3.0 - 3.4㎏",
+                                "60": "3.5 - 3.9㎏", "70": "4.0 - 4.4㎏", "80": "4.5㎏이상"}),
+]  # fmt: skip
+COHABIT_DIMS = [
+    D.Dim(0, "항목", {"T1": "남편"}),
+    D.Dim(2, "동거기간별", {"00": "계", "16": "6년", "17": "7년", "18": "8년"}),
+]
+
+
+def _tables(monkeypatch, dims_by_table):
+    monkeypatch.setattr(D, "schema", lambda t: (dims_by_table[t], 1, "시도"))
+    monkeypatch.setattr(D.lookup, "_table", lambda t: {"tbl_nm": f"{t} 표"})
+    monkeypatch.setattr(D.qa_measures.indicators, "find_regions", lambda _w: [])
+
+
+def test_band_fit_discloses_near_cells_and_stops_missing_axis(monkeypatch):
+    """고른 칸이 물은 구간과 겹치지만 같지 않으면 바꾼 조건, 그 단위 분류가 없는 표는 계산 안 함,
+    그 분류를 합계로 두면 가장 가까운 칸 묶음을 담은 BandMiss"""
+    _tables(monkeypatch, {"W": WEIGHT_DIMS, "C": COHABIT_DIMS, "N": WEIGHT_DIMS[:2]})
+    spec = {"sources": [{"item_id": "T1", "filters": {"c2_id": "17"}}]}
+    swap = D.band_fit("같이 산 지 7년 6개월 만에 갈라선 부부", "C", spec)
+    assert (swap.before, swap.after) == ("7년 6개월", "7년")
+    assert swap.lead == "표에 7년 6개월 구간이 없어 가장 가까운 7년 값으로 답합니다."
+    assert D.band_fit("같이 산 지 7년 만에 갈라선 부부", "C", spec) is None
+    total = {"sources": [{"item_id": "T1", "filters": {"c4_id": "00"}}]}
+    miss = D.band_fit("3.2kg 이상 출생아", "W", total)
+    assert isinstance(miss, D.BandMiss)
+    assert miss.cover == {
+        "codes": ["50", "60", "70", "80"],
+        "label": "3.0kg 이상",
+        "asked": "3.2kg 이상",
+    }
+    assert "분류가 이 표에 없음" in D.band_fit("3.2kg 이상 출생아", "N", {"sources": [{}]})
+    # 때를 말한 '년'은 조건이 아니다
+    assert D.band_fit("최근 3년 이내 출생아", "N", {"sources": [{}]}) is None
+    # 한 분류의 구간 여럿(견주기)은 여기서 판단하지 않는다
+    assert D.band_fit("2.5kg 미만과 4kg 이상 출생아 비교", "W", total) is None
+    assert D.condition_asks("인구가 3년 이상 연속 감소한 시군구") == []
+    assert D.condition_asks("2015~2024년 출생아 추이") == []
+    assert [s for _, s in D.condition_asks("결혼 5년 미만 이혼 건수 추이")] == ["5년 미만"]
+
+
+def test_band_miss_reads_only_number_unit_cells():
+    """'유소년부양비'의 '년'은 구간 칸이 아니다: '3년 사이'를 구간 불일치로 막지 않는다"""
+    dims = [D.Dim(0, "항목", {"T1": "유소년부양비", "T2": "노년부양비", "T3": "노령화지수"})]
+    assert D._band_miss(["3년 사이 부모 동거 성인 자녀 비중"], dims, None) is None
+    assert D._band_miss(["동거 7년 반"], COHABIT_DIMS, None).dim_no == 2
+
+
+def test_table_alternative_recomputes_with_the_nearest_unit_cells():
+    """단위 있는 구간(체중)의 대안: 가장 가까운 칸 묶음으로 다시 계산하고 첫 문장에 밝힌다"""
+    seen: list[dict] = []
+
+    async def run(entry, parsed):
+        seen.append(entry)
+        return {"status": "ok", "answer": "2025년 전국의 출생 수는 1명입니다.", "result": {}}
+
+    cover = {"dim_no": 4, "codes": ["50", "60"], "label": "3.0kg 이상", "asked": "3.2kg 이상"}
+    computed = {"W": {"status": "band_mismatch", "result": {"band_cover": cover}}}
+    entry = {"tbl_id": "W", "kind": "picked", "checks": {"item:3.2kg 이상": False}}
+    out = asyncio.run(D._substituted([entry], {}, run, {}, computed))
+    assert seen[0]["band_cover"] == {4: (["50", "60"], "3.0kg 이상")}
+    assert seen[0]["swap_items"] == {"3.2kg 이상": "3.0kg 이상"}
+    assert out["answer"].startswith("표에 3.2kg 이상 구간이 없어 가장 가까운 3.0kg 이상 값으로")
+    assert out["result"]["changed_condition"]["name"] == "구간"
+
+
+@pytest.mark.parametrize(
+    ("question", "swapped"),
+    [
+        ("출퇴근할 때 자가용 쓰는 사람 비율 알려줘", True),
+        ("전체 인구 중 자가용으로 통근하는 사람 비율", False),
+        ("10세 이상 자가용 통근 비율", False),
+        ("자가용 통근하는 사람 수", False),
+    ],
+)
+def test_population_limit_becomes_an_alternative_only_when_unsaid(question, swapped):
+    """비율의 모집단을 말하지 않았으면 표가 집계하는 사람 안의 비율로 답하고 밝힌다"""
+    res = {"result": {"population_limit": "15세 이상", "source": "통근 인구(15세 이상)"}}
+    swap = D._population_swap(question, res)
+    assert (swap is not None) is swapped
+    if swap:
+        assert swap.lead.startswith("'통근 인구(15세 이상)' 표는 15세 이상만 집계해 15세 이상 기준")
+        assert swap.change == {"population_ok": True}
+
+
+def test_this_year_without_annual_data_moves_to_published_months():
+    """연간 자료가 아직 없는 해: 월별 자료가 공표된 달까지의 합으로 답하고 밝힌다"""
+    result = {"status": "out_of_range", "indicator": "출생아 수", "available_years": [1970, 2025]}
+    assert sb.year_swap({"type": "value", "year": 2026}, result) is None
+    result["latest_month"] = [2026, 9]
+    swap = sb.year_swap({"type": "value", "year": 2026}, result)
+    assert swap.change == {"months": [1, 9]}
+    assert swap.lead == "2026년 연간 자료는 아직 없어 공표된 2026년 1~9월 누적 값으로 답합니다."
+    assert sb.year_swap({"type": "value", "year": 2026, "months": [3, 3]}, result) is None
+
+
+def test_item_axis_age_bands_are_summed_or_offered_as_nearest():
+    """연령 구간이 항목 칸인 표: 물은 구간을 덮으면 칸 합, 못 덮으면 표의 연령 구간을 담은
+    BandMiss (가장 가까운 구간으로 대안)"""
+    dims = [
+        D.Dim(0, "항목", {"T1": "출생아수(명)", "T5": "30-34세(명)", "T6": "35-39세(명)"}),
+        D.Dim(1, "시군구별", {"00": "전국"}),
+    ]
+    assert D._item_age_band({"ages": [[30, 39]]}, dims, 1) == (["T5", "T6"], "30대")
+    miss = D._item_age_band({"ages": [[32, 37]]}, dims, 1)
+    assert miss.ranges == [[30, 34], [35, 39]] and miss.dim_no == 0
+    swap = sb.band_swap(
+        {"ages": [[32, 37]]},
+        {"status": "band_mismatch", "available_band_ranges": miss.ranges, "indicator": "출생아 수"},
+    )
+    assert swap.after == "30~39세"
+
+
+def test_age_group_word_with_cheung_is_an_age_item():
+    """'중년층' · '청년층'도 연령 묶음 하나다: 연령 대안에서 조건 항목으로 남지 않는다"""
+    for word in ("중년층", "청년층", "노년층", "중년", "40~64세"):
+        assert sb.is_age_item(word), word
+    assert not sb.is_age_item("중년층 여성")
+    assert not sb.is_age_item("고소득층")
+
+
+def test_dictionary_answer_with_asked_conditions_beats_a_table_alternative():
+    """사전이 물은 구간(40~64세) 그대로 값을 냈고 표는 구간을 바꾼 대안(40~59세)만 냈으면 사전 답"""
+    exact = {"status": "ok", "result": {"value": 20044397}}
+    swapped = {"status": "ok", "result": {"value": 16291228, "changed_condition": {"name": "연령"}}}
+    assert ask_session._exact_over_alternative(exact, swapped)
+    assert not ask_session._exact_over_alternative(exact, {"status": "ok", "result": {"value": 1}})
+    assert not ask_session._exact_over_alternative(swapped, swapped)
+    assert not ask_session._exact_over_alternative(exact, None)
+
+
+def test_suppressed_alternative_says_which_cell_was_tried():
+    """가장 가까운 칸으로 바꿔 봤는데 그 칸도 비공개면, 바꿔 본 칸을 첫 줄에 밝힌다"""
+    swap = sb.Swap("연령", "17~19세", "15~19세", {"ages": [[15, 19]]}, "")
+    res = {"status": "missing_data", "answer": "질문한 조건의 칸은 값이 'X'입니다.", "result": {}}
+    out = dynamic_indicator._swapped_before_suppressed(res, swap)
+    assert out["answer"].startswith("표에 17~19세 칸이 없어 가장 가까운 15~19세 칸을 보았습니다.")
+    assert out["result"]["tried_instead"] == {"name": "연령", "from": "17~19세", "to": "15~19세"}
+
+
+def test_band_mismatch_table_is_tried_first_for_an_alternative(monkeypatch):
+    """계산해 보니 구간만 안 맞은 표는 순위가 낮아도 대안 답변을 먼저 찾아본다"""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "alternative_answer", True, raising=False)
+    entries = [{"tbl_id": f"T{i}", "tbl_nm": f"표{i}", "checks": {}} for i in range(1, 5)]
+    computed = {"T4": {"status": "band_mismatch", "result": {}}}
+    seen = []
+
+    def swap(q, res):
+        seen.append(res)
+        return None
+
+    monkeypatch.setattr(dynamic_indicator, "_band_mismatch_swap", swap)
+    monkeypatch.setattr(dynamic_indicator, "_province_only", lambda t: False)
+    monkeypatch.setattr(dynamic_indicator, "_population_swap", lambda q, r: None)
+    asyncio.run(dynamic_indicator._substituted(entries, {}, None, {}, computed, "q"))
+    assert seen[0] == computed["T4"]

@@ -6,7 +6,10 @@ import pytest
 
 os.environ.setdefault("API_DOCS", "true")
 
-from app.services import admin_audit, ask_session, population_latest, qa, search_llm
+from app.services import admin_audit, ask_session, llm_pick, population_latest, qa, search_llm
+
+# 표 검토 '주제 없음'의 사유 분류(LLM) 원래 함수: 그 동작을 보는 테스트만 다시 쓴다
+REAL_CONDITION_ONLY = llm_pick._condition_only
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +33,22 @@ def no_gemma_server(monkeypatch: pytest.MonkeyPatch) -> None:
     """개발 .env 의 Gemma 주소로 실제 서버를 부르지 않는다 (답 판정 · 재계획 · 표 검토가 서버가
     켜졌는지에 따라 결과가 달라진다). Gemma 경로를 보는 테스트는 주소를 직접 넣는다"""
     monkeypatch.setattr(search_llm.get_settings(), "gemma_base_url", "", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def no_review_reason_llm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """표 검토가 '주제 없음'이라 할 때 그 이유를 거절 사유 분류기(LLM)로 다시 보지 않는다
+    (네트워크 없이 지금처럼 범위 밖). 그 동작은 real_condition_only 를 쓰는 테스트 몫"""
+
+    async def no_reason(question, parsed):
+        return None
+
+    monkeypatch.setattr(llm_pick, "_condition_only", no_reason)
+
+
+@pytest.fixture
+def real_condition_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm_pick, "_condition_only", REAL_CONDITION_ONLY)
 
 
 @pytest.fixture(autouse=True)

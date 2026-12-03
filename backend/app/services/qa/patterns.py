@@ -141,6 +141,42 @@ SUM_WORDS = re.compile(
 )
 COUNT_ASK = re.compile(r"몇\s*(명|건|가구|곳|개)|인구는|인구가|인구\s*수|수는|수가|건수")
 PCT_ASK = re.compile(r"%|퍼센트|비율|비중|몇\s*프로")
+# 기준 N명(가구 · 세대)마다의 값을 묻는 말: '인구 100명당' · '주민 1천 명당' · '일하는 연령 100명이
+# 부양하는 노인 몇 명' · '여성 100명에 남성 몇 명꼴'. 건수가 아니라 기준에 견준 값이다.
+# 1명당(평균)은 뜻이 달라 넣지 않는다
+PER_BASE_NUMBER = r"(?:\d[\d,]*\d\s*(?:십|백|천|만)?|\d\s*(?:십|백|천|만)|십|백|천|만)"
+PER_BASE = re.compile(rf"(?<![\d,]){PER_BASE_NUMBER}\s*(?:명|가구|세대)\s*(?:당|마다)")
+PER_BASE_ASK = re.compile(rf"(?<![\d,]){PER_BASE_NUMBER}\s*명\s*(?:이(?!상|하|내)|에|중).*몇\s*명")
+PER_BASE_ANY = re.compile(f"{PER_BASE.pattern}|{PER_BASE_ASK.pattern}")
+# 'A에서 B가 차지하는 (몫)': 전체 가운데 부분의 비중을 묻는다
+SHARE_ASK = re.compile(r"차지하")
+
+
+def asks_per_base(question: str) -> bool:
+    return bool(PER_BASE_ANY.search(question))
+
+
+BASE_UNITS = {"십": 10, "백": 100, "천": 1000, "만": 10000}
+
+
+def asked_base(question: str) -> int | None:
+    """물은 기준 N ('인구 10만 명당' → 100000, '1천 명이' → 1000). 없으면 None"""
+    m = PER_BASE_ANY.search(question)
+    if not m:
+        return None
+    text = re.sub(r"[\s,]", "", re.match(PER_BASE_NUMBER, m.group().lstrip()).group())
+    digits = re.match(r"\d*", text).group()
+    value = int(digits) if digits else 1
+    for unit in text[len(digits) :]:
+        value *= BASE_UNITS[unit]
+    return value
+
+
+def asks_rate(question: str) -> bool:
+    """건수가 아니라 비율 · 비중 · 기준 N명당 값을 묻는가"""
+    return bool(PCT_ASK.search(question) or SHARE_ASK.search(question)) or asks_per_base(question)
+
+
 COMPOSITION_WORDS = re.compile(r"구성|비중|비율|%|퍼센트|나누면|몇\s*프로")
 BY_REGION = re.compile(r"(구|시군구|시군|시도|지역|시)\s*(별|마다)|\d+\s*개\s*(구|시군구)\s*중")
 BOTH_ENDS = re.compile(
@@ -200,6 +236,11 @@ PER_YEAR = re.compile(r"해마다|매년|연평균|1년에|한 해에")
 # 재작년 · 지지난해 안의 작년 · 지난해는 아님 ('재작년보다'는 전년 대비가 아니다)
 PREV_YEAR = re.compile(r"(?<![재지])(작년|전년|지난해)\s*(보다|대비|에 비해)")
 RATIO_ASK = re.compile(r"몇\s*배")
+# 두 값 가운데 어느 것이 큰지를 묻는 말 ('출생아랑 사망자 중 어느 쪽이 더 많았어?')
+WHICH_LARGER = re.compile(
+    r"(?:어느\s*(?:쪽|것|게|거|편)|뭐가|무엇이|어떤\s*(?:게|것)|누가|둘\s*중)"
+    r"[^?]*?(?:많|적|높|낮|크|작)"
+)
 REGISTERED_POPULATION = re.compile(r"주민\s*등록")
 SURVEY_ASK = [
     (
@@ -230,7 +271,8 @@ LEVEL_CITY = re.compile(r"전국\s*(의\s*)?시\s*(중|가운데)|시\s*단위")
 ASCENDING = re.compile(
     r"꼴찌|최하위|가장\s*(낮|적)|제일\s*(낮|적)|(?:낮은|적은|작은)\s*순|오름차순"
 )
-DESCENDING = re.compile(r"(높|많)(은|게|을)|상위|1등|1위|top", re.I)
+# '제일 많이 남는 시도'의 '많이'도 큰 순이다
+DESCENDING = re.compile(r"(높|많)(은|게|을|이)|상위|1등|1위|top", re.I)
 DECREASE = re.compile(r"낮|적은|적게|감소|줄|유출|빠져")
 TOP_N = re.compile(r"(상위|하위)\s*(\d+)|(\d+)\s*(곳|개|위까지)(?!\s*\S*\s*중)")
 
@@ -251,7 +293,16 @@ FEW_YEARS = r"요\s*몇\s*년|몇\s*년\s*(새|사이|동안)|근\s*몇\s*년"
 LATEST = re.compile(rf"최근|최신|현재|요즘|요새|지금|{FEW_YEARS}")
 THESE_DAYS = re.compile(rf"요즘|요새|{FEW_YEARS}")
 LATEST_KINDS = ("value", "compare", "rank")
-CHANGE_ASK = re.compile(r"추이|변화|변동|흐름|증감|추세|늘|줄|증가|감소|동안|사이|년간|그래프")
+# 바뀐 정도를 묻는 말 (이미 바뀐 것: '늘었어' · '많아졌어' · '증가했어'). 앞으로의 일('늘어날까')은
+# 예측(PREDICT)이다
+CHANGED = re.compile(
+    r"늘었|늘어났|늘어난|줄었|줄어들었|줄어든|증가했|증가한|감소했|감소한|"
+    r"많아졌|많아진|적어졌|적어진|높아졌|높아진|낮아졌|낮아진|올랐|떨어졌"
+)
+CHANGE_ASK = re.compile(
+    r"추이|변화|변동|흐름|증감|추세|늘|줄|증가|감소|동안|사이|년간|그래프"
+    rf"|{CHANGED.pattern}"
+)
 SPAN = re.compile(
     r"((?:19|20)\d{2})\s*년?\s*(대비|부터|에서|이랑|랑|하고|과|와|및)\s*((?:19|20)\d{2})\s*년"
 )
@@ -317,6 +368,9 @@ GUESS_TAIL = re.compile(r"(?:것|거)\s*같|(?:될|할)\s*(?:거|것)\s*래")
 # '반등할 것 같아?': 앞으로 바뀔지를 짐작해 달라는 말 ('반등할까'와 같다). '까 · 지'로 끝나지
 # 않아도 예측 질문이다
 PREDICT_GUESS = re.compile(rf"{WILL_CHANGE}\s*(?:것|거)\s*같")
+# 늘지 · 줄지(방향)를 짐작해 달라는 말. 미래 연도를 말해도 값이 아니라 판단을 묻는다
+# ('내년에 출생아 늘어날 것 같아?'). '2040년 인구 몇 명으로 예상돼?'는 값을 물어 장래추계로 답한다
+JUDGE_CHANGE = re.compile(rf"{WILL_CHANGE}\s*(?:까|지|(?:것|거)\s*같)")
 FUTURE_WORDS = re.compile(r"내년|내후년|앞으로|향후|장차|\d+\s*년\s*(?:뒤|후)")
 DIRECTION_WORDS = re.compile(r"더\s|다시|계속|여전히")
 
@@ -450,6 +504,8 @@ MORE_SPECIFIC = {
     "혼인 외 출생아 수": {"출생아 수"},
     "조출생률": {"출생아 수"},
     "셋째 이상 출생아 수": {"출생아 수"},
+    # '첫째 말고 둘째부터'의 '첫째'는 출산순위별 출생 구성(별칭 '첫째')을 물은 것이 아니다
+    "둘째 이상 출생아 수": {"출생아 수", "출산순위별 출생 구성"},
     "삼태아 이상 출생아 수": {"출생아 수"},
     "다문화 출생아 수": {"출생아 수"},
     "첫째아 평균 출산연령": {"모의 평균 출산연령", "출산순위별 출생 구성"},

@@ -1,5 +1,5 @@
 import type { Applied, Chart, Source } from "../api/types";
-import { LINE_COLORS } from "./chartFormat";
+import { DOWN, LINE_COLORS, UP, changeRows, changeUnit, shortRegion } from "./chartFormat";
 import { safeUrl } from "./format";
 import type { Figure, Report, ReportLine, ReportResult } from "./reports";
 import reportCssUrl from "./report.css?url&no-inline";
@@ -31,9 +31,58 @@ function gridSvg(chart: Chart): string {
   return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)} · 지역이 많아 지역마다 따로 그렸습니다. 세로축은 지역마다 다릅니다</p><div class="report-grid">${cells}</div></figure>`;
 }
 
+function scatterSvg(chart: Chart): string {
+  const [xName, yName] = chart.series ?? ["", ""];
+  const [xUnit, yUnit] = chart.units ?? ["", ""];
+  const pts = chart.rows.flatMap((r) => {
+    const [x, y] = r.values ?? [];
+    return number(x) && number(y) ? [{ label: r.label, x, y }] : [];
+  });
+  if (!pts.length) return "";
+  const span = (vs: number[]) => {
+    const lo = Math.min(...vs), hi = Math.max(...vs), pad = (hi - lo || Math.abs(hi) || 1) * 0.08;
+    return [lo - pad, hi + pad];
+  };
+  const [x0, x1] = span(pts.map((p) => p.x));
+  const [y0, y1] = span(pts.map((p) => p.y));
+  const x = (v: number) => 90 + (v - x0) / (x1 - x0) * 620;
+  const y = (v: number) => 300 - (v - y0) / (y1 - y0) * 260;
+  let marks = `<line x1="90" y1="300" x2="710" y2="300" stroke="#c2c2c2"/><line x1="90" y1="40" x2="90" y2="300" stroke="#c2c2c2"/>`;
+  marks += `<text x="90" y="318" text-anchor="middle">${escape(value(Number(x0.toPrecision(3))))}</text><text x="710" y="318" text-anchor="middle">${escape(value(Number(x1.toPrecision(3))))}</text>`;
+  marks += `<text x="84" y="304" text-anchor="end">${escape(value(Number(y0.toPrecision(3))))}</text><text x="84" y="44" text-anchor="end">${escape(value(Number(y1.toPrecision(3))))}</text>`;
+  pts.forEach((p) => {
+    const title = escape(`${p.label}: ${xName} ${value(p.x)}${xUnit} · ${yName} ${value(p.y)}${yUnit}`);
+    marks += `<circle cx="${x(p.x)}" cy="${y(p.y)}" r="4" fill="${SERIES}"><title>${title}</title></circle>`;
+    if (pts.length <= 20) marks += `<text x="${x(p.x) + 7}" y="${y(p.y) + 4}">${escape(shortRegion(p.label))}</text>`;
+  });
+  marks += `<text x="400" y="345" text-anchor="middle">${escape(`${xName}${xUnit ? ` (${xUnit})` : ""}`)} →</text><text x="20" y="30">↑ ${escape(`${yName}${yUnit ? ` (${yUnit})` : ""}`)}</text>`;
+  return `<figure><h3>${escape(chart.title)}</h3><p>점 하나가 지역 하나 · 가로: ${escape(xName)} · 세로: ${escape(yName)}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 360" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
+}
+
+function changeSvg(chart: Chart): string {
+  const rows = changeRows(chart);
+  const unit = changeUnit(chart.unit);
+  const all = rows.map((r) => r.value).filter(number);
+  if (!all.length) return "";
+  const width = 780, left = 150, right = 730;
+  const height = Math.max(140, rows.length * 32 + 65);
+  const lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
+  const x = (n: number) => left + (n - lo) / span * (right - left - 80);
+  let marks = `<line x1="${x(0)}" y1="15" x2="${x(0)}" y2="${height - 35}" stroke="#777"/>`;
+  rows.forEach((r, i) => {
+    const n = r.value, y = 25 + i * 32;
+    marks += `<text x="140" y="${y + 15}" text-anchor="end">${escape(chart.series?.length ? r.label : `${r.label}년`)}</text>`;
+    if (number(n)) marks += `<rect x="${Math.min(x(0), x(n))}" y="${y}" width="${Math.abs(x(n) - x(0))}" height="20" fill="${n < 0 ? DOWN : UP}"/><text x="${Math.max(x(n), x(0)) + 8}" y="${y + 15}">${escape(`${n > 0 ? "+" : ""}${value(n)}`)}</text>`;
+  });
+  const basis = chart.series?.length ? "지역마다 처음 대비 마지막 해" : "앞 해 대비";
+  return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(unit)} · ${basis} 증감 · 늘어남은 빨강, 줄어듦은 파랑</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg></figure>`;
+}
+
 export function chartSvg(chart: Chart): string {
   const rows = chart.rows;
   if (!rows.length || chart.view === "table") return "";
+  if (chart.type === "scatter") return scatterSvg(chart);
+  if (chart.view === "change") return changeSvg(chart);
   if (chart.type === "line" && (chart.crowded ?? (chart.series?.length ?? 0) > colors.length)) return gridSvg(chart);
   const width = 780, left = 150, right = 730;
   let marks = "";
@@ -79,16 +128,19 @@ export function chartSvg(chart: Chart): string {
   } else {
     height = Math.max(140, rows.length * 32 + 65);
     const all = rows.map((r) => r.value).filter(number);
+    // 화면과 같이: 부호가 섞인 막대는 늘어남 빨강 · 줄어듦 파랑
+    const signed = all.some((n) => n < 0);
     const lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
     const x = (n: number) => left + (n - lo) / span * (right - left - 80);
     marks += `<line x1="${x(0)}" y1="15" x2="${x(0)}" y2="${height - 35}" stroke="#777"/>`;
     rows.forEach((r, i) => {
       const n = r.value, y = 25 + i * 32;
       marks += `<text x="140" y="${y + 15}" text-anchor="end">${escape(r.label)}</text>`;
-      if (number(n)) marks += `<rect x="${Math.min(x(0), x(n))}" y="${y}" width="${Math.abs(x(n) - x(0))}" height="20" fill="${chart.type === "parts" ? colors[i % colors.length] : SERIES}"/><text x="${Math.max(x(n), x(0)) + 8}" y="${y + 15}">${escape(value(n))}</text>`;
+      if (number(n)) marks += `<rect x="${Math.min(x(0), x(n))}" y="${y}" width="${Math.abs(x(n) - x(0))}" height="20" fill="${chart.type === "parts" ? colors[i % colors.length] : signed ? (n < 0 ? DOWN : UP) : SERIES}"/><text x="${Math.max(x(n), x(0)) + 8}" y="${y + 15}">${escape(value(n))}</text>`;
     });
   }
-  return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)}${chart.type === "parts" ? " · 보고서에서는 항목별 막대로 표시" : ""}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
+  const shown = chart.type === "parts" ? " · 보고서에서는 항목별 막대로 표시" : chart.view === "map" ? " · 보고서에서는 지도 대신 지역별 막대로 표시" : "";
+  return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)}${shown}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
 }
 
 function sourceList(sources: Source[]): string {

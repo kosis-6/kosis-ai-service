@@ -211,6 +211,16 @@ def _past_foreign_residents(question: str, today: date) -> bool:
     return bool(last) and max(years) > int(last)
 
 
+def _only_basis_terms(question: str, name: str) -> bool:
+    """질문에서 그 지표를 가리킨 말이 모두 기준이 여럿인 말(basis_terms: '외국인 수' ·
+    '외국인 몇 명')인가. 지표 이름 그대로('외국인주민 수')를 말했으면 False"""
+    sp = indicators.spec(name) or {}
+    terms = {indicators._norm(t) for t in sp.get("basis_terms") or []}
+    text = indicators._norm(question)
+    hits = [text[a:b] for a, b, n in indicators.find_in_text(question) if n == name]
+    return bool(hits) and all(h in terms for h in hits)
+
+
 def _both_sides(current: str | None, name: str, question: str) -> bool:
     sp = indicators.spec(current) if current else None
     formula = (sp or {}).get("formula") or ""

@@ -80,6 +80,8 @@ MIGRATION = re.compile(r"이동|전입|전출|이주|이사")
 FEMALE_ONLY_TABLE = re.compile(r"여성|부인|출산율|출산률|모의연령|가임")
 MALE_VALUES = frozenset({"남자", "남성", "남편"})
 FEMALE_VALUES = frozenset({"여자", "여성", "아내"})
+# 한 값을 성별로 나눈 칸의 끝 ('기대수명(출생시 기대여명) - 남'): 한 글자라 위 낱말로 잡히지 않는다
+SEX_TAIL_VALUE = re.compile(r"[_\-]\s*(남|여)\s*$")
 PROJECTION_TABLE = re.compile(r"추계|장래")
 
 TABLES_SQL = """
@@ -218,13 +220,14 @@ def prepare(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             )
         )
         t["values_n"] = {k for c in classes for v in c.get("values") or [] for k in value_keys(v)}
-        named = {
-            k.removesuffix("수")
-            for name in [v for c in classes for v in c.get("values") or []]
-            + [i["name"] for i in t["items"] or []]
-            for k in value_keys(name)
-        }
-        t["male_value"], t["female_value"] = bool(named & MALE_VALUES), bool(named & FEMALE_VALUES)
+        labels = [v for c in classes for v in c.get("values") or []] + [
+            i["name"] for i in t["items"] or []
+        ]
+        named = {k.removesuffix("수") for name in labels for k in value_keys(name)}
+        shown = [v for c in classes for v in c.get("values") or c.get("sample_values") or []]
+        tails = {m[1] for name in [*shown, *labels] if (m := SEX_TAIL_VALUE.search(name or ""))}
+        t["male_value"] = bool(named & MALE_VALUES) or "남" in tails
+        t["female_value"] = bool(named & FEMALE_VALUES) or "여" in tails
         t["age_cov"] = age_coverage(
             t["name_n"], t["class_n"], t["meta_n"], t.get("table_name") or ""
         )
