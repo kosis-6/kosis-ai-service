@@ -176,6 +176,10 @@ def correct(question, parsed, today=None):
         kind = "compare" if len(parsed.get("regions") or []) > 1 else "value"
         if COMPOSITION_WORDS.search(question) and re.search(rf"남녀|{SEX_WORD}|연령", question):
             kind = "composition"
+        elif kind == "value" and CHANGE_ASK.search(question):
+            # 질문 이해가 유형을 못 정한 통계 질문을 살릴 때 늘 값 하나로 살렸다. 변화를 물은
+            # 말('얼마나 줄었어')이면 추이다: 기간은 아래 규칙이 최근 6개 연도로 채운다
+            kind = "trend"
         fix("type", kind, "통계를 묻는 질문")
         if indicators.spec(parsed.get("indicator")) is None:
             parsed["unsupported"] = True
@@ -191,7 +195,9 @@ def correct(question, parsed, today=None):
         parsed["age_group"] = {"expr": group.expr, "range": group.label(), "basis": group.basis}
         ages = [[group.lo, group.hi]]
         parsed["ages"] = ages
-    elif born := slots.birth_spans(question):
+    elif (born := slots.birth_spans(question)) and not _about_births(parsed):
+        # 출생을 세는 지표('○○년생이 몇 명 태어났나')는 출생 연도가 곧 조회 연도다:
+        # 나이로 돌리지 않는다
         said = [int(y) for y in YEAR.findall(question)]
         parsed["born"] = {"expr": slots.birth_expr(question), "spans": [list(b) for b in born]}
         bands = slots.birth_ages(born, max(said) if said else today.year - 1)
@@ -285,6 +291,13 @@ def correct(question, parsed, today=None):
                 # 질문 이해의 비율 읽기를 둔다 (근거 여부는 아래에서 따로 본다).
                 # 두 지표를 나눈 값이면 뒤의 _cross 가 그 계산으로 잇는다
                 pass
+            elif parsing.same_family(current, name) and not parsing.splits_after(question, name):
+                # 질문의 글자로 찾은 지표와 질문 이해가 고른 지표가 사전의 같은 묶음이다 ('혼자 사는
+                # 집' = 1인 가구 수의 별칭, 질문 이해는 1인 가구 비율): 같은 대상의 수와 비율 가운데
+                # 무엇을 물었는지는 글자가 아니라 뜻을 읽어야 안다. 글자로 찾은 쪽으로 덮어쓰지
+                # 않는다 ('많아?' · '○○ 중 비율은?' · 이어 묻는 '그럼 비율은?'에 수만 답했다).
+                # 지표 뒤 '중' 다음에 성별 · 연령이 오면 그 지표 안의 일부 비율이라 덮어쓴다
+                names = names | {current}
             elif not said and (
                 name != "총인구" or current is None or (ages and not PCT_ASK.search(question))
             ):
@@ -485,6 +498,8 @@ def correct(question, parsed, today=None):
         if parsed.get("year"):
             fix("year", None, "질문의 연대")
     born = slots.birth_years(question) - {int(y) for y in YEAR.findall(question)}
+    if _about_births(parsed):
+        born = set()  # 출생 지표는 '년생'의 연도가 조회 연도 (지우지 않는다)
     born_keys = [k for k in ("year", "start_year", "end_year") if parsed.get(k) in born]
     for key in born_keys:
         fix(key, None, "'년생'은 출생 연도 → 자료 마지막 해")
@@ -804,7 +819,7 @@ def _mean_of_regions(q):
     if within:
         within = (indicators.resolve_region(within) or {}).get("display") or within
     scope = f"{within} " if within else ""
-    unit_name = {"시도": "시도", "시": "시"}.get(q.get("level") or "시도", "시군구")
+    unit_name = indicators.rank_level(q.get("level") or "시도")
     out = {k: v for k, v in r.items() if k not in ("ranking", "order", "level", "total_regions")}
     out.update(
         value=round(mean, 1 if r.get("kind") == "count" else 2),

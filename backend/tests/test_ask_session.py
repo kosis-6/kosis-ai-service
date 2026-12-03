@@ -1587,6 +1587,49 @@ def test_local_region_reply_with_comma_and_sigungu_first(
     assert talk.asked[-1] == "요새 부산 영도구 사람 줄어드는 중이야?"
 
 
+def test_follow_up_unit_word_with_one_province_is_a_ranking_inside_it() -> None:
+    """변경 추출이 단위를 "구"로 적고 지역을 시도 한 곳으로 바꿨다('서울 구별로'): 단위를 버리고
+    그 시도의 값 하나로 답하지 않고, 그 시도 안의 시군구 순위로 읽는다"""
+    rank = {**BASE, "type": "rank", "regions": [], "level": "시군구"}
+    rank.update(start_year=None, end_year=None)
+    seoul = {"regions": {"op": "set", "value": ["서울"]}, "level": "구"}
+    got = s.unit_scope_changes(seoul, rank)
+    assert got == {"level": "시군구", "type": "rank", "sido": "서울", "within": None}
+    c, changed = s.apply_changes(rank, got)
+    assert (c["type"], c["level"], c["sido"], c["regions"]) == ("rank", "시군구", "서울", [])
+    # 값 하나를 본 뒤에 말해도 같다: 앞 질문의 지역은 지우고 순위로
+    value = {**BASE, "type": "value"}
+    got = s.unit_scope_changes({**seoul, "level": "구별"}, value)
+    assert got["regions"] == {"op": "remove", "value": ["부산"]}
+    c, _ = s.apply_changes(value, got)
+    assert (c["type"], c["level"], c["sido"], c["regions"]) == ("rank", "시군구", "서울", [])
+    # 단위만 말했거나 지역을 더한 변경은 단위만 표준 값으로 고친다
+    assert s.unit_scope_changes({"level": "구"}, rank) == {"level": "시군구"}
+    added = {"regions": {"op": "add", "value": ["서울"]}, "level": "군"}
+    assert s.unit_scope_changes(added, rank) == {**added, "level": "시군구"}
+    # 변경 추출이 단위만 적고 지역을 빠뜨렸으면 질문이 말한 시도로
+    got = s.unit_scope_changes({"level": "구"}, rank, "서울 구별로 보여줘")
+    assert (got["level"], got["sido"], got["type"]) == ("시군구", "서울", "rank")
+    # 변경 추출이 순위가 아닌 유형을 적었으면 지역을 범위로 옮기지 않는다: 범위는 순위만 읽어
+    # 그 시도 조건이 빠지고 전국으로 답한다 ('서울 구별 출생아 수 추이' → 전국 추이)
+    for kind in ("trend", "value", "compare"):
+        got = s.unit_scope_changes({**seoul, "type": kind}, value)
+        assert got == {**seoul, "level": "시군구", "type": kind}
+        c, _ = s.apply_changes(value, got)
+        assert (c["type"], c["regions"], c.get("sido")) == (kind, ["서울"], None)
+    assert s.unit_scope_changes({"level": "구", "type": "trend"}, rank, "서울 구별 추이") == {
+        "level": "시군구",
+        "type": "trend",
+    }
+    # 순위라고 적었으면 지금처럼 범위로
+    got = s.unit_scope_changes({**seoul, "type": "rank"}, value)
+    assert (got["sido"], got["type"]) == ("서울", "rank")
+    # 모르는 단위 · 이미 표준인 값은 그대로
+    unknown = {"level": "읍면동"}
+    assert s.unit_scope_changes(unknown, rank) is unknown
+    assert s.unit_scope_changes({"level": "시도"}, rank) == {"level": "시도"}
+
+
 def test_follow_up_rules_for_region_order_scope_and_period() -> None:
     """후속 질문이 새 질문(new)으로 읽혀 앞 조건을 잃던 것 (11/25 멀티턴 평가 조건 변경)"""
     value = {**BASE, "type": "value", "start_year": None, "end_year": None}

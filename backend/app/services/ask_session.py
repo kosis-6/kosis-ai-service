@@ -835,6 +835,62 @@ def sido_of(regions: list[str]) -> str | None:
     return regions[0] if found.get("status") == "ok" and found.get("kind") == "시도" else None
 
 
+# 변경 추출이 단위(level)를 프롬프트의 두 값 대신 질문의 말로 적을 때가 있다 ('구별' → "구")
+LEVEL_WORDS = {
+    "시도": "시도",
+    "시군구": "시군구",
+    "시군": "시군구",
+    "구군": "시군구",
+    "자치구": "시군구",
+    "시": "시군구",
+    "군": "시군구",
+    "구": "시군구",
+}
+
+
+def unit_scope_changes(changes: dict, conditions: dict, question: str = "") -> dict:
+    """변경 추출이 낸 단위(level)를 표준 값으로 읽고, 시도 한 곳과 시군구 단위를 함께 말한
+    변경('서울 구별로')은 그 시도 안의 시군구 순위로 바꾼다. 단위를 모르는 값이라며 버리면 지역만
+    그 시도 한 곳으로 바뀌어 값 하나로 답한다 (순위 뒤 '서울 구별 인구분포' → 서울 전체 인구).
+    시 한 곳이면 그 시 안의 구 목록(within)으로. 변경 추출이 단위만 적고 지역을 빠뜨렸으면 질문이
+    말한 지역으로 본다. 지역을 더하거나 뺀 변경 · 범위를 이미 적은 변경은 단위만 표준 값으로
+    고친다. 변경 추출이 순위가 아닌 유형(추이 · 값 · 비교)을 적었을 때도 단위만 고친다: 범위
+    (sido · within)는 순위만 읽어, 지역을 범위로 옮기면 그 시도 조건이 빠지고 전국으로 답한다
+    ('서울 구별 출생아 수 추이' → 전국 추이)"""
+    level = changes.get("level")
+    std = LEVEL_WORDS.get(level.strip().removesuffix("별")) if isinstance(level, str) else None
+    if std is None:
+        return changes
+    out = {**changes, "level": std}
+    region = out.get("regions")
+    if std != "시군구" or out.get("sido") or out.get("within"):
+        return out
+    if out.get("type") not in (None, "rank"):
+        return out
+    if region is None:
+        names = indicators.find_regions(question) if question else []
+    elif isinstance(region, dict) and region.get("op") not in ("add", "remove"):
+        names = _names(region.get("value"))
+    else:
+        return out
+    if len(names) != 1:
+        return out
+    place = indicators.resolve_region(names[0])
+    if place.get("status") != "ok":
+        return out
+    if place.get("kind") == "시도":
+        scope = {"sido": names[0], "within": None}
+    elif indicators.districts(place):
+        scope = {"within": place["display"], "sido": None}
+    else:
+        return out
+    out.pop("regions", None)
+    if current := list(conditions.get("regions") or []):
+        out["regions"] = {"op": "remove", "value": current}
+    out.setdefault("type", "rank")
+    return {**out, **scope}
+
+
 def without_inherited(parsed: dict, original: dict, sources: dict):
     keys = [k for k in ("period", "regions") if sources.get(k) == "inherited"]
     tries = [(k,) for k in keys] + ([tuple(keys)] if len(keys) == 2 else [])
@@ -1251,7 +1307,13 @@ def ratio_followup(question: str, state: dict) -> str | None:
     spec = c.get("dynamic_spec") or indicators.spec(c.get("indicator") or "") or {}
     if spec.get("unit") == "%" or spec.get("kind") in ("ratio", "composition"):
         return None
-    term = re.sub(r"\s*수$", "", str(c.get("term") or c.get("indicator") or "")).strip()
+    term = str(c.get("term") or "")
+    name = indicators.canonical_name(c.get("indicator") or "")
+    if name and name not in {n for *_, n in indicators.find_in_text(term) or []}:
+        # 직전 질문 이해가 적은 낱말(term)이 그 지표를 가리키지 않는다 ('작년' 같은 다른 말):
+        # 그 말을 붙이면 "작년 중 비중은?"이 되어 무엇의 비율인지 사라진다. 지표 이름을 쓴다
+        term = name
+    term = re.sub(r"\s*수$", "", term or str(c.get("indicator") or "")).strip()
     if not term or not rest:
         return None
     term = _with_demographics(term, c)
@@ -2860,6 +2922,9 @@ async def _turn(
         if delta["request_type"] == SUMMARY and delta["changes"]:
             delta["request_type"] = CHANGE
         if delta["request_type"] == CHANGE:
+            delta["changes"] = await asyncio.to_thread(
+                unit_scope_changes, delta["changes"], state["conditions"], question
+            )
             conditions, changed = apply_changes(state["conditions"], delta["changes"])
             if recent:
                 conditions, changed = with_recent(conditions, changed, recent)
