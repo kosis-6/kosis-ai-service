@@ -2178,28 +2178,41 @@ def _axis_condition(d: Dim, code: str, question: str) -> str:
     return head
 
 
-NATION_AXIS = re.compile(r"(?:국적|국가)$")
+# 사람의 지금 국적을 나누는 분류: '국적' · '현재 국적' · '국적(지역)' · ('OO의') 국적.
+# '출국국가'(가는 나라) · '출생국가'(태어난 나라) · '이전국적'은 사람의 국적이 아니다
+NATION_AXIS = re.compile(r"(?:현재)?(?:국적|국가)")
+# 국적 분류가 세는 사람의 지금 국적이 아닌 표:
+# '이전국적별 한국국적을 취득한 자' · '한국국적을 취득한 자-혼인 귀화자'(칸은 귀화 전 국적) ·
+# '부모의 국적별 외국인주민 자녀' · '국제결혼 가정 자녀'(부모의 국적)
+OTHER_NATION = re.compile(r"이전\s*국적|부모\S*\s*국적|국적을\s*취득|자녀")
 SUBJECT_TAIL = re.compile(r"\s*현황$")
+# 표 대상이 사람일 때만 국적의 주인으로 쓴다. '사증발급인정서 발급' · '위반자 처리' ·
+# '현재 국적(중복응답)'처럼 일이나 문항이면 주인 없이 '중국 국적'만
+PERSON_SUBJECT = re.compile(r"(?:외국인|자|동포|사람|인구|아동|청소년|유학생)$")
 
 
 def _nation_owner(d: Dim, tbl_nm: str, dims: list[Dim], unit: str) -> str | None:
     """국적 분류 칸('베트남')의 국적이 누구 것인가. 국적 분류가 아니면 None.
     '외국인 아내의 국적별' → '외국인 아내'. 'OO의'가 없으면 표가 세는 사람
-    ('국가별 불법체류 외국인 현황' → '불법체류 외국인'). 건수 표('국적별 혼인')는 표 대상이 일이라
-    주인 없이 '베트남 국적'만 (끝말 '혼인 건수'는 뒤에서 붙는다)"""
-    axis = _axis_name(d, tbl_nm, dims)
-    if not NATION_AXIS.search(axis):
+    ('국적(지역)별 결혼이민자 현황' → '결혼이민자'). 건수 표('국적별 혼인')는 표 대상이 일이라
+    주인 없이 '베트남 국적'만 (끝말 '혼인 건수'는 뒤에서 붙는다).
+    분류 이름이 그냥 '국가'면 국적인지 가는 나라인지 모르므로 표가 외국인을 셀 때만 국적으로 본다
+    ('국가별 불법체류 외국인 현황')"""
+    axis = re.sub(r"\([^)]*\)", "", _axis_name(d, tbl_nm, dims)).strip()
+    owner = axis.rsplit("의 ", 1)[0].strip() if "의 " in axis else ""
+    core = _norm(axis.rsplit("의 ", 1)[-1])
+    if not NATION_AXIS.fullmatch(core) or OTHER_NATION.search(tbl_nm or ""):
         return None
-    if "의 " in axis:
-        return axis.rsplit("의 ", 1)[0].strip()
-    return "" if unit == "건" else SUBJECT_TAIL.sub("", table_subject(tbl_nm)).strip()
+    if not owner and unit != "건":
+        owner = SUBJECT_TAIL.sub("", table_subject(tbl_nm)).strip()
+        owner = owner if PERSON_SUBJECT.search(_norm(owner)) else ""
+    if core.endswith("국가") and "외국인" not in _norm(owner):
+        return None
+    return owner
 
 
-def _with_nations(
-    words: list[str], plan: Plan, dims: list[Dim], tbl_nm: str, unit: str
-) -> list[str]:
-    """국적 분류에서 고른 칸 이름에 '국적'과 그 주인을 붙인다: '베트남' → '베트남 국적 외국인 아내'.
-    칸 이름만 두면 '베트남 혼인 건수' · '태국 수'처럼 무엇의 국적인지 빠진다 (12/03)"""
+def _nation_owners(plan: Plan, dims: list[Dim], tbl_nm: str, unit: str) -> dict[str, str]:
+    """국적 분류에서 고른 칸 이름 → 그 국적의 주인 ('베트남' → '외국인 아내')"""
     owners: dict[str, str] = {}
     for d in dims:
         code = plan.matched.get(d.no) or (plan.pick.get(0) if d.no == 0 else None)
@@ -2208,7 +2221,15 @@ def _with_nations(
             continue
         if (owner := _nation_owner(d, tbl_nm, dims, unit)) is not None:
             owners[label] = owner
-    return [" ".join(x for x in (w, "국적", owners[w]) if x) if w in owners else w for w in words]
+    return owners
+
+
+def _nation_word(word: str, owners: dict[str, str]) -> str:
+    """국적 칸 이름에 '국적'과 그 주인을 붙인다: '베트남' → '베트남 국적 외국인 아내'.
+    칸 이름만 두면 '베트남 혼인 건수' · '태국 수'처럼 무엇의 국적인지 빠진다 (12/03)"""
+    if word not in owners:
+        return word
+    return " ".join(x for x in (word, "국적", owners[word]) if x)
 
 
 def _plain_name(
@@ -2266,6 +2287,7 @@ def _plain_name(
         c for c in conditions if not any(_norm(c) in _norm(w) for w in informative)
     ] + informative
     words = informative or [w for w in words if w not in grand] or words
+    nations = _nation_owners(plan, dims, tbl_nm, unit)
     for source in ("term", "indicator"):
         term = parsed.get(source)
         if not term or re.search(r"\d{4}", str(term)):
@@ -2286,6 +2308,9 @@ def _plain_name(
             else [w for w in words if w not in grand and w not in TOTAL_NAMES]
         )
         fits_target = bool(informative) or not about or about in _norm(term_name)
+        # 국적 칸은 '국적'과 주인까지 든 이름만 쓴다: 질문 해석의 '베트남 혼인 건수'를 그대로 쓰면
+        # 무엇의 국적인지 빠진다 (아래 칸 이름 쪽에서 '베트남 국적 외국인 아내'로 붙인다)
+        needed = [_nation_word(w, nations) for w in needed]
         if fits_target and all(_norm(w) in _norm(term_name) for w in needed):
             return (_without_age_words(term_name) if strip_age else term_name), False
     if informative and base and all(w in ranges for w in informative):
@@ -2293,7 +2318,7 @@ def _plain_name(
         return f"{' '.join(ranges[w] for w in informative)} {base}", False
     if not informative and target:
         words = [_label_name(target)]
-    words = _with_nations(words, plan, dims, tbl_nm, unit)
+    words = [_nation_word(w, nations) for w in words]
     name = " ".join(words)
     head = (_label_name(target).split() or [""])[-1] if target else ""
     if head in COUNTED_UNITS and COUNT_CLASS.match(name) and head not in name:

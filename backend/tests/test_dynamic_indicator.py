@@ -3408,7 +3408,16 @@ def test_nation_cell_names_whose_nation() -> None:
         "태국 국적 불법체류 외국인 수"
     )
     # 'OO의'가 없는 건수 표는 표 대상이 일('혼인')이라 주인 없이 '베트남 국적'만
-    assert _named(stay, {1: "1"}, "국가별 혼인", "건") == "태국 국적 혼인 건수"
+    nation = [d.Dim(0, "항목", {"T1": "건수"}), d.Dim(1, "국적별", {"0": "계", "1": "태국"})]
+    assert _named(nation, {1: "1"}, "국적별 혼인", "건") == "태국 국적 혼인 건수"
+    # '국적(지역)별' 분류도 국적이다 ('중국 수'가 아니라)
+    region = [d.Dim(0, "항목", {"T1": "인원"}), d.Dim(1, "국적(지역)별", {"0": "계", "1": "중국"})]
+    assert _named(region, {1: "1"}, "국적(지역)별 결혼이민자 현황", "명") == (
+        "중국 국적 결혼이민자 수"
+    )
+    assert _named(region, {1: "1"}, "국적(지역) 및 월별 외국인 입국자", "명") == (
+        "중국 국적 외국인 입국자 수"
+    )
     # 항목 분류가 국적인 표: 표 이름의 'OO별'로 분류를 안다
     items = [
         d.Dim(0, "항목", {"T0": "계", "T1": "베트남"}),
@@ -3420,6 +3429,44 @@ def test_nation_cell_names_whose_nation() -> None:
     # 국적 분류가 아니면 그대로
     kinds = [d.Dim(0, "항목", {"T1": "인원"}), d.Dim(1, "체류자격별", {"0": "계", "1": "유학"})]
     assert _named(kinds, {1: "1"}, "체류자격별 등록외국인 현황", "명") == "유학 수"
+
+
+def test_destination_or_birth_country_is_not_nationality() -> None:
+    """가는 나라('출국국가') · 태어난 나라('출생국가') · 이전 국적 · 부모의 국적은 세는 사람의
+    국적이 아니다: 중국으로 출국한 내국인을 '중국 국적 내국인'으로 쓰지 않는다"""
+    out = [d.Dim(0, "항목", {"T1": "출국자"}), d.Dim(1, "출국국가별", {"0": "계", "1": "중국"})]
+    assert "국적" not in _named(out, {1: "1"}, "출국국가/목적별 내국인 출국자(연간)", "명")
+    born = [d.Dim(0, "항목", {"T1": "인원"}), d.Dim(2, "출생국가", {"0": "계", "1": "중국"})]
+    assert "국적" not in _named(born, {2: "1"}, "출생국가", "명")
+    # 분류 이름이 그냥 '국가'면 외국인을 세는 표에서만 국적이다
+    bare = [d.Dim(0, "항목", {"T1": "출국자"}), d.Dim(1, "국가별", {"0": "계", "1": "중국"})]
+    assert "국적" not in _named(bare, {1: "1"}, "국가별 내국인 출국자", "명")
+    before = [d.Dim(0, "항목", {"T1": "인원"}), d.Dim(2, "국적별", {"0": "계", "1": "중국"})]
+    assert "국적" not in _named(before, {2: "1"}, "이전국적별 한국국적을 취득한 자(계)", "명")
+    assert "국적" not in _named(before, {2: "1"}, "부모의 국적별 외국인주민 자녀(계)", "명")
+    assert "중국 국적" not in _named(before, {2: "1"}, "한국국적을 취득한 자-혼인 귀화자(계)", "명")
+    assert "국적" not in _named(before, {2: "1"}, "국제결혼 가정 자녀(연령별)", "명")
+    # 표 대상이 사람이 아니면(일 · 문항) 주인 없이 '중국 국적'만
+    visa = [d.Dim(0, "항목", {"T1": "건수"}), d.Dim(1, "국적별", {"0": "계", "1": "중국"})]
+    assert "발급" not in _named(visa, {1: "1"}, "사증발급인정서 발급 현황", "명")
+
+
+def test_nation_name_from_parsed_indicator_still_gets_owner() -> None:
+    """질문 해석이 '베트남 혼인 건수'처럼 나라 이름이 든 지표 이름을 넘겨도 그 이름을 그대로 쓰지
+    않고 '국적'과 주인을 붙인다. '국적'과 주인까지 든 이름이면 그대로 쓴다"""
+    wife = [
+        d.Dim(0, "항목", {"T01": "혼인"}),
+        d.Dim(1, "외국인 아내의 국적별", {"0000": "계", "1151": "베트남"}),
+    ]
+    tbl = "한국인 남편의 혼인종류/외국인 아내의 국적별 혼인"
+    plan = d.Plan(pick={1: "1151"}, matched={1: "1151"})
+    named = [wife[1]]
+    for parsed in ({"indicator": "베트남 혼인 건수"}, {"term": "베트남 혼인 건수"}):
+        name = d._plain_name(parsed, named, wife, plan, True, False, "건", "", False, tbl)[0]
+        assert name == "베트남 국적 외국인 아내 혼인 건수", parsed
+    full = {"indicator": "베트남 국적 외국인 아내 혼인 건수"}
+    name = d._plain_name(full, named, wife, plan, True, False, "건", "", False, tbl)[0]
+    assert name == "베트남 국적 외국인 아내 혼인 건수"
 
 
 def test_numbers_are_not_split_to_match_a_cell() -> None:
