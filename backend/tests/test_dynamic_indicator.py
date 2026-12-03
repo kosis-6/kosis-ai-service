@@ -3384,6 +3384,44 @@ def test_count_name_does_not_repeat_the_event() -> None:
     assert name == "외국인 아내의 이혼 건수"
 
 
+def _named(dims: list, matched: dict, tbl_nm: str, unit: str) -> str:
+    plan = d.Plan(pick=dict(matched), matched=dict(matched))
+    named = [x for x in dims if x.no in matched]
+    return d._plain_name({}, named, dims, plan, True, False, unit, "", False, tbl_nm)[0]
+
+
+def test_nation_cell_names_whose_nation() -> None:
+    """국적 분류의 칸('베트남')만 이름에 두면 무엇의 국적인지 빠진다
+    ('베트남 혼인 건수' · '태국 수'). 칸 이름 뒤에
+    '국적'과 그 국적의 주인(분류 이름의 'OO의' · 표가 세는 대상)을 붙인다"""
+    wife = [
+        d.Dim(0, "항목", {"T01": "혼인"}),
+        d.Dim(1, "외국인 아내의 국적별", {"0000": "계", "1151": "베트남"}),
+        d.Dim(2, "한국인 남편의 혼인종류별", {"00": "총계", "10": "초혼"}),
+    ]
+    tbl = "한국인 남편의 혼인종류/외국인 아내의 국적별 혼인"
+    assert _named(wife, {1: "1151"}, tbl, "건") == "베트남 국적 외국인 아내 혼인 건수"
+    # 계를 고르면 지금처럼 분류의 주인만 ('외국인 아내 혼인 건수' 쪽 규칙은 그대로)
+    assert "국적" not in _named(wife, {1: "0000"}, tbl, "건")
+    stay = [d.Dim(0, "항목", {"T1": "인원"}), d.Dim(1, "국가별", {"0": "계", "1": "태국"})]
+    assert _named(stay, {1: "1"}, "국가별 불법체류 외국인 현황", "명") == (
+        "태국 국적 불법체류 외국인 수"
+    )
+    # 'OO의'가 없는 건수 표는 표 대상이 일('혼인')이라 주인 없이 '베트남 국적'만
+    assert _named(stay, {1: "1"}, "국가별 혼인", "건") == "태국 국적 혼인 건수"
+    # 항목 분류가 국적인 표: 표 이름의 'OO별'로 분류를 안다
+    items = [
+        d.Dim(0, "항목", {"T0": "계", "T1": "베트남"}),
+        d.Dim(1, "성별", {"0": "계", "1": "남자"}),
+    ]
+    assert (
+        _named(items, {0: "T1"}, "성 및 현재 국적별 외국인-시도", "명") == "베트남 국적 외국인 수"
+    )
+    # 국적 분류가 아니면 그대로
+    kinds = [d.Dim(0, "항목", {"T1": "인원"}), d.Dim(1, "체류자격별", {"0": "계", "1": "유학"})]
+    assert _named(kinds, {1: "1"}, "체류자격별 등록외국인 현황", "명") == "유학 수"
+
+
 def test_numbers_are_not_split_to_match_a_cell() -> None:
     """'2024년'을 '20∼24년' 칸('20' · '4년')으로, '2023년'의 끝을 '3년' 칸으로 읽지 않는다"""
     cohabit = d.Dim(2, "동거기간별", {"00": "계", "10": "0∼4년", "60": "20∼24년"})

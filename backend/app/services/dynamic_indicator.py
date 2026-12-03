@@ -2178,6 +2178,39 @@ def _axis_condition(d: Dim, code: str, question: str) -> str:
     return head
 
 
+NATION_AXIS = re.compile(r"(?:국적|국가)$")
+SUBJECT_TAIL = re.compile(r"\s*현황$")
+
+
+def _nation_owner(d: Dim, tbl_nm: str, dims: list[Dim], unit: str) -> str | None:
+    """국적 분류 칸('베트남')의 국적이 누구 것인가. 국적 분류가 아니면 None.
+    '외국인 아내의 국적별' → '외국인 아내'. 'OO의'가 없으면 표가 세는 사람
+    ('국가별 불법체류 외국인 현황' → '불법체류 외국인'). 건수 표('국적별 혼인')는 표 대상이 일이라
+    주인 없이 '베트남 국적'만 (끝말 '혼인 건수'는 뒤에서 붙는다)"""
+    axis = _axis_name(d, tbl_nm, dims)
+    if not NATION_AXIS.search(axis):
+        return None
+    if "의 " in axis:
+        return axis.rsplit("의 ", 1)[0].strip()
+    return "" if unit == "건" else SUBJECT_TAIL.sub("", table_subject(tbl_nm)).strip()
+
+
+def _with_nations(
+    words: list[str], plan: Plan, dims: list[Dim], tbl_nm: str, unit: str
+) -> list[str]:
+    """국적 분류에서 고른 칸 이름에 '국적'과 그 주인을 붙인다: '베트남' → '베트남 국적 외국인 아내'.
+    칸 이름만 두면 '베트남 혼인 건수' · '태국 수'처럼 무엇의 국적인지 빠진다 (12/03)"""
+    owners: dict[str, str] = {}
+    for d in dims:
+        code = plan.matched.get(d.no) or (plan.pick.get(0) if d.no == 0 else None)
+        label = _label_name(d.codes.get(code or "", ""))
+        if not label or _norm(label) in TOTAL_NAMES or is_subtotal(label):
+            continue
+        if (owner := _nation_owner(d, tbl_nm, dims, unit)) is not None:
+            owners[label] = owner
+    return [" ".join(x for x in (w, "국적", owners[w]) if x) if w in owners else w for w in words]
+
+
 def _plain_name(
     parsed: dict,
     named: list[Dim],
@@ -2260,6 +2293,7 @@ def _plain_name(
         return f"{' '.join(ranges[w] for w in informative)} {base}", False
     if not informative and target:
         words = [_label_name(target)]
+    words = _with_nations(words, plan, dims, tbl_nm, unit)
     name = " ".join(words)
     head = (_label_name(target).split() or [""])[-1] if target else ""
     if head in COUNTED_UNITS and COUNT_CLASS.match(name) and head not in name:
