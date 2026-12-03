@@ -692,14 +692,35 @@ def said_other_subject(question: str, regions: list[str] | None = None) -> str |
     return word
 
 
+CONTEXT_WORDS = re.compile(r"같이|추가|빼|빼고|제외|대신|그대로|거기|거기에|보다|도\s")
+# 도 이름의 '도'는 조사 '도'(서울도 보여줘)가 아니다: '경기도 시군별 …'이 앞 답에 더하는 말로 읽혔다
+PROVINCE_DO = re.compile(r"(경기|강원|충청[남북]|전라[남북]|경상[남북]|제주)(?:특별자치)?도")
+
+
+def says_context(question: str) -> bool:
+    """앞 답에 더하거나 빼는 말('같이' · '빼고' · '서울도')이 있다"""
+    return bool(CONTEXT_WORDS.search(PROVINCE_DO.sub(r"\1", question)))
+
+
 def complete_question(question: str) -> bool:
-    if re.search(r"같이|추가|빼|빼고|제외|대신|그대로|거기|거기에|보다|도\s", question):
+    if says_context(question):
         return False
     return bool(
         indicators.find_in_text(question)
         and has_period(question)
         and ("전국" in question or indicators.find_regions(question))
     )
+
+
+def region_list_question(question: str) -> bool:
+    """지표와 지역 단위 목록('구별' · '시도별' · '25개 구 중')을 함께 말한 질문은 연도가 없어도
+    새 질문이다. 질문이 답의 모양(목록)을 스스로 정해 앞 질문의 모양을 이어받을 것이 없다.
+    조건 바꾸기 길로 가면 보정(목록 범위 sido · 지역 단위)을 거치지 않고, _retype 이 지역 하나를
+    보고 목록을 한 지역 값으로 바꾼다 (12/03 '전국 시군구별 인구 분포' 뒤 '서울시 구별 인구 분포'
+    → 서울 합계 한 값)"""
+    if says_context(question):
+        return False
+    return bool(qa.patterns.BY_REGION.search(question) and indicators.find_in_text(question))
 
 
 def inherit(
@@ -2669,6 +2690,7 @@ async def _turn(
         or qa.birth_sex_ratio_reference(question)
         or qa.BIRTH_SEX_RATIO_WORDS.search(question)
         or (not has_talk_request and await asyncio.to_thread(complete_question, question))
+        or (not has_talk_request and await asyncio.to_thread(region_list_question, question))
     ):
         return await _new(question, state)
 

@@ -1451,6 +1451,46 @@ def test_complete_question_skips_change_extraction(talk: Talk, region: str) -> N
     assert talk.extracted == []
 
 
+@pytest.mark.parametrize("question", ["서울시 구별 출생아 수", "경기도 시군별 출생아 수"])
+def test_region_list_question_skips_change_extraction(talk: Talk, question: str) -> None:
+    # 12/03: '전국 시군구별 인구 분포' 뒤 '서울시 구별 인구 분포'가 조건 바꾸기 길로 가서
+    # 목록이 서울 합계 한 값이 됐다. 지표와 지역 단위 목록을 함께 말하면 새 질문이다
+    # (이 테스트의 지표 사전에는 '인구'가 없어 출생아 수로 본다)
+    talk.say("전국 시군구별 출생아 수")
+    res = talk.say(question)
+    assert res["request_type"] == "new"
+    assert talk.asked[-1] == question
+    assert talk.extracted == []
+
+
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        ("서울시 구별 출생아 수", True),
+        ("2024년 서울 25개 구 중 출생아 수 많은 곳", True),
+        ("시도별로는?", False),  # 지표가 없으면 앞 질문의 단위만 바꾸는 말
+        ("서울 구별 출생아 수도 같이 보여줘", False),  # 앞 답에 더하는 말
+        ("서울 합계출산율은?", False),  # 목록 말이 없으면 앞 기간을 이어 간다
+    ],
+)
+def test_region_list_question(question: str, expected: bool) -> None:
+    assert s.region_list_question(question) is expected
+
+
+@pytest.mark.parametrize(
+    "question,expected",
+    [
+        ("경기도 시군별 출생아 수", False),  # 도 이름의 '도'는 조사가 아니다
+        ("전라남도 출생아 수", False),
+        ("서울도 보여줘", True),
+        ("경기도도 보여줘", True),
+        ("부산 출생아 수도 같이", True),
+    ],
+)
+def test_says_context_ignores_province_do(question: str, expected: bool) -> None:
+    assert s.says_context(question) is expected
+
+
 @pytest.mark.parametrize(
     "question",
     [
@@ -3492,8 +3532,13 @@ def test_follow_up_naming_indicator_and_view_is_a_new_question(talk: Talk) -> No
     # 유형을 함께 정했으면 전처럼 바꾼 조건으로 다시 계산한다
     asked = len(talk.asked)
     changes = {"indicator": "사망자 수", "type": "rank", "level": "시도"}
-    res = talk.say("시도별 사망자 수 순위는?", request_type="change", changes=changes)
+    res = talk.say("사망자 수 순위는?", request_type="change", changes=changes)
     assert talk.asked[asked:] == [] and res["request_type"] == s.CHANGE
+    # 지역 단위 목록('시도별')을 말했으면 변경 추출 없이 새 질문이다 (region_list_question)
+    asked = len(talk.asked)
+    res = talk.say("시도별 사망자 수 순위는?", request_type="change", changes=changes)
+    assert talk.asked[asked:] == ["시도별 사망자 수 순위는?"]
+    assert res["request_type"] == s.NEW
 
 
 def test_report_pick_with_an_indicator_is_a_new_question(
