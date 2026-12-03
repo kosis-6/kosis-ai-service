@@ -458,6 +458,26 @@ def test_part_within_whole(fake_table: dict, rows, ok: bool) -> None:
     assert (d.part_within_whole(src, "item_id", ["T20"], "T00") is None) is ok
 
 
+@pytest.mark.parametrize(
+    ("rows", "ok"),
+    [
+        # 표본 조사는 칸마다 반올림해 6칸의 합이 합계를 조금 넘는다
+        ([(1002.0, 1000.0), (8244310.0, 8244308.0)], True),
+        ([(1004.0, 1000.0)], False),
+        # 남 · 여 · 계 행을 함께 더하면 더한 값만큼 어긋난다
+        ([(1004.0, 1000.0, 21)], True),
+        ([(1011.0, 1000.0, 21)], False),
+        # 소수 값은 반올림 단위가 작아 그만큼 봐주지 않는다
+        ([(102.4, 100.0)], False),
+    ],
+)
+def test_sum_of_rounded_cells_may_pass_the_total_a_little(fake_table, rows, ok) -> None:
+    fake_table["rows"]["rows"] = rows
+    src = {"table": "DT_1PL1502", "item_id": "T00"}
+    cells = ["T11", "T12", "T13", "T14", "T15", "T16"]
+    assert (d.part_within_whole(src, "item_id", cells, "T00") is None) is ok
+
+
 def test_ratio_refused_when_part_is_not_within_whole(fake_table: dict) -> None:
     fake_table["rows"]["rows"] = [(12.0, 10.0)]
     spec, why = d.build("DT_1PL1502", "서울 1인 가구 중 여성 비율", {**BASE, "sex": "여"})
@@ -465,13 +485,13 @@ def test_ratio_refused_when_part_is_not_within_whole(fake_table: dict) -> None:
 
 
 def test_age_band_sum_refused_when_cells_overlap(fake_table: dict) -> None:
-    fake_table["rows"]["rows"] = [(12.0, 10.0)]
+    fake_table["rows"]["rows"] = [(1200.0, 1000.0)]
     spec, why = d.build("DT_1PL1502", "서울 70세 이상 1인 가구 수", {**BASE, "ages": [[70, None]]})
     assert spec is None and "분자가 분모보다 큰" in why
 
 
 def test_composition_refused_when_parts_exceed_total(fake_table: dict) -> None:
-    fake_table["rows"]["rows"] = [(15.0, 10.0)]
+    fake_table["rows"]["rows"] = [(1500.0, 1000.0)]
     spec, why = d.build("DT_1PL1502", "서울 1인 가구 연령별 구성", {**BASE, "type": "composition"})
     assert spec is None
 
@@ -3280,6 +3300,48 @@ def test_summed_answer_keeps_its_cells_to_spot_the_same_cells(pet_table, monkeyp
 def test_counting_word_is_not_a_category(pet_table) -> None:
     spec, _ = _pet(pet_table, "가구 몇 개야")
     assert spec["sources"][0]["item_id"] == "T00" and "parts_op" not in spec
+
+
+TENURE = d.Dim(
+    0,
+    "항목",
+    {
+        "T10": "1인가구-계",
+        "T11": "자기집",
+        "T12": "전세(월세 없음)",
+        "T13": "보증금 있는 월세",
+        "T14": "보증금 없는 월세",
+        "T15": "사글세",
+    },
+)
+
+
+def test_a_cell_named_without_the_word_is_not_that_word() -> None:
+    found = d._category_words(
+        "1인가구 중 월세로 사는 가구 수", [TENURE], set(), "점유형태별 1인가구"
+    )
+    assert found == (0, ["T13", "T14"], ["월세"])
+    assert d._word_hits("월세 가구 수", TENURE, "점유형태별 1인가구") == ["T13", "T14"]
+    assert d._word_hits("전세 가구 수", TENURE, "점유형태별 1인가구") == ["T12"]
+
+
+def _rent(fake_table, question: str, kind: str = "value"):
+    fake_table["tables"]["DT_1PL1502"] = ([TENURE, ONE_PERSON[1]], 1, "시도")
+    fake_table["rows"]["rows"] = [(900.0, 1000.0)]
+    return d.build("DT_1PL1502", question, {**BASE, "type": kind, "indicator": "1인 가구 수"})[0]
+
+
+def test_cells_holding_the_asked_word_are_added(fake_table: dict) -> None:
+    spec = _rent(fake_table, "2020년 1인가구 중 월세로 사는 가구 수")
+    assert spec["parts_op"]["op"] == "sum" and spec["parts_op"]["codes"] == ["T13", "T14"]
+
+
+def test_cells_are_not_added_when_compared_or_asked_as_a_share(fake_table: dict) -> None:
+    more = "2020년 보증금 있는 월세가 보증금 없는 월세보다 몇 가구 많아?"
+    assert _rent(fake_table, more, "compare")["parts_op"]["op"] == "compare"
+    for share in ("2020년 1인가구 중 월세 비율", "2020년 월세 1인가구는 몇 %야?"):
+        spec = _rent(fake_table, share)
+        assert not spec or (spec.get("parts_op") or {}).get("op") != "sum", share
 
 
 def test_category_sum_needs_leaves_that_do_not_overlap(pet_table, fake_table) -> None:
