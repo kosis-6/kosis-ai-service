@@ -80,7 +80,11 @@ def match_member(answer: str, asked: list[dict[str, Any]]) -> dict[str, Any] | N
         if len(years) == 1 and years[0] in options.get("edition", []) and "년판" in answer:
             picked["edition"] = years[0]
         else:
-            picked["year"] = int(years[0])
+            picked["year"] = min(map(int, years))
+            if len(years) > 1:
+                picked["year_end"] = max(map(int, years))
+    if recent := timeref.RECENT_N_YEARS.search(answer):
+        picked["recent"] = int(recent[2])
     if TOTAL.search(answer):
         if "target" in options and "target" not in picked:
             picked["target"] = "전체"
@@ -91,6 +95,10 @@ def match_member(answer: str, asked: list[dict[str, Any]]) -> dict[str, Any] | N
     return picked or None
 
 
+def _period(start: int, end: int | None) -> tuple[int, int | None]:
+    return start, end if end and end != start else None
+
+
 def apply_answer(slots: dict[str, Any], picked: dict[str, Any], last_turn: bool) -> dict[str, Any]:
     slots = copy.deepcopy(slots)
     c = slots["conditions"]
@@ -99,9 +107,15 @@ def apply_answer(slots: dict[str, Any], picked: dict[str, Any], last_turn: bool)
     if "sex" in picked:
         c["sex"] = picked["sex"]
     if "year" in picked:
-        c["year"], c["year_end"] = picked["year"], None
+        c["year"], c["year_end"] = _period(picked["year"], picked.get("year_end"))
     if "edition" in picked:
         slots["edition"] = picked["edition"]
+        years = [int(y) for y in timeref.BARE_YEAR.findall(picked["edition"])]
+        if c.get("year") is None and years:
+            # 고른 연도는 표를 고르는 것이면서 볼 기간이다 (질문에 연도가 있으면 그 연도를 따른다)
+            c["year"], c["year_end"] = _period(years[0], years[-1])
+    if "recent" in picked:
+        c["recent"] = picked["recent"]
     if "tbl_id" in picked:
         slots["tbl_id"] = picked["tbl_id"]
     if (picked.get("anything") or last_turn) and "target" not in picked:
