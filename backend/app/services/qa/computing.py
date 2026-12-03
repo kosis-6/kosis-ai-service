@@ -830,6 +830,8 @@ def _compute(q):
 
     if dyn:
         result["method"] = "dynamic"
+        if area := dyn.get("area"):
+            figures.label_area(result, area)
     if result.get("status") == "unknown_indicator" and "gap" not in result:
         result["gap"] = "not_collected"
     for r in figures._leaves(result):
