@@ -1251,7 +1251,13 @@ def ratio_followup(question: str, state: dict) -> str | None:
     spec = c.get("dynamic_spec") or indicators.spec(c.get("indicator") or "") or {}
     if spec.get("unit") == "%" or spec.get("kind") in ("ratio", "composition"):
         return None
-    term = re.sub(r"\s*수$", "", str(c.get("term") or c.get("indicator") or "")).strip()
+    term = str(c.get("term") or "")
+    name = indicators.canonical_name(c.get("indicator") or "")
+    if name and name not in {n for *_, n in indicators.find_in_text(term) or []}:
+        # 직전 질문 이해가 적은 낱말(term)이 그 지표를 가리키지 않는다 ('작년' 같은 다른 말):
+        # 그 말을 붙이면 "작년 중 비중은?"이 되어 무엇의 비율인지 사라진다. 지표 이름을 쓴다
+        term = name
+    term = re.sub(r"\s*수$", "", term or str(c.get("indicator") or "")).strip()
     if not term or not rest:
         return None
     term = _with_demographics(term, c)
