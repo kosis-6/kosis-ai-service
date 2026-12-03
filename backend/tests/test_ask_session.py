@@ -1753,6 +1753,48 @@ def test_region_list_question_skips_change_extraction(talk: Talk, question: str)
     assert talk.extracted == []
 
 
+@pytest.mark.parametrize("previous_type", ["value", "compare", "rank"])
+@pytest.mark.parametrize(
+    ("question", "year", "latest", "expected"),
+    [
+        ("서울 구별 출생아 수 보여줘", None, True, 2020),
+        ("서울 구별 최신 출생아 수 보여줘", None, True, None),
+        ("2024년 서울 구별 출생아 수 보여줘", 2024, False, 2024),
+    ],
+)
+def test_region_list_keeps_previous_single_year_when_unspecified(
+    talk: Talk,
+    previous_type: str,
+    question: str,
+    year: int | None,
+    latest: bool,
+    expected: int | None,
+) -> None:
+    talk.parsed = {
+        **BASE,
+        "type": previous_type,
+        "year": 2020,
+        "start_year": None,
+        "end_year": None,
+    }
+    talk.say("2020년 부산 출생아 수")
+    talk.parsed = {
+        **BASE,
+        "type": "rank",
+        "year": year,
+        "start_year": None,
+        "end_year": None,
+        "regions": [],
+        "level": "시군구",
+        "sido": "서울",
+        "asked": {"latest": latest},
+    }
+    res = talk.say(question)
+    assert res["request_type"] == s.NEW and talk.extracted == []
+    assert res["parsed"]["year"] == expected and res["parsed"]["sido"] == "서울"
+    assert res["parsed"]["asked"]["latest"] is (expected is None)
+
+
 @pytest.mark.parametrize(
     "question,expected",
     [

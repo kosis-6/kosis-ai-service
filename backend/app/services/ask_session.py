@@ -889,11 +889,22 @@ def inherit(
         s.get("period") == "default"
         and not said_latest
         and prev_sources.get("period") in ("user", "inherited")
-        and kind == prev.get("type")
     ):
-        for key in ("year", "start_year", "end_year"):
-            p[key] = prev.get(key)
-        s["period"] = "inherited"
+        if (
+            kind == "rank"
+            and prev.get("year")
+            and not (prev.get("start_year") or prev.get("end_year") or prev.get("pairs"))
+            and region_list_question(question)
+        ):
+            # 지역별 목록으로 바꿔도 앞에서 지정한 한 해를 유지한다.
+            p["year"], p["start_year"], p["end_year"] = prev["year"], None, None
+            if (p.get("asked") or {}).get("latest"):
+                p["asked"] = {**p["asked"], "latest": False}
+            s["period"] = "inherited"
+        elif kind == prev.get("type"):
+            for key in ("year", "start_year", "end_year"):
+                p[key] = prev.get(key)
+            s["period"] = "inherited"
     if question:
         survey_question = question
         if (
