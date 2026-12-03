@@ -125,6 +125,14 @@ def _age_axis(question, parsed, ages):
     return "age"
 
 
+def _last_of_years(question, parsed, fix):
+    """연령대별 인구는 한 해씩 보인다: 여러 해를 말했으면 마지막 해로 답하고 그 사실을 밝힌다"""
+    years = sorted({int(y) for y in YEAR.findall(question)})
+    if len(years) > 1:
+        fix("year", years[-1], "연령대별 인구는 한 해씩")
+        parsed["years_said"] = years
+
+
 def _placed_sub_area(question, area, mapped):
     """생활권 이름(SUB_AREAS) → [이름, 속한 시군구, 같은 이름 동이 있는 다른 곳들].
     같은 이름의 동이 다른 곳에도 있다 ('중동' = 부천 · 부산 해운대구 · 대구 수성구).
@@ -390,6 +398,7 @@ def correct(question, parsed, today=None):
         if step or not COMPOSITION_WORDS.search(question):
             # 구성비를 묻지 않으면 세 연령층의 비중이 아니라 연령대마다의 사람 수로 답한다
             parsed["age_step"] = int(step[1]) if step else 5
+            _last_of_years(question, parsed, fix)
         if not parsed.get("regions"):
             fix("regions", ["전국"], "지역을 말하지 않음")
     elif age_axis == AGE_SEX:
@@ -401,10 +410,7 @@ def correct(question, parsed, today=None):
             parsed["age_step"] = int(step[1])
         if not parsed.get("regions"):
             fix("regions", ["전국"], "지역을 말하지 않음")
-        years = sorted({int(y) for y in YEAR.findall(question)})
-        if len(years) > 1:
-            fix("year", years[-1], "인구 피라미드는 한 해씩")
-            parsed["years_said"] = years
+        _last_of_years(question, parsed, fix)
     elif is_comp and kind not in ("composition", "causal"):
         fix("type", "composition", "구성비 지표")
     elif kind == "composition" and not is_comp:

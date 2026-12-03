@@ -731,16 +731,22 @@ def _combine(parts, by=None):
     return out
 
 
-def _age_sex(q, regions, year):
-    """연령대별 남녀 인구 (인구 피라미드). 지역 하나 · 한 해씩만 그린다"""
-    result = _combine(indicators.age_bands(regions[0], year, ("남", "여"), q.get("age_step") or 5))
-    if result.get("status") == "ok" and (len(regions) > 1 or len(q.get("years_said") or []) > 1):
-        first = result["split"][0]
+def _age_bands(q, regions, year, sexes):
+    """연령대별 인구 (남 · 여면 인구 피라미드). 지역 하나 · 한 해씩만 보인다"""
+    result = _combine(indicators.age_bands(regions[0], year, sexes, q.get("age_step") or 5))
+    if result.get("status") != "ok":
+        return result
+    first = result["split"][0]
+    start, end = q.get("start_year"), q.get("end_year")
+    years = len(q.get("years_said") or []) > 1 or (start and end and start != end)
+    if len(regions) > 1 or years:
+        name = "연령대별 인구" if len(sexes) == 1 else "인구 피라미드"
+        first["one_at_a_time"] = f"{first['region']} {first['year']}년"
         first.setdefault("notes", []).append(
-            f"인구 피라미드는 지역 하나 · 한 해씩 보입니다 ({first['region']} {first['year']}년). "
+            f"{josa(name, '은는')} 지역 하나 · 한 해씩 보입니다 ({first['one_at_a_time']}). "
             "다른 지역이나 연도는 따로 물어봐 주세요"
         )
-    return result
+    return first if len(sexes) == 1 else result
 
 
 SEX_LABEL = {"남": "남자", "여": "여자"}

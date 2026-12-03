@@ -2,8 +2,8 @@
 
 import pytest
 
+from app.services import answer_judge, charts, qa
 from app.services import ask_session as s
-from app.services import charts, qa
 
 pytestmark = pytest.mark.needs_data
 
@@ -35,6 +35,31 @@ def test_age_bands_count_people_instead_of_three_shares() -> None:
     chart = charts.build(both)
     assert (chart["type"], chart["category"], chart["unit"]) == ("bar", "연령대", "명")
     assert [r["label"] for r in chart["rows"]] == [x["label"] for x in both["parts"]]
+
+
+def test_age_bands_say_which_region_and_year_they_show() -> None:
+    q = {"type": "composition", "indicator": "총인구", "sex": "계", "year": 2024, "age_step": 5}
+    for by in ("age", "age_sex"):
+        one = qa.compute({**q, "by": by, "regions": ["서울"]})
+        assert "한 해씩" not in qa.render(one)
+        for more in (
+            {"regions": ["서울", "부산"]},
+            {"regions": ["서울"], "years_said": [2020, 2024]},
+            {"regions": ["서울"], "start_year": 2020, "end_year": 2024},
+        ):
+            result = qa.compute({**q, "by": by, **more})
+            assert "지역 하나 · 한 해씩 보입니다 (서울특별시 2024년)" in qa.render(result)
+            assert "조건 누락 · 기간 오류 아님" in answer_judge.describe(result)
+
+
+def test_an_age_after_age_bands_asks_that_age() -> None:
+    bands = _answered(type="composition", by="age", age_step=5, regions=["서울특별시"])
+    c, _ = s.apply_changes(bands["conditions"], {"ages": [[20, 29]]})
+    assert (c["type"], c["by"], c["split_sex"]) == ("value", None, False) and "age_step" not in c
+    assert "20대 인구" in qa.summary(qa.compute(c))
+    pyramid = _answered(type="composition", by="age_sex", regions=["서울특별시"])
+    c, _ = s.apply_changes(pyramid["conditions"], {"ages": [[20, 29]]})
+    assert [p["sex"] for p in qa.compute(c)["split"]] == ["남", "여"]
 
 
 def test_region_list_by_sex_is_ranked_for_each_sex() -> None:

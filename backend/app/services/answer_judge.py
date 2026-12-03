@@ -137,9 +137,15 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         # '형태: 값 하나'로 보여 판정이 "구성비를 물었으나 값 하나로 답함"으로 막는다
         more = f" 외 {len(parts) - 8}개" if len(parts) > 8 else ""
         if p.get("unit") == "명":
-            # 연령대별 인구: 비중으로 적으면 판정이 "수를 물었는데 %로 답함"으로 막는다
+            # 연령대별 인구: 비중만 적으면 판정이 "수를 물었는데 %로 답함"으로 막는다
             shown = ", ".join(f"{x['label']} {x['count']:,}명" for x in parts[:8])
-            return [f"형태: 구분별 수 — {len(parts)}개 구분마다의 사람 수 ({shown}{more})"]
+            line = f"형태: 구분별 수 — {len(parts)}개 구분마다의 사람 수 ({shown}{more})"
+            if only := p.get("one_at_a_time"):
+                line += (
+                    f". 지역 하나 · 한 해씩만 보이는 답이라 {only}만 답하고, "
+                    "다른 지역 · 연도는 따로 물으라고 답에 밝힘 (조건 누락 · 기간 오류 아님)"
+                )
+            return [line]
         if unit := _count_unit(p):
             shown = ", ".join(
                 f"{x['label']} {x['count']:,}{unit} · {x['share']}%" for x in parts[:8]

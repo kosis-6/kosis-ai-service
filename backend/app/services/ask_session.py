@@ -434,6 +434,11 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
     if (bands := changes.get("ages")) and isinstance(bands, list):
         # 새 질문 경로의 이어받기(inherit)와 같게: 연령 구간을 바꾸고 지표 이름을 기준 말로
         c["ages"] = [list(band) for band in bands]
+        if c.get("type") == "composition" and c.get("by") in (None, "age", qa.patterns.AGE_SEX):
+            # 연령대별 인구 뒤의 '20대는?': 그 연령의 인구 (남녀로 나눈 답이었으면 남녀로)
+            c["type"], c["split_sex"] = "value", c.get("by") == qa.patterns.AGE_SEX
+            c["by"] = None
+            c.pop("age_step", None)
         # 출생 연도(born)도 지운다: 남으면 계산이 출생 연도로 연령을 다시 정해 바꾼 연령을 버린다
         # (11/29 PR 검토 #250: '1990년생 서울 인구' → '20대는?'이 다시 33세 값)
         for key in ("age_group", "age_note", "born"):

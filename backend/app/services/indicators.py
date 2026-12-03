@@ -1489,7 +1489,10 @@ def composition(region, year, by="age", sex="계"):
 
 # 답이 보이는 값은 비중이 아니라 사람 수다
 AGE_BANDS = "연령대별 인구"
-AGE_BANDS_SPEC = {"unit": "명", "formula": "1세별 인구를 연령대마다 더함"}
+AGE_BANDS_SPEC = {
+    "unit": "명",
+    "formula": "1세별 인구를 연령대마다 더함 (비중은 전체 인구로 나눈 값)",
+}
 OLDEST = 100  # 주민등록인구 표의 마지막 나이 칸 (100세 이상)
 
 

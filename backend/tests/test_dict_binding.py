@@ -268,6 +268,18 @@ def test_age_breakdown_split_by_sex_keeps_the_answer(monkeypatch) -> None:
     assert rec["decision"] == dict_binding.KEEP and rec["reasons"] == []
 
 
+def test_words_for_the_age_breakdown_itself_are_not_missing_conditions(monkeypatch) -> None:
+    """다른 통계표에 '구성비' 칸이 있어도 연령 구성으로 낸 답은 그 말을 담았다"""
+    _pop_spec(monkeypatch)
+    monkeypatch.setattr(d, "schema", lambda tbl_id: ([POP_ITEMS, AGES], 1, "시도"))
+    u = {"topic": "인구", "conditions": {"items": [], "classes": ["연령대"]}}
+    parsed = {"indicator": "총인구", "term": "인구"}
+    vocab = {"구성비", "연령대", "기혼"}
+    for question, kept in (("연령대별 인구 구성비", True), ("기혼 연령대별 인구 구성비", False)):
+        rec = dict_binding.judge(question, parsed, AGE_SHARES, u, vocab)
+        assert (rec["decision"] == dict_binding.KEEP) is kept
+
+
 def test_composition_parts_dim_covers_only_that_breakdown(monkeypatch) -> None:
     order = Dim(3, "출산순위별", {"00": "계", "01": "첫째", "02": "둘째"})
     _pop_spec(monkeypatch, {"table": "DT_X", "parts_dim": "c3", "parts_total": "00"})

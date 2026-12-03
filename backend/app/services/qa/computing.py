@@ -683,9 +683,9 @@ def _compute(q):
             if (q.get("asked") or {}).get("latest"):
                 year = indicators.latest_year(regions[:1])
             if q.get("by") == AGE_SEX:
-                return figures._age_sex(q, regions, year)
-            if by == "age" and (step := q.get("age_step")):
-                return indicators.age_bands(regions[0], year, (sex,), step)[0]
+                return figures._age_bands(q, regions, year, ("남", "여"))
+            if by == "age" and q.get("age_step"):
+                return figures._age_bands(q, regions, year, (sex,))
             return indicators.composition(regions[0], year, by, sex)
         except StatsTableMissing as e:
             if e.tbl_id:

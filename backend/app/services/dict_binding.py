@@ -246,6 +246,11 @@ async def _conditions(question: str) -> dict[str, Any]:
     return table_guide._understanding(found)
 
 
+COMPOSITION_SAID = re.compile(
+    r"(?<![가-힣])(?:인구\s*)?(?:구성비?|분포|구조)(?:를|을|는|은)?(?![가-힣])"
+)
+
+
 def judge(
     question: str, parsed: dict, result: dict, u: dict, vocab: set[str] | None = None
 ) -> dict[str, Any] | None:
@@ -277,9 +282,9 @@ def judge(
     b = binding.bind(tbl_id, question, {**parsed, "sex": None}, slots, forced)
     words = _indicator_words(sp, parsed)
     reasons = _unbound_reasons(b, parsed, words) + _ignored(b, tbl_id, decided, words, split)
-    # 연령대로 나눈 구성이면 '연령별'은 답이 담은 말이다
+    # 연령대로 나눈 구성이면 '연령별' · '구성비'는 답이 담은 말이다
     by_age = all(r.get("by") == "age" for r in qa._leaves(result))
-    said = qa.patterns.BY_AGE.sub(" ", question) if by_age else question
+    said = COMPOSITION_SAID.sub(" ", qa.patterns.BY_AGE.sub(" ", question)) if by_age else question
     if vocab and (missed := unreflected_words(said, tbl_id, words, vocab)):
         reasons.append(f"질문의 '{', '.join(missed)}'이 사전 지표 표의 칸에 없음")
     requested = None

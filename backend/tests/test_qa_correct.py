@@ -2487,6 +2487,11 @@ def test_weight_or_more_is_not_read_as_triplets_or_more(question, indicator, mon
             {"type": "composition", "indicator": "총인구", "by": None, "age_step": 5},
         ),
         (
+            "2020년과 2025년 서울 연령별 인구",
+            {"indicator": "총인구", "regions": ["서울"], "start_year": 2020, "end_year": 2025},
+            {"type": "composition", "year": 2025, "years_said": [2020, 2025], "age_step": 5},
+        ),
+        (
             "2025년 서울 10세 단위 인구",
             {"type": "value", "indicator": "총인구", "regions": ["서울"]},
             {"type": "composition", "indicator": "총인구", "age_step": 10},
