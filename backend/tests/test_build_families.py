@@ -238,3 +238,35 @@ def test_region_label_with_new_sido_is_one_member() -> None:
     assert rows["D10"]["target"] == rows["D20"]["target"] == "대전·세종·충북·충남"
     assert (rows["D20"]["edition_order"], rows["D10"]["edition_order"]) == (1, 2)
     assert rows["S10"]["target"] == "서울·인천·경기"
+
+
+def _census(tbl_id: str, name: str, year: int, axes: int = 2) -> dict:
+    classes = [{"id": str(i), "name": f"축{i}"} for i in range(axes)]
+    return {**_t(tbl_id, name, year, year, "인구총조사"), "classifications": classes, "items": []}
+
+
+def test_census_2025_table_joins_its_2020_edition_by_number() -> None:
+    tables = [
+        _census("DT_1PA2003", "성별/이용 교통 수단별 통근 통학 인구(12세 이상)-시군구", 2020),
+        _census("DT_1PA2503", "성별/통근·통학별/이용 교통수단별 인구(12세 이상)-시군구", 2025),
+        _census("DT_1PF2011", "추가자녀계획수별 기혼여성인구(15세이상)-시군구", 2020),
+        _census("DT_1PF2511", "추가계획자녀수별 기혼여성인구(19~49세)-시군구", 2025),
+        _census("DT_1PE2001", "방/거실 수별 가구(일반가구)-시군구", 2020),
+        _census("DT_1PE2501", "방 수별/거실 수별 가구(일반가구)-시군구", 2025, axes=3),
+        _census("DT_1PM1502", "성별/연령별/종교별 인구-시군구", 2015),
+        _census("DT_1PM2002", "연령별/성별/혼인상태별 인구(15세이상)-시군구", 2020),
+    ]
+    rows = {r["tbl_id"]: r for r in bf.build(tables)}
+    new, old = rows["DT_1PA2503"], rows["DT_1PA2003"]
+    assert new["family_id"] == old["family_id"]
+    assert (new["edition_order"], old["edition_order"]) == (1, 2)
+    assert new["renamed_from"] == "DT_1PA2003"
+    for a, b in (("DT_1PF2011", "DT_1PF2511"), ("DT_1PE2001", "DT_1PE2501")):
+        assert rows[a]["family_id"] != rows[b]["family_id"]
+    assert rows["DT_1PM1502"]["family_id"] != rows["DT_1PM2002"]["family_id"]
+
+
+def test_age_base_ignores_spacing_and_other_notes() -> None:
+    assert bf.age_base("인구(15세이상, 내국인)-시도") == bf.age_base("인구(15세 이상,내국인)-시도")
+    assert bf.age_base("기혼여성인구(19~49세)-시도") == {"19~49세"}
+    assert bf.age_base("5세별 인구(일반가구)-시도") == set()

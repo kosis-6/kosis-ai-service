@@ -1,7 +1,11 @@
+import re
 from math import isfinite
 from typing import Any
 
+from app.services import indicators
+
 MAX_BARS = 15
+MAX_PAIRS = 17  # 남녀 묶음 막대의 지역 수: 시도는 모두 그린다 (지도 보기가 없다)
 MAX_PARTS = 6
 MAX_LINES = 6  # 겹쳐 그리는 꺾은선 수 (화면의 선 색 수와 같다)
 PARTS_SUM_TOLERANCE = 0.5  # 구성비 합이 100%에서 이만큼(%p)까지 벗어나도 반올림으로 본다
@@ -9,9 +13,11 @@ MIN_MAP_REGIONS = 3  # 지도로 볼 만한 지역 수
 MIN_SCATTER_POINTS = 4  # 두 지표의 관계를 점으로 볼 만한 지역 수
 
 # 보기: 꺾은선 · 막대 · 표 · 원그래프(구성비) · 증감 막대(추이의 늘고 준 값)
-# · 산점도(지역별 두 지표) · 지도(시도 · 시군구별 값)
-VIEWS = ("line", "bar", "table", "pie", "change", "scatter", "map")
+# · 산점도(지역별 두 지표) · 지도(시도 · 시군구별 값) · 누적 막대(남녀를 쌓음) · 인구 피라미드
+VIEWS = ("line", "bar", "table", "pie", "change", "scatter", "map", "stack", "pyramid")
 NATION = "전국"
+SEXES = {"남": "남자", "여": "여자"}
+SEX_IN_NAME = re.compile(r"(.+)\(([가-힣]+)\)")
 SIDO_NAMES = frozenset(
     {
         "서울특별시", "부산광역시", "대구광역시", "인천광역시", "광주광역시", "대전광역시",
@@ -34,8 +40,14 @@ def crowded(chart: dict) -> bool:
 def views(chart: dict) -> list[str]:
     """이 차트를 그릴 수 있는 보기. 첫 번째가 기본 보기다. 화면의 보기 버튼도 이 목록을 따른다.
     구성비는 나뉜 막대(bar)나 원그래프로, 꺾은선은 해마다 늘고 준 값(change)으로도 그린다.
-    지역별 꺾은선이 많으면 막대 보기가 없다. 지도는 시도 · 시군구 값이 있는 막대만 (map)"""
+    지역별 꺾은선이 많으면 막대 보기가 없다. 지도는 시도 · 시군구 값이 있는 막대만 (map).
+    남녀 묶음 막대는 남녀를 더한 수(행의 value)가 있을 때만 쌓는다. 비율은 더하면 뜻이 없다"""
     kind = chart.get("type")
+    if kind == "pyramid":
+        return ["pyramid", "bar", "stack", "table"]
+    if kind == "group":
+        summed = all(_number(r.get("value")) for r in chart.get("rows") or [])
+        return ["bar", "stack", "table"] if summed else ["bar", "table"]
     if kind == "scatter":
         return ["scatter", "table"]
     if kind == "parts":
@@ -175,15 +187,15 @@ def _lines(result: dict) -> dict | None:
     }
 
 
-def _keep_ends(rows: list[dict]) -> list[dict]:
-    """MAX_BARS개로 줄이되 가장 높은 곳 · 가장 낮은 곳은 남긴다 (답 문장이 둘을 말한다)"""
+def _keep_ends(rows: list[dict], limit: int = MAX_BARS) -> list[dict]:
+    """limit개로 줄이되 가장 높은 곳 · 가장 낮은 곳은 남긴다 (답 문장이 둘을 말한다).
+    남녀 묶음 막대는 남녀마다 따로 말하므로 남녀마다 남긴다"""
     # 비교 본문과 같은 순서로 동률을 처리한다. 최댓값은 앞, 최솟값은 뒤의 지역을 보존한다.
     ordered = range(len(rows))
-    ends = {
-        max(ordered, key=lambda i: rows[i]["value"]),
-        min(reversed(ordered), key=lambda i: rows[i]["value"]),
-    }
-    rest = [i for i in range(len(rows)) if i not in ends][: MAX_BARS - len(ends)]
+    ends = set()
+    for sizes in zip(*(r.get("values") or [r["value"]] for r in rows), strict=True):
+        ends |= {max(ordered, key=sizes.__getitem__), min(reversed(ordered), key=sizes.__getitem__)}
+    rest = [i for i in range(len(rows)) if i not in ends][: limit - len(ends)]
     return [rows[i] for i in sorted(ends | set(rest))]
 
 
@@ -236,6 +248,20 @@ def _bar(
         "rows": rows,
         "note": note,
         "map": _map(items),
+    }
+
+
+def _age_bands(result: dict) -> dict | None:
+    """연령대별 인구: 나이 순서의 막대"""
+    rows = [{"label": p["label"], "value": p["count"]} for p in result["parts"]]
+    if len(rows) < 2:
+        return None
+    return {
+        "type": "bar",
+        "title": _title(_when(result), result.get("region"), result["indicator"], _sex(result)),
+        "category": "연령대",
+        "rows": rows,
+        "unit": "명",
     }
 
 
@@ -401,6 +427,119 @@ def _indicators(result: dict) -> dict | None:
     }
 
 
+def _region_values(part: dict) -> dict[str, float]:
+    items = part.get("values") or part.get("ranking") or []
+    return {i["region"]: i["value"] for i in items if i.get("region") and _number(i.get("value"))}
+
+
+def _summed(men: dict, values: list[float]) -> float | None:
+    """남녀를 더한 수. 사람 수일 때만이다: 비율은 더할 수 없고, 혼인 · 이혼 '건'의 남편 쪽과
+    아내 쪽은 같은 건이다"""
+    people = men.get("kind") == "count" and men.get("unit") == "명"
+    return sum(values) if people and min(values) >= 0 else None
+
+
+def _sex_pair(parts: list[dict]) -> tuple[str, list[str]] | None:
+    """남녀로 나눈 두 결과의 (지표 이름, [남자 이름, 여자 이름]). 남녀로 나눈 것이 아니면 None.
+    성별 '계'가 없는 지표는 성별이 이름에 있다 ('평균 초혼연령(남편)' · '평균 초혼연령(아내)')"""
+    if len(parts) != 2 or any(parts[0].get(k) != parts[1].get(k) for k in ("unit", "region")):
+        return None
+    names = [str(p.get("indicator") or "") for p in parts]
+    if names[0] == names[1] and [p.get("sex") for p in parts] == list(SEXES):
+        return names[0], list(SEXES.values())
+    said = [SEX_IN_NAME.fullmatch(n) for n in names]
+    if said[0] and said[1] and said[0][1] == said[1][1]:
+        sides = [m[2] for m in said if m]
+        if tuple(sides) in (("남편", "아내"), ("남자", "여자")):
+            return said[0][1].strip(), sides
+    return None
+
+
+def _sexes(result: dict) -> dict | None:
+    """남 · 여로 나눠 답한 값을 한 그래프로: 지역별이면 묶음 막대, 연령대별이면 인구 피라미드,
+    추이면 남녀 꺾은선, 값 하나씩이면 막대 둘"""
+    if (pair := _sex_pair(result["split"])) is None:
+        return None
+    men, women = result["split"]
+    name, names = pair
+    if men.get("series") and women.get("series"):
+        by_year = [
+            {s["year"]: s["value"] if _number(s.get("value")) else None for s in p["series"]}
+            for p in (men, women)
+        ]
+        years = sorted({y for values in by_year for y in values})
+        if len(years) < 2:
+            return None
+        return {
+            "type": "line",
+            "title": _title(men.get("region"), name, f"{years[0]}~{years[-1]}년"),
+            "category": "연도",
+            "rows": [
+                {"label": f"{y}", "value": None, "values": [v.get(y) for v in by_year]}
+                for y in years
+            ],
+            "series": names,
+            "unit": men.get("unit") or "",
+        }
+    if _when(men) != _when(women):
+        return None
+    if men.get("parts") and women.get("parts"):
+        counts = [{x["label"]: x.get("count") for x in p["parts"]} for p in (men, women)]
+        labels = list(counts[0])
+        if labels != list(counts[1]) or men.get("by") != "age":
+            return None
+        pairs = [[c[label] for c in counts] for label in labels]
+        if len(labels) < 2 or not all(_number(v) for pair in pairs for v in pair):
+            return None
+        return {
+            "type": "pyramid",
+            "title": _title(_when(men), men.get("region"), "연령대별 남녀 인구"),
+            "category": "연령대",
+            "rows": [
+                {"label": label, "value": sum(pair), "values": pair}
+                for label, pair in zip(labels, pairs, strict=True)
+            ],
+            "series": names,
+            "unit": "명",
+        }
+    if _number(men.get("value")) and _number(women.get("value")):
+        return {
+            "type": "bar",
+            "title": _title(_when(men), men.get("region"), name),
+            "category": "성별",
+            "rows": [
+                {"label": who, "value": p["value"]}
+                for who, p in zip(names, (men, women), strict=True)
+            ],
+            "unit": men.get("unit") or "",
+        }
+    first, second = _region_values(men), _region_values(women)
+    if len(first) < 2 or set(first) != set(second):
+        # 남녀 순위를 각각 몇 곳만 답해 지역이 다르면 한쪽 막대가 빈다: 그리지 않는다
+        return None
+    low = men.get("order") == "낮은 순"
+    rows = [
+        {"label": r, "value": _summed(men, [first[r], second[r]]), "values": [first[r], second[r]]}
+        for r in sorted(first, key=lambda r: first[r] + second[r], reverse=not low)
+    ]
+    note = None
+    if len(rows) > MAX_PAIRS:
+        note = (
+            f"전체 {len(rows)}개 지역 중 {MAX_PAIRS}개만 그렸습니다"
+            " (남녀마다 가장 높은 곳과 가장 낮은 곳은 포함)."
+        )
+        rows = _keep_ends(rows, MAX_PAIRS)
+    return {
+        "type": "group",
+        "title": _title(_when(men), name, f"({'·'.join(names)})"),
+        "category": "지역",
+        "rows": rows,
+        "series": names,
+        "unit": men.get("unit") or "",
+        "note": note,
+    }
+
+
 def build(result: dict | None) -> dict | None:
     if not result or result.get("status") != "ok":
         return None
@@ -409,7 +548,7 @@ def build(result: dict | None) -> dict | None:
     elif result.get("split") and result.get("split_by") == "indicator":
         chart = _scatter(result) or _indicators(result)
     elif result.get("split"):
-        chart = _lines(result) if result.get("split_by") == "region" else None
+        chart = _lines(result) if result.get("split_by") == "region" else _sexes(result)
     elif result.get("series"):
         chart = _line(result)
     elif result.get("values"):
@@ -420,7 +559,8 @@ def build(result: dict | None) -> dict | None:
     elif result.get("ranking"):
         chart = _bar(result, result["ranking"], result.get("order"), ranked=True)
     elif result.get("parts"):
-        chart = _parts(result)
+        bands = result.get("indicator") == indicators.AGE_BANDS
+        chart = _age_bands(result) if bands else _parts(result)
     else:
         chart = None
     if chart is None:

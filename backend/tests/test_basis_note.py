@@ -171,6 +171,8 @@ def test_latest_note_when_dynamic_filled_year() -> None:
         ("연령 구성비", False),
         ("대구 연령 구성비", False),
         ("부산 여성 비율", False),
+        ("시도별 남녀 비교", False),
+        ("부산 남녀 비율", True),
     ],
 )
 def test_sex_ratio_not_blocked_across_words(question: str, found: bool) -> None:

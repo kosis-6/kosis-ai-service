@@ -409,6 +409,19 @@ def _guard_indicator(question, parsed, names, fix):
             parsed["unsupported"] = True
 
 
+MULTIPLE_BIRTH = "삼태아 이상 출생아 수"
+MULTIPLE_BIRTH_WORDS = re.compile(r"둥이|태아|한\s*(?:번|꺼번|배)에|동시에|셋|[세네3-9]\s*명")
+
+
+def _single_birth(question, parsed, fix):
+    """한 번에 여럿 태어났다는 말이 없으면 출생아 수다. 질문 이해가 '3.2kg 이상'의 '이상'을
+    '삼태아 이상'으로 읽을 때가 있다"""
+    if indicators.canonical_name(parsed.get("indicator") or "") != MULTIPLE_BIRTH:
+        return
+    if not MULTIPLE_BIRTH_WORDS.search(question):
+        fix("indicator", "출생아 수", "한 번에 여럿 태어났다는 말이 없음")
+
+
 def _both_sexes(question):
     genders = [sex for sex, pattern in GENDER_WORDS.items() if pattern.search(question)]
     return len(genders) == 2 or (not genders and bool(SEX_SPLIT.search(question)))

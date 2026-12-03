@@ -3,7 +3,7 @@
 실전 2 통계표 검색이 쓰는 PostgreSQL 테이블을 순서대로 다시 만든다.
 메타데이터·패밀리 규칙·검색 문서 구성이 바뀌었을 때 이것 하나만 실행하면 된다.
 
-  1. pipeline.load_catalog       카탈로그 파일 → table_meta (tbl_id 기준 갱신)
+  1. pipeline.load_catalog       카탈로그 파일 → table_meta (tbl_id 기준 갱신, 파일에 없는 표는 둠)
   2. pipeline.build_families     table_meta → table_families (새로 만듦)
   3. pipeline.build_embeddings   table_meta → table_embeddings (캐시가 있으면 재사용)
 
@@ -57,7 +57,7 @@ def main() -> int:
 
     print("3/3 table_embeddings")
     tables = build_embeddings.read_tables(url)
-    docs, vectors, source = build_embeddings.vectors_for(tables, args.model, args.preset)
+    docs, vectors, source = build_embeddings.vectors_for(tables, args.model, args.preset, url)
     n = build_embeddings.load(tables, docs, vectors, args.model, args.preset, url)
     print(f"  {n}행 ({args.model} · {args.preset} · {source})")
 

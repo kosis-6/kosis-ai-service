@@ -75,7 +75,8 @@ async def embed_query(question: str) -> np.ndarray | None:
     return v
 
 
-def load_adapter(ids: list[str]) -> bool:
+def load_adapter(ids: list[str], vectors: np.ndarray) -> bool:
+    """검색 보정 값. 보정 파일을 만든 뒤 목록에 들어온 표는 표 벡터에 같은 변환을 해서 채운다"""
     global _adapter
     from pathlib import Path
 
@@ -85,18 +86,22 @@ def load_adapter(ids: list[str]) -> bool:
         return False
     z = np.load(path, allow_pickle=True)
     pos = {t: i for i, t in enumerate(z["ids"].tolist())}
-    missing = [i for i in ids if i not in pos]
-    if missing:
-        logger.warning("어댑터 표 벡터 %d개 빠짐 → 코사인만 (예: %s)", len(missing), missing[:3])
-        _adapter = None
-        return False
-    order = [pos[i] for i in ids]
+    weight, bias = z["W"].astype(np.float32), z["b"].astype(np.float32)
+    scale = float(np.exp(float(z["log_scale"])))
+    base, hyper = z["base"], z["hyper"]
     _adapter = {
-        "base": z["base"][order].astype(np.float32),
-        "hyper": z["hyper"][order].astype(np.float32),
-        "W": z["W"].astype(np.float32),
-        "b": z["b"].astype(np.float32),
-        "scale": float(np.exp(float(z["log_scale"]))),
+        "base": np.stack(
+            [base[pos[t]] if t in pos else v for t, v in zip(ids, vectors, strict=True)]
+        ).astype(np.float32),
+        "hyper": np.stack(
+            [
+                hyper[pos[t]] if t in pos else _expmap0((weight @ v + bias) * scale)
+                for t, v in zip(ids, vectors, strict=True)
+            ]
+        ).astype(np.float32),
+        "W": weight,
+        "b": bias,
+        "scale": scale,
     }
     return True
 

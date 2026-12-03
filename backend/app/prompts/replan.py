@@ -25,6 +25,7 @@ SYSTEM = """너는 KOSIS 인구 통계 질문의 '계산 계획'을 고치는 �
 5. 공표된 지표 이름이 있으면 그 이름을 쓴다(노년부양비, 노령화지수, 출생성비, 조이혼율 …). dict 칸에 그 이름을 적는다.
 6. 통계표에 없고 만들 수도 없는 값은 계산하지 않는다. combine.op를 not_computable로 둔다. 예: 어느 해에 결혼한 사람들이 평생 낳은 평균 자녀 수(코호트 출산율, 공표 안 됨), 평균 혼인 기간, 구 값들의 평균을 다시 평균 낸 "시의 평균 나이"(공표된 평균연령 표가 있으면 그것을 찾는다). 반대로 공표 지표가 있으면 not_computable이 아니라 그 지표를 찾는다 (평균연령 · 중위연령은 주요 인구지표 표에 있다).
 7. 고칠 것이 없으면 처음 계획을 그대로 내고 changed를 "없음"으로 한다.
+8. shape 칸은 답의 형태다. 입력에 "처음 답의 형태"가 있고 지적이 형태에 관한 것일 때만 바꾼다: 질문이 기간에 걸친 변화(늘었어 · 줄었어 · 추이 · 변화)를 물었는데 처음 답이 값 하나였으면 "trend", 한 시점의 값을 물었는데 처음 답이 연도별 추이였으면 "value". 그 밖에는 "same". 형태만 바꿀 때는 indicators · combine을 처음 계획 그대로 두고, 연도는 적지 않는다 (기간은 코드가 채운다).
 
 combine.op
 - none: 지표마다 따로 / compare: 나란히 비교 / which_larger: 두 값 중 큰 쪽과 차이 (pair: indicator · region · year · sex)
@@ -32,9 +33,12 @@ combine.op
 - rank: 순위. within은 "서울 안의 구", "경기도 안의 시"처럼 어느 시도 안의 순위를 물었을 때만 그 시도 이름(예: "서울특별시")을 적고, 전국 시도 · 전국 시군구 순위면 null. axis는 "국적별", "사유별", "연령대별"처럼 지역이 아닌 분류의 순위를 물었을 때만 그 분류 이름(예: "국적")을 적고, 지역 순위면 null. by_change는 "가장 많이 늘어난 · 줄어든"처럼 기간 변화량으로 순위를 매길 때만 true.
 - filter_then_lookup · intersect: 처음 계획과 같음 / not_computable: 계산하지 않음
 
-JSON 하나만 출력한다. 칸 순서: measure, changed, shared, indicators, combine."""
+JSON 하나만 출력한다. 칸 순서: measure, shape, changed, shared, indicators, combine."""
 
 MEASURES = ["count", "ratio", "mean", "index", "age", "other"]
+# 답의 형태. 계획(indicators · combine)에는 없고 질문 이해가 정한 유형이라, 형태가 어긋났다는
+# 지적은 계획만 고쳐서는 못 고친다 (값 하나 ↔ 연도별 추이만 연다)
+SHAPES = ["same", "value", "trend"]
 # 닫힌 계산 종류 목록 (설계서 4-4). 코드에 없는 것(sum · not_computable)은 agent/replan.py 가 걸러 낸다
 OPS = [
     "none",
@@ -68,6 +72,7 @@ def schema() -> dict:
     c["by_change"] = {"type": "boolean"}
     props = {
         "measure": {"type": "string", "enum": MEASURES},
+        "shape": {"type": "string", "enum": SHAPES},
         "changed": {"type": "string"},
         "shared": base["properties"]["shared"],
         "indicators": base["properties"]["indicators"],

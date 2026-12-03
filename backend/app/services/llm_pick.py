@@ -39,22 +39,50 @@ OFF_DOMAIN = re.compile(
 
 
 CAND_VALUES = 12
+CAND_ITEMS = 8
+CAND_SAID = 8
 ANSWERED_BY = "_llm"
 
 
-def class_values_text(c: dict[str, Any]) -> str:
-    values = c.get("values") or c.get("sample_values") or []
-    text = ", ".join(values[:CAND_VALUES])
-    if len(values) > CAND_VALUES:
-        text += f" 외 {len(values) - CAND_VALUES}개"
-    return text
+def said_score(name: str, question_n: str) -> int:
+    """이름의 낱말이 질문에 나온 글자 수. 낱말 전체이거나 세 글자 이상 겹칠 때만 센다
+    ('전철지하철'과 '지하철로'는 3)"""
+    total = 0
+    for word in re.findall(r"[0-9A-Za-z가-힣]+", name or ""):
+        shared = next(
+            (
+                n
+                for n in range(len(word), 1, -1)
+                if any(word[i : i + n] in question_n for i in range(len(word) - n + 1))
+            ),
+            0,
+        )
+        if shared == len(word) or shared >= 3:
+            total += shared
+    return total
 
 
-def cand_text(t: dict[str, Any], i: int) -> str:
+def shown_names(names: list[str], limit: int, question: str = "") -> str:
+    """앞의 limit개와, 그 뒤에서 질문에 나온 말이 든 이름. 나머지는 수만 적는다"""
+    shown = names[:limit]
+    if question_n := search.norm(question):
+        rest = [(said_score(n, question_n), n) for n in names[limit:]]
+        best = sorted((r for r in rest if r[0]), key=lambda r: -r[0])[:CAND_SAID]
+        keep = {n for _, n in best}
+        shown += [n for n in names[limit:] if n in keep]
+    text = ", ".join(shown)
+    return f"{text} 외 {len(names) - len(shown)}개" if len(names) > len(shown) else text
+
+
+def class_values_text(c: dict[str, Any], question: str = "") -> str:
+    return shown_names(c.get("values") or c.get("sample_values") or [], CAND_VALUES, question)
+
+
+def cand_text(t: dict[str, Any], i: int, question: str = "") -> str:
     cls = "; ".join(
-        f"{c['name']}({class_values_text(c)})" for c in (t["classifications"] or [])[:4]
+        f"{c['name']}({class_values_text(c, question)})" for c in (t["classifications"] or [])[:4]
     )
-    items = ", ".join(x["name"] for x in (t["items"] or [])[:8])
+    items = shown_names([x["name"] for x in t["items"] or []], CAND_ITEMS, question)
     return (
         f"[{i}] tbl_id={t['tbl_id']} | {t['table_name']} | 조사: {t['survey_name']} | "
         f"수록: {t['period']} | "
@@ -93,7 +121,7 @@ def pick_mode(answered: str | None = None) -> str:
 @llm_calls.staged("llm_pick")
 async def _ask(question: str, cands: list[dict[str, Any]]) -> dict[str, Any] | None:
     user = f"질문: {question}\n\n후보:\n" + "\n".join(
-        cand_text(t, i + 1) for i, t in enumerate(cands)
+        cand_text(t, i + 1, question) for i, t in enumerate(cands)
     )
     ids = [t["tbl_id"] for t in cands]
 
@@ -204,9 +232,9 @@ async def _ask_together(
 ) -> list[str]:
     user = (
         f"질문: {question}\n\n고른 표:\n"
-        + cand_text(picked, 0).replace("[0]", "[고른 표]", 1)
+        + cand_text(picked, 0, question).replace("[0]", "[고른 표]", 1)
         + "\n\n다른 후보:\n"
-        + "\n".join(cand_text(t, i + 1) for i, t in enumerate(others))
+        + "\n".join(cand_text(t, i + 1, question) for i, t in enumerate(others))
     )
     ids = [t["tbl_id"] for t in others]
     schema = {

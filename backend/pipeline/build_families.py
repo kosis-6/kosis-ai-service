@@ -34,6 +34,10 @@
             → 'TX_11025_A017_A 이전국적별 한국국적을 취득한 자(계)(2015~2024)'
           'TX_11025_A008 …-국제결혼 이주자(계)' → 'TX_11025_A008_A …-결혼이민자(계)'
           ID는 맞는데 분류 구성이 다른 표는 붙이지 않고 보고에 '확인 필요'로 남긴다
+          인구총조사 표본의 2025년 표는 2020년 표와 번호가 같아 번호로 잇는다
+          'DT_1PA2003 성별/연령별/이용 교통 수단별 통근 통학 인구(12세 이상)-시군구'
+            → 'DT_1PA2503 성별/연령별/통근·통학별/이용 교통수단별 인구(12세 이상)-시군구'
+          축의 수나 집계 나이('15세이상' → '19~49세')가 바뀐 표는 잇지 않는다
 
 출력
   table_families  표마다 family_id, family_name, target, sex, edition_order, edition,
@@ -57,6 +61,9 @@ EDITION_YEAR = re.compile(r"\s*\(\s*~?\s*\d{4}\s*년?\s*(?:~\s*(?:\d{4}\s*년?)?
 EDITION_REVISION = re.compile(r"\((?:신|구)\)")
 SEX_MEMBER = re.compile(r"\((계|남|여)\)")
 SUCCESSOR_ID = re.compile(r"(.+)_A")
+# 인구총조사 표본 표: 2025년 표는 2020년 표와 글자·끝 두 자리 번호가 같다 (DT_1PA2003 → DT_1PA2503)
+CENSUS_2025_ID = re.compile(r"(DT_1P[A-Z])25(\d\d)")
+AGE_BASE = re.compile(r"\d+\s*(?:~\s*\d+\s*)?세(?:\s*이상)?")
 TOTAL_TARGET = "전체"
 REGION_LEVEL_SUFFIX = re.compile(r"^\s*(시도|시군구|읍면동)\s*$")
 SIDO = re.compile(
@@ -218,10 +225,33 @@ def class_ids(t: dict[str, Any]) -> list[str]:
     return sorted(c.get("id") or c["name"] for c in t.get("classifications") or [])
 
 
+def age_base(name: str) -> set[str]:
+    """표명 괄호 안의 집계 나이 ('(15세이상,내국인)' → {'15세이상'})"""
+    inside = " ".join(re.findall(r"\(([^()]*)\)", name))
+    return {re.sub(r"\s", "", a) for a in AGE_BASE.findall(inside)}
+
+
+def census_2020_id(t: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> str | None:
+    """2025년 표본 표의 2020년판. 나누는 축의 수나 집계 나이가 바뀐 표는 다른 표로 둔다"""
+    m = CENSUS_2025_ID.fullmatch(t["tbl_id"])
+    old = by_id.get(f"{m[1]}20{m[2]}") if m else None
+    if (
+        old is None
+        or old["survey_name"] != t["survey_name"]
+        or len(old.get("classifications") or []) != len(t.get("classifications") or [])
+        or age_base(old["table_name"]) != age_base(t["table_name"])
+    ):
+        return None
+    return old["tbl_id"]
+
+
 def successors(tables: list[dict[str, Any]]) -> tuple[dict[str, str], list[tuple[str, str]]]:
     by_id = {t["tbl_id"]: t for t in tables}
     linked, unsure = {}, []
     for t in tables:
+        if old_id := census_2020_id(t, by_id):
+            linked[t["tbl_id"]] = old_id
+            continue
         m = SUCCESSOR_ID.fullmatch(t["tbl_id"])
         old = by_id.get(m.group(1)) if m else None
         if old is None or old["survey_name"] != t["survey_name"]:
@@ -403,38 +433,92 @@ def report(rows: list[dict[str, Any]], unsure: list[tuple[str, str]] | None = No
     return "\n".join(lines)
 
 
+FAMILY_COLUMNS = (
+    "tbl_id",
+    "family_id",
+    "family_name",
+    "target",
+    "sex",
+    "edition_order",
+    "edition",
+    "renamed_from",
+)
+
+
 def load(rows: list[dict[str, Any]], url: str) -> int:
     import psycopg
 
-    cols = [
-        "tbl_id",
-        "family_id",
-        "family_name",
-        "target",
-        "sex",
-        "edition_order",
-        "edition",
-        "renamed_from",
-    ]
     with psycopg.connect(url) as conn:
         conn.execute(DDL)
-        copy_sql = f"COPY catalog.table_families ({', '.join(cols)}) FROM STDIN"
+        copy_sql = f"COPY catalog.table_families ({', '.join(FAMILY_COLUMNS)}) FROM STDIN"
         with conn.cursor().copy(copy_sql) as copy:
             for r in rows:
-                copy.write_row(tuple(r[c] for c in cols))
+                copy.write_row(tuple(r[c] for c in FAMILY_COLUMNS))
         return conn.execute("SELECT count(*) FROM catalog.family_axes").fetchone()[0]
 
 
-def read_tables(url: str) -> list[dict[str, Any]]:
-    import psycopg
+def keep_ids(rows: list[dict[str, Any]], old: dict[str, str]) -> None:
+    """이미 있던 패밀리는 저장된 번호를 그대로 쓴다. 되묻기 중인 대화가 번호로 패밀리를 찾는다"""
+    members: dict[str, list[str]] = defaultdict(list)
+    for r in rows:
+        members[r["family_id"]].append(r["tbl_id"])
+    votes = [
+        (n, family_id, old_id)
+        for family_id, tables in members.items()
+        for old_id, n in Counter(old[t] for t in tables if t in old).items()
+    ]
+    kept: dict[str, str] = {}
+    used: set[str] = set()
+    for _, family_id, old_id in sorted(votes, key=lambda v: (-v[0], v[2], v[1])):
+        if family_id not in kept and old_id not in used:
+            kept[family_id] = old_id
+            used.add(old_id)
+    last = max((int(i.removeprefix("FAM_")) for i in old.values()), default=0)
+    for family_id in sorted(set(members) - set(kept)):
+        last += 1
+        kept[family_id] = f"FAM_{last:04d}"
+    for r in rows:
+        r["family_id"] = kept[r["family_id"]]
+
+
+def update(conn: Any, rows: list[dict[str, Any]]) -> int:
+    """테이블을 새로 만들지 않고 바뀐 줄만 고친다. 서버가 읽는 중에도 잠그지 않는다"""
+    old = dict(conn.execute("SELECT tbl_id, family_id FROM catalog.table_families").fetchall())
+    keep_ids(rows, old)
+    cols = ", ".join(FAMILY_COLUMNS)
+    values = FAMILY_COLUMNS[1:]
+    changed = 0
+    with conn.cursor() as cur:
+        for r in rows:
+            cur.execute(
+                f"INSERT INTO catalog.table_families AS f ({cols})"
+                f" VALUES ({', '.join(['%s'] * len(FAMILY_COLUMNS))})"
+                f" ON CONFLICT (tbl_id) DO UPDATE SET"
+                f" {', '.join(f'{c} = EXCLUDED.{c}' for c in values)}"
+                f" WHERE ({', '.join(f'f.{c}' for c in values)})"
+                f" IS DISTINCT FROM ({', '.join(f'EXCLUDED.{c}' for c in values)})",
+                [r[c] for c in FAMILY_COLUMNS],
+            )
+            changed += cur.rowcount
+    return changed
+
+
+def fetch_tables(conn: Any) -> list[dict[str, Any]]:
     from psycopg.rows import dict_row
 
-    with psycopg.connect(url, row_factory=dict_row) as conn:
-        return conn.execute(
+    with conn.cursor(row_factory=dict_row) as cur:
+        return cur.execute(
             "SELECT tbl_id, survey_name, table_name, start_year, end_year, classifications,"
             " items, path_texts"
             " FROM catalog.table_meta"
         ).fetchall()
+
+
+def read_tables(url: str) -> list[dict[str, Any]]:
+    import psycopg
+
+    with psycopg.connect(url) as conn:
+        return fetch_tables(conn)
 
 
 def main() -> int:

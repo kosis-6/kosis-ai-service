@@ -731,6 +731,24 @@ def _combine(parts, by=None):
     return out
 
 
+def _age_bands(q, regions, year, sexes):
+    """연령대별 인구 (남 · 여면 인구 피라미드). 지역 하나 · 한 해씩만 보인다"""
+    result = _combine(indicators.age_bands(regions[0], year, sexes, q.get("age_step") or 5))
+    if result.get("status") != "ok":
+        return result
+    first = result["split"][0]
+    start, end = q.get("start_year"), q.get("end_year")
+    years = len(q.get("years_said") or []) > 1 or (start and end and start != end)
+    if len(regions) > 1 or years:
+        name = "연령대별 인구" if len(sexes) == 1 else "인구 피라미드"
+        first["one_at_a_time"] = f"{first['region']} {first['year']}년"
+        first.setdefault("notes", []).append(
+            f"{josa(name, '은는')} 지역 하나 · 한 해씩 보입니다 ({first['one_at_a_time']}). "
+            "다른 지역이나 연도는 따로 물어봐 주세요"
+        )
+    return first if len(sexes) == 1 else result
+
+
 SEX_LABEL = {"남": "남자", "여": "여자"}
 
 
@@ -763,7 +781,7 @@ def _with_larger(result, q):
         line = f"{head}{josa(hi, '과와')} {josa(lo, '이가')} 같습니다."
     else:
         times = f" ({round(big['value'] / small['value'], 2)}배)" if small["value"] else ""
-        diff = wording._num(gap, big.get("unit") or "")
+        diff = wording._num(gap, wording._tail(big.get("unit") or ""))
         line = f"{head}{josa(hi, '이가')} {lo}보다 {diff} 많습니다{times}."
     result["lead"] = line
     # line: 답 판정 요약의 '큰 쪽 판정' 줄 (없으면 판정이 비교가 빠졌다고 본다)

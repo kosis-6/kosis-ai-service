@@ -5,9 +5,10 @@
 입력: data/catalog/population_table_catalog_with_meta.jsonl
       (scripts/preprocess_population.py → scripts/enrich_catalog_meta.py 결과)
 출력: PostgreSQL table_meta
-      테이블을 지우지 않고 tbl_id 기준으로 갱신한다 (새 표는 추가, 바뀐 표는 수정,
-      카탈로그에서 빠진 표는 삭제). 임베딩·패밀리 같은 테이블이 tbl_id로 이 테이블을
-      참조해도 다시 적재할 때 지워지지 않게 하기 위해서다.
+      테이블을 지우지 않고 tbl_id 기준으로 갱신한다 (새 표는 추가, 바뀐 표는 수정).
+      임베딩·패밀리 같은 테이블이 tbl_id로 이 테이블을 참조해도 다시 적재할 때 지워지지
+      않게 하기 위해서다. 카탈로그에 없는 표는 그대로 둔다: 카탈로그를 만든 뒤 KOSIS에 새로
+      올라온 표를 pipeline/catalog_sync.py가 넣기 때문이다. 지우려면 --prune을 쓴다.
       열 구성을 바꿨을 때만 --recreate로 테이블을 새로 만든다.
 
 정제
@@ -335,37 +336,31 @@ def database_url() -> str:
     return get_settings().database_url.replace("postgresql+psycopg://", "postgresql://", 1)
 
 
-def load(
-    records: list[dict[str, Any]], url: str, recreate: bool = False, *, prune: bool = True
-) -> dict[str, int]:
-    import psycopg
+def save(conn: Any, records: list[dict[str, Any]], *, prune: bool = False) -> dict[str, int]:
     from psycopg.types.json import Jsonb
 
     rows = [tuple(Jsonb(r[c]) if c in JSON_COLUMNS else r[c] for c in COLUMNS) for r in records]
     cols = ", ".join(COLUMNS)
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS if c != "tbl_id")
-    with psycopg.connect(url) as conn:
-        if recreate:
-            conn.execute(DROP)
-        conn.execute(DDL)
-        conn.execute(
-            "CREATE TEMP TABLE incoming (LIKE catalog.table_meta INCLUDING DEFAULTS) ON COMMIT DROP"
-        )
-        with conn.cursor().copy(f"COPY incoming ({cols}) FROM STDIN") as copy:
-            for row in rows:
-                copy.write_row(row)
-        upserted = conn.execute(
-            f"""INSERT INTO catalog.table_meta ({cols}) SELECT {cols} FROM incoming
-                ON CONFLICT (tbl_id) DO UPDATE SET {updates}, loaded_at = now()
-                RETURNING xmax = 0"""
-        ).fetchall()
-        deleted = 0
-        if prune:
-            deleted = conn.execute(
-                "DELETE FROM catalog.table_meta s WHERE NOT EXISTS "
-                "(SELECT 1 FROM incoming i WHERE i.tbl_id = s.tbl_id)"
-            ).rowcount
-        total = conn.execute("SELECT count(*) FROM catalog.table_meta").fetchone()[0]
+    conn.execute(DDL)
+    conn.execute(
+        "CREATE TEMP TABLE incoming (LIKE catalog.table_meta INCLUDING DEFAULTS) ON COMMIT DROP"
+    )
+    with conn.cursor().copy(f"COPY incoming ({cols}) FROM STDIN") as copy:
+        for row in rows:
+            copy.write_row(row)
+    upserted = conn.execute(
+        f"""INSERT INTO catalog.table_meta ({cols}) SELECT {cols} FROM incoming
+            ON CONFLICT (tbl_id) DO UPDATE SET {updates}, loaded_at = now()
+            RETURNING xmax = 0"""
+    ).fetchall()
+    deleted = 0
+    if prune:
+        deleted = conn.execute(
+            "DELETE FROM catalog.table_meta s WHERE NOT EXISTS "
+            "(SELECT 1 FROM incoming i WHERE i.tbl_id = s.tbl_id)"
+        ).rowcount
+    total = conn.execute("SELECT count(*) FROM catalog.table_meta").fetchone()[0]
     inserted = sum(1 for (is_new,) in upserted if is_new)
     return {
         "inserted": inserted,
@@ -375,6 +370,17 @@ def load(
     }
 
 
+def load(
+    records: list[dict[str, Any]], url: str, recreate: bool = False, *, prune: bool = False
+) -> dict[str, int]:
+    import psycopg
+
+    with psycopg.connect(url) as conn:
+        if recreate:
+            conn.execute(DROP)
+        return save(conn, records, prune=prune)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true", help="DB에 넣지 않고 정제·보고만")
@@ -382,6 +388,11 @@ def main() -> int:
         "--recreate",
         action="store_true",
         help="열 구성을 바꿨을 때 테이블을 새로 만든다 (참조하는 테이블의 외래 키도 함께 지워짐)",
+    )
+    parser.add_argument(
+        "--prune",
+        action="store_true",
+        help="파일에 없는 표를 지운다 (KOSIS 목록에서 찾아 넣은 표도 지워짐)",
     )
     args = parser.parse_args()
 
@@ -394,7 +405,7 @@ def main() -> int:
     if args.dry_run:
         print("\n--dry-run: DB에는 넣지 않음")
         return 0
-    result = load(records, database_url(), recreate=args.recreate)
+    result = load(records, database_url(), recreate=args.recreate, prune=args.prune)
     print(
         f"\ntable_meta 적재 완료: {result['total']}행"
         f" (추가 {result['inserted']}, 갱신 {result['updated']}, 삭제 {result['deleted']})"

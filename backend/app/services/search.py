@@ -274,7 +274,9 @@ PERIODS_SQL = """
 SELECT s.tbl_id, s.start_year, s.end_year, f.edition
 FROM catalog.table_meta s JOIN catalog.table_families f USING (tbl_id)
 """
+VERSION_SQL = "SELECT count(*), max(loaded_at) FROM catalog.table_meta"
 _periods_stale = False
+_catalog_version: tuple | None = None
 
 
 def mark_periods_stale() -> None:
@@ -304,27 +306,49 @@ async def _refresh_periods(tables: list[dict[str, Any]]) -> None:
     _set_family_last_year(tables)
 
 
+async def _catalog_changed() -> bool:
+    from app.core.db import engine
+
+    async with engine.connect() as conn:
+        return tuple((await conn.execute(text(VERSION_SQL))).one()) != _catalog_version
+
+
+async def _read_tables(order: list[str]) -> None:
+    """표 정보와 벡터를 읽어 한꺼번에 바꾼다. 읽던 표는 앞 순서를 지켜, 바꾸기 전에 매긴
+    임베딩 점수(표 순서대로인 목록)가 다른 표에 붙지 않게 한다"""
+    global _tables, _vectors, _catalog_version
+    from app.core.db import engine
+
+    async with engine.connect() as conn:
+        version = tuple((await conn.execute(text(VERSION_SQL))).one())
+        rows = (await conn.execute(text(TABLES_SQL))).mappings().all()
+        place = {tbl_id: n for n, tbl_id in enumerate(order)}
+        rows = sorted(rows, key=lambda r: place.get(r["tbl_id"], len(place)))
+        tables = await asyncio.to_thread(prepare, [dict(r) for r in rows])
+        ids = [t["tbl_id"] for t in tables]
+        vectors = await vector_search.load_matrix(conn, ids)
+    if vectors is not None:
+        vector_search.load_adapter(ids, vectors)
+    _tables, _vectors, _catalog_version = tables, vectors, version
+
+
 async def load_tables() -> list[dict[str, Any]]:
-    global _tables, _vectors, _periods_stale
+    global _periods_stale
     await _check_reloaded()
     if not _tables:
         _periods_stale = False
-        from app.core.db import engine
-
-        async with engine.connect() as conn:
-            rows = (await conn.execute(text(TABLES_SQL))).mappings().all()
-            tables = prepare([dict(r) for r in rows])
-            _vectors = await vector_search.load_matrix(conn, [t["tbl_id"] for t in tables])
-        if _vectors is not None:
-            vector_search.load_adapter([t["tbl_id"] for t in tables])
-        _tables = tables
+        await _read_tables([])
     elif _periods_stale:
         _periods_stale = False
         try:
-            await _refresh_periods(_tables)
+            if await _catalog_changed():
+                await _read_tables([t["tbl_id"] for t in _tables])
+                startup_log.info("통계표 목록을 다시 읽음: 표 %d개", len(_tables))
+            else:
+                await _refresh_periods(_tables)
         except Exception:
             _periods_stale = True
-            logging.getLogger(__name__).warning("수록 기간 다시 읽기 실패", exc_info=True)
+            logging.getLogger(__name__).warning("통계표 목록 다시 읽기 실패", exc_info=True)
     return _tables
 
 
@@ -364,6 +388,11 @@ async def dense_scores(question: str) -> list[float] | None:
         return None
     query = await vector_search.embed_query(question)
     return None if query is None else vector_search.scores(_vectors, query)
+
+
+def mean_scores(a: list[float], b: list[float]) -> list[float]:
+    """두 점수의 평균. 그사이 목록에 표가 늘었으면 둘 다 점수가 있는 앞쪽 표까지"""
+    return [(x + y) / 2 for x, y in zip(a, b, strict=False)]
 
 
 def keyword_query(slots: dict[str, Any]) -> str:
@@ -833,7 +862,8 @@ def rank(
     said_n = norm(said)
     ranked = []
     for i, (t, kw) in enumerate(zip(tables, keywords, strict=True)):
-        d = dense[i] if dense else None
+        # 점수를 매긴 뒤 목록에 들어온 표는 점수가 없다 (_read_tables)
+        d = (dense[i] if i < len(dense) else 0.0) if dense else None
         if kw == 0 and (d is None or d < cut):
             continue
         checks = check(t, slots)
@@ -927,7 +957,14 @@ def choose(
                 ),
             )
             said = f"'{ref['expr']}'({year}년)" if (ref := slots.get("time_ref")) else f"{year}년"
-            notes.append(f"{said}을 담은 판이 없어 가장 가까운 {best['edition']}년 판을 골랐습니다")
+            if last != year and best["start_year"] <= year <= best["end_year"]:
+                notes.append(
+                    f"{year}~{last}년을 모두 담은 판이 없어 {best['edition']}년 판을 골랐습니다"
+                )
+            else:
+                notes.append(
+                    f"{said}을 담은 판이 없어 가장 가까운 {best['edition']}년 판을 골랐습니다"
+                )
     return best, missing, notes
 
 
@@ -1168,7 +1205,7 @@ async def search(
         dense2, embedded_at = await timed(dense_scores(rewrite))
         trace["embedding"]["rewrite"] = dense2 is not None
         if dense2 is not None:
-            dense = [(a + b) / 2 for a, b in zip(dense, dense2, strict=True)]
+            dense = mean_scores(dense, dense2)
     ground_conditions(slots)
     ready = max(parsed_at, embedded_at)
     tables = await load_tables()

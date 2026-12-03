@@ -875,6 +875,10 @@ def test_unsplit_condition(question: str, condition) -> None:
         ("2020년대 인구", None),
         ("2025년말 인구", None),
         ("3대가구 인구", "3대가구"),
+        ("중년층 인구", None),
+        ("청년층 인구", None),
+        ("중년층 외국인 인구", "외국인"),
+        ("40~64세 유학생 인구", "유학생"),
     ],
 )
 def test_population_modifier(monkeypatch, question: str, word) -> None:
@@ -2400,3 +2404,158 @@ def test_group_scope_is_shared_with_the_other_measure(monkeypatch) -> None:
     assert qa.measure_question(q, "합계출산율") == "2025년 시도별 합계출산율 산점도로"
     # '연도별'의 '도별'은 지역 묶음이 아니다
     assert qa.measure_question("연도별 출생아 수와 사망자 수", "사망자 수") == "사망자 수"
+
+
+def test_ratio_pair_chosen_by_understanding_is_not_overwritten_with_the_count(monkeypatch) -> None:
+    """질문의 글자는 수 지표의 별칭인데 질문 이해가 그 비율 짝을 골랐다: 수와 비율 가운데 무엇을
+    물었는지는 뜻을 읽어야 안다. 수로 덮어쓰면 비율을 물은 말에 수만 답한다"""
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    p = qa.correct("1인 가구 중 비율은?", parsed(indicator="1인 가구 비율"), TODAY)
+    assert p["indicator"] == "1인 가구 비율"
+    # 질문 이해가 수를 골랐으면 그대로 수
+    p = qa.correct("1인 가구 몇 가구야?", parsed(indicator="1인 가구 수"), TODAY)
+    assert p["indicator"] == "1인 가구 수"
+    # 짝이 아닌 다른 지표로 샌 것은 지금처럼 글자로 찾은 지표로 바꾼다
+    p = qa.correct("1인 가구 몇 가구야?", parsed(indicator="합계출산율"), TODAY)
+    assert p["indicator"] == "1인 가구 수"
+    # 지표 안의 일부를 나눠 묻는 말('○○ 중 여성 비율')은 그 지표의 비율 짝이 아니다: 지금처럼
+    # 수로 두고 통계표의 칸으로 계산하게 넘긴다
+    p = qa.correct("1인 가구 중 여성 비율은?", parsed(indicator="1인 가구 비율", sex="여"), TODAY)
+    assert p["indicator"] == "1인 가구 수" and p.get("unsupported") is True
+    # 이름 꼴이 달라도('건수' ↔ '비중', '인구' ↔ '비율') 사전에 같은 묶음으로 적혀 있으면 같다
+    p = qa.correct("다문화 혼인 얼마나 돼?", parsed(indicator="다문화 혼인 비중"), TODAY)
+    assert p["indicator"] == "다문화 혼인 비중"
+
+
+def test_family_groups_only_the_same_subject(monkeypatch) -> None:
+    """묶음은 같은 대상의 수와 비율만이다. 방향이 다른 이동 · 기준이 다른 외국인 통계는 따로다"""
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    same = qa.parsing.same_family
+    assert same("1인 가구 수", "1인 가구 비율") and same("다문화 혼인 건수", "다문화 혼인 비중")
+    assert same("미혼 인구", "미혼 비율") and same("다문화 출생아 수", "다문화 출생 비중")
+    assert not same("전입자 수", "전출자 수") and not same("순이동", "전출자 수")
+    assert not same("외국인주민 수", "등록외국인 수") and not same("출생아 수", "다문화 출생아 수")
+    assert not same("1인 가구 수", "1인 가구 수") and not same("총인구", "고령인구 비율")
+
+
+def test_revived_statistics_question_that_asks_a_change_is_a_trend() -> None:
+    """질문 이해가 유형을 못 정한(other) 통계 질문을 살릴 때 늘 값 하나로 살렸다. 변화를 물은
+    말이면 추이로 살린다 (기간은 최근 연도들로 채운다)"""
+    p = qa.correct("인구 얼마나 늘었어?", parsed(type="other"), TODAY)
+    assert p["type"] == "trend"
+    p = qa.correct("인구 몇 명이야?", parsed(type="other"), TODAY)
+    assert p["type"] == "value"
+
+
+@pytest.mark.parametrize(
+    ("question", "read", "regions"),
+    [
+        ("2025년 부산 연령대별 남녀 인구", {"indicator": "총인구", "regions": ["부산"]}, ["부산"]),
+        (
+            "2025년 전국 인구 피라미드",
+            {"type": "composition", "indicator": "인구 피라미드"},
+            ["전국"],
+        ),
+        ("2025년 남녀 인구를 인구 피라미드로", {"type": "composition", "by": "age"}, ["전국"]),
+        ("서울 나이별 성별 인구 분포", {"indicator": "총인구", "regions": ["서울"]}, ["서울"]),
+        ("2025년 서울 10세 단위 남녀 인구", {"indicator": "총인구", "regions": ["서울"]}, ["서울"]),
+    ],
+)
+def test_population_by_age_and_sex(question, read, regions) -> None:
+    p = qa.correct(question, parsed(**read), TODAY)
+    assert (p["type"], p["by"], p["indicator"]) == ("composition", "age_sex", "총인구")
+    assert p["regions"] == regions and not p.get("split_sex")
+
+
+def test_age_band_width_and_last_year_of_a_pyramid() -> None:
+    p = qa.correct(
+        "2000년과 2025년 서울 10세 단위 인구 피라미드",
+        parsed(indicator="총인구", regions=["서울"], start_year=2000, end_year=2025),
+        TODAY,
+    )
+    assert (p["age_step"], p["year"], p["years_said"]) == (10, 2025, [2000, 2025])
+
+
+@pytest.mark.parametrize(
+    ("question", "read"),
+    [
+        ("2025년 시도별 연령대별 남녀 인구", {"type": "rank", "indicator": "총인구"}),
+        (
+            "최근 5년 서울 연령대별 남녀 인구 추이",
+            {"type": "trend", "indicator": "총인구", "regions": ["서울"]},
+        ),
+        ("2025년 서울 20대 남녀 인구", {"indicator": "총인구", "regions": ["서울"]}),
+        (
+            "2025년 서울 연령대별 인구 구성",
+            {"type": "composition", "indicator": "총인구", "regions": ["서울"], "by": "age"},
+        ),
+    ],
+)
+def test_other_axes_are_not_a_pyramid(question, read) -> None:
+    assert qa.correct(question, parsed(**read), TODAY).get("by") != "age_sex"
+
+
+@pytest.mark.parametrize(
+    ("question", "indicator"),
+    [
+        ("작년에 3.2kg 이상으로 태어난 신생아 몇 명이야?", "출생아 수"),
+        ("작년에 세쌍둥이 이상으로 태어난 아기 몇 명이야?", "삼태아 이상 출생아 수"),
+    ],
+)
+def test_weight_or_more_is_not_read_as_triplets_or_more(question, indicator, monkeypatch) -> None:
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    p = qa.correct(question, parsed(indicator="삼태아 이상 출생아 수", year=2025), TODAY)
+    assert p["indicator"] == indicator
+
+
+@pytest.mark.parametrize(
+    ("question", "llm", "expected"),
+    [
+        (
+            "부산 연령별 성별 인구 분포 알려줘",
+            {"type": "composition", "indicator": "인구 분포", "regions": ["부산"], "by": "age"},
+            {"type": "composition", "indicator": "총인구", "by": "age_sex", "grounded": True},
+        ),
+        (
+            "부산 연령별 성별 인구 분포 알려줘",
+            {"type": "composition", "indicator": "인구", "regions": ["부산"], "by": "age"},
+            {"type": "composition", "by": "age_sex", "grounded": True},
+        ),
+        (
+            "2025년 서울 구별 남녀 인구를 누적 막대그래프로 그려줘",
+            {"type": "composition", "indicator": "누적 막대그래프", "year": 2025, "level": "구"},
+            {"type": "rank", "indicator": "총인구", "sido": "서울", "split_sex": True},
+        ),
+        (
+            "서울 연령별 인구 알려줘",
+            {"type": "value", "indicator": "총인구", "regions": ["서울"]},
+            {"type": "composition", "indicator": "총인구", "by": None, "age_step": 5},
+        ),
+        (
+            "2020년과 2025년 서울 연령별 인구",
+            {"indicator": "총인구", "regions": ["서울"], "start_year": 2020, "end_year": 2025},
+            {"type": "composition", "year": 2025, "years_said": [2020, 2025], "age_step": 5},
+        ),
+        (
+            "2025년 서울 10세 단위 인구",
+            {"type": "value", "indicator": "총인구", "regions": ["서울"]},
+            {"type": "composition", "indicator": "총인구", "age_step": 10},
+        ),
+        (
+            "2025년 서울 연령대별 인구 구성비",
+            {"type": "composition", "indicator": "총인구", "regions": ["서울"], "by": "age"},
+            {"type": "composition", "by": "age", "age_step": None},
+        ),
+        # 인구를 좁히는 말이 있으면 총인구로 답하지 않는다
+        (
+            "장애인 연령별 인구 분포",
+            {"type": "composition", "indicator": "총인구", "by": "age"},
+            {"grounded": False, "ungrounded_by": "인구에 수식어"},
+        ),
+        ("종교별 인구 분포 알려줘", {"indicator": "인구 분포"}, {"indicator": "인구 분포"}),
+        ("우리나라 인구 구조 알려줘", {"indicator": "인구 구조"}, {"indicator": "인구 구조"}),
+    ],
+)
+def test_population_split_words_and_chart_words_are_not_indicators(question, llm, expected) -> None:
+    p = qa.correct(question, parsed(**llm), TODAY)
+    assert {k: p.get(k) for k in expected} == expected

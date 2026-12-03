@@ -75,7 +75,7 @@ async def understand(s: State, config: RunnableConfig) -> dict[str, Any]:
         dense2, embedded_at = await timed(search.dense_scores(rewrite))
         trace["embedding"]["rewrite"] = dense2 is not None
         if dense2 is not None:
-            dense = [(a + b) / 2 for a, b in zip(dense, dense2, strict=True)]
+            dense = search.mean_scores(dense, dense2)
     search.ground_conditions(slots)
     trace["timings"] = {
         "slots_ms": round((parsed_at - start) * 1000),

@@ -22,7 +22,10 @@ import {
   fitsLabel,
   formatValue,
   labelWidth,
+  pairRows,
   panels,
+  pyramidRows,
+  pyramidStep,
   rowLabel,
   seriesMax,
   seriesRows,
@@ -192,5 +195,31 @@ describe("새 보기 도우미", () => {
     expect(shortRegion("서울특별시")).toBe("서울");
     expect(shortRegion("경기도 수원시")).toBe("수원시");
     expect(shortRegion("세종특별자치시")).toBe("세종");
+  });
+});
+
+describe("남녀 막대 · 인구 피라미드", () => {
+  const rows = [
+    { label: "0~4세", value: 5, values: [3, 2] },
+    { label: "5~9세", value: null, values: [4, null] },
+  ];
+  it("한 행에 남녀 값과 합을 담고, 없는 값은 비운다", () => {
+    expect(pairRows({ rows })).toEqual([
+      { label: "0~4세", s0: 3, s1: 2, total: 5 },
+      { label: "5~9세", s0: 4, s1: null, total: null },
+    ]);
+  });
+  it("피라미드는 나이가 많은 쪽이 위, 남자는 왼쪽(음수)", () => {
+    expect(pyramidRows({ rows }).map((r) => [r.label, r.s0, r.s1])).toEqual([
+      ["5~9세", -4, null],
+      ["0~4세", -3, 2],
+    ]);
+  });
+  it("피라미드 가로축은 한쪽 두 칸에 가장 긴 막대가 들어간다", () => {
+    expect(pyramidStep(2_177_711)).toBe(1_200_000);
+    expect(pyramidStep(3_470)).toBe(2_000);
+    expect(pyramidStep(10)).toBe(5);
+    expect(pyramidStep(0)).toBe(1);
+    for (const max of [1, 7, 99, 1234, 56789]) expect(pyramidStep(max) * 2).toBeGreaterThanOrEqual(max);
   });
 });
