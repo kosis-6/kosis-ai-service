@@ -1,0 +1,166 @@
+"""남녀로 나눈 답: 지역별 순위 · 연령대별 인구(인구 피라미드)와 그렇게 바꾸는 이어 묻기"""
+
+import pytest
+
+from app.services import ask_session as s
+from app.services import qa
+
+pytestmark = pytest.mark.needs_data
+
+
+def test_age_bands_by_sex_add_up_to_the_population() -> None:
+    q = {"type": "composition", "by": "age_sex", "indicator": "총인구", "regions": ["서울"]}
+    result = qa.compute({**q, "year": 2024, "sex": "계"})
+    men, women = result["split"]
+    assert [men["sex"], women["sex"]] == ["남", "여"] and len(men["parts"]) == 21
+    for part in (men, women):
+        total = qa.compute({**q, "type": "value", "by": None, "year": 2024, "sex": part["sex"]})
+        assert sum(x["count"] for x in part["parts"]) == part["total"] == total["value"]
+    said = qa.summary(result)
+    assert f"남자 {men['total']:,}명" in said and f"여자 {women['total']:,}명" in said
+    lines = qa.render(result).splitlines()
+    assert lines[0] == "서울특별시 2024년 연령대별 남녀 인구"
+    assert len([x for x in lines if x.startswith("- ")]) == 21
+
+
+def test_region_list_by_sex_is_ranked_for_each_sex() -> None:
+    q = {"type": "rank", "indicator": "총인구", "level": "시도", "regions": [], "sex": "계"}
+    result = qa.compute({**q, "year": 2024, "split_sex": True})
+    assert [p["sex"] for p in result["split"]] == ["남", "여"]
+    text = qa.render(result)
+    assert "2024년 남성 총인구 시도 순위" in text and "2024년 여성 총인구 시도 순위" in text
+
+
+def _answered(chart: dict | None = None, **conditions) -> dict:
+    base = {"type": "rank", "indicator": "총인구", "regions": [], "year": 2025, "sex": "계"}
+    return {"conditions": {**base, **conditions}, "last": {"answer": "답", "chart": chart}}
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "남녀로 나눠줘",
+        "남녀 묶음 막대그래프로 보여줘",
+        "성별로 나눠서 누적 막대로",
+        "남녀별로 비교해줘",
+    ],
+)
+def test_split_by_sex_recomputes_the_last_answer(question) -> None:
+    state = _answered({"type": "bar", "rows": []})
+    changes = s.sex_view_changes(question, state)
+    assert changes == {"split_sex": True}
+    conditions, changed = s.apply_changes(state["conditions"], changes)
+    assert conditions["split_sex"] and conditions["type"] == "rank" and changed == {"sex"}
+
+
+@pytest.mark.parametrize(
+    ("question", "state"),
+    [
+        ("남녀로 나눠줘", _answered({"type": "group", "rows": []})),  # 이미 나눔
+        ("남녀로 나눠줘", _answered(split_sex=True)),
+        ("남녀로 나눠줘", _answered(indicator="성비")),  # 남녀로 나눌 수 없는 지표
+        ("남녀로 나눠줘", _answered(indicator="사망자 수")),  # 사전 표에 성별 구분이 없음
+        ("남자만 보여줘", _answered()),
+        ("2020년 남녀로 나눠줘", _answered()),  # 다른 조건이 있으면 변경 추출이 읽는다
+        ("인구 피라미드로 보여줘", _answered(indicator="출생아 수")),
+        ("인구 피라미드로 보여줘", _answered({"type": "pyramid", "rows": []})),
+    ],
+)
+def test_split_by_sex_leaves_other_requests(question, state) -> None:
+    assert s.sex_view_changes(question, state) is None
+
+
+def test_pyramid_request_turns_the_last_population_answer_into_age_bands() -> None:
+    state = _answered(type="value", regions=["서울특별시"])
+    conditions, _ = s.apply_changes(
+        state["conditions"], s.sex_view_changes("인구 피라미드로 보여줘", state)
+    )
+    assert (conditions["type"], conditions["by"]) == ("composition", "age_sex")
+    assert conditions["regions"] == ["서울특별시"]
+    nation = s.sex_view_changes("인구 피라미드로 보여줘", _answered())
+    assert nation["regions"] == {"op": "set", "value": ["전국"]}
+
+
+def test_one_sex_after_a_split_drops_the_split() -> None:
+    conditions, _ = s.apply_changes(_answered(split_sex=True)["conditions"], {"sex": "여"})
+    assert conditions["sex"] == "여" and not conditions.get("split_sex")
+    pyramid = _answered(type="composition", by="age_sex", regions=["서울특별시"])["conditions"]
+    conditions, _ = s.apply_changes(pyramid, {"sex": "남"})
+    assert (conditions["by"], conditions["sex"]) == ("age", "남")
+
+
+@pytest.mark.parametrize(
+    ("conditions", "asked"),
+    [
+        ({"indicator": "사망자 수"}, "2025년 시도별 남녀 사망자 수 순위"),
+        (
+            {"indicator": "사망자 수", "type": "value", "regions": ["서울특별시"]},
+            "2025년 서울특별시 남녀 사망자 수",
+        ),
+        ({"indicator": "총인구"}, None),  # 사전으로 나눌 수 있으면 조건만 바꾼다
+        ({"indicator": "성비"}, None),
+    ],
+)
+def test_split_without_sexes_in_the_dictionary_asks_the_whole_question(conditions, asked) -> None:
+    """앞 조건 없이 '남녀로 나눠줘'만 새 질문으로 넘기면 엉뚱한 통계를 찾는다"""
+    assert s.sex_split_question("남녀로 나눠줘", _answered(**conditions)) == asked
+
+
+DEATHS = {
+    "name": "사망자 수",
+    "kind": "count",
+    "unit": "명",
+    "method": "lookup",
+    "dynamic": True,
+    "fixed": {},
+    "formula": "KOSIS 공표 값 (성별 계)",
+    "sources": [
+        {
+            "level": "시도",
+            "table": "DT_1B80A11",
+            "item_id": "T2",
+            "by_sex": {
+                "계": {"filters": {"c2_id": "0"}},
+                "남": {"filters": {"c2_id": "1"}},
+                "여": {"filters": {"c2_id": "2"}},
+            },
+            "age_dim": "c3",
+            "age_min": 0,
+            "age_total": "1000",
+        }
+    ],
+}
+
+
+def test_table_cells_with_sexes_are_split_too() -> None:
+    """사전 표에는 성별이 없고 찾은 통계표에 있는 지표"""
+    state = _answered(indicator="사망자 수", dynamic_spec=DEATHS, level="시도")
+    assert s.sex_view_changes("남녀로 나눠줘", state) == {"split_sex": True}
+    whole = qa.compute(state["conditions"])
+    result = qa.compute({**state["conditions"], "split_sex": True})
+    men, women = ({r["region"]: r["value"] for r in p["ranking"]} for p in result["split"])
+    for row in whole["ranking"]:
+        assert men[row["region"]] + women[row["region"]] == row["value"]
+    assert "성별 남 · 여" in qa.render(result) and "성별 계" not in qa.render(result)
+
+
+def test_age_composition_is_split_by_sex_into_a_pyramid() -> None:
+    state = _answered(type="composition", by="age", regions=["서울특별시"])
+    changes = s.sex_view_changes("남녀로 나눠줘", state)
+    conditions, _ = s.apply_changes(state["conditions"], changes)
+    assert (conditions["by"], conditions["regions"]) == ("age_sex", ["서울특별시"])
+
+
+@pytest.mark.parametrize(
+    ("question", "changes", "new"),
+    [
+        ("2025년 시도별 남녀 인구 비교해줘", {"type": "compare", "sex": "남"}, True),
+        ("시도별 인구는?", {"type": "compare"}, True),
+        ("남녀 인구 추이는?", {"type": "trend"}, True),
+        ("시도별 인구는?", {"type": "rank", "level": "시도"}, False),
+        ("남녀 합쳐서 인구는?", {"type": "value"}, False),
+        ("서울은?", {"regions": {"op": "set", "value": ["서울"]}}, False),
+    ],
+)
+def test_split_words_lost_by_the_change_are_read_as_a_new_question(question, changes, new) -> None:
+    assert s.asks_new_view(question, changes) is new

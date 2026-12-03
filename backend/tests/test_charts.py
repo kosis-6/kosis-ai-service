@@ -536,3 +536,104 @@ def test_two_indicators_over_regions_are_a_scatter() -> None:
     # 함께 값이 있는 지역이 적으면 점으로 그리지 않는다
     few = [_by_region("가", "%", [1.0, 2.0, 3.0]), _by_region("나", "%", [1.0, 2.0, 3.0])]
     assert charts.build({"status": "ok", "split": few, "split_by": "indicator"}) is None
+
+
+def _by_sex(men: dict, women: dict, **both) -> dict:
+    """남녀로 나눠 계산한 결과 (qa.figures._combine)"""
+    base = {"status": "ok", "indicator": "총인구", "unit": "명", "kind": "count", **both}
+    return {"status": "ok", "split": [{**base, "sex": "남", **men}, {**base, "sex": "여", **women}]}
+
+
+def _ranked(**values) -> dict:
+    return {"ranking": [{"region": r, "value": v} for r, v in values.items()]}
+
+
+def test_region_values_by_sex_are_paired_bars_that_can_stack() -> None:
+    men, women = _ranked(경기도=69, 서울특별시=44), _ranked(경기도=68, 서울특별시=48)
+    chart = charts.build(_by_sex(men, women, year=2025))
+    assert chart["type"] == "group" and chart["series"] == ["남자", "여자"]
+    assert chart["title"] == "2025년 총인구 (남자·여자)"
+    assert chart["rows"][0] == {"label": "경기도", "value": 137, "values": [69, 68]}
+    assert chart["views"] == ["bar", "stack", "table"]
+    Chart(**chart)
+
+
+def test_paired_bars_follow_the_asked_order() -> None:
+    men, women = _ranked(세종=1, 제주=3), _ranked(제주=2, 세종=2)
+    chart = charts.build(_by_sex(men, women, year=2025, order="낮은 순"))
+    assert [r["label"] for r in chart["rows"]] == ["세종", "제주"]
+
+
+def test_rates_and_couple_counts_by_sex_do_not_stack() -> None:
+    """비율은 더할 수 없고, 혼인 · 이혼 '건'의 남편 쪽과 아내 쪽은 같은 건이다"""
+    men, women = _ranked(부산=20.1, 서울=18.7), _ranked(부산=27.6, 서울=21.9)
+    for both in ({"unit": "%", "kind": "ratio"}, {"unit": "건"}):
+        chart = charts.build(_by_sex(men, women, year=2025, **both))
+        assert chart["type"] == "group" and chart["views"] == ["bar", "table"]
+        assert all(r["value"] is None for r in chart["rows"])
+
+
+def test_indicator_without_a_total_names_the_couple() -> None:
+    men = {"indicator": "평균 초혼연령(남편)", "sex": "계", **_ranked(부산=34, 서울=34.2)}
+    women = {"indicator": "평균 초혼연령(아내)", "sex": "계", **_ranked(부산=32, 서울=32.4)}
+    chart = charts.build(_by_sex(men, women, unit="세", kind="value", year=2025))
+    assert chart["series"] == ["남편", "아내"]
+    assert chart["title"] == "2025년 평균 초혼연령 (남편·아내)"
+
+
+def test_paired_bars_keep_each_sexs_highest_and_lowest_region() -> None:
+    men = {f"지역{i}": 100 - i for i in range(30)}
+    women = {f"지역{i}": 100 - i for i in range(30)} | {"지역25": 1000, "지역20": 1}
+    chart = charts.build(_by_sex(_ranked(**men), _ranked(**women), year=2025))
+    labels = [r["label"] for r in chart["rows"]]
+    assert len(labels) == charts.MAX_PAIRS
+    assert {"지역0", "지역29", "지역25", "지역20"} <= set(labels)
+    assert "전체 30개 지역 중 17개만" in chart["note"]
+
+
+def test_all_sidos_are_drawn_by_sex() -> None:
+    sidos = {name: i + 1 for i, name in enumerate(sorted(charts.SIDO_NAMES)[:17])}
+    chart = charts.build(_by_sex(_ranked(**sidos), _ranked(**sidos), year=2025))
+    assert len(chart["rows"]) == 17 and not chart.get("note")
+
+
+def test_top_lists_with_different_regions_are_not_paired() -> None:
+    result = _by_sex(_ranked(경기=3, 서울=2), _ranked(경기=3, 부산=2), year=2025)
+    assert charts.build(result) is None
+
+
+def test_trend_by_sex_is_two_lines() -> None:
+    def series(*values):
+        return {"series": [{"year": 2020 + i, "value": v} for i, v in enumerate(values)]}
+
+    chart = charts.build(_by_sex(series(5, 4), series(6, None), region="서울특별시"))
+    assert chart["type"] == "line" and chart["series"] == ["남자", "여자"]
+    assert [r["values"] for r in chart["rows"]] == [[5, 6], [4, None]]
+    assert chart["title"] == "서울특별시 총인구 2020~2021년"
+
+
+def test_one_value_per_sex_is_two_bars() -> None:
+    chart = charts.build(_by_sex({"value": 44}, {"value": 48}, region="서울특별시", year=2025))
+    assert chart["type"] == "bar" and chart["category"] == "성별"
+    assert chart["rows"] == [{"label": "남자", "value": 44}, {"label": "여자", "value": 48}]
+
+
+def _bands(*counts) -> dict:
+    parts = [{"label": f"{i * 5}~{i * 5 + 4}세", "count": n} for i, n in enumerate(counts)]
+    return {"by": "age", "parts": parts, "total": sum(counts)}
+
+
+def test_age_bands_by_sex_are_a_population_pyramid() -> None:
+    result = _by_sex(_bands(3, 4, 5), _bands(2, 4, 6), region="전국", year=2025)
+    chart = charts.build(result)
+    assert chart["type"] == "pyramid" and chart["category"] == "연령대"
+    assert chart["title"] == "2025년 전국 연령대별 남녀 인구"
+    assert chart["rows"][2] == {"label": "10~14세", "value": 11, "values": [5, 6]}
+    assert chart["views"] == ["pyramid", "bar", "stack", "table"]
+    Chart(**chart)
+
+
+def test_split_that_is_not_by_sex_is_not_paired() -> None:
+    result = _by_sex(_ranked(경기=3, 서울=2), _ranked(경기=3, 서울=2), year=2025)
+    result["split"][1]["sex"] = "남"  # 같은 성별 두 묶음 (연령 구간으로 나눈 답)
+    assert charts.build(result) is None

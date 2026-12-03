@@ -276,7 +276,9 @@ def judge(
     b = binding.bind(tbl_id, question, {**parsed, "sex": None}, slots, forced)
     words = _indicator_words(sp, parsed)
     reasons = _unbound_reasons(b, parsed, words) + _ignored(b, tbl_id, decided, words, split)
-    if vocab and (missed := unreflected_words(question, tbl_id, words, vocab)):
+    # 연령대로 나눈 구성이면 '연령별'은 답이 담은 말이다
+    said = qa.patterns.BY_AGE.sub(" ", question) if result.get("by") == "age" else question
+    if vocab and (missed := unreflected_words(said, tbl_id, words, vocab)):
         reasons.append(f"질문의 '{', '.join(missed)}'이 사전 지표 표의 칸에 없음")
     requested = None
     if age_changed:

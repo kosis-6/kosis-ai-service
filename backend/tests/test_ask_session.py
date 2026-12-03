@@ -338,6 +338,18 @@ def test_crowded_line_chart_is_not_said_to_be_bars() -> None:
             " 막대그래프로 보여 드립니다.",
         ),
         ("bar", "change", "bar", "증감 막대는 연도별 추이에만 씁니다. 막대그래프로 보여 드립니다."),
+        ("group", "bar", "bar", "묶음 막대그래프로 바꿨습니다."),
+        ("group", "stack", "stack", "누적 막대그래프로 바꿨습니다."),
+        ("pyramid", "chart", "pyramid", "인구 피라미드로 보여 드립니다."),
+        ("pyramid", "bar", "bar", "묶음 막대그래프로 바꿨습니다."),
+        ("parts", "stack", "bar", "구성비 막대그래프로 바꿨습니다."),
+        (
+            "bar",
+            "stack",
+            "bar",
+            "누적 막대는 지역별 · 연령대별로 남녀를 나눈 사람 수에만 씁니다."
+            " 막대그래프로 보여 드립니다.",
+        ),
     ],
 )
 def test_redraw_shows_a_drawable_view(kind, view, shown, text) -> None:
@@ -4090,3 +4102,17 @@ def test_unknown_town_goes_on_to_table_search() -> None:
     assert s.searchable_after({**town, "parsed": {"regions": ["역삼1동"]}})
     assert not s.searchable_after({**town, "parsed": {"regions": ["가나다시"]}})
     assert not s._asks_town({"parsed": {"regions": ["부산 동구"]}})
+
+
+@pytest.mark.parametrize(
+    ("question", "view"),
+    [
+        ("누적 막대그래프로 보여줘", "stack"),
+        ("쌓은 막대로 보여줘", "stack"),
+        ("인구 피라미드로 보여줘", "pyramid"),
+        ("묶음 막대그래프로 보여줘", "bar"),
+        ("증감 막대로 보여줘", "change"),
+    ],
+)
+def test_chart_request_tells_bar_kinds_apart(question, view) -> None:
+    assert s.chart_request(question) == view

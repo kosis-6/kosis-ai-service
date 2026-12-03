@@ -2400,3 +2400,97 @@ def test_group_scope_is_shared_with_the_other_measure(monkeypatch) -> None:
     assert qa.measure_question(q, "합계출산율") == "2025년 시도별 합계출산율 산점도로"
     # '연도별'의 '도별'은 지역 묶음이 아니다
     assert qa.measure_question("연도별 출생아 수와 사망자 수", "사망자 수") == "사망자 수"
+
+
+@pytest.mark.parametrize(
+    ("question", "read", "regions"),
+    [
+        ("2025년 부산 연령대별 남녀 인구", {"indicator": "총인구", "regions": ["부산"]}, ["부산"]),
+        (
+            "2025년 전국 인구 피라미드",
+            {"type": "composition", "indicator": "인구 피라미드"},
+            ["전국"],
+        ),
+        ("2025년 남녀 인구를 인구 피라미드로", {"type": "composition", "by": "age"}, ["전국"]),
+        ("서울 나이별 성별 인구 분포", {"indicator": "총인구", "regions": ["서울"]}, ["서울"]),
+        ("2025년 서울 10세 단위 남녀 인구", {"indicator": "총인구", "regions": ["서울"]}, ["서울"]),
+    ],
+)
+def test_population_by_age_and_sex(question, read, regions) -> None:
+    p = qa.correct(question, parsed(**read), TODAY)
+    assert (p["type"], p["by"], p["indicator"]) == ("composition", "age_sex", "총인구")
+    assert p["regions"] == regions and not p.get("split_sex")
+
+
+def test_age_band_width_and_last_year_of_a_pyramid() -> None:
+    p = qa.correct(
+        "2000년과 2025년 서울 10세 단위 인구 피라미드",
+        parsed(indicator="총인구", regions=["서울"], start_year=2000, end_year=2025),
+        TODAY,
+    )
+    assert (p["age_step"], p["year"], p["years_said"]) == (10, 2025, [2000, 2025])
+
+
+@pytest.mark.parametrize(
+    ("question", "read"),
+    [
+        ("2025년 시도별 연령대별 남녀 인구", {"type": "rank", "indicator": "총인구"}),
+        (
+            "최근 5년 서울 연령대별 남녀 인구 추이",
+            {"type": "trend", "indicator": "총인구", "regions": ["서울"]},
+        ),
+        ("2025년 서울 20대 남녀 인구", {"indicator": "총인구", "regions": ["서울"]}),
+        (
+            "2025년 서울 연령대별 인구 구성",
+            {"type": "composition", "indicator": "총인구", "regions": ["서울"], "by": "age"},
+        ),
+    ],
+)
+def test_other_axes_are_not_a_pyramid(question, read) -> None:
+    assert qa.correct(question, parsed(**read), TODAY).get("by") != "age_sex"
+
+
+@pytest.mark.parametrize(
+    ("question", "indicator"),
+    [
+        ("작년에 3.2kg 이상으로 태어난 신생아 몇 명이야?", "출생아 수"),
+        ("작년에 세쌍둥이 이상으로 태어난 아기 몇 명이야?", "삼태아 이상 출생아 수"),
+    ],
+)
+def test_weight_or_more_is_not_read_as_triplets_or_more(question, indicator, monkeypatch) -> None:
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    p = qa.correct(question, parsed(indicator="삼태아 이상 출생아 수", year=2025), TODAY)
+    assert p["indicator"] == indicator
+
+
+@pytest.mark.parametrize(
+    ("question", "llm", "expected"),
+    [
+        (
+            "부산 연령별 성별 인구 분포 알려줘",
+            {"type": "composition", "indicator": "인구 분포", "regions": ["부산"], "by": "age"},
+            {"type": "composition", "indicator": "총인구", "by": "age_sex", "grounded": True},
+        ),
+        (
+            "2025년 서울 구별 남녀 인구를 누적 막대그래프로 그려줘",
+            {"type": "composition", "indicator": "누적 막대그래프", "year": 2025, "level": "구"},
+            {"type": "rank", "indicator": "총인구", "sido": "서울", "split_sex": True},
+        ),
+        (
+            "서울 연령별 인구 알려줘",
+            {"type": "value", "indicator": "총인구", "regions": ["서울"]},
+            {"type": "composition", "indicator": "총인구", "by": None, "grounded": True},
+        ),
+        # 인구를 좁히는 말이 있으면 총인구로 답하지 않는다
+        (
+            "장애인 연령별 인구 분포",
+            {"type": "composition", "indicator": "총인구", "by": "age"},
+            {"grounded": False, "ungrounded_by": "인구에 수식어"},
+        ),
+        ("종교별 인구 분포 알려줘", {"indicator": "인구 분포"}, {"indicator": "인구 분포"}),
+        ("우리나라 인구 구조 알려줘", {"indicator": "인구 구조"}, {"indicator": "인구 구조"}),
+    ],
+)
+def test_population_split_words_and_chart_words_are_not_indicators(question, llm, expected) -> None:
+    p = qa.correct(question, parsed(**llm), TODAY)
+    assert {k: p.get(k) for k in expected} == expected
