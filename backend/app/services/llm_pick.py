@@ -23,12 +23,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.prompts.llm_pick import SYSTEM, SYSTEM_GEMMA, TOGETHER_SYSTEM
-from app.services import llm_calls, search_llm
-
-
-def se_norm(value: str) -> str:
-    return re.sub(r"[^0-9A-Za-z가-힣]", "", value or "")
-
+from app.services import llm_calls, search, search_llm
 
 logger = logging.getLogger(__name__)
 
@@ -102,32 +97,19 @@ async def _ask(question: str, cands: list[dict[str, Any]]) -> dict[str, Any] | N
     )
     ids = [t["tbl_id"] for t in cands]
 
-    def request(llm: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        gemma = llm == "gemma"
-        messages = [
-            {"role": "system", "content": SYSTEM_GEMMA if gemma else SYSTEM},
-            {"role": "user", "content": user},
-        ]
-        return messages, {
-            "thinking": {"effort": "none"},
-            "maxCompletionTokens": 300,
-            "temperature": 0,
-            "responseFormat": {
-                "type": "json",
-                "schema": {
-                    "type": "object",
-                    "properties": {
-                        "pick": {"type": "string", "enum": [*ids, "none"]},
-                        "match": {"type": "string", "enum": ["exact", "partial", "none"]},
-                        "item": {"type": "string"},
-                        "reason": {"type": "string"},
-                    },
-                    "required": ["pick", "match", "item", "reason"],
-                },
-            },
-        }
-
-    result, llm = await search_llm.ask(MODEL, request)
+    schema = {
+        "type": "object",
+        "properties": {
+            "pick": {"type": "string", "enum": [*ids, "none"]},
+            "match": {"type": "string", "enum": ["exact", "partial", "none"]},
+            "item": {"type": "string"},
+            "reason": {"type": "string"},
+        },
+        "required": ["pick", "match", "item", "reason"],
+    }
+    result, llm = await search_llm.ask_json(
+        MODEL, lambda llm: SYSTEM_GEMMA if llm == "gemma" else SYSTEM, user, schema, 300
+    )
     parsed = parse(result.content)
     if parsed is not None:
         parsed[ANSWERED_BY] = llm
@@ -290,6 +272,23 @@ async def with_together(
     return {**out, "together": together} if together else out
 
 
+# 검토가 '주제 없음'이라 해도 이 사유면 주제는 맞고 조건 일부만 다르다
+CONDITION_CODES = frozenset({"partial_match", "no_region_level", "band_mismatch"})
+
+
+async def _condition_only(question: str, parsed: dict[str, Any] | None) -> str | None:
+    """검토가 후보 표를 '주제 없음'(none)으로 본 이유가 조건 일부만 다른 것이면 그 사유 코드
+    ('장애인 가구 수 표가 있으나 시군구 단위 집계가 없음' → no_region_level). 아니면 None"""
+    reason = str((parsed or {}).get("reason") or "").strip()
+    if not reason:
+        return None
+    from app.services import refusal
+
+    picked = await refusal.classify(question, reason)
+    code = (picked or {}).get("code")
+    return code if code in CONDITION_CODES else None
+
+
 async def review(
     question: str, result: dict[str, Any], tables: list[dict[str, Any]], trace: dict[str, Any]
 ) -> dict[str, Any]:
@@ -310,7 +309,7 @@ async def _review(
     if not cands:
         return result
     if (m := OFF_DOMAIN.search(question)) and not any(
-        se_norm(m.group(0)) in (t["name_n"] + t["meta_n"] + t["path_n"]) for t in cands
+        search.norm(m.group(0)) in (t["name_n"] + t["meta_n"] + t["path_n"]) for t in cands
     ):
         trace["llm_pick"] = {"off_domain": m.group(0)}
         return {
@@ -341,6 +340,11 @@ async def _review(
     match = (parsed or {}).get("match")
     answerable = match != "none" if match else bool((parsed or {}).get("answerable", True))
     if pick is None or (pick != "__unknown__" and not answerable):
+        if kept := await _condition_only(question, parsed):
+            # '주제 없음'이라 했지만 이유는 조건 일부(지역 단위 · 구간 · 조건)만 다른 것이다: 범위
+            # 밖으로 끝내지 않고 검색 결과를 계산으로 넘긴다 (지역 대안 · 구간 대안이 이어받는다)
+            trace["llm_pick"]["kept"] = kept
+            return {**result, "llm_pick": trace["llm_pick"]}
         return {
             **result,
             "status": "out_of_scope",

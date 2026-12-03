@@ -288,6 +288,58 @@ def test_aggregate_years_and_every_year_filter_on_a_year_range() -> None:
     assert out.regions() == ["가"] and out.meta["every"] is True
 
 
+def _sum_plan(regions) -> dict:
+    return {
+        "indicators": [{}, {}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": regions, "years": ["latest"]},
+            {"op": "aggregate", "of": 0, "how": "sum", "over": "regions"},
+        ],
+    }
+
+
+def test_aggregate_of_named_regions_fails_when_one_has_no_value(monkeypatch) -> None:
+    """'서울 · 부산 합'에 부산 값이 없으면 서울만 더해 답하지 않는다 (#297 리뷰).
+    값이 None 인 줄이든, 가져온 표에 그 지역이 아예 없든 같다"""
+    monkeypatch.setitem(DATA[0], "부산", {"2019": 28.0, "2024": None})
+    with pytest.raises(pe.PlanError) as e:
+        _run(_sum_plan(["서울", "부산"]))
+    assert e.value.code == "missing_data" and "부산 자료가 없어 합을 낼 수 없음" in e.value.why
+    with pytest.raises(pe.PlanError) as e:
+        _run(_sum_plan(["서울", "없는 곳"]))
+    assert "없는 곳 자료가 없어" in e.value.why
+    out, _, _ = _run(_sum_plan(["서울", "대구"]))
+    assert out.rows == {"서울·대구 합": {"2024": 73.0}}
+
+
+def test_aggregate_of_regions_picked_by_a_step_fails_when_one_has_no_value(monkeypatch) -> None:
+    """앞 step 이 고른 지역(상위 2곳)의 다른 지표 값을 모을 때도 하나라도 없으면 모으지 않는다"""
+    monkeypatch.setitem(DATA[1], "부산", {"2019": 6.0, "2024": None})
+    plan = {
+        "indicators": [{}, {}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]},
+            {"op": "rank", "of": 0, "top": 2},
+            {"op": "get", "indicator": 1, "regions": {"from_step": 1}, "years": ["latest"]},
+            {"op": "aggregate", "of": 2, "how": "sum", "over": "regions"},
+        ],
+    }
+    with pytest.raises(pe.PlanError) as e:
+        _run(plan)
+    assert e.value.step == 3 and "부산 자료가 없어" in e.value.why
+
+
+def test_aggregate_of_all_regions_skips_the_empty_ones_and_records_them(monkeypatch) -> None:
+    """전체 지역을 모을 때는 그해 값이 없는 지역(출범 전 등)을 빼고 모으고, 뺀 지역을 남긴다"""
+    monkeypatch.setitem(DATA[0], "인천", {"2019": 25.0, "2024": None})
+    out, _, _ = _run(_sum_plan("all"))
+    assert out.rows == {"서울·부산·대구 합": {"2024": 108.0}}
+    assert out.meta["agg"]["skipped"] == ["인천"]
+    monkeypatch.undo()
+    out, _, _ = _run(_sum_plan("all"))
+    assert "skipped" not in out.meta["agg"]
+
+
 def test_filter_above_a_value_from_an_earlier_step() -> None:
     """기준이 앞 step 의 값 하나 ({"from_step": k}): '지역 평균보다 높은 곳'"""
     plan = {
@@ -433,3 +485,65 @@ def test_parent_moves_districts_to_their_sido_and_next_get_uses_them() -> None:
     with pytest.raises(PlanError):
         asyncio.run(pe.run(plan, get, {}))  # 상위 지역을 알려 줄 up 이 없으면 실패
     assert pe.validate([{"op": "parent"}], 1)  # of 가 없으면 검증에서 걸린다
+
+
+def test_aggregate_of_one_region_keeps_the_value_as_it_is() -> None:
+    """지역이 하나면 모을 것이 없다: 이름에 '경상남도 합'이 붙지 않고 값 그대로"""
+    one = Table({"경상남도": {"2006": 5111.0}}, "국제결혼 이주자", "명", "국제결혼 이주자")
+    one.meta["cells"] = {"tbl_id": "T", "cells": "항목 인원"}
+    out = pe.aggregate(one, "sum")
+    assert out.rows == one.rows and out.label == "국제결혼 이주자"
+    assert out.meta["cells"] == one.meta["cells"]  # 칸 기록은 그대로 ('이미 들어 있어' 안내에 씀)
+    assert out.meta["agg"]["members"] == ["경상남도"] and out.meta["agg"]["single"]
+    two = Table({"부산": {"2006": 1.0}, "울산": {"2006": 2.0}}, "x", "명", "x")
+    assert pe.aggregate(two, "sum").rows == {"부산·울산 합": {"2006": 3.0}}
+
+
+def test_sum_of_a_total_cell_and_its_part_keeps_the_total() -> None:
+    """같은 표에서 '성별 계'(남 + 여 + 자녀)에 '성별 자녀'를 또 더하지 않는다: 계 값만 쓰고 밝힌다.
+    하위 칸끼리(남 + 여) · 다른 표의 값은 지금처럼 더한다"""
+
+    def cell(value, cells, tbl="TX_A039"):
+        t = Table({"경상남도": {"2006": value}}, "국제결혼 이주자", "명", "국제결혼 이주자")
+        t.meta["cells"] = {"tbl_id": tbl, "cells": cells}
+        return t
+
+    total, child = cell(5111.0, "항목 인원, 성별 계"), cell(1238.0, "항목 인원, 성별 자녀")
+    out = pe.combine(total, child, "sum")
+    assert out.rows == {"경상남도": {"2006": 5111.0}}
+    assert out.meta["total_only"] == {"dim": "성별", "total": "계", "part": "자녀"}
+    male, female = cell(2000.0, "항목 인원, 성별 남"), cell(1873.0, "항목 인원, 성별 여")
+    assert pe.combine(male, female, "sum").rows == {"경상남도": {"2006": 3873.0}}
+    # 같은 조사의 다른 판(표 ID가 다름)이라도 칸 구성이 같으면 계만 쓴다
+    other_edition = cell(1238.0, "항목 인원, 성별 자녀", tbl="TX_OTHER")
+    assert pe.combine(total, other_edition, "sum").rows == {"경상남도": {"2006": 5111.0}}
+    # 항목이 다른 값끼리는 더한다 (같은 칸이 하나도 없다)
+    births = cell(1238.0, "항목 출생, 성별 자녀", tbl="TX_OTHER")
+    assert pe.combine(total, births, "sum").rows == {"경상남도": {"2006": 6349.0}}
+
+
+def test_aggregate_after_combine_expects_only_the_regions_both_sides_have() -> None:
+    """지역 목록이 다른 두 값을 계산하면 공통 지역만 남는다: 있어야 할 지역도 그 공통 지역이다.
+    한쪽 목록(서울 · 부산)을 그대로 쓰면 '서울 자료 없음'으로 부산의 값까지 못 낸다 (#302 리뷰)"""
+    plan = {
+        "indicators": [{}, {}],
+        "steps": [
+            {"op": "get", "indicator": 0, "regions": ["서울", "부산"], "years": ["latest"]},
+            {"op": "get", "indicator": 1, "regions": ["부산", "대구"], "years": ["latest"]},
+            {"op": "combine", "a": 0, "b": 1, "how": "diff"},
+            {"op": "aggregate", "of": 2, "how": "sum", "over": "regions"},
+        ],
+    }
+    out, _, _ = _run(plan)
+    assert list(out.rows.values()) == [{"2024": 28.5}]
+    assert out.meta["agg"]["members"] == ["부산"]
+
+
+def test_aggregate_records_regions_the_get_step_had_no_row_for() -> None:
+    """전체 지역을 가져올 때 값이 없어 줄조차 없던 지역(get 이 meta no_data 에 남김)도 뺀 지역으로
+    남긴다: 없으면 답이 나머지 지역만 더했다고만 말한다 (#302 리뷰)"""
+    t = Table({"서울": {"2024": 10.0}, "부산": {"2024": 20.0}}, "A", "명", "A")
+    t.meta["no_data"] = ["대구"]
+    out = pe.aggregate(t, "sum")
+    assert out.meta["agg"]["members"] == ["서울", "부산"]
+    assert out.meta["agg"]["skipped"] == ["대구"]

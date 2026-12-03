@@ -267,10 +267,7 @@ async def _ask(text: str) -> dict | None:
     result = await search_llm.GemmaClient(retry_waits=()).chat(
         MODEL,
         [{"role": "system", "content": prompt.SYSTEM}, {"role": "user", "content": text}],
-        thinking={"effort": "none"},
-        maxCompletionTokens=MAX_TOKENS,
-        temperature=0,
-        responseFormat={"type": "json", "schema": prompt.SCHEMA},
+        **search_llm.json_options(prompt.SCHEMA, MAX_TOKENS),
     )
     try:
         out = json.loads(result.content)

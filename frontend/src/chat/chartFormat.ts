@@ -1,4 +1,4 @@
-import type { Chart, ChartRow } from "../api/types";
+import type { Chart, ChartRow, ChartView } from "../api/types";
 
 const full = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 3 });
 const compact = new Intl.NumberFormat("ko-KR", { notation: "compact", maximumFractionDigits: 1 });
@@ -81,4 +81,158 @@ export function panels(chart: Pick<Chart, "rows" | "series">): Panel[] {
 export function changeText(change: number | null): string {
   if (change == null) return "";
   return `${change > 0 ? "+" : ""}${full.format(change)}%`;
+}
+
+// 보기 이름 (보기 버튼 · 안내). 지역이 많은 꺾은선은 '지역별'
+export const VIEW_LABELS: Record<ChartView, string> = {
+  line: "꺾은선",
+  bar: "막대",
+  table: "표",
+  pie: "원그래프",
+  change: "증감",
+  scatter: "산점도",
+  map: "지도",
+};
+
+/** 그릴 수 있는 보기. 서버가 정한 목록(chart.views)을 따르고, 없으면(예전에 저장한 대화) 종류로 정한다 */
+export function chartViews(chart: Pick<Chart, "type" | "views" | "series" | "crowded">): ChartView[] {
+  if (chart.views?.length) return chart.views;
+  const crowded = chart.crowded ?? (chart.series?.length ?? 0) > MAX_OVERLAP;
+  if (chart.type === "line") return crowded ? ["line", "table"] : ["line", "bar", "table"];
+  return ["bar", "table"];
+}
+
+// 지도 · 증감 색 (dataviz 검증: 지도 단계는 한 색의 밝기 순서 · 표면 대비 2:1 이상, 증감 두 색은 3:1 이상)
+export const MAP_STEPS = ["#97bc9f", "#6f9d7c", "#4f7f60", "#336448", "#1b4632"];
+export const UP_STEPS = ["#f19a9a", "#d93a3b"]; // 늘어남: 연한 → 진한
+export const DOWN_STEPS = ["#84b9f3", "#257de0"]; // 줄어듦: 연한 → 진한
+export const UP = UP_STEPS[1];
+export const DOWN = DOWN_STEPS[1];
+export const NO_DATA = "#eef1ec";
+
+/** 증감의 단위: 비율(%)의 차이는 %p */
+export function changeUnit(unit: string | null | undefined): string {
+  return unit === "%" ? "%p" : unit ?? "";
+}
+
+function decimals(n: number): number {
+  const text = String(n);
+  return text.includes(".") ? text.split(".")[1].length : 0;
+}
+
+/** 두 값의 차이를 입력 자릿수로 반올림 (0.1 + 0.2 같은 부동소수 오차를 없앤다) */
+export function difference(to: number, from: number): number {
+  const places = Math.max(decimals(to), decimals(from));
+  return Number((to - from).toFixed(places));
+}
+
+export type ChangeRow = { label: string; value: number | null; from: string; to: string };
+
+/** 증감 막대의 행. 꺾은선 하나는 해마다 앞 해 대비, 여러 개(지역별)는 지역마다 처음 대비 마지막 해 */
+export function changeRows(chart: Pick<Chart, "rows" | "series">): ChangeRow[] {
+  if (!chart.series?.length) {
+    return chart.rows.slice(1).map((r, i) => {
+      const before = chart.rows[i];
+      const value = r.value != null && before.value != null ? difference(r.value, before.value) : null;
+      return { label: r.label, value, from: before.label, to: r.label };
+    });
+  }
+  return chart.series
+    .map((name, j) => {
+      const known = chart.rows
+        .map((r) => ({ label: r.label, value: r.values?.[j] ?? null }))
+        .filter((p): p is { label: string; value: number } => p.value != null);
+      const first = known[0];
+      const last = known[known.length - 1];
+      const value = known.length >= 2 ? difference(last.value, first.value) : null;
+      return { label: name, value, from: first?.label ?? "", to: last?.label ?? "" };
+    })
+    .sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
+}
+
+/** 값을 칠할 구간의 경계. 값 수가 비슷하게 나뉘도록 (분위수) 최대 steps개 구간 */
+export function quantileBreaks(values: number[], steps: number): number[] {
+  const sorted = [...values].sort((a, b) => a - b);
+  const distinct = new Set(sorted).size;
+  const k = Math.min(steps, distinct);
+  const breaks: number[] = [];
+  for (let i = 1; i < k; i++) {
+    const at = sorted[Math.min(sorted.length - 1, Math.floor((i * sorted.length) / k))];
+    if (!breaks.length || at > breaks[breaks.length - 1]) breaks.push(at);
+  }
+  return breaks;
+}
+
+/** breaks로 나눈 구간 번호 (경계값은 위 구간) */
+export function binOf(value: number, breaks: number[]): number {
+  let i = 0;
+  while (i < breaks.length && value >= breaks[i]) i++;
+  return i;
+}
+
+export type MapScale = {
+  color: (value: number | null | undefined) => string;
+  legend: { color: string; label: string }[];
+  diverging: boolean;
+};
+
+/** 지도 색. 값이 모두 0 이상이면 한 색의 진하기(분위수 5구간), 늘고 준 값(음수 포함)이면
+ *  줄어듦 파랑 · 늘어남 빨강 두 단계씩 (0이 가운데) */
+export function mapScale(values: number[], unit: string): MapScale {
+  const fmt = (v: number) => withUnit(v, unit);
+  if (values.some((v) => v < 0) && values.some((v) => v > 0)) {
+    const down = values.filter((v) => v < 0).map((v) => -v);
+    const up = values.filter((v) => v > 0);
+    const mid = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+    const [d, u] = [mid(down), mid(up)];
+    return {
+      diverging: true,
+      color: (v) =>
+        v == null ? NO_DATA : v < 0 ? DOWN_STEPS[-v >= d ? 1 : 0] : v > 0 ? UP_STEPS[v >= u ? 1 : 0] : NO_DATA,
+      legend: [
+        { color: DOWN_STEPS[1], label: `${fmt(-d)} 이하` },
+        { color: DOWN_STEPS[0], label: `${fmt(-d)} ~ 0` },
+        { color: UP_STEPS[0], label: `0 ~ ${fmt(u)}` },
+        { color: UP_STEPS[1], label: `${fmt(u)} 이상` },
+      ],
+    };
+  }
+  const breaks = quantileBreaks(values, MAP_STEPS.length);
+  // 구간 수가 적으면 진한 쪽 단계를 고르게 쓴다
+  const steps = MAP_STEPS.slice(MAP_STEPS.length - breaks.length - 1);
+  const lo = Math.min(...values);
+  const hi = Math.max(...values);
+  const edges = [lo, ...breaks, hi];
+  return {
+    diverging: false,
+    color: (v) => (v == null ? NO_DATA : steps[binOf(v, breaks)]),
+    legend: steps.map((color, i) => ({
+      color,
+      label: i === steps.length - 1 ? `${fmt(edges[i])} 이상` : `${fmt(edges[i])} ~ ${fmt(edges[i + 1])}`,
+    })),
+  };
+}
+
+// 결과의 지역 이름이 예전 이름이면 지도(2025년 말 경계)의 이름으로
+const RENAMED: [RegExp, string][] = [
+  [/^강원도(?= |$)/, "강원특별자치도"],
+  [/^전라북도(?= |$)/, "전북특별자치도"],
+  [/^경상북도 군위군$/, "대구광역시 군위군"],
+];
+
+export function mapName(label: string): string {
+  return RENAMED.reduce((name, [from, to]) => name.replace(from, to), label);
+}
+
+const SIDO_SHORT: Record<string, string> = {
+  서울특별시: "서울", 부산광역시: "부산", 대구광역시: "대구", 인천광역시: "인천", 광주광역시: "광주",
+  대전광역시: "대전", 울산광역시: "울산", 세종특별자치시: "세종", 경기도: "경기", 충청북도: "충북",
+  충청남도: "충남", 전라남도: "전남", 경상북도: "경북", 경상남도: "경남", 제주특별자치도: "제주",
+  강원특별자치도: "강원", 전북특별자치도: "전북", 강원도: "강원", 전라북도: "전북",
+};
+
+/** 점 · 지도 이름표에 쓰는 짧은 지역 이름 ('서울특별시' → '서울', '경기도 수원시' → '수원시') */
+export function shortRegion(label: string): string {
+  const [head, ...rest] = label.split(" ");
+  return rest.length ? rest.join(" ") : SIDO_SHORT[head] ?? head;
 }

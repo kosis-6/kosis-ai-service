@@ -77,6 +77,9 @@ ONE_POINTED = re.compile(r"(그거|이거|그것|이것|저거)(?!들)")
 # 바로 앞에 담은 것을 고치는 말: 새로 담으면 앞에서 담은 것은 뺀다 (바꿔 담기)
 CORRECTION = re.compile(r"^\s*아니|말고")
 ASKS_REMOVE = re.compile(r"빼(?!고)|지워|삭제|제거")
+# '서울이랑 부산만 남겨줘': 남길 대상 ('서울', '부산')
+KEEP_ONLY = re.compile(r"(?P<keep>.+?)만\s*(?:남겨|남기|놔둬|놔두)")
+KEEP_SEP = re.compile(r"(?:이랑|랑|하고|과|와|및|,|·|\s)+")
 MANY = re.compile(r"다\s|다$|모두|전부|둘|두\s*개|세\s*개")
 STOP = {
     "보고서",
@@ -125,6 +128,11 @@ class Ctx:
         self.ask_where: dict | None = None  # 만든 보고서에 담기 전 물을 것 (turn_ids · 보고서)
         self.written = False  # 이번 요청에서 보고서를 만들었나 (답을 보고서 글로 보인다)
         self.added_now: list[int] = []
+        # 코드가 LLM 대신 정하거나 흐름을 바꾼 곳 (report_agent._rule). trace 의 code_rules
+        self.code_rules: list[dict] = []
+        # 담기 전에 부른 write_report 의 제목 · 목적. None 이면 부르지 않았다
+        # (끝나기 전 만들기 report_agent._write_before_finish 가 쓴다)
+        self.write_args: dict | None = None
         pending = saved.get("pending") or {}
         original = pending.get("request") or ""
         offered = bool(
@@ -145,8 +153,6 @@ class Ctx:
             and not DEFERS_WRITE.search(question)
             and (writes_now or ((carried or offered) and not ADD_ONLY.search(question)))
         )
-        # 코드가 마무리할 만들기 (report_agent._write_carried): 이어받았고 마지막 답이 막지 않음
-        self.carried_write = carried and self.wants_write
         self.wants_add = not cancelled and bool(
             ASKS_ADD.search(question) or ASKS_ADD.search(original) or self.confirmable or offered
         )
@@ -429,12 +435,29 @@ async def add_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
     return out
 
 
+def kept_words(question: str) -> list[str]:
+    """'~만 남겨'로 남기라고 한 대상 낱말 (두 글자 이상)"""
+    said = KEEP_ONLY.search(question)
+    return [w for w in KEEP_SEP.split(said["keep"]) if len(w) >= 2] if said else []
+
+
 async def remove_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
     if ctx.previous_items and not ASKS_REMOVE.search(ctx.question):
         return {"error": "바꿔 담을 새 결과를 add_item으로 먼저 골라 주세요"}
     report = await current_report(ctx)
     if not report:
         return {"error": "보고서가 없습니다"}
+    if keep := kept_words(ctx.question):
+        # 남기라고 한 대상이 든 결과는 지우지 않는다. 결과 하나에 여러 지역이 함께 들어 있으면
+        # 일부만 남길 수 없다 (결과를 통째로 지우면 남기라던 것까지 사라진다)
+        labels = {i["turn_id"]: _label(i["snapshot"]) or "" for i in report.get("items") or []}
+        held = [t for t in turn_ids or [] if any(w in labels.get(t, "") for w in keep)]
+        if held:
+            return {
+                "error": f"지우려는 결과에 남길 대상({' · '.join(keep)})이 함께 들어 있어 지울 수 "
+                "없습니다. 결과 하나 안의 일부만 남길 수는 없으니, ask_user 로 남길 대상만 다시 "
+                "조회할지 물으세요"
+            }
     for tid in turn_ids or []:
         report = await reports.remove_item(ctx.user_id, report["id"], tid)
     ctx.report = report

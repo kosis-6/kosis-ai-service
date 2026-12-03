@@ -18,7 +18,7 @@ from typing import Any
 
 from app.agent import plan_steps
 from app.prompts import composite as prompt
-from app.services import flow, llm_calls, plan_exec, prefetch, progress, search_llm
+from app.services import flow, llm_calls, plan_exec, prefetch, progress, search_llm, timeref
 from app.services.hcx_client import HcxError
 from app.services.josa import josa
 from app.services.plan_exec import PlanError, Table
@@ -41,26 +41,13 @@ FILTER_SCOPE = re.compile(
     r"(?:명|건|가구|%|퍼센트|배)?\s*(?:이상|이하|초과|미만|넘))\S*\s*"
     r"(?:시도|시군구|지역|곳|도시|구|군|시)(?:들)?(?:은|는|이|가|을|를)?(?=\s|[?.!]|$)"
 )
-ABSOLUTE_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 
 
 # ---------------------------------------------------------------- 복합 판별
 @llm_calls.staged("composite_gate")
 async def _gate(question: str) -> dict | None:
-    result, _ = await search_llm.ask(
-        MODEL,
-        lambda _: (
-            [
-                {"role": "system", "content": prompt.GATE_SYSTEM},
-                {"role": "user", "content": f"질문: {question}"},
-            ],
-            {
-                "thinking": {"effort": "none"},
-                "maxCompletionTokens": 120,
-                "temperature": 0,
-                "responseFormat": {"type": "json", "schema": prompt.GATE_SCHEMA},
-            },
-        ),
+    result, _ = await search_llm.ask_json(
+        MODEL, prompt.GATE_SYSTEM, f"질문: {question}", prompt.GATE_SCHEMA, 120
     )
     try:
         out = json.loads(result.content)
@@ -133,18 +120,7 @@ def user_text(question: str, spans: list[str], problems: list[str] | None = None
 
 @llm_calls.staged("composite_plan")
 async def _plan(text: str) -> dict | None:
-    result, _ = await search_llm.ask(
-        MODEL,
-        lambda _: (
-            [{"role": "system", "content": prompt.SYSTEM}, {"role": "user", "content": text}],
-            {
-                "thinking": {"effort": "none"},
-                "maxCompletionTokens": MAX_TOKENS,
-                "temperature": 0,
-                "responseFormat": {"type": "json", "schema": prompt.SCHEMA},
-            },
-        ),
-    )
+    result, _ = await search_llm.ask_json(MODEL, prompt.SYSTEM, text, prompt.SCHEMA, MAX_TOKENS)
     try:
         out = json.loads(result.content)
     except (TypeError, ValueError):
@@ -173,9 +149,9 @@ async def plan(question: str, spans: list[str], record: dict) -> dict | None:
                 str(year)
                 for step in steps
                 for year in [*_years(step.get("years")), step.get("from"), step.get("to")]
-                if isinstance(year, (str, int)) and ABSOLUTE_YEAR.fullmatch(str(year))
+                if isinstance(year, (str, int)) and timeref.BARE_YEAR.fullmatch(str(year))
             }
-            if not (extra := years - set(ABSOLUTE_YEAR.findall(question))):
+            if not (extra := years - set(timeref.BARE_YEAR.findall(question))):
                 return {"steps": steps, "answer": raw.get("answer") or {}}
             problems = [f"질문에 없는 연도: {', '.join(sorted(extra))}. latest-N을 사용하세요."]
         record.setdefault("problems", []).append(problems)
@@ -299,6 +275,7 @@ class Getter:
         target = self.targets[ind]
         rows: dict[str, dict[str, float | None]] = {}
         unit = None
+        cells: dict[str, str] | None = None
         for expr in years:
             year = await self._year(ind, expr) if expr != "latest" else None
             for region in self.pinned:
@@ -329,7 +306,11 @@ class Getter:
                 unit = unit or r.get("unit")
                 period = str(r.get("year") or expr)
                 rows.setdefault(str(r.get("region") or region), {})[period] = r["value"]
-        return Table(rows, indicator=name, unit=unit, label=name)
+                cells = cells or _cells_used(sub)
+        table = Table(rows, indicator=name, unit=unit, label=name)
+        if cells:
+            table.meta["cells"] = cells  # 더하기 단계가 같은 표의 계 · 하위 칸인지 본다
+        return table
 
     async def _nation(self, ind: int, year: Any, sex: str | None = None) -> float | None:
         """'전국보다 높은 시도' 걸러내기의 기준값 (같은 지표 · 연도의 전국 값). 사전 순위 답에는
@@ -379,6 +360,7 @@ class Getter:
         self, ind: int, regions: Any, years: list[str], sex: str | None = None
     ) -> Table:
         rows: dict[str, dict[str, float | None]] = {}
+        no_data: list[str] = []
         unit, name = None, self._name(ind)
         if sex in ("남", "여"):
             name = f"{name} ({sex})"
@@ -394,6 +376,7 @@ class Getter:
             unit = unit or r.get("unit")
             for x in r.get("ranking") or []:
                 rows.setdefault(x["region"], {})[period] = x.get("value")
+            no_data += [x for x in r.get("missing_regions") or [] if x not in no_data]
             nation = r.get("national")
             if nation is None and self.need_nation:
                 nation = await self._nation(ind, r.get("year"), sex)
@@ -401,11 +384,28 @@ class Getter:
                 rows.setdefault(NATION, {})[period] = nation
         if isinstance(regions, list):
             rows = {k: v for k, v in rows.items() if k in regions}
-        return Table(rows, indicator=name, unit=unit, label=name)
+        t = Table(rows, indicator=name, unit=unit, label=name)
+        if absent := [x for x in no_data if x not in rows]:
+            # 값이 없어 순위에 줄이 없는 지역: 전체 지역을 모을 때 빼고 모았다고 밝힌다 (aggregate)
+            t.meta["no_data"] = absent
+        return t
 
 
 def _span(target: dict) -> str:
     return target.get("span") or target.get("question") or "그 지표"
+
+
+def _cells_used(sub: dict) -> dict[str, str] | None:
+    """표 칸으로 값을 낸 계산 단계의 표 · 칸 ('성별 계'). 사전 지표로 답했으면 None"""
+    step = next(
+        (
+            s
+            for s in reversed(sub.get("dynamic") or [])
+            if s.get("status") == "ok" and s.get("cells") and s.get("tbl_id")
+        ),
+        None,
+    )
+    return {"tbl_id": step["tbl_id"], "cells": step["cells"]} if step else None
 
 
 # ---------------------------------------------------------------- 답 모양
@@ -562,9 +562,12 @@ def _result(table: Table, getter: Getter, level: str) -> dict:
         base["notes"].append(
             " · ".join(f"{name} {_num(v, unit)}" for name, v in (pair["a"], pair["b"]))
         )
-    if (agg := table.meta.get("agg")) and agg.get("over") == "regions":
+    if (agg := table.meta.get("agg")) and agg.get("over") == "regions" and not agg.get("single"):
         members = agg.get("members") or []
         base["notes"].append(f"{plan_exec.AGG_KO[agg['how']]}을 낸 지역: {', '.join(members)}")
+        if skipped := agg.get("skipped"):
+            # 전체 지역을 모을 때 그해 값이 없는 지역(출범 전 등)은 빼고 모았다는 것을 밝힌다
+            base["notes"].append(f"자료가 없어 빼고 계산한 지역: {', '.join(skipped)}")
     if len(regions) == 1 and table.order is None:
         r = regions[0]
         return {**base, "region": r, "value": table.single(r)}
@@ -741,6 +744,17 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     if listed := _listed(p["steps"], (p.get("answer") or {}).get("step")):
         result["listed"] = {**listed, "count": len(out.regions())}
     leads = _lead(all_, p["steps"], (p.get("answer") or {}).get("with") or [])
+    kept_notes = []
+    for t in all_:
+        if kept := t.meta.get("total_only"):
+            # 더하려던 칸이 다른 쪽의 계 칸에 이미 들어 있어 계 값만 썼다 (plan_exec.combine)
+            note = (
+                f"'{kept['part']}'은(는) '{kept['dim']} {kept['total']}'에 이미 들어 있어 "
+                f"더하지 않고 '{kept['total']}' 값으로 답했습니다."
+            )
+            if note not in kept_notes:
+                kept_notes.append(note)
+    leads[:0] = kept_notes
     if out.meta.get("from_to"):
         # 변화 표는 전 · 후 값까지: "서울 41.36% → 45.83% (+4.47%p)"
         leads.append(

@@ -1,6 +1,7 @@
 import json
 import re
 import tomllib
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
@@ -63,6 +64,8 @@ INDICATORS = {
         "calc": lambda c: _div(c["old"], c["young"]),
         "projection_c3": "50",
         "meaning": "유소년인구(0~14세) 100명당 65세 이상 인구가 {value}명",
+        # '노인이 아이의 몇 배' 꼴로 물어도 답이 되게 배수(값 ÷ 100)를 함께 적는다
+        "times": "65세 이상 인구가 0~14세 인구의 약 {value}배입니다.",
     },
     "생산연령인구 비율": {
         "unit": "%",
@@ -151,6 +154,16 @@ INDICATORS = {
         "operands": [("total", "주민등록인구", "명"), ("area", "면적", "㎢")],
     },
 }
+
+
+def times_text(name: str, value) -> str:
+    """100명당 지표의 배수 문장 (INDICATORS 의 times). 없으면 빈 문자열"""
+    times = INDICATORS.get(name, {}).get("times")
+    if not times or value is None:
+        return ""
+    return times.format(value=f"{value / 100:,.1f}")
+
+
 DIFF_UNIT = {"count": "명", "ratio": "%p", "index": "포인트"}
 NOTES_PATH = Path(__file__).resolve().parents[2] / "config" / "catalog_notes.toml"
 AMBIGUOUS_NAMES = {
@@ -704,6 +717,34 @@ def _years_of(ind):
     return lo, hi, True
 
 
+# 1세별 주민등록인구 표(POP_TABLE)보다 앞선 해의 총인구: 같은 주민등록인구의 시군구 총인구 표
+# (1992년부터, 두 표가 겹치는 해의 값이 같다)
+OLDER_TOTAL = {
+    "name": "총인구",
+    "unit": "명",
+    "sources": [
+        {
+            "table": "DT_1B040A3",
+            "level": "시군구",
+            "by_sex": {
+                "계": {"item_id": "T20"},
+                "남": {"item_id": "T21"},
+                "여": {"item_id": "T22"},
+            },
+        }
+    ],
+}
+
+
+def _older_total(name, ind, bad, y0, ages) -> bool:
+    """1세별 표보다 앞선 해를 물은 총인구인가 (연령 · 면적 없이). 그러면 시군구 총인구 표로 답한다.
+    그해에 없던 지역(region_not_in_year)처럼 다른 까닭의 거절은 그대로 둔다"""
+    if name != "총인구" or ages or ind.get("band") or ind.get("area"):
+        return False
+    lo, _, _ = _years_of(ind)
+    return (bad or {}).get("status") == "out_of_range" and y0 < lo
+
+
 def _attach_area(comps, codes, y1):
     marks = ", ".join("?" for _ in codes)
     rows = _rows(
@@ -913,14 +954,15 @@ def _check(name, ind, reg, y0, y1, *, monthly_available=None):
         # 장래추계 대안은 끝만 미래로 넘을 때만: 시작이 수록 기간보다 앞서면('2000년부터 지금까지')
         # 미래 값이 물은 것이 아니라 그 앞 해가 없는 것이다. 그때는 대안을 붙이지 않아 앞 해가 있는
         # 통계표를 찾게 둔다 (11/30 #291 S-21: '2000년과 최근'이 2026년 장래추계로 답했다)
-        if y1 > hi and y0 >= lo and reg["kind"] in ("전국", "시도") and "projection_c3" in ind:
+        projected = projection_code(name, ind) is not None
+        if y1 > hi and y0 >= lo and reg["kind"] in ("전국", "시도") and projected:
             proj = projection(name, reg["region_code"], y1)
             if proj["status"] == "ok":
                 out["suggestion"] = proj
             elif proj.get("available_years"):
                 out["reason"] += " " + proj["reason"]
                 out["available_years"] = proj["available_years"]
-        elif y0 > hi and reg.get("sido_code") and "projection_c3" in ind:
+        elif y0 > hi and reg.get("sido_code") and projected:
             proj = projection(name, reg["sido_code"], y1)
             if proj["status"] == "ok":
                 out.update(
@@ -1193,6 +1235,10 @@ def value(indicator, region, year, sex="계", ages=None):
         return err
     reg = regs[0]
     if bad := _check(name, ind, reg, year, year):
+        if _older_total(name, ind, bad, year, ages):
+            from app.services import lookup
+
+            return lookup.value(OLDER_TOTAL, reg["display"], year, sex)
         return bad
     comps = _components(
         [reg["region_code"]], year, year, sex, ind.get("band"), ind.get("area"), ind
@@ -1235,6 +1281,10 @@ def trend(indicator, region, start_year, end_year, sex="계", ages=None):
     if bad := _check(
         name, ind, reg, start_year, end_year, monthly_available=True if deferred else None
     ):
+        if _older_total(name, ind, bad, start_year, ages):
+            from app.services import lookup
+
+            return lookup.trend(OLDER_TOTAL, reg["display"], start_year, end_year, sex)
         return bad
     comps = _components(
         [reg["region_code"]], start_year, end_year, sex, ind.get("band"), ind.get("area"), ind
@@ -1294,15 +1344,51 @@ def _trend_change(raw, ind):
     return change
 
 
+def _with_projection_compare(bad, name, ind, regs, year):
+    """기간 밖 미래 해를 견주는 질문: 첫 지역 하나의 장래추계 대안을 모든 지역의 추계값 비교로
+    바꾼다 (한 지역 값만 내면 견준 차이가 빠진다). 한 지역이라도 추계값이 없으면 그대로 둔다"""
+    if (
+        len(regs) < 2
+        or bad.get("status") != "out_of_range"
+        or (bad.get("suggestion") or {}).get("status") != "ok"
+    ):
+        return bad
+    projs = [projection(name, reg["region_code"], year) for reg in regs]
+    if any(p.get("status") != "ok" or p.get("value") is None for p in projs):
+        return bad
+    kind = ind["kind"]
+    ordered = sorted(projs, key=lambda p: -p["value"])
+    gap = _diff(ordered[-1]["value"], ordered[0]["value"], kind)
+    notes = list(dict.fromkeys(n for p in projs for n in p.get("notes") or []))
+    first = projs[0]
+    bad["suggestion"] = {
+        **{k: first[k] for k in ("status", "unit", "is_projection", "scenario") if k in first},
+        **{k: first[k] for k in ("source", "basis", "tbl_id", "url") if k in first},
+        "indicator": name,
+        "kind": kind,
+        "year": year,
+        "region": " · ".join(p["region"] for p in projs),
+        "values": [{"region": p["region"], "value": p["value"]} for p in ordered],
+        "highest": ordered[0]["region"],
+        "lowest": ordered[-1]["region"],
+        "gap": _round(gap, kind) if kind == "count" else round(gap, ind.get("digits", 2)),
+        "gap_unit": _diff_unit(ind),
+        "notes": notes,
+    }
+    return bad
+
+
 def compare(indicator, regions, year, sex="계", ages=None):
     name, ind, regs, err = _prepare(indicator, regions, year, ages)
     if err:
         return err
     _, hi, month_ok = _years_of(ind)
-    monthly = month_ok and year > hi
+    # 월별 자료는 올해까지만 있다. 뒤 해(장래)까지 있다고 보면 기간 밖 확인을 건너뛰어, 그 뒤
+    # 없어진 지역을 '그해에 없던 지역'으로 거절하고 장래추계로 답하지 못한다
+    monthly = month_ok and hi < year <= date.today().year
     for reg in regs:
         if bad := _check(name, ind, reg, year, year, monthly_available=monthly):
-            return bad
+            return _with_projection_compare(bad, name, ind, regs, year)
     comps = _components(
         [r["region_code"] for r in regs], year, year, sex, ind.get("band"), ind.get("area"), ind
     )
@@ -1539,6 +1625,8 @@ def rank(
         ranking=items[:top] if top else items,
         notes=notes,
     )
+    if missing:
+        out["missing_regions"] = missing  # 값이 없어 순위에서 빠진 지역 (복합 계산의 합계 안내)
     if target:
         t = resolve_region(target, year)
         if t["status"] == "ok":
@@ -1552,9 +1640,22 @@ def rank(
     return _mark_monthly(out, as_of, year, ind)
 
 
+def projection_code(name, ind):
+    """장래추계 표(PROJ_TABLE)에서 이 지표의 칸(c3). 코드의 지표 정의에 없으면 지표 사전이 적어 둔
+    장래인구추계 출처(alt_sources)의 칸을 쓴다 (노년부양비 · 성비 · 중위연령도 미래 연도를
+    추계값으로 답하게: 추계 칸은 사전 한 곳에서 관리)"""
+    if code := ind.get("projection_c3"):
+        return code
+    for alt in (spec(name) or {}).get("alt_sources") or []:
+        if alt.get("survey") == "장래인구추계" and alt.get("table") == PROJ_TABLE:
+            if code := (alt.get("filters") or {}).get("c3_id"):
+                return code
+    return None
+
+
 def projection(indicator, region, year, scenario=DEFAULT_SCENARIO):
     name, ind = _get_indicator(indicator)
-    if name is None:
+    if name is None or projection_code(name, ind) is None:
         return {
             "status": "unknown_indicator",
             "indicator": indicator,
@@ -1569,7 +1670,7 @@ def projection(indicator, region, year, scenario=DEFAULT_SCENARIO):
         where tbl_id = ? and region_code = ? and c3_id = ? and year = ? and scenario = ?
               and not is_missing
     """,
-        [PROJ_TABLE, reg["region_code"], ind["projection_c3"], year, scenario],
+        [PROJ_TABLE, reg["region_code"], projection_code(name, ind), year, scenario],
     )
     if not rows:
         span = _rows(

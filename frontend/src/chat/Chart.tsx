@@ -1,34 +1,51 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
   LabelList,
   Line,
   LineChart,
+  Pie,
+  PieChart,
+  ReferenceLine,
   ResponsiveContainer,
+  Scatter,
+  ScatterChart,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
 import type { Chart, ChartView } from "../api/types";
 import {
+  DOWN,
   LINE_COLORS,
   MAX_OVERLAP,
+  NO_DATA,
   PART_COLORS,
+  UP,
+  VIEW_LABELS,
   axisTick,
+  changeRows,
   changeText,
+  changeUnit,
+  chartViews,
   fitsLabel,
   formatValue,
   labelWidth,
+  mapName,
+  mapScale,
   maxAbs,
   panels,
   rowLabel,
   seriesMax,
   seriesRows,
+  shortRegion,
   shortUnit,
   withUnit,
 } from "./chartFormat";
+import { loadMap, type MapShape } from "./maps";
 
 const INK = "#173b2e";
 const MUTED = "#5f7265";
@@ -317,6 +334,10 @@ function MultiColumnView({ chart }: { chart: Chart }) {
   );
 }
 
+function signColor(value: number | null | undefined): string {
+  return (value ?? 0) < 0 ? DOWN : UP;
+}
+
 function BarView({ chart }: { chart: Chart }) {
   const rows = chart.rows;
   const negative = rows.some((r) => (r.value ?? 0) < 0);
@@ -334,7 +355,9 @@ function BarView({ chart }: { chart: Chart }) {
           interval={0}
         />
         <Tooltip cursor={{ fill: HOVER }} content={(p) => <Tip {...p} chart={chart} />} />
+        {negative && <ReferenceLine x={0} stroke={MUTED} />}
         <Bar dataKey="value" fill={SERIES} maxBarSize={20} radius={[0, 4, 4, 0]} {...DRAW}>
+          {negative && rows.map((r) => <Cell key={r.label} fill={signColor(r.value)} />)}
           <LabelList
             dataKey="value"
             position="right"
@@ -383,6 +406,307 @@ function PartsView({ chart }: { chart: Chart }) {
   );
 }
 
+type SliceLabel = {
+  cx?: number;
+  cy?: number;
+  midAngle?: number;
+  innerRadius?: number;
+  outerRadius?: number;
+  index?: number;
+  value?: number;
+};
+
+function PieView({ chart }: { chart: Chart }) {
+  const rows = chart.rows.filter((r) => r.value != null && r.value > 0);
+  const describe = (i: number) => {
+    const r = rows[i];
+    const count = r.count == null ? "" : ` (${formatValue(r.count)}${chart.count_unit ?? ""})`;
+    return `${r.label}: ${withUnit(r.value, chart.unit)}${count}`;
+  };
+  const label = ({ cx = 0, cy = 0, midAngle = 0, innerRadius = 0, outerRadius = 0, index = 0, value }: SliceLabel) => {
+    if (typeof value !== "number" || !fitsLabel(value)) return null;
+    const r = (Number(innerRadius) + Number(outerRadius)) / 2;
+    const x = cx + r * Math.cos((-midAngle * Math.PI) / 180);
+    const y = cy + r * Math.sin((-midAngle * Math.PI) / 180);
+    return (
+      <text x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize={12} fontWeight={600} fill={PART_COLORS[index].text}>
+        {withUnit(value, chart.unit)}
+      </text>
+    );
+  };
+  return (
+    <div className="parts">
+      <div role="img" aria-label={rows.map((_, i) => describe(i)).join(", ")}>
+        <ResponsiveContainer width="100%" height={240}>
+          <PieChart>
+            <Pie
+              data={rows}
+              dataKey="value"
+              nameKey="label"
+              innerRadius="52%"
+              outerRadius="88%"
+              startAngle={90}
+              endAngle={-270}
+              stroke={SURFACE}
+              strokeWidth={2}
+              label={label}
+              labelLine={false}
+              isAnimationActive={MOTION}
+            >
+              {rows.map((r, i) => (
+                <Cell key={r.label} fill={PART_COLORS[i].fill} />
+              ))}
+            </Pie>
+            <Tooltip
+              content={({ active, payload }) => {
+                const i = rows.findIndex((r) => r.label === payload?.[0]?.name);
+                return active && i >= 0 ? (
+                  <div className="chart-tip">
+                    <strong>{withUnit(rows[i].value, chart.unit)}</strong>
+                    <span>{describe(i)}</span>
+                  </div>
+                ) : null;
+              }}
+            />
+          </PieChart>
+        </ResponsiveContainer>
+      </div>
+      <ul className="parts-legend">
+        {rows.map((r, i) => (
+          <li key={r.label}>
+            <span className="parts-key" style={{ background: PART_COLORS[i].fill }} />
+            {r.label}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function signed(value: number | null, unit: string): string {
+  if (value == null) return "–";
+  return `${value > 0 ? "+" : ""}${withUnit(value, unit)}`;
+}
+
+function ChangeTip({ active, payload, unit }: { active?: boolean; payload?: readonly { payload?: unknown }[]; unit: string }) {
+  const row = payload?.[0]?.payload as { label: string; value: number | null; from: string; to: string } | undefined;
+  if (!active || !row || row.value == null) return null;
+  return (
+    <div className="chart-tip">
+      <strong>{signed(row.value, unit)}</strong>
+      <span>{`${row.label === row.to ? "" : `${row.label} · `}${row.from}년 → ${row.to}년`}</span>
+    </div>
+  );
+}
+
+/** 증감 막대: 0을 기준으로 늘어난 값은 위(오른쪽) 빨강, 줄어든 값은 아래(왼쪽) 파랑.
+ *  꺾은선 하나는 해마다 앞 해 대비, 지역별 꺾은선은 지역마다 처음 대비 마지막 해 */
+function ChangeView({ chart }: { chart: Chart }) {
+  const rows = changeRows(chart);
+  const unit = changeUnit(chart.unit);
+  const top = maxAbs(rows);
+  const fill = (r: { value: number | null }, i: number) => <Cell key={i} fill={signColor(r.value)} />;
+  if (!chart.series?.length) {
+    return (
+      <ResponsiveContainer width="100%" height={248}>
+        <BarChart data={rows} margin={{ top: 24, right: 12, bottom: 0, left: 0 }}>
+          <CartesianGrid vertical={false} stroke={GRID} />
+          <XAxis dataKey="label" tickLine={false} axisLine={false} tick={TICK} minTickGap={8} />
+          <YAxis width={48} tickLine={false} axisLine={false} tick={TICK} tickFormatter={(v: number) => axisTick(v, top)} />
+          <ReferenceLine y={0} stroke={MUTED} />
+          <Tooltip cursor={{ fill: HOVER }} content={(p) => <ChangeTip {...p} unit={unit} />} />
+          <Bar dataKey="value" maxBarSize={24} radius={4} {...DRAW}>
+            {rows.map(fill)}
+            {rows.length <= 12 && (
+              <LabelList dataKey="value" position="top" fontSize={11} fill={INK} formatter={(v: unknown) => (typeof v === "number" ? signed(v, "") : "")} />
+            )}
+          </Bar>
+        </BarChart>
+      </ResponsiveContainer>
+    );
+  }
+  return (
+    <ResponsiveContainer width="100%" height={rows.length * 32 + 16}>
+      <BarChart data={rows} layout="vertical" margin={{ top: 4, right: 72, bottom: 4, left: 0 }}>
+        <XAxis type="number" hide domain={["auto", "auto"]} />
+        <YAxis type="category" dataKey="label" width={labelWidth(rows)} tickLine={false} axisLine={false} tick={{ fontSize: 12, fill: INK }} interval={0} />
+        <ReferenceLine x={0} stroke={MUTED} />
+        <Tooltip cursor={{ fill: HOVER }} content={(p) => <ChangeTip {...p} unit={unit} />} />
+        <Bar dataKey="value" maxBarSize={20} radius={4} {...DRAW}>
+          {rows.map(fill)}
+          <LabelList dataKey="value" position="right" fontSize={12} fill={INK} formatter={(v: unknown) => (typeof v === "number" ? signed(v, unit) : "")} />
+        </Bar>
+      </BarChart>
+    </ResponsiveContainer>
+  );
+}
+
+type Point = { label: string; short: string; x: number; y: number };
+
+function ScatterView({ chart }: { chart: Chart }) {
+  const [xName, yName] = chart.series ?? ["", ""];
+  const [xUnit, yUnit] = chart.units ?? ["", ""];
+  const points: Point[] = chart.rows.flatMap((r) => {
+    const [x, y] = r.values ?? [];
+    return x != null && y != null ? [{ label: r.label, short: shortRegion(r.label), x, y }] : [];
+  });
+  const xTop = Math.max(0, ...points.map((p) => Math.abs(p.x)));
+  const yTop = Math.max(0, ...points.map((p) => Math.abs(p.y)));
+  const axisName = (name: string, unit: string) => (shortUnit(unit) || !unit ? `${name}${unit ? ` (${unit})` : ""}` : `${name} (${unit})`);
+  return (
+    <ResponsiveContainer width="100%" height={300}>
+      <ScatterChart margin={{ top: 16, right: 32, bottom: 28, left: 8 }}>
+        <CartesianGrid stroke={GRID} />
+        <XAxis
+          type="number"
+          dataKey="x"
+          domain={["auto", "auto"]}
+          tickLine={false}
+          axisLine={{ stroke: GRID }}
+          tick={TICK}
+          tickFormatter={(v: number) => axisTick(v, xTop)}
+          label={{ value: axisName(xName, xUnit), position: "insideBottom", offset: -16, fill: MUTED, fontSize: 11 }}
+        />
+        <YAxis
+          type="number"
+          dataKey="y"
+          width={56}
+          domain={["auto", "auto"]}
+          tickLine={false}
+          axisLine={false}
+          tick={TICK}
+          tickFormatter={(v: number) => axisTick(v, yTop)}
+          label={{ value: axisName(yName, yUnit), angle: -90, position: "insideLeft", offset: 4, fill: MUTED, fontSize: 11, style: { textAnchor: "middle" } }}
+        />
+        <Tooltip
+          cursor={{ stroke: MUTED, strokeDasharray: "3 3" }}
+          content={({ active, payload }) => {
+            const p = payload?.[0]?.payload as Point | undefined;
+            return active && p ? (
+              <div className="chart-tip">
+                <span>{p.label}</span>
+                <span className="chart-tip-row">
+                  {xName}
+                  <strong>{withUnit(p.x, xUnit)}</strong>
+                </span>
+                <span className="chart-tip-row">
+                  {yName}
+                  <strong>{withUnit(p.y, yUnit)}</strong>
+                </span>
+              </div>
+            ) : null;
+          }}
+        />
+        <Scatter data={points} fill={SERIES} stroke={SURFACE} strokeWidth={2} {...DRAW}>
+          {points.length <= 20 && <LabelList dataKey="short" position="right" offset={8} fontSize={11} fill={INK} />}
+        </Scatter>
+      </ScatterChart>
+    </ResponsiveContainer>
+  );
+}
+
+/** 지도의 경로에서 꼭짓점 범위를 읽는다 (한 시도 안 시군구만 있으면 그 시도로 확대) */
+function bounds(paths: string[]): [number, number, number, number] {
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const d of paths) {
+    const nums = d.match(/-?\d+(?:\.\d+)?/g) ?? [];
+    for (let i = 0; i + 1 < nums.length; i += 2) {
+      const x = Number(nums[i]);
+      const y = Number(nums[i + 1]);
+      [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
+    }
+  }
+  return [x0, y0, x1, y1];
+}
+
+type MapHover = { name: string; value: number | null | undefined; x: number; y: number };
+
+function MapView({ chart }: { chart: Chart }) {
+  const map = chart.map;
+  const [shape, setShape] = useState<MapShape | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [hover, setHover] = useState<MapHover | null>(null);
+  useEffect(() => {
+    if (!map) return;
+    let live = true;
+    loadMap(map.level)
+      .then((s) => live && setShape(s))
+      .catch(() => live && setFailed(true));
+    return () => {
+      live = false;
+    };
+  }, [map]);
+  if (!map) return null;
+  if (failed) return <p className="chart-note">지도를 불러오지 못했습니다. 막대나 표로 봐 주세요.</p>;
+  if (!shape) return <p className="chart-note map-loading" aria-busy="true">지도를 불러오는 중입니다.</p>;
+
+  const values = new Map(map.rows.map((r) => [mapName(r.label), r.value]));
+  const known = map.rows.map((r) => r.value).filter((v): v is number => v != null);
+  const scale = mapScale(known, chart.unit);
+  // 시군구가 모두 한 시도 안이면 그 시도만 그린다 ('서울 구별' 지도를 전국 지도로 그리면 보이지 않는다)
+  const sido = new Set([...values.keys()].map((n) => n.split(" ")[0]));
+  const regions =
+    shape.level === "시군구" && sido.size === 1
+      ? shape.regions.filter((r) => r.name.split(" ")[0] === [...sido][0])
+      : shape.regions;
+  let viewBox = shape.viewBox;
+  if (regions.length !== shape.regions.length) {
+    const [x0, y0, x1, y1] = bounds(regions.map((r) => r.d));
+    const pad = Math.max(x1 - x0, y1 - y0) * 0.04;
+    viewBox = `${x0 - pad} ${y0 - pad} ${x1 - x0 + 2 * pad} ${y1 - y0 + 2 * pad}`;
+  }
+  const missing = regions.some((r) => !values.has(r.name));
+  const strokeWidth = regions.length === shape.regions.length ? 0.6 : 0.6 * (Number(viewBox.split(" ")[2]) / 568);
+  const hovered = hover && regions.find((r) => r.name === hover.name);
+  const summary = map.rows.map((r) => `${r.label} ${withUnit(r.value, chart.unit)}`).join(", ");
+
+  return (
+    <div className="map">
+      <div className="map-frame" onMouseLeave={() => setHover(null)}>
+        <svg viewBox={viewBox} role="img" aria-label={`${chart.title} 지도: ${summary}`}>
+          {regions.map((r) => (
+            <path
+              key={r.code}
+              d={r.d}
+              fill={scale.color(values.get(r.name))}
+              fillRule="evenodd"
+              stroke={SURFACE}
+              strokeWidth={strokeWidth}
+              aria-hidden="true"
+              onMouseMove={(e) => {
+                const box = (e.currentTarget.ownerSVGElement?.parentElement as HTMLElement).getBoundingClientRect();
+                setHover({ name: r.name, value: values.get(r.name), x: e.clientX - box.left, y: e.clientY - box.top });
+              }}
+            />
+          ))}
+          {hovered && <path d={hovered.d} fill="none" stroke={INK} strokeWidth={strokeWidth * 2.5} pointerEvents="none" />}
+        </svg>
+        {hover && (
+          <div className="chart-tip map-tip" style={{ left: hover.x, top: hover.y }}>
+            <strong>{hover.value == null ? "자료 없음" : withUnit(hover.value, chart.unit)}</strong>
+            <span>{hover.name}</span>
+          </div>
+        )}
+      </div>
+      <ul className="parts-legend map-legend">
+        {scale.legend.map((item) => (
+          <li key={item.label}>
+            <span className="parts-key" style={{ background: item.color }} />
+            {item.label}
+          </li>
+        ))}
+        {missing && (
+          <li>
+            <span className="parts-key map-key-empty" style={{ background: NO_DATA }} />
+            자료 없음
+          </li>
+        )}
+      </ul>
+      <p className="map-source">{shape.source}</p>
+    </div>
+  );
+}
+
 function SeriesTableView({ chart }: { chart: Chart }) {
   const names = chart.series ?? [];
   return (
@@ -390,11 +714,14 @@ function SeriesTableView({ chart }: { chart: Chart }) {
       <thead>
         <tr>
           <th scope="col">{chart.category}</th>
-          {names.map((name) => (
-            <th scope="col" key={name}>
-              {shortUnit(chart.unit) ? `${name} (${chart.unit})` : name}
-            </th>
-          ))}
+          {names.map((name, i) => {
+            const unit = chart.units?.[i] ?? chart.unit;
+            return (
+              <th scope="col" key={name}>
+                {chart.units?.length ? `${name}${unit ? ` (${unit})` : ""}` : shortUnit(unit) ? `${name} (${unit})` : name}
+              </th>
+            );
+          })}
         </tr>
       </thead>
       <tbody>
@@ -436,36 +763,50 @@ function TableView({ chart }: { chart: Chart }) {
   );
 }
 
+function unitLine(chart: Chart, view: ChartView): string {
+  if (chart.type === "scatter" && chart.series?.length === 2) {
+    const [x, y] = chart.series;
+    const [xu, yu] = chart.units ?? ["", ""];
+    return `가로: ${x}${xu ? ` (${xu})` : ""} · 세로: ${y}${yu ? ` (${yu})` : ""}`;
+  }
+  if (view === "change") {
+    const rows = chart.rows;
+    const span = chart.series?.length && rows.length ? ` · ${rows[0].label}년 대비 ${rows[rows.length - 1].label}년` : " · 앞 해 대비";
+    return `단위: ${changeUnit(chart.unit)}${span} · 늘어남은 빨강, 줄어듦은 파랑`;
+  }
+  return `단위: ${chart.unit}`;
+}
+
+function ChartBody({ chart, view, crowded }: { chart: Chart; view: ChartView; crowded: boolean }) {
+  if (view === "table") return <TableView chart={chart} />;
+  if (view === "map") return <MapView chart={chart} />;
+  if (view === "pie") return <PieView chart={chart} />;
+  if (view === "change") return <ChangeView chart={chart} />;
+  if (chart.type === "scatter") return <ScatterView chart={chart} />;
+  if (chart.type === "parts") return <PartsView chart={chart} />;
+  if (chart.type === "bar") return <BarView chart={chart} />;
+  if (crowded) return <GridView chart={chart} />;
+  if (chart.series?.length) return view === "bar" ? <MultiColumnView chart={chart} /> : <MultiLineView chart={chart} />;
+  return view === "bar" ? <ColumnView chart={chart} /> : <LineView chart={chart} />;
+}
+
 export default function ChartCard({ chart, onViewChange }: { chart: Chart; onViewChange?: (view: ChartView) => void }) {
-  // 겹쳐 그릴지는 서버가 정한다(chart.crowded). 값이 없는 예전 대화만 선 수로 센다
+  // 겹쳐 그릴지 · 어떤 보기를 둘지는 서버가 정한다(chart.crowded · chart.views). 값이 없는 예전 대화만 종류로 센다
   const crowded = chart.crowded ?? (chart.series?.length ?? 0) > MAX_OVERLAP;
-  const views: [ChartView, string][] = crowded
-    ? [
-        ["line", "지역별"],
-        ["table", "표"],
-      ]
-    : chart.type === "line"
-      ? [
-          ["line", "꺾은선"],
-          ["bar", "막대"],
-          ["table", "표"],
-        ]
-      : [
-          ["bar", "차트"],
-          ["table", "표"],
-        ];
-  const asked = views.find(([key]) => key === chart.view)?.[0];
-  const [view, setView] = useState<ChartView>(asked ?? views[0][0]);
+  const views = chartViews(chart);
+  const label = (key: ChartView) => (key === "line" && crowded ? "지역별" : VIEW_LABELS[key]);
+  const asked = views.find((key) => key === chart.view);
+  const [view, setView] = useState<ChartView>(asked ?? views[0]);
 
   return (
     <figure className="chart-card">
       <figcaption className="chart-head">
         <div className="chart-titles">
           <h3>{chart.title}</h3>
-          <p className="chart-unit">{`단위: ${chart.unit}`}</p>
+          <p className="chart-unit">{unitLine(chart, view)}</p>
         </div>
         <div className="chart-views" role="group" aria-label="보기 방식">
-          {views.map(([key, label]) => (
+          {views.map((key) => (
             <button
               type="button"
               key={key}
@@ -476,27 +817,13 @@ export default function ChartCard({ chart, onViewChange }: { chart: Chart; onVie
                 onViewChange?.(key);
               }}
             >
-              {label}
+              {label(key)}
             </button>
           ))}
         </div>
       </figcaption>
       <div className="chart-body" key={view}>
-      {view === "table" ? (
-        <TableView chart={chart} />
-      ) : chart.type === "parts" ? (
-        <PartsView chart={chart} />
-      ) : chart.type === "bar" ? (
-        <BarView chart={chart} />
-      ) : crowded ? (
-        <GridView chart={chart} />
-      ) : chart.series?.length ? (
-        view === "bar" ? <MultiColumnView chart={chart} /> : <MultiLineView chart={chart} />
-      ) : view === "bar" ? (
-        <ColumnView chart={chart} />
-      ) : (
-        <LineView chart={chart} />
-      )}
+        <ChartBody chart={chart} view={view} crowded={crowded} />
       </div>
       {chart.note && <p className="chart-note">{chart.note}</p>}
     </figure>

@@ -90,6 +90,8 @@ def test_broader_cell_is_allowed_with_a_notice() -> None:
     assert fix.notice == (
         "질문의 '농업'은(는) 표에 따로 없어 '농림어업종사자 혼인' 기준으로 답했습니다"
     )
+    # 넓은 칸으로 답한 것은 따로 남겨, 판정이 밝힌 대안으로 본다
+    assert fix.broad == [("농업", "농림어업종사자 혼인")]
 
 
 def test_none_unknown_code_or_clash_keeps_refusing() -> None:
@@ -238,3 +240,45 @@ def test_topic_yields_when_one_item_is_bound_by_words_and_one_by_meaning() -> No
     fix = recell.apply(b, [cat, topic], {"picks": picks}, PET, 1)
     assert fix is not None and fix.binding.status == binding.BOUND
     assert sorted(fix.binding.picks()[0]) == ["T31", "T32", "T40"]
+
+
+def test_broader_answer_is_a_disclosed_change_for_the_judge() -> None:
+    """넓은 칸(조정 이혼 → 재판이혼)으로 답하고 밝힌 답을 판정이 '조건이 빠짐'으로 걸어도 다시
+    계산하지 않는다. 표시가 없는 답은 지금처럼 다시 본다"""
+    from app.services import ask_session
+    from app.services import dynamic_indicator as di
+
+    res = {"status": "ok", "result": {"value": 19978}}
+    marked = di._mark_broader(res, [("조정 이혼", "재판이혼")])
+    assert marked["result"]["broader"] == [{"asked": "조정 이혼", "cell": "재판이혼"}]
+    verdict = {"verdict": "retry", "reason": "조건이 빠짐"}
+    assert ask_session._disclosed_change(marked, verdict)
+    plain = {"status": "ok", "result": {"value": 19978}}
+    assert not ask_session._disclosed_change(plain, verdict)
+    assert di._mark_broader({"status": "missing_data"}, [("a", "b")]) == {"status": "missing_data"}
+
+
+def test_duration_band_swap_is_a_disclosed_change_for_the_judge() -> None:
+    """기간 구간을 가장 가까운 칸으로 바꾸고 밝힌 답('7년 6개월' → '7년')을 판정이 '조건이 빠짐'으로
+    걸어도 다시 계산하지 않는다 (다시 계산이 '집계되지 않는 값'으로 맞는 답을 덮었다)"""
+    from app.services import ask_session
+
+    swapped = {
+        "status": "ok",
+        "result": {"changed_condition": {"name": "구간", "from": "7년 6개월"}},
+    }
+    assert ask_session._disclosed_change(swapped, {"verdict": "retry", "reason": "조건이 빠짐"})
+    assert not ask_session._disclosed_change(swapped, {"verdict": "retry", "reason": "기간이 다름"})
+
+
+def test_region_change_named_in_a_shape_verdict_is_disclosed() -> None:
+    """판정이 이름표를 '형태가 다름'으로 붙였어도 바꾼 지역(충청북도)을 짚었으면 밝힌 대안이다.
+    바꾼 값을 짚지 않은 '형태가 다름'은 지금처럼 다시 본다"""
+    from app.services import ask_session
+
+    cc = {"name": "지역", "from": "충청북도 청주시", "to": "충청북도"}
+    res = {"status": "ok", "result": {"changed_condition": cc}}
+    named = {"reason": "형태가 다름", "missing": "청주시의 값을 물었으나 충청북도 전체 값으로 답함"}
+    assert ask_session._disclosed_change(res, named)
+    other = {"reason": "형태가 다름", "missing": "순위를 물었으나 값 하나로 답함"}
+    assert not ask_session._disclosed_change(res, other)

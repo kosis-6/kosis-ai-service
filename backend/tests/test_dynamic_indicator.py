@@ -783,6 +783,111 @@ def test_requested_sum_is_unavailable_when_a_cell_has_no_value(monkeypatch) -> N
     out = d.parts_answer(BASE, spec, "걸어서나 자전거로 통근한 인구 합계")
     assert out["status"] == "missing_data" and "value" not in out["result"]
     assert "자전거 자료가 없어" in out["answer"]
+    assert not out["result"].get("suppressed")  # 표시 없는 빈 칸은 비공개라 하지 않는다
+
+
+HOUSEHOLD = ["1세대가구_부부", "1세대가구_부부+미혼형제자매"]
+
+
+def _hidden_parts(monkeypatch, op: str) -> dict:
+    """둘째 칸이 비공개(X)인 칸 여럿 계산: lookup._sum 처럼 값 없는 칸의 표시를 남긴다"""
+
+    def value(spec, region, year, sex):
+        if spec["sources"][0]["item_id"] == "T12":
+            lookup.EMPTY_FLAGS.get().append("X")
+            return {"status": "ok", "region": region, "value": None, "unit": "명"}
+        return {"status": "ok", "region": region, "value": 925, "unit": "명"}
+
+    monkeypatch.setattr(lookup, "value", value)
+    spec = {
+        "name": "85세이상 인구",
+        "sources": [{"filters": {}}],
+        "parts_op": {"op": op, "col": "item_id", "dim": "세대구성별", "codes": ["T11", "T12"],
+                     "labels": HOUSEHOLD},
+    }  # fmt: skip
+    return d.parts_answer({**BASE, "regions": ["부산광역시 금정구"]}, spec, "질문")
+
+
+def test_sum_with_hidden_cell_says_suppressed_and_shows_published_cells(monkeypatch) -> None:
+    # X 칸은 값을 감춘 칸이다: 나머지만 더한 값을 내지 않고, 비공개라 합을 못 낸다고 밝힌다
+    out = _hidden_parts(monkeypatch, "sum")
+    assert out["status"] == "missing_data" and out["result"]["suppressed"]
+    assert "1세대가구_부부+미혼형제자매 칸은 값이 'X'로 표시되어" in out["answer"]
+    assert out["result"]["visible"] == ["1세대가구_부부 925명"]
+    assert out["result"]["hidden_cells"] == "세대구성별 1세대가구_부부+미혼형제자매"
+
+
+def test_compare_with_hidden_side_says_it_cannot_compare(monkeypatch) -> None:
+    out = _hidden_parts(monkeypatch, "compare")
+    assert out["status"] == "ok"
+    assert "값이 'X'(비밀보호로 비공개)라 비교할 수 없습니다" in out["answer"]
+    assert "- 1세대가구_부부+미혼형제자매: 비공개(X)" in out["answer"]
+
+
+def test_list_marks_hidden_cell_instead_of_no_data(monkeypatch) -> None:
+    out = _hidden_parts(monkeypatch, "list")
+    assert "- 1세대가구_부부+미혼형제자매: 비공개(X)" in out["answer"]
+    assert "자료 없음" not in out["answer"]
+
+
+def test_suppressed_step_keeps_reason_and_published_values(monkeypatch) -> None:
+    monkeypatch.setattr(
+        lookup,
+        "_table",
+        lambda t: {"tbl_nm": "성, 세대구성 및 연령별 고령자", "org_nm": "청", "basis": ""},
+    )
+    monkeypatch.setattr(d.indicators, "kosis_url", lambda t: "u")
+    step = {
+        "cells": "항목 85세이상",
+        "hidden_cells": "세대구성별 가",
+        "wider": "공표된 칸의 값: 나 3명.",
+    }
+    out = d._suppressed_from({}, "T", step)
+    assert "질문한 조건의 칸 (세대구성별 가)은 값이 'X'로 표시되어" in out["answer"]
+    assert out["result"]["guide"] == "공표된 칸의 값: 나 3명."
+    out = d._suppressed_from({}, "T", {**step, "x_reason": "합을 못 냄."})
+    assert out["result"]["reason"] == "합을 못 냄."
+    plain = d._suppressed_from({}, "T", {"cells": "항목 가"})
+    assert plain["result"]["guide"].startswith("대신 더 넓은 구분")
+
+
+HOUSEHOLD_TYPES = d.Dim(3, "세대구성별", {
+    "00": "계", "10": "1세대가구_계", "11": "1세대가구_부부", "12": "1세대가구_부부+미혼형제자매",
+    "20": "2세대가구_계", "26": "2세대가구_부부+미혼자녀+부부미혼형제자매",
+})  # fmt: skip
+AGE_ITEMS = d.Dim(0, "항목", {"T061": "60세 이상 - 계", "T065": "60~64세", "T086": "85세이상"})
+
+
+def test_wider_cell_is_group_total_then_axis_total_then_covering_age() -> None:
+    assert d._wider_code(HOUSEHOLD_TYPES, "12") == ("10", 0)
+    assert d._wider_code(HOUSEHOLD_TYPES, "10") == ("00", 1)
+    assert d._wider_code(HOUSEHOLD_TYPES, "00") is None
+    assert d._wider_code(AGE_ITEMS, "T086") == ("T061", 2)
+    assert d._wider_code(d.Dim(0, "항목", {"A": "가", "B": "나"}), "A") is None
+
+
+def test_wider_text_widens_one_condition_at_a_time(monkeypatch) -> None:
+    region = d.Dim(1, "행정구역별(시군구)", {"21110": "금정구"})
+    monkeypatch.setattr(d, "schema", lambda t: ([AGE_ITEMS, region, HOUSEHOLD_TYPES], 1, "시군구"))
+    values = {("T086", "10"): 942, ("T061", "12"): 31}
+
+    def value(spec, region, year, sex="계", ages=None):
+        src = spec["sources"][0]
+        got = values.get((src["item_id"], src["filters"]["c3_id"]))
+        return {"status": "ok", "value": got, "unit": "명"}
+
+    monkeypatch.setattr(lookup, "value", value)
+    spec = {
+        "unit": "명",
+        "sources": [{"table": "T", "item_id": "T086", "filters": {"c3_id": "12"}}],
+    }
+    text = d.wider_text({"regions": ["부산광역시 금정구"], "year": 2025}, spec)
+    assert text == (
+        "다른 조건은 그대로 두고 구분 하나만 넓힌 값: "
+        "1세대가구_계(세대구성별) 942명, 60세 이상 - 계(항목) 31명."
+    )
+    values.clear()
+    assert d.wider_text({"regions": ["부산광역시 금정구"], "year": 2025}, spec) == ""
 
 
 @pytest.mark.parametrize("suffix", ["를 제외한", "가 아닌", "(2.5kg 미만)을 제외한"])
@@ -903,6 +1008,13 @@ def test_region_rank_is_not_category_rank() -> None:
         ("걸어서와 자전거 차이", "compare"),
         ("주간 인구가 상주 인구보다 몇 배", "compare"),
         ("걸어서와 자전거", None),
+        # 대상을 꾸미는 비교 말은 비율의 조건이다. '더 높은 지역 · 쪽'은 견주는 말이다
+        ("지난해 초혼 부부 중 아내가 나이 더 많은 경우 비율은?", None),
+        # 두 표 비율의 분자 질문은 '비율'이 없다: '더 많은 경우'는 그 경우를 센다
+        ("2025년 초혼 부부 중 아내가 나이 더 많은 경우", None),
+        ("남녀 중 더 많은 성별은?", "compare"),
+        ("고령인구 비율이 더 높은 지역은?", "compare"),
+        ("남자와 여자 중 어느 쪽 비율이 더 높아?", "compare"),
     ],
 )
 def test_multi_op(question: str, op) -> None:
@@ -2483,6 +2595,63 @@ def test_rank_dim_ignores_parentheses() -> None:
     assert d._rank_dim("등록외국인 국적별로 많은 순서 세 나라", [items, nat], None, "") is nat
 
 
+def test_rank_dim_reads_the_axis_between_and_its_synonym_on_the_table_side() -> None:
+    """'많은 국적 순서로': 순서 앞에 무엇의 순서인지 말할 수 있다. 표 분류가 '국가별'이어도 질문의
+    '국적'과 같은 축이다 (동의어 표를 양쪽으로 읽는다)"""
+    country = d.Dim(1, "국가별", {"A001": "계", "A002": "태국", "A003": "중국"})
+    items = d.Dim(0, "항목", {"T001": "인원", "T002": "구성비"})
+    question = "불법체류자 많은 국적 순서로 세 나라"
+    assert d._rank_dim(question, [items, country], None, "") is country
+    assert d._rank_dim("q", [items, country], None, "", axis="국적") is country
+    assert d._rank_dim("인구가 많은 순이동", [items, country], None, "") is None
+
+
+def test_rank_leaves_out_nested_totals_and_non_categories(monkeypatch) -> None:
+    """합계 이름이 없는 분류('내국인' = 종교있음 + 종교없음 + 미상, '종교있음' = 불교 + … + 기타)는
+    값으로 묶음 합계를 가려 순위에서 뺀다. '종교없음' · '미상'은 종교의 갈래가 아니다"""
+    values = {"T10": 1000, "T20": 600, "T21": 310, "T22": 200, "T23": 50, "T30": 40,
+              "T40": 380, "T99": 20}  # fmt: skip
+    labels = {"T10": "내국인", "T20": "종교있음", "T21": "불교", "T22": "기독교(개신교)",
+              "T23": "기독교(천주교)", "T30": "기타", "T40": "종교없음", "T99": "미상"}  # fmt: skip
+    rows = [{"label": labels[c], "value": v} for c, v in values.items()]
+    assert d._nested_totals(rows) == [(0, [1, 6, 7]), (1, [2, 3, 4, 5])]
+
+    def value(spec, region, year, sex="계", ages=None):
+        code = spec["sources"][0]["item_id"]
+        return {"status": "ok", "value": values[code], "unit": "명", "region": "전국"}
+
+    # 표 전체(지역 · 연도마다)에서도 합이 맞는지 다시 본다: 시군구 한 곳의 값
+    elsewhere = {"T10": 100, "T20": 61, "T21": 30, "T22": 20, "T23": 6, "T30": 5, "T40": 37,
+                 "T99": 2}  # fmt: skip
+
+    def part_rows(tbl_id, col, num, den, fixed, item):
+        return [
+            (sum(values[c] for c in num), values[den]),
+            (sum(elsewhere[c] for c in num), elsewhere[den]),
+        ]
+
+    monkeypatch.setattr(lookup, "value", value)
+    monkeypatch.setattr(d, "_part_rows", part_rows)
+    spec = {
+        "name": "인구",
+        "sources": [{"table": "T", "item_id": "T10"}],
+        "parts_op": {"op": "rank", "col": "item_id", "dim": "종교", "codes": list(values),
+                     "labels": [labels[c] for c in values]},
+    }  # fmt: skip
+    p = {"type": "rank", "regions": [], "year": 2005, "sex": "계"}
+    res = d.parts_answer(p, spec, "2005년 신자 수 많은 종교 순위 3위까지")
+    assert res["result"]["parts_op"]["labels"] == ["불교", "기독교(개신교)", "기독교(천주교)"]
+    assert "내국인, 종교있음: 다른 칸들의 합계라" in res["answer"]
+    assert "종교없음, 미상: 종교의 갈래가 아니라" in res["answer"]
+    # 한 곳에서 우연히 합이 맞은 칸('태국 5 = 중국 3 + 베트남 2')은 표 전체에서 맞지 않아 둔다
+    values = {"A1": 5, "A2": 3, "A3": 2, "A4": 4}
+    elsewhere = {"A1": 9, "A2": 4, "A3": 4, "A4": 1}
+    names = ["태국", "중국", "베트남", "몽골"]
+    spec["parts_op"].update(dim="국적", codes=list(values), labels=names)
+    res = d.parts_answer(p, spec, "많은 국적 순서로 세 나라")
+    assert res["result"]["parts_op"]["labels"] == ["태국", "몽골", "중국"]
+
+
 def test_per_average_divides_members_by_households() -> None:
     assert d.PER_AVERAGE.search("가구당 평균 가구원 수 알려줘")
     items = d.Dim(0, "항목", {"a": "총가구_가구", "b": "총가구_가구원_계", "c": "일반가구_가구",
@@ -2492,6 +2661,47 @@ def test_per_average_divides_members_by_households() -> None:
     assert (src["item_id"], src["den_item_id"], src["den_scale"]) == ("e", "c", 1)
     assert spec["name"] == "가구당 평균 가구원 수" and spec["unit"] == "명"
     assert d._per_average("T", [d.Dim(0, "항목", {"a": "가구"})], None, "시도") is None
+
+
+def test_per_average_uses_the_published_average_cell() -> None:
+    region = d.Dim(1, "행정구역별", {"00": "전국"})
+    kind = d.Dim(2, "거처의종류별", {"00": "계", "10": "주택"})
+    items = d.Dim(0, "항목", {"T10": "일반가구", "T20": "가구원", "T30": "가구당 평균인원수"})
+    spec = d._per_average("T", [items, region, kind], 1, "전국")
+    src = spec["sources"][0]
+    assert src["item_id"] == "T30" and "den_item_id" not in src
+    assert src["filters"] == {"c2_id": "00"} and spec["kind"] == "value"
+    assert spec["formula"] == "KOSIS 공표 값 (항목 가구당 평균인원수)"
+    # 평균 칸이 없으면 '가구원' ÷ '일반가구'
+    items = d.Dim(0, "항목", {"T10": "일반가구", "T20": "가구원"})
+    src = d._per_average("T", [items, region, kind], 1, "전국")["sources"][0]
+    assert (src["item_id"], src["den_item_id"]) == ("T20", "T10")
+
+
+SPOUSE_DIMS = [
+    d.Dim(0, "항목", {"T01": "혼인"}),
+    d.Dim(1, "시군구별", {"00": "전국", "11": "서울특별시"}),
+    d.Dim(2, "외국인 아내의 국적별", {"0000": "계", "1151": "베트남"}),
+]
+
+
+def test_axis_named_by_the_term_is_counted_by_its_total(fake_table, monkeypatch) -> None:
+    # '외국인 신부'는 칸 이름이 아니라 분류 이름('외국인 아내의 국적별')에 있다: 그 분류의 계로
+    fake_table["tables"]["WIFE"] = (SPOUSE_DIMS, 1, "시군구")
+    fake_table["units"]["WIFE"] = ("건", True)
+    monkeypatch.setattr(
+        lookup, "_table", lambda _: {"tbl_nm": "시도/시군구/외국인 아내의 국적별 혼인"}
+    )
+    p = {**BASE, "regions": [], "year": 2025, "indicator": "외국인 신부", "term": "외국인 신부"}
+    spec, why = d.build("WIFE", "국제결혼 중에 외국인 신부가 많아", p)
+    assert spec is not None, why
+    assert spec["sources"][0]["filters"]["c2_id"] == "0000"
+    assert spec["name"] == "외국인 신부 혼인 건수"
+    p = {**p, "indicator": "외국인 신랑", "term": "외국인 신랑"}
+    spec, why = d.build("WIFE", "외국인 신랑이 많아?", p)
+    assert spec is None and why == "질문의 말과 맞는 칸이 없음"
+    assert d.term_in_title("외국인 신랑", "시도/시군구/외국인 남편의 국적별 혼인")
+    assert not d.term_in_title("외국인 신랑", "시도/시군구/외국인 아내의 국적별 혼인")
 
 
 def test_now_asked_words() -> None:
@@ -3435,3 +3645,418 @@ def test_binding_that_only_names_the_counted_unit_is_not_an_answer() -> None:
     assert d.only_counted_unit(Binding("T", bound=[unit, total]), name)
     assert not d.only_counted_unit(Binding("T", bound=[cell, total]), name)
     assert not d.only_counted_unit(Binding("T", bound=[total]), name)  # 이은 말이 없으면 해당 없음
+
+
+@pytest.mark.parametrize(
+    ("question", "unit", "dropped"),
+    [
+        # 비중(%)만 물었는데 다른 표의 가구 수로 답했다
+        ("가구원 모두 65세 이상인 가구가 전체 가구에서 몇 % 차지해?", "가구", True),
+        ("서울 1인 가구 비율은?", "%", False),
+        ("서울 1인 가구 비율이랑 가구 수는 몇 가구야?", "가구", False),  # 수도 물음
+        ("서울 1인 가구는 몇 가구야?", "가구", False),
+    ],
+)
+def test_share_question_answered_as_count_is_dropped(question, unit, dropped) -> None:
+    res = {"status": "ok", "result": {"unit": unit, "value": 1}}
+    assert d._share_answered_as_count(question, res) is dropped
+
+
+# ---- 칸 여럿으로 계산: 두 칸의 차이 · 몇 배, 여러 분류에 걸친 비율, 수 범위의 합 ----
+
+DAY_NIGHT = [
+    d.Dim(
+        0,
+        "항목",
+        {
+            "T00": "상주인구",
+            "T11": "유입 인구-통근",
+            "T12": "유입 인구-통학",
+            "T21": "유출 인구-통근",
+            "T30": "주간 인구",
+            "T40": "주간 인구 지수",
+        },
+    ),
+    d.Dim(1, "행정구역별", {"00": "전국", "11": "서울특별시"}),
+]
+DAY_NIGHT_TABLE = "성, 연령별 상주(야간)/주간 인구-시군구"
+
+
+def test_measure_word_is_not_a_cell_group_to_add() -> None:
+    """'낮 인구가 밤 인구의 몇 배'의 '인구'는 '…인구' 칸들을 더하라는 말이 아니다:
+    더하지 않고 칸을 정하지 못한 것으로 두어 칸 고르기 LLM 에 넘긴다"""
+    q = "2010년 서울 중구 낮 인구가 밤 인구의 몇 배였어?"
+    assert d._category_sum(q, DAY_NIGHT, {1}, DAY_NIGHT_TABLE) is None
+    plan, why = d.choose(q, {"sex": "계"}, DAY_NIGHT, 1, tbl_nm=DAY_NIGHT_TABLE)
+    assert plan is None and why == "질문의 말과 맞는 칸이 없음"
+
+
+LIFE = [
+    d.Dim(0, "항목", {"T1": "인구동태건수 및 동태율 추이"}),
+    d.Dim(
+        1,
+        "기본항목별",
+        {
+            "12": "사망자수(명)",
+            "22": "조사망률(천명당)",
+            "61": "기대수명(출생시 기대여명)",
+            "62": "기대수명(출생시 기대여명) - 남",
+            "63": "기대수명(출생시 기대여명) - 여",
+        },
+    ),
+]
+
+
+@pytest.fixture
+def life(fake_table: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_table["tables"]["LIFE"] = (LIFE, None, "전국")
+    fake_table["units"]["LIFE"] = ("", False)
+    monkeypatch.setattr(lookup, "_table", lambda t: {"tbl_nm": "사망자수, 조사망률, 기대수명"})
+
+
+def test_sex_split_cells_are_one_value_not_a_sum() -> None:
+    assert d._sex_split(LIFE[1], ["61", "62", "63"]) == ("61", {"남": "62", "여": "63"})
+    assert d._sex_split(LIFE[1], ["12", "62", "63"]) is None  # 앞말이 다른 칸
+    q = "기대수명 여자가 남자보다 몇 년 길어?"
+    assert d._category_sum(q, LIFE, set(), "사망자수, 조사망률, 기대수명") is None
+
+
+@pytest.mark.usefixtures("life")
+def test_sex_split_value_compares_its_male_and_female_cells() -> None:
+    q = "기대수명 여자가 남자보다 몇 년 길어?"
+    spec, why = d.build("LIFE", q, {**BASE, "regions": [], "year": None})
+    assert why is None
+    op = spec["parts_op"]
+    assert (op["op"], op["codes"], op["labels"]) == ("compare", ["62", "63"], ["남자", "여자"])
+    assert spec["name"] == "기대수명(출생시 기대여명)"
+
+
+@pytest.mark.usefixtures("life")
+@pytest.mark.parametrize(
+    ("question", "sex", "cell"), [("여자 기대수명", "여", "63"), ("기대수명", "계", "61")]
+)
+def test_sex_split_value_reads_the_asked_sex_or_the_whole(question, sex, cell) -> None:
+    spec, why = d.build("LIFE", question, {**BASE, "regions": [], "sex": sex})
+    assert why is None and spec["sources"][0]["filters"]["c1_id"] == cell
+
+
+def test_both_sexes_compared_by_words_when_cells_are_husband_and_wife() -> None:
+    items = d.Dim(0, "항목", {"T1": "남편", "T2": "아내"})
+    region = d.Dim(1, "시도별", {"00": "전국"})
+    q = "재혼할 때 남자와 여자 평균 연령 차이 몇 살이야?"
+    plan, why = d.choose(q, {"sex": "계"}, [items, region], 1)
+    assert why is None and plan.multi == (0, ["T1", "T2"], "compare")
+    # 부부 단위 건수 표의 남편 · 아내 칸은 같은 혼인을 한 번씩 센 것이라 견주지 않는다
+    plan, _ = d.choose(q, {"sex": "계"}, [items, region], 1, couple=True)
+    assert plan is None or plan.multi is None
+    # 지역 둘을 견주는 질문의 '남녀'는 견줄 대상이 아니다
+    two = {"sex": "계", "regions": ["서울", "부산"]}
+    plan, _ = d.choose("서울과 부산의 남녀 차이", two, [items, region], 1)
+    assert plan is None or plan.multi is None
+
+
+def test_average_asked_but_cells_are_counts(fake_table: dict, monkeypatch) -> None:
+    items = d.Dim(0, "항목", {"T1": "남편", "T2": "아내"})
+    region = d.Dim(1, "시도별", {"00": "전국"})
+    fake_table["tables"]["REMARRY"] = ([items, region], 1, "시도")
+    fake_table["units"]["REMARRY"] = ("건", True)
+    monkeypatch.setattr(lookup, "_table", lambda t: {"tbl_nm": "시도/사별후 재혼연령별 혼인"})
+    q = "재혼할 때 남자와 여자 평균 연령 차이 몇 살이야?"
+    spec, why = d.build("REMARRY", q, {**BASE, "regions": []})
+    assert spec is None and why == "평균을 물었는데 이 통계표의 칸은 건수"
+    assert d.AVERAGE_ASK.search("전국 평균보다 많은 시도") is None
+
+
+MARRIAGE_KIND = {"00": "총계", "10": "초혼", "20": "재혼", "99": "미상"}
+COUPLE_KINDS = [
+    d.Dim(0, "항목", {"T3": "혼인"}),
+    d.Dim(1, "시도별", {"00": "전국", "11": "서울특별시"}),
+    d.Dim(2, "남편의 혼인종류별", MARRIAGE_KIND),
+    d.Dim(3, "아내의 혼인종류별", MARRIAGE_KIND),
+]
+
+
+@pytest.fixture
+def couple_kinds(fake_table: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_table["tables"]["KINDS"] = (COUPLE_KINDS, 1, "시도")
+    fake_table["units"]["KINDS"] = ("건", True)
+    monkeypatch.setattr(lookup, "_table", lambda t: {"tbl_nm": "시도/부부의 혼인종류별 혼인"})
+
+
+@pytest.mark.usefixtures("couple_kinds")
+def test_ratio_over_cells_of_two_classifications() -> None:
+    """'혼인 중 남녀 모두 초혼인 비율' = (남편 초혼 · 아내 초혼) ÷ (남편 총계 · 아내 총계)"""
+    q = "작년 혼인 중에 남녀 모두 초혼인 비율 몇 %야?"
+    spec, why = d.build("KINDS", q, {**BASE, "regions": [], "year": 2025})
+    assert why is None and spec["kind"] == "ratio"
+    src = spec["sources"][0]
+    assert src["filters"] == {"c2_id": "10", "c3_id": "10"}
+    assert (src["den_item_id"], src["den_filters"]) == ("T3", {"c2_id": "00", "c3_id": "00"})
+    assert spec["formula"] == "남편 초혼 · 아내 초혼 ÷ 혼인 전체 × 100"
+
+
+@pytest.mark.usefixtures("couple_kinds")
+def test_ratio_over_two_classifications_refuses_a_cell_in_the_population() -> None:
+    q = "작년 초혼 남편 중에 아내도 초혼인 비율은?"
+    spec, why = d.build("KINDS", q, {**BASE, "regions": [], "year": 2025})
+    assert spec is None and why == "비율의 분자·분모를 정하지 못함"
+
+
+@pytest.mark.usefixtures("commute")
+def test_parts_answer_steps_back_to_the_year_every_cell_has(monkeypatch) -> None:
+    def value(spec, region, year, sex="계", ages=None):
+        code = spec["sources"][0]["item_id"]
+        v = None if year == 2020 and code == "B" else VALUES[code]
+        base = {"status": "ok", "unit": "명", "region": "전국", "source": "출처", "basis": "기준"}
+        return {**base, "value": v, "tbl_id": "DT_1PL1502", "url": "u"}
+
+    monkeypatch.setattr(lookup, "value", value)
+    q = "걸어서 통근한 사람과 자전거로 한 사람 차이는?"
+    p = {**BASE, "regions": [], "year": None}
+    spec, why = d.build("DT_1PL1502", q, p)
+    assert why is None
+    res = d.parts_answer(p, spec, q)
+    assert res["answer"].startswith("2019년 전국의 ")
+    assert "걸어서가 자전거보다 6명 많습니다" in res["answer"].split("\n")[0]
+    assert "2020년 값이 아직 없는 칸이 있어 2019년 값으로 계산했습니다" in res["answer"]
+    asked = d.parts_answer({**p, "year": 2020}, spec, q)  # 연도를 말했으면 그 해 그대로
+    assert asked["result"]["year"] == 2020
+
+
+KIDS = [
+    d.Dim(
+        0,
+        "항목",
+        {
+            "T01": "기혼여성(15세 이상)-계",
+            "T02": "출생자녀 0명",
+            "T03": "출생자녀 1명",
+            "T04": "출생자녀 2명",
+            "T05": "출생자녀 3명",
+            "T06": "출생자녀 4명",
+            "T07": "출생자녀 5명이상",
+        },
+    ),
+    d.Dim(1, "행정구역별", {"00": "전국"}),
+    d.Dim(2, "사망자녀수별", {"0": "계", "1": "0명", "2": "1명", "3": "2명", "4": "3명 이상"}),
+]
+
+
+def test_child_count_range_is_the_sum_of_the_cells_covering_it(fake_table, monkeypatch) -> None:
+    fake_table["tables"]["KIDS"] = (KIDS, 1, "시도")
+    fake_table["units"]["KIDS"] = ("명", True)
+    monkeypatch.setattr(
+        lookup,
+        "_table",
+        lambda t: {"tbl_nm": "사망자녀 수 및 출생자녀수별 기혼여성인구(15세 이상)-시도"},
+    )
+    q = "2010년 결혼한 여자 중에 아이를 세 명 이상 낳은 사람 모두 몇 명이었어?"
+    parsed = {**BASE, "regions": [], "year": 2010, "sex": "여", "grounded": False}
+    spec, why = d.build("KIDS", q, {**parsed, "indicator": "셋째 이상 출생아 수"})
+    assert why is None
+    src = spec["sources"][0]
+    assert src["item_id"] == ["T05", "T06", "T07"]
+    # '낳은' 자녀 수를 물었다: 사망자녀 수 '3명 이상' 칸은 조건이 아니다
+    assert src["filters"] == {"c2_id": "0"}
+    assert spec["name"].startswith("출생자녀수 3명 이상") and "셋째" not in spec["name"]
+    assert d._count_tiles(KIDS[0], (2, 3), d._cell_child_counts) == ["T04", "T05"]
+    assert d._count_tiles(KIDS[0], (4, 4), d._cell_child_counts) == []  # 칸 하나는 범위 합이 아니다
+
+
+ORDER = [
+    d.Dim(0, "항목", {"T1": "계"}),
+    d.Dim(1, "시도별", {"00": "계"}),
+    d.Dim(
+        3,
+        "출산순위별",
+        {"00": "총계", "01": "1아", "02": "2아", "03": "3아", "04": "4아이상", "99": "미상"},
+    ),
+]
+
+
+def test_birth_order_range_is_the_sum_of_order_cells(fake_table, monkeypatch) -> None:
+    fake_table["tables"]["ORDER"] = (ORDER, 1, "시도")
+    fake_table["units"]["ORDER"] = ("명", True)
+    monkeypatch.setattr(lookup, "_table", lambda t: {"tbl_nm": "시도/출산순위별 출생"})
+    q = "작년에 첫째 말고 둘째부터 태어난 아기 다 합치면 몇 명이야?"
+    slots = {"conditions": {"items": ["둘째 이상"], "classes": []}}
+    spec, why = d.build("ORDER", q, {**BASE, "regions": [], "year": 2025}, None, slots)
+    assert why is None
+    assert spec["sources"][0]["filters"]["c3_id"] == ["02", "03", "04"]
+    assert "둘째 이상" in spec["cells"]
+    # 쌍태아 이상만 센 표는 질문한 대상(모든 출생)이 아니다
+    monkeypatch.setattr(lookup, "_table", lambda t: {"tbl_nm": "시도/출산순위별 출생(쌍태아 이상)"})
+    spec, why = d.build("ORDER", q, {**BASE, "regions": [], "year": 2025}, None, slots)
+    assert spec is None and why == "질문에 없는 '쌍태아' 대상으로 좁힌 통계표"
+
+
+@pytest.mark.parametrize(
+    ("question", "title", "subset"),
+    [
+        ("둘째 이상 출생아 수", "시도/출산순위별 출생(쌍태아 이상)", "쌍태아"),
+        ("쌍둥이 출생아 수", "시도/출산순위별 출생(쌍태아 이상)", None),
+        ("서울 기혼자 수", "시도/초혼연령/성별 기혼자", None),  # 분류 이름의 말은 대상이 아니다
+        ("결혼한 사람 평균 나이", "시도별 평균재혼연령", "재혼"),
+    ],
+)
+def test_unasked_subset_of_the_table(question, title, subset) -> None:
+    assert d._unasked_subset(question, title) == subset
+
+
+def test_cell_llm_cells_used_together_are_compared(cell_llm, fake_table, monkeypatch) -> None:
+    """칸 고르기 LLM 이 한 분류의 칸 둘을 함께 골랐다 ('낮 인구' · '밤 인구' → 주간 · 상주 인구):
+    견주는 질문이면 두 칸을 견주고, 칸 하나(forced)로는 다시 만들 수 없어 캐시에 남기지 않는다"""
+    fake_table["tables"]["DT_1PL1502"] = fake_table["tables"]["A"] = (DAY_NIGHT, 1, "시군구")
+    fake_table["units"]["DT_1PL1502"] = ("명", True)
+    monkeypatch.setattr(lookup, "_table", lambda t: {"tbl_nm": DAY_NIGHT_TABLE})
+    monkeypatch.setattr(lookup, "_years", lambda src: (2010, 2010))
+    values = {"T30": 405978.0, "T00": 116631.0}
+
+    def value(spec, region, year, sex="계", ages=None):
+        code = spec["sources"][0]["item_id"]
+        base = {"status": "ok", "unit": "명", "region": "서울특별시 중구", "source": "출처"}
+        return {**base, "basis": "기준", "value": values.get(code), "tbl_id": "A", "url": "u"}
+
+    monkeypatch.setattr(lookup, "value", value)
+
+    async def build_or_fail(
+        tbl_id, org_id, question, parsed, step, forced=None, slots=None, fetch_sem=None
+    ):
+        if not (slots or {}).get("binding_multi"):
+            return None, "질문의 말과 맞는 칸이 없음"
+        return d.build("DT_1PL1502", question, parsed, forced, slots)
+
+    monkeypatch.setattr(d, "_build", build_or_fail)
+    cell_llm["reply"] = {
+        "fits": "예",
+        "reason": "r",
+        "read_as": [{"질문": "낮 인구", "표": "주간 인구"}],
+        "together": {"분류": "항목", "칸": ["5", "1"]},
+        "picks": {"항목": "정할 수 없음"},
+    }
+    cands = [_cand("A", 1, picked=True, checks={"year": True}, review={"match": "exact"})]
+    trace: dict = {}
+    q = "2010년 서울 중구 낮 인구가 밤 인구의 몇 배였어?"
+    p = {**BASE, "regions": ["서울 중구"], "year": 2010}
+    res = asyncio.run(d.compute_from_handoff(q, p, _found(cands), trace))
+    assert res is not None
+    assert res["status"] == "ok"
+    assert res["result"]["parts_op"]["op"] == "compare"
+    assert res["result"]["parts_op"]["times"] == 3.48
+    assert trace["dynamic"][-1]["by"] == d.TOGETHER_BY
+    assert cell_llm["remembered"] == []
+    # 견주거나 더하는 말이 없으면 칸 여럿으로 계산하지 않는다
+    q = "2010년 서울 중구 낮 인구와 밤 인구"
+    assert asyncio.run(d.compute_from_handoff(q, p, _found(cands), {})) is None
+
+
+FARM = [
+    d.Dim(0, "항목", {"T01": "농림어업종사자", "T02": "외국인 아내"}),
+    d.Dim(1, "시도별", {"00": "전국", "11": "서울특별시"}),
+]
+FARM_TABLE = "농림어업종사자와 외국인 아내와의 혼인"
+
+
+def test_or_word_sums_only_the_cells_it_links() -> None:
+    """'또는 · (이)나 · -거나'는 그 말 앞 낱말이 고른 칸일 때만 칸들을 더하라는 말이다"""
+    q = "농사짓거나 어업 하는 남자가 외국 여자랑 결혼한 거"
+    assert not d._or_links(q, FARM[0], ["T01", "T02"])
+    modes = d.Dim(0, "항목", MODES)
+    assert d._or_links("걸어서 가거나 자전거 타는 사람", modes, ["W", "B"])
+    assert d._or_links("걸어서나 자전거로 통근한 사람", modes, ["W", "B"])
+    pets = d.Dim(0, "항목", {"1": "단일-개", "2": "단일-고양이"})
+    assert d._or_links("강아지나 고양이 키우는 집", pets, ["1", "2"])
+
+
+@pytest.mark.parametrize(("rows", "ok"), [([(1.0, 2.0), (3.0, 3.0)], True), ([(5.0, 2.0)], False)])
+def test_table_subject_and_a_cell_inside_it_reads_the_cell(
+    fake_table, monkeypatch, rows, ok
+) -> None:
+    """'농림어업종사자와 외국인 아내와의 혼인' 표에서 '농사 · 어업 하는 남자가 외국 여자랑
+    결혼한 건수': 대상 칸(농림어업종사자)은 표 주제고 질문은 그 안의 '외국인 아내' 칸이다.
+    그 칸이 대상 칸 이하인지 자료로 확인하고, 아니면 고르지 않는다"""
+    fake_table["tables"]["FARM"] = (FARM, 1, "시도")
+    fake_table["units"]["FARM"] = ("건", True)
+    fake_table["rows"]["rows"] = rows
+    monkeypatch.setattr(lookup, "_table", lambda t: {"tbl_nm": FARM_TABLE})
+    q = "농사짓거나 어업 하는 남자가 외국 여자랑 결혼한 거 지난해 몇 건이야?"
+    spec, why = d.build("FARM", q, {**BASE, "regions": [], "year": 2025})
+    if ok:
+        assert why is None and spec["sources"][0]["item_id"] == "T02"
+        assert "정하지 못해" not in spec["note"]
+    else:
+        assert spec is None and why == "항목에서 칸을 고르지 못함"
+
+
+MIGRANTS = [
+    d.Dim(0, "항목", {"16110AAA2": "이주자 현황"}),
+    d.Dim(1, "행정구역(시군구)별", {"00": "합계", "38": "경상남도"}),
+    d.Dim(3, "성별", {"0": "계", "1": "남자", "2": "여자", "3": "자녀"}),
+]
+
+
+@pytest.mark.parametrize(
+    ("rows", "codes"),
+    [
+        # 계 = 남 + 여 + 자녀: 계가 이미 자녀를 담았다 → 계를 이루는 칸들의 합으로 보인다
+        ({"apart": [(3873.0, 5111.0)], "inside": [(5111.0, 5111.0)]}, ["1", "2", "3"]),
+        # 계 = 남 + 여: 자녀는 계 밖이다 → 계 + 자녀
+        ({"apart": [(3873.0, 3873.0)], "inside": [(5111.0, 3873.0)]}, ["0", "3"]),
+    ],
+)
+def test_total_plus_a_non_sex_cell_is_decided_by_data(fake_table, monkeypatch, rows, codes) -> None:
+    """'이주자에 그 자녀까지 다 합치면': 성별 분류(계 · 남자 · 여자 · 자녀)의 '자녀'를 계와 더할지
+    계가 이미 담았는지를 자료로 가린다"""
+    fake_table["tables"]["MIG"] = (MIGRANTS, 1, "시군구")
+    fake_table["units"]["MIG"] = ("명", True)
+    monkeypatch.setattr(
+        lookup, "_table", lambda t: {"tbl_nm": "시군구별/성별 국제결혼 이주자 현황(2006)"}
+    )
+
+    def part_rows(tbl_id, col, num, den, fixed, item):
+        return rows["inside"] if "3" in num else rows["apart"]
+
+    monkeypatch.setattr(d, "_part_rows", part_rows)
+    q = "2006년 경상남도 국제결혼 이주자에 그 자녀까지 다 합치면 몇 명이었어?"
+    spec, why = d.build("MIG", q, {**BASE, "regions": ["경상남도"], "year": 2006})
+    assert why is None
+    assert (spec["parts_op"]["op"], spec["parts_op"]["codes"]) == ("sum", codes)
+
+
+def test_total_plus_a_non_sex_cell_refused_when_data_does_not_tell(fake_table, monkeypatch) -> None:
+    fake_table["tables"]["MIG"] = (MIGRANTS, 1, "시군구")
+    fake_table["units"]["MIG"] = ("명", True)
+    monkeypatch.setattr(
+        lookup, "_table", lambda t: {"tbl_nm": "시군구별/성별 국제결혼 이주자 현황(2006)"}
+    )
+    monkeypatch.setattr(d, "_part_rows", lambda *a: [(1.0, 9.0)])
+    q = "2006년 경상남도 국제결혼 이주자에 그 자녀까지 다 합치면 몇 명이었어?"
+    spec, why = d.build("MIG", q, {**BASE, "regions": ["경상남도"], "year": 2006})
+    assert spec is None and "합계에 들었는지 알 수 없음" in why
+
+
+def test_rate_cell_of_one_age_band_skips_the_part_within_whole_check(fake_table) -> None:
+    """비율 칸(65~69세 사망률)은 전체 연령 비율보다 클 수 있다: 칸 하나면 부분 ≤ 전체를 보지
+    않고, 비율 칸 여럿은 더하지 않는다. 건수는 그대로 본다"""
+    fake_table["units"]["DT_1PL1502"] = ("십만명당", False)
+    fake_table["rows"]["rows"] = [(9.0, 2.0)]
+    q = {**BASE, "ages": [[65, 69]]}
+    spec, why = d.build("DT_1PL1502", "2020년 서울 65~69세 1인가구", q)
+    assert spec is not None, why
+    spec, why = d.build("DT_1PL1502", "2020년 서울 65~74세 1인가구", {**q, "ages": [[65, 74]]})
+    assert spec is None and why == "비율 · 평균 칸은 연령 구간 여럿을 더할 수 없음"
+    fake_table["units"]["DT_1PL1502"] = ("가구", True)
+    d.CHECKS.clear()
+    spec, why = d.build("DT_1PL1502", "2020년 서울 65~69세 1인가구", q)
+    assert spec is None and "분자가 분모보다 큰" in why
+
+
+def test_handoff_drops_generation_word_read_as_age() -> None:
+    """통계표 찾기 해석이 '1세대 가구'를 1세로 읽어도 연령 조건으로 넘기지 않는다"""
+    q = "태백시에 부부와 기타 친척이 함께 사는 1세대 가구 몇 가구야?"
+    out, _ = d.to_parsed(
+        {"conditions": {}, "age": {"lo": 1, "hi": 1}}, {"type": "value"}, question=q
+    )
+    assert out.get("ages") is None
+    out, _ = d.to_parsed({"conditions": {}, "age": {"lo": 30, "hi": 39}}, {}, question="30대 인구")
+    assert out["ages"] == [[30, 39]]

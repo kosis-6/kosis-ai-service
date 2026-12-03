@@ -1,8 +1,9 @@
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.schemas.ask import ChartViewName
 from app.services.conversations import TITLE_MAX
 
 
@@ -41,4 +42,4 @@ class ConversationRename(BaseModel):
 
 
 class ChartViewUpdate(BaseModel):
-    view: Literal["line", "bar", "table"] = Field(description="화면에서 고른 차트 보기")
+    view: ChartViewName = Field(description="화면에서 고른 차트 보기")

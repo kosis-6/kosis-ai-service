@@ -49,6 +49,22 @@ def test_describe_ranking_says_how_many_are_shown() -> None:
     assert "전체 17곳 중 상위 3곳을 답함" in high
 
 
+def test_describe_ranking_of_every_region_is_a_list_of_values() -> None:
+    # '시도별 고령인구 비율': 모든 시도 값을 정렬해 보인 답을 '순위'로만 적으면 판정이 막는다
+    ranking = [{"region": f"시도{i}"} for i in range(17)]
+    result = {
+        "status": "ok",
+        "indicator": "고령인구 비율",
+        "level": "시도",
+        "order": "높은 순",
+        "total_regions": 17,
+        "ranking": ranking,
+        "year": 2025,
+    }
+    text = answer_judge.describe(result)
+    assert "형태: 시도별 값 전부 — 17곳 모두의 값을 높은 순으로 정렬해 보임" in text
+
+
 def test_describe_split_answer_and_single_value() -> None:
     one = {"status": "ok", "indicator": "사망자 수", "year": 2024, "sex": "남", "unit": "명"}
     other = {**one, "sex": "여"}
@@ -519,3 +535,96 @@ def test_total_item_cell_shows_its_sibling_cells(monkeypatch) -> None:
     assert (
         answer_judge.total_cell_siblings({"status": "ok", "value": 1}) == ""
     )  # 사전 답은 해당 없음
+
+
+def test_describe_ranking_shows_values_of_each_category() -> None:
+    # 지표 이름이 '인구'뿐이라 판정이 "신자 수를 물었으나 전체 인구수로 답함"으로 막았다:
+    # 순위 값이 구분마다의 수라는 것과 그 값을 보인다
+    res = {
+        "status": "ok",
+        "indicator": "인구",
+        "value": 10726463,
+        "parts_op": {
+            "op": "rank",
+            "dim": "종교",
+            "top": 2,
+            "of": 9,
+            "labels": ["불교", "기독교(개신교)"],
+            "values": ["10,726,463명", "8,616,438명"],
+        },  # fmt: skip
+        "categories": [
+            {"label": "불교", "value": 10726463},
+            {"label": "기독교(개신교)", "value": 8616438},
+        ],
+    }
+    text = answer_judge.describe(res)
+    assert "값은 종교 칸마다의 수 (전체 합계 아님)" in text
+    assert "(불교 10,726,463명, 기독교(개신교) 8,616,438명)" in text
+
+
+def test_describe_aging_index_shows_times() -> None:
+    res = {"status": "ok", "indicator": "노령화지수", "value": 1157.87, "year": 2025,
+           "unit": "유소년인구 100명당 명"}  # fmt: skip
+    text = answer_judge.describe(res)
+    assert "배수: 65세 이상 인구가 0~14세 인구의 약 11.6배입니다." in text
+
+
+def test_table_scope_line_for_an_answer_computed_from_a_table(monkeypatch) -> None:
+    """(12/01) 표에서 바로 계산한 답은 그 통계표의 집계 대상(통계표 주석)을 판정 입력에 더한다:
+    판정이 표 이름만 보고 기준이 다른 표의 값을 통과시키지 않게. 사전 답 · 주석에 집계 대상이
+    없는 표 · 설정을 끈 경우는 더하지 않는다"""
+    import asyncio
+
+    from app.services import search
+
+    note = (
+        "장기국제인구이동은 체류기간 1년을 초과하여 상주지를 옮긴 내·외국인 입국자와 출국자를 "
+        "대상으로 집계합니다."
+    )
+    tables = [
+        {"tbl_id": "T_SCOPE", "comments": [{"lines": [note]}]},
+        {"tbl_id": "T_PLAIN", "comments": [{"lines": ["단위: 명"]}]},
+    ]
+
+    async def load_tables():
+        return tables
+
+    monkeypatch.setattr(search, "load_tables", load_tables)
+
+    def scope(result: dict) -> str:
+        return asyncio.run(answer_judge.table_scope(result))
+
+    dynamic = {"status": "ok", "method": "dynamic", "tbl_id": "T_SCOPE", "value": 1, "unit": "명"}
+    line = scope(dynamic)
+    assert line == f"이 통계표가 세는 대상 (통계표 주석): {note}"
+    assert scope({**dynamic, "tbl_id": "T_PLAIN"}) == ""
+    assert scope({**dynamic, "tbl_id": "T_NONE"}) == ""
+    assert scope({**dynamic, "method": None}) == ""  # 사전 답
+    text = answer_judge.user_text(
+        "질문", {"type": "value"}, {**dynamic, "indicator": "입국자 수"}, scope=line
+    )
+    assert text.splitlines()[-1] == line
+    monkeypatch.setattr(get_settings(), "judge_table_scope", False)
+    assert scope(dynamic) == ""
+
+
+def test_table_scope_line_for_each_part_of_a_split_answer(monkeypatch) -> None:
+    """지표마다 나눠 답한 결과는 표가 부분마다 있다: 표에서 계산한 부분의 집계 대상 줄을 어느
+    지표의 표인지와 함께 더한다. 맨 위만 보면 다른 지표와 함께 물은 답에서 빠진다 (#302 리뷰)"""
+    import asyncio
+
+    from app.services import search
+
+    note = "체류기간 1년을 초과하여 상주지를 옮긴 내·외국인 입국자와 출국자를 대상으로 집계합니다."
+
+    async def load_tables():
+        return [{"tbl_id": "T_SCOPE", "comments": [{"lines": [note]}]}]
+
+    monkeypatch.setattr(search, "load_tables", load_tables)
+    dynamic = {"status": "ok", "method": "dynamic", "tbl_id": "T_SCOPE", "indicator": "입국자 수"}
+    births = {"status": "ok", "tbl_id": "T_DICT", "indicator": "출생아 수"}
+    split = {"status": "ok", "split_by": "indicator", "split": [births, dynamic, dict(dynamic)]}
+    line = asyncio.run(answer_judge.table_scope(split))
+    assert line == f"[입국자 수] 이 통계표가 세는 대상 (통계표 주석): {note}"
+    # 사전 답만 나눈 결과에는 더하지 않는다
+    assert asyncio.run(answer_judge.table_scope({"status": "ok", "split": [births]})) == ""

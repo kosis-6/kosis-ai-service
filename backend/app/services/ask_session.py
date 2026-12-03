@@ -81,16 +81,22 @@ TABLES = "tables"
 ASK_INDICATOR = "asked_place"
 REGION_RETRY_STATUSES = ("missing_data", "no_region_level")
 TYPES = {"value", "trend", "compare", "rank", "composition"}
-CHART_VIEWS = ("line", "bar", "table")
+CHART_VIEWS = charts.VIEWS
 NO_CONDITIONS = {"other", "parse_error", None}
 
-# 순서대로 본다: '막대그래프'는 bar, 모양을 말하지 않은 '그래프로'는 chart(직전 차트의 기본 모양)
+# 순서대로 본다: '막대그래프'는 bar, 모양을 말하지 않은 '그래프로'는 chart(직전 차트의 기본 모양).
+# '증감 막대'는 bar보다 먼저, '지도로 그려'는 chart보다 먼저 본다
 CHART_WORDS = {
     "table": re.compile(r"표\s*로|표\s*형태|표로\s*정리|테이블"),
+    "change": re.compile(
+        r"(?:증감|늘고\s*준|변화량|증감폭)\s*(?:막대|그래프|차트)"
+        r"|증감\s*으로(?=\s*(?:보여|그려|바꿔|볼))"
+    ),
     "bar": re.compile(r"막대(?![하한])"),
     "line": re.compile(r"꺾은\s*선|선\s*그래프|라인|(?<![가-힣])선\s*으로"),
     "pie": re.compile(r"원\s*그래프|원형|파이|도넛"),
     "scatter": re.compile(r"산점도|산포도|스캐터"),
+    "map": re.compile(r"(?<![가-힣])지도(?![가-힣])|지도\s*(?:로|에|위|상)"),
     "chart": re.compile(r"그래프|차트|시각화|그림\s*으로|그려"),
 }
 CHART_REQUEST = re.compile(
@@ -117,12 +123,28 @@ _CHART_PARTICLE = r"으로|로|는|은|도|요|가|을|를|에|서|이"
 CHART_ONLY_REST = re.compile(rf"(?:{_CHART_FILLER}|{_CHART_VERB}|{_CHART_PARTICLE}|[\s?.!~,])*")
 # 모양을 정하지 않는 차트 말 ('표 말고 그래프로'의 '표'). '통계표'의 표는 아니다
 CHART_NOUN = re.compile(r"(?<![가-힣])표")
-CHART_NAMES = {"line": "꺾은선 그래프", "bar": "막대그래프", "parts": "구성비 막대그래프"}
+CHART_NAMES = {
+    "line": "꺾은선 그래프",
+    "bar": "막대그래프",
+    "parts": "구성비 막대그래프",
+    "pie": "원그래프",
+    "change": "증감 막대그래프",
+    "scatter": "산점도",
+    "map": "지도",
+}
 CHART_CANNOT = {
     "line": "꺾은선은 연도별 추이에만 씁니다",
-    "pie": "원그래프는 지원하지 않습니다",
-    "scatter": "산점도는 지원하지 않습니다",
+    "bar": "두 지표는 단위가 달라 한 막대그래프에 놓지 않습니다",
+    "pie": f"원그래프는 전체를 나눈 구성비(항목 {charts.MAX_PARTS}개까지)에만 씁니다",
+    "change": "증감 막대는 연도별 추이에만 씁니다",
+    "scatter": (
+        f"산점도는 여러 지역({charts.MIN_SCATTER_POINTS}곳 이상)의 두 지표를"
+        " 함께 본 결과에만 씁니다"
+    ),
+    "map": f"지도는 시도나 시군구마다 값이 있는 결과({charts.MIN_MAP_REGIONS}곳 이상)에만 씁니다",
 }
+# 그래프 종류를 정하는 보기 (막대 · 꺾은선 · 표는 차트 종류에 따라 이름이 달라진다)
+NAMED_VIEWS = ("pie", "change", "scatter", "map")
 SUMMARY_REQUEST = re.compile(
     r"^\s*((한|두|세)\s*줄로|짧게|간단히|간단하게|간략히)?\s*(요약|정리)\s*"
     r"(좀\s*)?(해\s*(줘요?|주세요|줄래요?|봐요?|주라)?|부탁\s*(해요?|합니다|드려요)?)?\s*[.!?~]*$"
@@ -417,7 +439,7 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         c.pop("time_refs", None)
         c.pop("pairs", None)  # 묶음마다 연도가 달랐다: 기간을 바꾸면 한 기간으로
     if "indicator" in changed or "regions" in changed:
-        for key in ("movement_route", "movement_reason", "movement_ratio"):
+        for key in ("movement_route", "movement_routes", "movement_reason", "movement_ratio"):
             c.pop(key, None)
 
     if changes.get("split_sex") is True and c.get("type") != "composition":
@@ -1515,7 +1537,6 @@ WHOLE_TALK = re.compile(
     r".{0,15}?(?:요약|정리)"
 )
 HISTORY = 10
-YEAR_IN_TEXT = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 
 
 def whole_talk_summary_request(question: str, answered: list[dict] | None = None) -> bool:
@@ -1576,7 +1597,7 @@ def talk_scope(question: str) -> dict[str, set]:
     return {
         "indicators": {name for *_, name in indicators.find_in_text(question) or []},
         "regions": regions,
-        "years": {int(y) for y in YEAR_IN_TEXT.findall(question)},
+        "years": {int(y) for y in timeref.BARE_YEAR.findall(question)},
     }
 
 
@@ -1602,7 +1623,7 @@ def in_scope(fig: dict, scope: dict[str, set]) -> bool:
         if not any(region in labels for region in scope["regions"]):
             return False
     if scope["years"]:
-        said = [int(y) for y in YEAR_IN_TEXT.findall(str(cond.get("period") or ""))]
+        said = [int(y) for y in timeref.BARE_YEAR.findall(str(cond.get("period") or ""))]
         if not said or not any(min(said) <= y <= max(said) for y in scope["years"]):
             return False
     return True
@@ -1697,7 +1718,7 @@ def redraw(
     되묻지 않는다: 무엇을 원하는지(그림 바꾸기)는 분명하다.
     split_by: 직전 답이 지표별로 나눈 답이면 "indicator" (값이 여럿이라 '값이 하나라'가 아니다)"""
     if not chart:
-        prefix = f"{CHART_CANNOT[view]}. " if view in ("scatter", "pie") else ""
+        prefix = f"{CHART_CANNOT[view]}. " if view in NAMED_VIEWS else ""
         if status == "ok" and split_by == "indicator":
             # 지표마다 나눠 답한 값은 여럿이다 ('값이 하나라'가 아니다). 단위가 같은 지표는
             # 차트가 있다(charts._indicators): 여기는 단위나 모양(값 · 추이)이 다른 지표다
@@ -1725,6 +1746,9 @@ def redraw(
 
 
 def chart_name(chart: dict, view: str | None = None) -> str:
+    view = view or chart.get("view")
+    if view in NAMED_VIEWS:
+        return CHART_NAMES[view]
     if charts.crowded(chart):
         return "지역별 꺾은선 그래프"
     return CHART_NAMES["bar" if view == "bar" and chart["type"] == "line" else chart["type"]]
@@ -1733,7 +1757,7 @@ def chart_name(chart: dict, view: str | None = None) -> str:
 def reshape(chart: dict, view: str) -> tuple[dict, str | None]:
     """차트를 view 모양으로 → (차트, 못 그린 이유). 못 그리면 그릴 수 있는 기본 모양으로 둔다"""
     kind = chart["type"]
-    shown = {**chart, "view": "bar" if kind == "parts" else kind}
+    shown = {**chart, "view": charts.default_view(chart)}
     if view == "chart":
         return shown, None
     if charts.view_fits(chart, view):
@@ -3102,7 +3126,9 @@ async def _turn(
 
     if asked := other_subject_question(question, state["conditions"]):
         flow.add("다른 지표 후속 질문", "직전 지역 · 기간을 붙임", asked)
-        return await _new(asked, state, said_alone=question)
+        res, sources, notice = await _new(asked, state, said_alone=question)
+        res["follow_restated"] = asked  # 판정 · 다시 계산이 앞 대화의 지역 · 기간을 보게
+        return res, sources, notice
     return await _new(question, state)
 
 
@@ -3415,6 +3441,10 @@ async def _table_for_asked_year(
     if not computed or computed.get("status") != "ok" or computed.get("clarification"):
         flow.add("대안 답변", "표 먼저", f"{cc.get('from')} 값을 통계표에서 못 냄 → 대안 그대로")
         return False
+    if other := _other_dictionary_indicator(parsed.get("indicator"), computed):
+        # 물은 해 · 연령의 값이라도 다른 지표를 센 칸이면 답이 아니다 ('출생아 수' ↔ '인구 수')
+        flow.add("대안 답변", "표 먼저", f"통계표 값이 다른 지표({other}) → 대안 그대로")
+        return False
     flow.add("대안 답변", "표 먼저", f"{cc.get('from')} 값이 있는 통계표로 답함 (대안 버림)")
     trace["replaced"] = {
         "indicator": parsed.get("indicator"),
@@ -3448,11 +3478,23 @@ def searchable_after(res: dict) -> bool:
         )
     ):
         return True
+    if status == "unknown_region" and kind in (NEW, REPLY) and _asks_town(res):
+        # 지역 목록에 없는 읍면동이다: 읍면동 표가 있을 수 있어 거절 전에 통계표 찾기까지 간다
+        return True
     return (
         status in table_guide.SEARCH_AFTER
         and kind in (NEW, REPLY)
         and not (result.get("suggestion") or {}).get("status") == "ok"
     )
+
+
+TOWN_NAME = re.compile(r"^[가-힣0-9]{1,8}(?:읍|면|동|가)$")
+
+
+def _asks_town(res: dict) -> bool:
+    """질문의 지역이 읍면동 이름 꼴인가 ('조치원읍' · '역삼1동')"""
+    regions = (res.get("parsed") or {}).get("regions") or []
+    return any(TOWN_NAME.match(str(r).split()[-1]) for r in regions if r)
 
 
 def _year_found_elsewhere(res: dict, found: dict, asked: str = "") -> str | None:
@@ -3484,6 +3526,17 @@ def _year_found_elsewhere(res: dict, found: dict, asked: str = "") -> str | None
         return f"{when} 아래 통계표에 있습니다."
     have = f"기본 통계의 {name} 자료는 {span[0]}~{span[1]}년만 있지만"
     return f"{have}, {when} 아래 통계표에 있습니다."
+
+
+def _other_dictionary_indicator(asked: str | None, computed: dict) -> str | None:
+    """통계표로 계산한 답의 이름이 물은 사전 지표와 다른 사전 지표를 가리키면 그 이름.
+    이름이 사전에 없으면(표의 칸 이름) 다르다고 볼 근거가 없어 None"""
+    want = indicators.canonical_name(asked or "")
+    got = str((computed.get("result") or {}).get("indicator") or "")
+    named = {name for *_, name in indicators.find_in_text(got)}
+    if not want or not named or want in named:
+        return None
+    return ", ".join(sorted(named))
 
 
 async def _search_after(
@@ -3790,13 +3843,36 @@ def _keep(found: dict) -> dict:
 
 
 # 대안 답변에서 바꾼 조건 → 그 조건 때문에 판정이 낼 이유
+# 바꾼 값을 판정 글이 짚었으면 밝힌 대안으로 보는 이유 이름표 (_disclosed_change)
+SHAPE_OR_TARGET = frozenset({"조건이 빠짐", "대상이 다름", "형태가 다름"})
 CHANGE_REASONS = {
     "연도": {"기간이 다름"},
     "연령": {"조건이 빠짐", "대상이 다름"},
     "지역": {"조건이 빠짐", "대상이 다름"},
+    # 기간 · 숫자 구간을 가장 가까운 칸으로 바꾸고 첫 줄에 밝힘 ('7년 6개월' → '7년' 칸)
+    "구간": {"조건이 빠짐", "대상이 다름"},
     # 배우자를 물었는데 아내 · 남편 한쪽 표로 답하고 첫 줄에 밝힘 (dynamic_indicator._spouse_side)
     "배우자": {"조건이 빠짐", "대상이 다름"},
 }
+
+
+async def _each_instead(res: dict, question: str) -> dict | None:
+    """거절 사유 분류가 '함께 집계한 표 없음'으로 보고 두 조건을 각각 묻는 질문을 냈으면 조건마다의
+    값을 새로 계산해 나란히 보인다 (multi_indicator.each_instead). 계산하지 못하면 None"""
+    picked = (res.get("trace") or {}).get("refusal_reason") or {}
+    parts = picked.get("parts") or []
+    if len(parts) < 2:
+        return None
+    answers = []
+    for part in parts:
+        sub, _, _ = await _new(part, None)
+        answers.append((part, sub))
+    trace = res.setdefault("trace", {})
+    done = multi_indicator.each_instead(question, res.get("parsed") or {}, answers, trace, parts)
+    if done is None:
+        return None
+    flow.add("함께 집계한 표 없음", "조건마다의 값", " · ".join(parts))
+    return {**res, **done, "request_type": res.get("request_type"), "question": res.get("question")}
 
 
 def _disclosed_change(res: dict, verdict: dict) -> bool:
@@ -3804,6 +3880,21 @@ def _disclosed_change(res: dict, verdict: dict) -> bool:
     나눈 답은 값마다 같은 조건을 바꿨을 때 (substitute.common_change)"""
     cc = substitute.common_change(res.get("result")) or {}
     if verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set()):
+        return True
+    # 이유 이름표는 다르게 붙였지만('형태가 다름') 판정 글이 바꾼 값을 짚었다 ('청주시를 물었으나
+    # 충청북도 전체 값으로 답함'): 밝힌 대안에 관한 것이다
+    said = f"{verdict.get('missing') or ''} {verdict.get('reason') or ''}"
+    if (
+        cc.get("to")
+        and verdict.get("reason") in SHAPE_OR_TARGET
+        and str(cc["to"]).replace("년", "") in said
+    ):
+        return True
+    # 질문 조건보다 넓은 칸으로 답하고 밝혔다 (조정 이혼 → 재판이혼, di._mark_broader)
+    if (res.get("result") or {}).get("broader") and verdict.get("reason") in {
+        "조건이 빠짐",
+        "대상이 다름",
+    }:
         return True
     # 물은 기간의 끝이 연간 자료 뒤라 올해 월별 합 · 장래추계로 따로 채우고 첫 문장에 밝혔다
     # (qa._period_tail): 판정이 "실적 기간과 다르다"고 거는 것은 밝힌 대안이다
@@ -3838,7 +3929,11 @@ def _disclosed_missed(res: dict, verdict: dict) -> bool:
 
 def judgeable(res: dict) -> bool:
     """판정할 답: 새 질문 · 되묻기에 답해 완성된 질문 · 조건을 바꾼 이어 묻기에 값으로 답한 것.
-    이어 묻기는 그 말만으로는 질문 전체를 알 수 없어 앞 질문과 함께 판정한다(judge_question)"""
+    이어 묻기는 그 말만으로는 질문 전체를 알 수 없어 앞 질문과 함께 판정한다(judge_question).
+    함께 집계한 표가 없어 조건마다의 값으로 답한 대안은 판정하지 않는다 (판정은 늘 '두 조건을
+    함께 가진 수가 아니다'로 건다)"""
+    if (res.get("result") or {}).get("no_joint_each"):
+        return False
     if not (
         res.get("status") == "ok"
         and res.get("request_type") in (NEW, REPLY, CHANGE)
@@ -3880,9 +3975,13 @@ def judge_question(res: dict, state: dict | None, question: str) -> tuple[str, s
     표 찾기에는 이어받은 조건으로 만든 질문(search_question).
     짧은 말('부산은?')로 찾으면 앞 조건을 잃는다"""
     asked = res.get("question") or question
+    recent = (state or {}).get("recent") or []
+    if restated := res.get("follow_restated"):
+        # 다른 지표 이어 묻기('이혼은?'): 앞 대화의 지역 · 기간을 붙여 계산했다. 말만 보이면 판정이
+        # "단순히 건수를 물었는데 기간 변화로 답함"으로 막는다
+        return (f"{recent[-1]} → 이어서: {question}" if recent else restated), restated
     if res.get("request_type") != CHANGE or asked != question:
         return asked, asked
-    recent = (state or {}).get("recent") or []
     shown = f"{recent[-1]} → 이어서: {question}" if recent else question
     searched = res.get("search_question") or inherited_question(res.get("parsed") or {}) or question
     return shown, searched
@@ -4050,23 +4149,19 @@ def _fix_cells(res: dict, tbl_id: str, missing: str) -> list[str]:
     표 이름은 보지 않는다: 여러 항목을 나열한 표 이름(출생아수 · 출생성비 …)이 맞는 칸까지 가린다"""
     dims, region_dim, _ = dynamic_indicator.schema(tbl_id)
     used = _used_codes(res, tbl_id, dims)
-    topic = search_norm((res.get("parsed") or {}).get("indicator") or "")
+    topic = indicators._norm((res.get("parsed") or {}).get("indicator") or "")
     by_no = {d.no: d for d in dims}
     out = []
     for no, codes in dynamic_indicator._text_hits(missing, dims, {region_dim}).items():
         for code in codes:
             name = by_no[no].codes[code]
-            n = search_norm(_UNIT_TAIL.sub("", name))
+            n = indicators._norm(_UNIT_TAIL.sub("", name))
             if (no, code) in used or not n or len(by_no[no].codes) == 1:
                 continue  # 칸이 하나뿐인 분류는 다시 고를 칸이 없다 (계산 기록에도 안 남는다)
             if topic and (n in topic or topic in n):
                 continue
             out.append(name)
     return out
-
-
-def search_norm(text: str) -> str:
-    return re.sub(r"\s+", "", text or "")
 
 
 def repick_blocked(res: dict, verdict: dict) -> str | None:
@@ -4133,7 +4228,7 @@ async def repick_cells(
     out["hits"] = hits[:5]
     if checked is not None:
         out["check"] = checked.as_trace()
-    if calc and not any(word in search_norm(h) for word in calc for h in hits):
+    if calc and not any(word in indicators._norm(h) for word in calc for h in hits):
         return {**out, "cells": False, "fits": True, "blocked": f"계산이 필요한 지적 ({calc[0]})"}
     # 주제: 질문의 일상어('애 많이 낳는')가 칸에 글자로 안 닿아도, 판정 지적이 그 표의 칸을
     # 가리키면(합계출산율) 표는 맞다고 본다
@@ -4715,9 +4810,10 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
                 continue
             flow.add("다시 계산", "실패", f"{how}: 계산하지 못함 → 다음 행동")
             continue
-        if not no_value and same_numbers(cur.get("result"), again.get("result")):
-            # 다른 칸 · 표 · 계획으로 다시 했는데 숫자가 지금 답과 같다: 판정을 다시 부르지 않고
-            # 다음 행동으로 (같은 숫자를 다른 표에서 다시 가져온 경우)
+        if not no_value and same_answer(cur.get("result"), again.get("result")):
+            # 다른 칸 · 계획으로 다시 했는데 숫자도 출처 표도 지금 답과 같다: 판정을 다시 부르지
+            # 않고 다음 행동으로. 숫자가 같아도 출처 표가 바뀌었으면 다른 답이라 아래에서 다시
+            # 판정한다 (틀린 표의 답을 맞는 표에서 다시 계산한 답이 버려졌다, #297 리뷰)
             flow.add("다시 계산", "같은 답", f"{how}: 숫자가 지금 답과 같음 → 다음 행동")
             attempt["same"] = True
             continue
@@ -4854,6 +4950,9 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
             "same_value": (res.get("result") or {}).get("value"),
         }
         return False
+    if _exact_over_alternative(res, computed):
+        trace["dynamic_kept"] = {"indicator": parsed.get("indicator"), "kept": "exact"}
+        return False
     months = _monthly_scope(res.get("result") or {})
     if (
         res.get("status") == "ok"
@@ -4889,10 +4988,22 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
     return True
 
 
+def _exact_over_alternative(res: dict, computed: dict | None) -> bool:
+    """사전 답은 물은 조건 그대로 값을 냈는데 다른 표는 조건을 바꿔서야(대안 답변) 값을 냈는가.
+    그러면 사전 답을 둔다 ('중년층 인구': 사전 40~64세 값 · 표 40~59세 대안)"""
+    return (
+        res.get("status") == "ok"
+        and not substitute.common_change(res.get("result"))
+        and (computed or {}).get("status") == "ok"
+        and bool(substitute.common_change((computed or {}).get("result")))
+    )
+
+
 def _dictionary_kept_without_value(res: dict, found: dict | None) -> str | None:
     """다른 표가 값을 못 냈을 때 둘 사전 답의 종류. 없으면 None (전처럼 표 결과로 바꾼다)
 
-    - changed_condition: 그해에 없던 지역이라 연도를 바꾼 대안 답변
+    - changed_condition: 그해에 없던 지역이라 연도를 바꾼 대안 답변 (그 뒤 사전 자료가 그해부터라
+      한 번 더 바꿨어도)
     - suggestion: 아직 없는 해를 장래추계 값으로 대신한 답
     - 거절 status: 다른 표도 못 찾았을 때, 지표와 상관없이 참인 사유만 (그해에 없던 지역 ·
       올해보다 뒤의 해)
@@ -4903,7 +5014,10 @@ def _dictionary_kept_without_value(res: dict, found: dict | None) -> str | None:
     status = res.get("status")
     result = res.get("result") or {}
     changed = result.get("changed_condition") or {}
-    if status == "ok" and changed.get("because") == "region_not_in_year":
+    if status == "ok" and "region_not_in_year" in (
+        changed.get("because"),
+        changed.get("first_because"),
+    ):
         return "changed_condition"
     if status == "out_of_range" and (result.get("suggestion") or {}).get("status") == "ok":
         return "suggestion"
@@ -4988,6 +5102,17 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
         return False
     if need and need.get("same_one"):
         res.setdefault("trace", {})["asked_gap"] = need  # 이름만 다른 같은 대상으로 봤다
+    if need and need.get("same"):
+        # 글자 · 규칙은 다르다 했지만 뜻으로 같은 대상인지 물은 짝 (ASKED_SAME_LLM): 빠진 것이
+        # 없어도 무엇을 같다 · 다르다고 봤는지 남긴다
+        res.setdefault("trace", {})["asked_same"] = need["same"]
+        flow.add(
+            "질문 분해",
+            "뜻 맞추기",
+            " · ".join(
+                f"'{x['span']}' {'=' if x['answered'] else '≠'} {x['answer']}" for x in need["same"]
+            )[:200],
+        )
     if not need or not (need["missing"] or need["out"] or need.get("extra")):
         return False
     trace = res.setdefault("trace", {})
@@ -5053,6 +5178,10 @@ async def _fill_missing(
         trace["asked_dropped"] = [name for name, _ in have if name in drop]
         have = kept
     cells = {multi_indicator._cell_key(r["result"]) for _, r in have}
+    values: dict[tuple, list[str]] = {}
+    for name, r in have:
+        if v := _value_key(r.get("result") or {}):
+            values.setdefault(v, []).append((r.get("result") or {}).get("indicator") or name)
     added: list[tuple[str, dict]] = []
     missed: list[tuple[str, dict | None]] = []
     for span in spans:
@@ -5066,7 +5195,16 @@ async def _fill_missing(
         if cell and cell in cells:
             trace.setdefault("asked_same_cell", []).append(span)
             continue
+        value = _value_key((computed or {}).get("result") or {})
+        new_names = [span, ((computed or {}).get("result") or {}).get("indicator")]
+        if value and any(not _surely_other(new_names, n) for n in values.get(value, [])):
+            # 표는 달라도 같은 지역 · 같은 해의 같은 값이다: 두 번 말하지 않는다. 서로 다른 사전
+            # 지표(출생아 수 5명 · 사망자 수 5명)는 숫자가 같아도 다른 값이라 둘 다 남긴다
+            trace.setdefault("asked_same_value", []).append(span)
+            continue
         cells.add(cell)
+        if value:
+            values.setdefault(value, []).append(new_names[1] or span)
         added.append((span, computed))
     both = (
         multi_indicator.side_by_side(asked, parsed, [*have, *added], trace, allow_partial=True)
@@ -5083,6 +5221,25 @@ async def _fill_missing(
     for span, found in missed:
         res["answer"] = f"{res.get('answer') or ''}\n※ {_also_asked_note(span, found)}"
         res["also_missing"] = res.get("also_missing") or span
+
+
+def _value_key(result: dict) -> tuple | None:
+    """값 하나짜리 답의 (지역, 연도, 단위, 값). 값이 하나가 아니면(추이 · 순위 · 나눈 답) None"""
+    value = result.get("value")
+    if isinstance(value, bool) or not isinstance(value, int | float) or result.get("series"):
+        return None
+    return (result.get("region"), result.get("year"), result.get("unit"), round(float(value), 4))
+
+
+def _surely_other(new_names: list[str | None], answered: str | None) -> bool:
+    """새로 구한 값(물은 구절 · 그 값의 지표 이름)과 이미 답한 지표가 서로 다른 사전 지표인가.
+    한쪽이라도 사전 이름이 아니면(표 경로가 지은 이름 · 일상어) 모른다 → False"""
+    from app.agent import plan as planner
+
+    have = planner.dict_name(answered)
+    if not have:
+        return False
+    return any((name := planner.dict_name(n)) and name != have for n in new_names if n)
 
 
 def _over_limit_note(spans: list[str], limit: int) -> str:
@@ -5172,6 +5329,20 @@ def same_numbers(a: dict | None, b: dict | None) -> bool:
         return True
     na, nb = _numbers(a), _numbers(b)
     return na is not None and na == nb
+
+
+def _source_tables(result: dict | None) -> frozenset:
+    """결과가 값을 읽은 통계표들 (지표 · 지역마다 나눈 답은 부분마다)"""
+    return frozenset(
+        str(p.get("tbl_id") or p.get("source"))
+        for p in answer_judge.leaves(result or {})
+        if p.get("tbl_id") or p.get("source")
+    )
+
+
+def same_answer(a: dict | None, b: dict | None) -> bool:
+    """다시 계산한 답이 지금 답과 같은 답인가: 숫자가 같고 값을 읽은 통계표도 같다"""
+    return same_numbers(a, b) and _source_tables(a) == _source_tables(b)
 
 
 def _one_indicator(computed: dict | None) -> bool:
@@ -5274,6 +5445,8 @@ async def handle(
         read = res.pop(CHART_READ, None)
         await _attach_tables(res, state, asked, user_id)
         await refusal.finalize(res, asked)
+        if res.get("status") == "no_joint_table" and (each := await _each_instead(res, asked)):
+            res, sources = each, each.get("sources") or {}
         await _judged(res, state, asked, user_id)
         if res.get("status") in UNCOMPUTED:
             computing = [c for c in calls if c.get("stage") not in AFTER_ANSWER_STAGES]

@@ -78,10 +78,18 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         # 낮은 순 순위의 앞 N곳은 하위 N곳이다. '상위'로 적으면 판정이 "하위를 물었는데 상위를
         # 답함"으로 막는다
         end = "하위" if "낮은" in order else "상위"
+        total = p.get("total_regions")
         line = (
             f"형태: {p.get('level') or ''} 순위 ({order}), "
-            f"전체 {p.get('total_regions')}곳 중 {end} {shown}곳을 답함 (위에서부터 {names})"
+            f"전체 {total}곳 중 {end} {shown}곳을 답함 (위에서부터 {names})"
         )
+        if total and shown >= total:
+            # 모든 지역의 값을 정렬해 보인 답 ('시도별 고령인구 비율'): '순위'로만 적으면 판정이
+            # "비율 값을 물었으나 순위 형태로 답함"으로 막는다
+            line = (
+                f"형태: {p.get('level') or ''}별 값 전부 — {total}곳 모두의 값을 {order}으로 "
+                f"정렬해 보임 (지역마다 값을 답함, 위에서부터 {names})"
+            )
         if len(tied) > 1:
             # 값이 같아 공동 1위인 지역들: "하나를 물었는데 둘을 답함"으로 막지 않게
             line += f" — 1위 {len(tied)}곳은 값이 같은 공동 1위"
@@ -174,11 +182,17 @@ def _parts_shape(done: dict[str, Any]) -> list[str]:
             f"{done['diff']} 많음{times}",
             *period,
         ]
-    shown = ", ".join(str(x) for x in done.get("labels") or [])
+    labels = [str(x) for x in done.get("labels") or []]
+    values = [str(x) for x in done.get("values") or []]
+    if len(values) == len(labels):
+        labels = [f"{a} {b}" for a, b in zip(labels, values, strict=True)]
+    shown = ", ".join(labels)
     dim = f"{done['dim']} " if done.get("dim") else ""
+    # 값은 구분마다 그 칸의 수다: 지표 이름('인구')만 보고 전체 합계로 답했다고 읽지 않게
+    each = f" — 값은 {dim.strip()} 칸마다의 수 (전체 합계 아님)" if dim else ""
     return [
-        f"형태: {dim}구분별 순위 (값이 큰 순), {done.get('of')}개 중 상위 {done.get('top')}개를 "
-        f"답함 ({shown})",
+        f"형태: {dim}구분별 순위 (값이 큰 순){each}, {done.get('of')}개 중 상위 "
+        f"{done.get('top')}개를 답함 ({shown})",
         *period,
     ]
 
@@ -239,6 +253,10 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         one.append(f"계산: {share.get('base')} 값으로 나눈 비율 {share.get('value')}%")
     if p.get("unit"):
         one.append(f"단위: {p['unit']}")
+    from app.services import indicators
+
+    if times := indicators.times_text(str(p.get("indicator") or ""), p.get("value")):
+        one.append(f"배수: {times} (값 ÷ 100, 답에 함께 적음)")
     if "부부 단위" not in notes and "남편" in formula and "아내" in formula:
         # 표 경로가 부부 혼인 · 이혼 표에서 남편 쪽 · 아내 쪽 총계 칸을 함께 고른 답: 판정이
         # "둘 중 하나를 고르거나 합쳐야 함"으로 막지 않게. 둘은 같은 전체 건수다
@@ -407,8 +425,9 @@ def user_text(
     parsed: dict[str, Any] | None,
     result: dict[str, Any] | None,
     today: date | None = None,
+    scope: str = "",
 ) -> str | None:
-    """판정에 보내는 글. 요약할 답이 없으면 None"""
+    """판정에 보내는 글. 요약할 답이 없으면 None. scope 는 table_scope 가 만든 줄"""
     summary = describe(result, parsed)
     if not summary:
         return None
@@ -428,6 +447,8 @@ def user_text(
     lines += ["결과: 답함", summary]
     if get_settings().judge_sibling_cells and (cells := total_cell_siblings(result)):
         lines.append(cells)
+    if scope:
+        lines.append(scope)
     return "\n".join(lines)
 
 
@@ -488,19 +509,63 @@ async def _ask(text: str) -> dict[str, Any] | None:
     result = await search_llm.GemmaClient(retry_waits=()).chat(
         MODEL,
         [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
-        thinking={"effort": "none"},
-        maxCompletionTokens=MAX_TOKENS,
-        temperature=0,
-        responseFormat={"type": "json", "schema": SCHEMA},
+        **search_llm.json_options(SCHEMA, MAX_TOKENS),
     )
     return llm_json.loads(result.content)[0]
+
+
+MAX_SCOPE_LINES = 2
+MAX_SCOPE_TABLES = 3  # 나눠 답한 결과에서 집계 대상 줄을 붙일 통계표 수
+
+
+def scope_line(table: dict[str, Any] | None) -> str:
+    """통계표 한 건의 집계 대상 안내(통계표 주석에서 뽑은 줄)를 판정 입력 한 줄로"""
+    from app.services import notices
+
+    lines = notices.scope(table)[:MAX_SCOPE_LINES] if table else []
+    if not lines:
+        return ""
+    return "이 통계표가 세는 대상 (통계표 주석): " + " / ".join(lines)
+
+
+async def table_scope(result: dict[str, Any] | None) -> str:
+    """표에서 바로 계산한 답(사전에 없는 지표)이 쓴 통계표의 집계 대상 줄. 판정은 표 이름만
+    봐서 표가 무엇을 세는지 모른다: 질문은 '90일 초과 체류'인데 '체류기간 1년 초과'를 세는
+    표의 값을 통과시켰다 (12/01). 사전 답 · 못 찾은 표 · 주석에 집계 대상이 없는 표는 빈 글"""
+    if not get_settings().judge_table_scope:
+        return ""
+    # 지표마다 나눠 답한 결과는 표가 부분마다 있다: 맨 위만 보면 다른 지표와 함께 물은 답에서
+    # 집계 대상 줄이 빠진다
+    parts = [p for p in leaves(result or {}) if p.get("tbl_id") and p.get("method") == "dynamic"]
+    if not parts:
+        return ""
+    try:
+        from app.services import search
+
+        tables = await search.load_tables()
+    except Exception as e:
+        logger.warning("판정 입력의 집계 대상 줄 생략: %s: %s", type(e).__name__, e)
+        return ""
+    by_id = {t.get("tbl_id"): t for t in tables}
+    lines: list[str] = []
+    seen: set[str] = set()
+    for p in parts:
+        if p["tbl_id"] in seen:
+            continue
+        seen.add(p["tbl_id"])
+        if not (line := scope_line(by_id.get(p["tbl_id"]))):
+            continue
+        # 부분이 여럿이면 어느 지표의 표인지 붙인다
+        name = p.get("indicator") or p.get("subject")
+        lines.append(f"[{name}] {line}" if len(parts) > 1 and name else line)
+    return "\n".join(lines[:MAX_SCOPE_TABLES])
 
 
 async def verdict(
     question: str, parsed: dict[str, Any] | None, result: dict[str, Any] | None
 ) -> dict[str, Any] | None:
     """이 답의 판정 {"reason", "missing", "verdict", "ms"}. 판정하지 못하면 None (답은 그대로)"""
-    text = user_text(question, parsed, result)
+    text = user_text(question, parsed, result, scope=await table_scope(result))
     if text is None:
         return None
     start = time.perf_counter()

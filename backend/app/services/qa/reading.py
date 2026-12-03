@@ -14,9 +14,12 @@ from app.services.qa.patterns import (
     BOTH_ENDS,
     CAUSAL,
     CHANGE_ASK,
+    CHANGE_RANK,
+    CHANGED,
     DIRECTION_WORDS,
     FOCUS_WORDS,
     FUTURE_WORDS,
+    JUDGE_CHANGE,
     LATEST,
     LATEST_KINDS,
     LEVEL_CITY,
@@ -37,9 +40,18 @@ from app.services.qa.patterns import (
     THESE_DAYS,
     TOP_N,
     UNTIL,
+    WHICH_LARGER,
     YEAR,
     YEAR_EXTREME,
 )
+
+
+def _said_years(question, parsed):
+    """질문의 말이 가리키는 연도: 숫자 연도와 낱말 시점('내년' · '3년 뒤')을 푼 해"""
+    years = [int(y) for y in YEAR.findall(question)]
+    for ref in parsed.get("time_refs") or []:
+        years += [ref[k] for k in ("year", "start", "end") if isinstance(ref.get(k), int)]
+    return years
 
 
 def _read_question(question, parsed, fix):
@@ -67,8 +79,9 @@ def _read_question(question, parsed, fix):
     predicts = PREDICT.search(question) or PREDICT_GUESS.search(question)
     if predicts and kind not in ("other", "parse_error"):
         lo, hi = indicators._data_years()
-        years = [y for y in (parsed.get("year"), parsed.get("end_year")) if y]
-        if not any(y > hi for y in years):
+        # 미래 연도는 질문 이해의 연도가 아니라 질문의 말에서 센다: 이 단계는 '내년' 같은 낱말
+        # 시점을 연도로 고치기 전이라, 질문 이해가 적은 연도에 기대면 판단이 흔들린다
+        if JUDGE_CHANGE.search(question) or not any(y > hi for y in _said_years(question, parsed)):
             parsed["prediction"] = True
     if (
         guess
@@ -101,6 +114,18 @@ def _read_question(question, parsed, fix):
     if PER_YEAR.search(question):
         asked["per_year"] = True
     by_year = {"extreme", "streak", "rebound", "per_year"} & set(asked)
+    if (
+        kind == "value"
+        and not by_year
+        and CHANGED.search(question)
+        and not RANK_ASK.search(question)
+        and not CHANGE_RANK.search(question)
+        and len(parsed.get("regions") or []) <= 1
+    ):
+        # '작년에 몇 명이나 늘었어?' · '요새 많아졌어?': 한 시점의 값이 아니라 그동안 바뀐 정도다.
+        # 기간은 아래 시점 보정이 정한다 (낱말 시점 하나면 그해의 전년 대비, 없으면 최근 추이)
+        fix("type", "trend", "바뀐 정도를 물음")
+        kind = "trend"
     if not fixed_end and (m := RECENT.search(question)):
         asked["recent"] = int(m[2])
     elif (
@@ -183,6 +208,8 @@ def _read_question(question, parsed, fix):
             fix("end_year", year, "전년 대비")
     if RATIO_ASK.search(question):
         asked["ratio"] = True
+    if WHICH_LARGER.search(question):
+        asked["which_larger"] = True
     parsing._add_survey_conditions(question, parsed, asked)
     focus = [label for word, label in FOCUS_WORDS.items() if word in question]
     if focus:
@@ -190,8 +217,10 @@ def _read_question(question, parsed, fix):
     if asked:
         parsed["asked"] = asked
 
+    # 변화를 묻지 않는데 추이로 읽은 것도 순위다 ('작년에 … 제일 많이 남는 시도 3곳')
+    readable = ("value", "compare") + (() if CHANGE_ASK.search(question) else ("trend",))
     if (
-        parsed.get("type") in ("value", "compare")
+        parsed.get("type") in readable
         and RANK_ASK.search(question)
         and not by_year
         and len(parsed.get("regions") or []) <= 1

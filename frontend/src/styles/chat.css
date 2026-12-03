@@ -487,6 +487,15 @@ body.resizing { cursor: col-resize; user-select: none; }
 .chart-cell-change { flex: none; color: var(--ink); font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .chart-cell-value { margin: 0; color: var(--muted); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
 
+.map { display: grid; gap: 8px; }
+.map-frame { position: relative; }
+.map-frame svg { display: block; width: 100%; max-height: 440px; margin: 0 auto; }
+.map-frame path { cursor: default; }
+.map-tip { position: absolute; transform: translate(12px, -50%); pointer-events: none; white-space: nowrap; z-index: 1; }
+.map-key-empty { box-shadow: inset 0 0 0 1px var(--line); }
+.map-source { margin: 0; color: var(--muted); font-size: 11px; line-height: 16px; }
+.map-loading { min-height: 120px; display: grid; place-items: center; }
+
 .chart-table { width: 100%; border-collapse: collapse; font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .chart-table th, .chart-table td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: right; }
 .chart-table th:first-child { text-align: left; }
