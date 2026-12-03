@@ -57,7 +57,7 @@ def _source(
     src = qa.sources(result)
     tbl_id = src[0]["tbl_id"] if src else None
     if not tbl_id:
-        return None, {}, {}, {}, set()
+        return None, {}, {}, {}, {}
     sp = _spec_for(parsed, tbl_id, result)
     source = next((s for s in sp.get("sources") or [] if s.get("table") == tbl_id), {})
     sex = result.get("sex") or parsed.get("sex") or "계"
@@ -82,17 +82,28 @@ def _source(
     return tbl_id, forced, decided, sp, _split_dims(tbl_id, qa._leaves(result)[0], source)
 
 
-def _split_dims(tbl_id: str, result: dict, source: dict) -> set[int]:
+def _split_dims(tbl_id: str, result: dict, source: dict) -> dict[int, set[str]]:
     """구성 답이 항목으로 나눠 보인 표의 분류 번호. 그 분류 전체를 가리키는 조건('연령대별')은
     사전 답이 담은 것이다 ('연령대별 인구 구성비'를 유소년 · 생산연령 · 고령 구성으로 냈으면
     '연령대'는 쓰지 않은 칸이 아니다)"""
     if not result.get("parts"):
-        return set()
+        return {}
     from app.services import dynamic_indicator as di
     from app.services import lookup
 
     if col := source.get("parts_dim"):
-        return {lookup._dim_no(col)}
+        # 구성 답이 보인 항목(첫째 · 둘째 …)의 코드: 그 항목 하나를 짚은 말도 사전 답이 담은 것이다.
+        # 답에 실제로 실린 항목만이다: 빼기로 한 항목('미상' · '기타') · 값이 없는 항목 · 상위
+        # N개 밖의 항목은 답에 없으니 그것을 짚은 말은 담지 않은 것이다
+        no = lookup._dim_no(col)
+        labels = {p.get("label") for p in result["parts"]}
+        if groups := source.get("parts"):
+            shown = {c for label, codes in groups.items() if label in labels for c in codes}
+        else:
+            codes = next((d.codes for d in di.schema(tbl_id)[0] if d.no == no), {})
+            total = source.get("parts_total")
+            shown = {c for c, name in codes.items() if name in labels and c != total}
+        return {no: shown}
 
     dims, region_dim, _ = di.schema(tbl_id)
     # 인구 구성(indicators.composition)은 by로 성별 또는 연령대를 나눈다. 표에서 그 분류를 찾는
@@ -102,8 +113,8 @@ def _split_dims(tbl_id: str, result: dict, source: dict) -> set[int]:
     elif result.get("by") == "age":
         found = (d for d in dims if d.no not in (0, region_dim) and d.is_age() and d.total())
     else:
-        return set()
-    return {d.no for d in [next(found, None)] if d is not None}
+        return {}
+    return {d.no: set() for d in [next(found, None)] if d is not None}
 
 
 def _indicator_words(sp: dict, parsed: dict) -> list[str]:
@@ -128,11 +139,12 @@ def _ignored(
     tbl_id: str,
     decided: dict[int, set[str]],
     words: list[str],
-    split: set[int] = frozenset(),
+    split: dict[int, set[str]] | None = None,
 ) -> list[str]:
     from app.services import dynamic_indicator as di
 
     names = {d.no: d.name for d in di.schema(tbl_id)[0]}
+    split = split or {}
     out = []
     for x in b.bound:
         if x.dim is None or x.dim == 0:
@@ -141,6 +153,8 @@ def _ignored(
             continue
         if x.by == "dim" and x.dim in split:
             continue
+        if x.codes and set(x.codes) <= split.get(x.dim, set()):
+            continue  # 구성 답이 나눠 보인 항목 가운데 하나를 짚은 말
         if x.dim in decided:
             if x.by != "dim" and set(x.codes or []) <= decided[x.dim]:
                 continue

@@ -298,3 +298,32 @@ def test_plural_word_is_part_of_the_indicator() -> None:
     words = dict_binding._indicator_words({"name": "노령화지수", "aliases": ["노인 대 아이"]}, {})
     assert dict_binding._in_indicator("아이들", words)
     assert not dict_binding._in_indicator("학생들", words)
+
+
+def test_word_naming_one_shown_part_of_a_composition_is_not_an_unused_cell(monkeypatch) -> None:
+    """구성 답이 나눠 보인 항목(첫째 · 둘째 …) 가운데 하나를 짚은 말은 사전 답이 담은 것이다.
+    보이지 않은 칸을 짚었으면 여전히 넘긴다"""
+    from types import SimpleNamespace as NS
+
+    order = Dim(2, "출산순위별", {"00": "계", "01": "1아", "02": "2아", "09": "미상"})
+    dims = [Dim(0, "항목", {"T1": "출생아수"}), order]
+    monkeypatch.setattr(d, "schema", lambda tbl_id: (dims, None, "시도"))
+    # 표의 칸 이름 그대로 보이는 구성: 답에 실린 항목만이다. 빼기로 한 '미상'(exclude_labels) ·
+    # 값이 없어 빠진 항목은 답에 없으니 보인 것이 아니다 (합계 칸도 아니다)
+    plain = {"parts": [{"label": "1아"}, {"label": "2아"}]}
+    shown = dict_binding._split_dims("DT_X", plain, {"parts_dim": "c2", "parts_total": "00"})
+    assert shown == {2: {"01", "02"}}
+    # 칸을 묶어 이름 붙인 구성: 답에 실린 묶음의 칸만이다
+    result = {"parts": [{"label": "첫째"}, {"label": "둘째"}]}
+    grouped = {"parts_dim": "c2", "parts_total": "00", "parts": {"첫째": ["01"], "둘째": ["02"]}}
+    assert dict_binding._split_dims("DT_X", result, grouped) == {2: {"01", "02"}}
+    only_first = {"parts": [{"label": "첫째"}]}
+    assert dict_binding._split_dims("DT_X", only_first, grouped) == {2: {"01"}}
+
+    def bound(code):
+        b = NS(bound=[NS(dim=2, by="word", codes=[code], value=order.codes[code], cond="word")])
+        split = dict_binding._split_dims("DT_X", result, grouped)
+        return dict_binding._ignored(b, "DT_X", {}, [], split)
+
+    assert bound("01") == []
+    assert any("지표 사전이 쓰지 않는 칸" in r for r in bound("09"))

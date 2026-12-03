@@ -1561,6 +1561,23 @@ def districts(region):
     )
 
 
+# 시도 가운데 한 종류만 보는 순위 단위: 이름 끝으로 고른다 ('도' = 도 · 특별자치도, 특별시 ·
+# 광역시 · 특별자치시는 빠진다). '시' 단위(전국 시군구 가운데 시)와 같은 방식이다
+SIDO_KINDS = {"도": "%도", "광역시": "%광역시"}
+RANK_LEVELS = ("시도", "시군구", "시", *SIDO_KINDS)
+
+
+def sido_level(level) -> bool:
+    """순위 대상이 시도인가 (시도 전체 또는 그 가운데 도 · 광역시)"""
+    return level == "시도" or level in SIDO_KINDS
+
+
+def rank_level(level) -> str:
+    """순위 결과에 적을 단위 이름. 모르는 값은 실제로 순위를 매긴 단위(시군구)로 적는다:
+    받은 값을 그대로 적으면 시군구 순위를 '도 순위'라고 말하게 된다"""
+    return level if level in RANK_LEVELS else "시군구"
+
+
 def rank_where(level, sido=None, within=None):
     if within:
         # 시 안의 일반구 목록 ('수원시 구별'): 범위를 그 시로 좁힌다
@@ -1571,6 +1588,12 @@ def rank_where(level, sido=None, within=None):
         return where, [w["region_code"][:4] + "%"], f"{w['display']} 구"
     if level == "시도":
         where, params, scope = "r.kind = '시도'", [], "시도"
+    elif level in SIDO_KINDS:
+        where, params, scope = (
+            "r.kind = '시도' and r.region_name like ?",
+            [SIDO_KINDS[level]],
+            level,
+        )
     elif level == "시":
         where, params, scope = "r.is_basic and r.region_name like '%시'", [], "시"
     else:
@@ -1681,7 +1704,7 @@ def rank(
         ind,
         year=year,
         sex=sex,
-        level="구" if within else level,
+        level="구" if within else rank_level(level),
         order="낮은 순" if ascending else "높은 순",
         total_regions=len(items),
         ranking=items[:top] if top else items,
