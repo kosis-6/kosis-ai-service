@@ -195,7 +195,9 @@ def correct(question, parsed, today=None):
         parsed["age_group"] = {"expr": group.expr, "range": group.label(), "basis": group.basis}
         ages = [[group.lo, group.hi]]
         parsed["ages"] = ages
-    elif born := slots.birth_spans(question):
+    elif (born := slots.birth_spans(question)) and not _about_births(parsed):
+        # 출생을 세는 지표('○○년생이 몇 명 태어났나')는 출생 연도가 곧 조회 연도다:
+        # 나이로 돌리지 않는다
         said = [int(y) for y in YEAR.findall(question)]
         parsed["born"] = {"expr": slots.birth_expr(question), "spans": [list(b) for b in born]}
         bands = slots.birth_ages(born, max(said) if said else today.year - 1)
@@ -496,6 +498,8 @@ def correct(question, parsed, today=None):
         if parsed.get("year"):
             fix("year", None, "질문의 연대")
     born = slots.birth_years(question) - {int(y) for y in YEAR.findall(question)}
+    if _about_births(parsed):
+        born = set()  # 출생 지표는 '년생'의 연도가 조회 연도 (지우지 않는다)
     born_keys = [k for k in ("year", "start_year", "end_year") if parsed.get(k) in born]
     for key in born_keys:
         fix(key, None, "'년생'은 출생 연도 → 자료 마지막 해")
