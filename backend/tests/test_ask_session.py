@@ -1698,6 +1698,9 @@ CLARIFY_OPTIONS = ["전체", "기타", "혼인 귀화자", "전체", "남", "여
         "2007~2015년판",
         "혼인 귀화자, 여, 2010년",
         "혼인 귀화자 여자로 해줘",
+        "전체, 여자, 2016년부터 2020년까지",
+        "혼인 귀화자, 최근 5년",
+        "최근 3년",
         "아무거나",
         "상관없어요",
     ],
@@ -1719,6 +1722,34 @@ def test_choice_reply_reads_one_place_of_a_joined_option() -> None:
     options = ["서울·인천·경기", "강원"]
     assert s.is_choice_reply("서울·인천·경기", options)
     assert s.is_choice_reply("인천", options)
+
+
+@pytest.mark.parametrize(
+    ("chosen", "kind", "expected", "shown"),
+    [
+        ({"year": 2007, "year_end": 2015}, "value", ("trend", 2007, 2015, None), "2007~2015년"),
+        ({"recent": 5}, "value", ("trend", None, None, 5), "최근 5년"),
+        ({"year": 2015, "year_end": None}, "value", ("value", None, None, None), "2015년"),
+        ({"year": 2007, "year_end": 2015}, "rank", ("rank", None, None, None), "2007~2015년"),
+    ],
+)
+def test_period_chosen_in_the_card_is_the_period_of_the_answer(
+    chosen, kind, expected, shown
+) -> None:
+    found = {"parsed": {"conditions": chosen}, "recommendations": [{"tbl_nm": "고른 표"}]}
+    parsed = s._with_chosen_period({"type": kind, "indicator": "귀화자"}, found)
+    recent = (parsed.get("asked") or {}).get("recent")
+    assert (parsed["type"], parsed.get("start_year"), parsed.get("end_year"), recent) == expected
+    assert s._table_choice_text({"type": kind}, found) == f"{shown}, '고른 표' 통계표로"
+
+
+def test_conditions_chosen_in_the_card_are_not_shown_as_defaults() -> None:
+    pending = {"original_question": "국적 취득한 외국인 통계", "parsed": {"type": "value"}}
+    chosen = {"year": 2007, "year_end": 2015, "sex": "전체"}
+    sources = s._chosen_sources(pending, {"parsed": {"conditions": chosen}})
+    assert sources == {"indicator": "user", "regions": "default", "period": "user", "sex": "user"}
+    anything = s._chosen_sources(pending, {"parsed": {"conditions": {"year": None, "sex": None}}})
+    assert (anything["period"], anything["sex"]) == ("default", "default")
 
 
 def test_second_table_clarification_keeps_the_original_question(
