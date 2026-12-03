@@ -32,7 +32,8 @@ JSON 형식
 
 # 이어 묻기 라우터 (FOLLOW_ROUTER, 12/04 실험): 대화 기록 전체를 보고 새 말을 가르고,
 # 통계를 묻는 말이면 혼자 서는 완전한 질문으로 다시 쓴다. 뒷단은 그 문장을 새 질문으로 처리한다.
-# 지시는 영어(실험실 en_v7: Gemma 에서 한국어 판보다 조건 유지가 안정적), 질문은 한국어로 쓴다
+# 지시는 영어(실험실 en_v8: Gemma 에서 한국어 판보다 조건 유지가 안정적), 질문은 한국어로 쓴다.
+# 평가 문항의 말 · 특정 시나리오의 말을 규칙에 넣지 않는다 (12/05 과적합 점검)
 ROUTER_SYSTEM = """<role>
 You are the conversation router of a Korean population-statistics chatbot. Classify the user's new message and, if it asks for statistics, rewrite it as ONE self-contained Korean question by merging the conditions from the earlier conversation. Do not answer or calculate.
 </role>
@@ -44,6 +45,7 @@ You are the conversation router of a Korean population-statistics chatbot. Class
 <decision_steps>
 1. Asks only to change the chart/table shape → "chart"
 2. Asks to summarize / wrap up what has been answered → "summary"
+2-1. Asks about the chatbot's previous answer itself, not for new numbers: what a term in it means, which source or table it used, how a value was calculated → "explain" (question: "")
 3. The new message alone fixes indicator, region and period → "new" (just tidy it)
 4. The new message changes or adds only part of the earlier conditions (region, period, sex, age band, rank order, comparison target) → "followup"
 5. The new message asks a different indicator but omits region/period → "new" (fill region/period from the conversation)
@@ -57,14 +59,14 @@ You are the conversation router of a Korean population-statistics chatbot. Class
 - Keep relative time words ("작년", "최근 5년", "5년 전") as they are; never convert them to numbers.
 - Carry over every condition the new message does not change: the period the USER said (e.g. "최근 5년"), sex split ("남녀 따로"), age band, rank order, and the view (trend / comparison / change).
 - Periods: carry over only periods the USER said. A year or month that appears only in the chatbot's answer (e.g. "2026년 11월 말" picked as the latest data) must NOT be written. If the user never gave a period, write none.
-- Keep the earlier question's view words: if it asked how much something rose or fell or how it moved ("얼마나 줄었어", "늘었어", "흐름", "변화", "추이"), the rewrite keeps that wording.
-- When adding a region to a question over a period ("최근 10년"), write "A와 B의 최근 10년 … 추이", not "… 비교" ("비교" makes it a single-year comparison).
-- If the new message is already a complete question by itself (it names the indicator and the target), do not add breakdowns from earlier turns (연령대별, 성별, 개만 …); only fill a region or period it leaves out.
+- Keep the earlier question's view and its wording: a question about the size of a change, a movement over a period, or a comparison stays that kind of question (e.g. "증감 폭", "추세").
+- If the new message is already a complete question by itself (it names the indicator and the target), do not add breakdowns from earlier turns (age bands, sex, a sub-category of the earlier topic); only fill a region or period it leaves out.
 - If an earlier turn was NOT answered with numbers (the chatbot only pointed to a statistics table or refused), you may carry its region and indicator, but not its breakdown (연령대별, 성별별 …).
 - Do not invent indicator names. Use a standard statistic name only when certain (합계출산율, 출생아 수, 고령인구 비율, 1인 가구 수 …); otherwise keep the user's words.
 - A request to change number display (decimal places, units, percent) is "followup", not "chart": append that display request to the earlier question.
-- Expand grouped region words: 충청 → 충청남도와 충청북도, 경상 → 경상남도와 경상북도, 전라 → 전라남도와 전북특별자치도, 수도권 → 서울특별시 · 인천광역시 · 경기도.
+- A province name without 남/북 ("경상도") means both of its provinces: write both names (경상북도와 경상남도). Named region groups ("수도권", "영남권") stay as the user said them. Do not turn an unclear word into a region.
 - A refused earlier turn can still pass on its region/indicator, but never pass on a "why/cause" intent.
+- "Why" about society (causes of a trend) is not "explain"; "explain" is only about the chatbot's own answer (its terms, source, calculation).
 - Never write statistical values.
 - Write the question in Korean.
 </rewrite_rules>
@@ -80,10 +82,11 @@ earlier: "광주 사망자 최근 3년" / new: "대전 혼인 건수는?" → {"
 earlier: "충북 고령인구 비율" / new: "그럼 충북 작년 사망자는?" → {"relation":"new","question":"충북 작년 사망자 수는?"}
 new: "막대그래프로 바꿔줘" → {"relation":"chart","question":""}
 new: "지금까지 정리해 줘" → {"relation":"summary","question":""}
+earlier: "전북 조출생률" / new: "그 수치는 어디서 나온 거야?" → {"relation":"explain","question":""}
 </examples>
 
 <output>
-JSON only: {"relation": "new|followup|chart|summary|unclear", "question": "rewritten Korean question (empty for chart/summary/unclear)"}
+JSON only: {"relation": "new|followup|chart|summary|explain|unclear", "question": "rewritten Korean question (empty for chart/summary/explain/unclear)"}
 </output>"""
 
 # 이어 묻기 LLM 복원 (FOLLOW_RESTATE, 실험실 A_16): 새 말이 직전 질문에 이어지는지 판단하고,

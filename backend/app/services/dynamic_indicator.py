@@ -5122,6 +5122,66 @@ def _latest_filled_year(spec: dict, op: dict, region: str, sex: str, last: int) 
 
 
 def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
+    """칸 여럿의 합 · 비교 · 순위 · 목록. 지역을 여럿 물은 합 · 비교('충남과 충북 개 키우는 가구')는
+    지역마다 따로 계산해 나란히 답한다 (첫 지역만 계산해 나머지를 말없이 버렸다, 12/05)"""
+    regions = parsed.get("regions") or []
+    y0, y1 = parsed.get("start_year"), parsed.get("end_year")
+    many_years = bool(y0 and y1 and y0 < y1)
+    if len(regions) < 2 or spec["parts_op"]["op"] not in ("sum", "compare") or many_years:
+        return _parts_answer_one(parsed, spec, question)
+    each = [(r, _parts_answer_one({**parsed, "regions": [r]}, spec, question)) for r in regions]
+    done = [(r, x) for r, x in each if x["status"] == "ok"]
+    if not done:
+        return each[0][1]
+    return _regions_side_by_side(done, [r for r, x in each if x["status"] != "ok"], spec)
+
+
+def _regions_side_by_side(done: list, failed: list[str], spec: dict) -> dict:
+    """지역마다 계산한 칸 합 · 비교를 한 답으로 (첫 줄에 지역별 값, 아래에 지역별 내역)"""
+    first = done[0][1]["result"]
+    name, unit = first.get("indicator") or "", first.get("unit") or ""
+    year = first.get("year")
+
+    def val(v):
+        return qa._val(v, unit)
+
+    pairs = [(x["result"].get("region") or r, x["result"].get("value")) for r, x in done]
+    summed = (first.get("parts_op") or {}).get("op") == "sum"
+    labels = (first.get("parts_op") or {}).get("labels") or []
+    if summed and not spec["parts_op"].get("word") and len(labels) > 1:
+        name = f"{'·'.join(labels)} {name}"  # 한 지역 답처럼 더한 칸 이름을 앞에
+    if summed:
+        listed = ", ".join(f"{where} {val(v)}" for where, v in pairs)
+        text = f"{year}년 지역별 {name}: {listed}입니다."
+    else:  # 칸 비교: 값(차이)은 지역마다 아래에 적는다
+        text = f"{year}년 {qa._josa(name, '을를')} 지역별로 견줬습니다."
+    valued = [(w, v) for w, v in pairs if isinstance(v, (int, float))]
+    if len(valued) == 2 and summed:
+        (hw, hv), (lw, lv) = sorted(valued, key=lambda p: -p[1])
+        places = max(_decimals(hv), _decimals(lv))
+        times = f" ({round(hv / lv, 2)}배)" if lv else ""
+        text += f" {qa._josa(hw, '이가')} {lw}보다 {val(round(hv - lv, places))} 많습니다{times}."
+    if failed:
+        text += f" {qa._josa(', '.join(failed), '은는')} 같은 표에서 값을 찾지 못했습니다."
+    body, tail = [], []
+    for (where, _), (_, x) in zip(pairs, done, strict=True):
+        lines = x["answer"].split("\n")
+        keep = [ln for ln in lines[1:] if not ln.startswith(("출처:", "통계표:"))]
+        tail = [ln for ln in lines if ln.startswith(("출처:", "통계표:"))] or tail
+        body += [f"[{where}] {lines[0]}", *[ln for ln in keep if ln.strip()], ""]
+    result = qa._combine([x["result"] for _, x in done], by="region")
+    result.update(indicator=first.get("indicator"), unit=unit, year=year, method="dynamic")
+    return {
+        "status": "ok",
+        "answer": "\n".join([text, "", *body, *tail]).strip(),
+        "parsed": done[0][1]["parsed"],
+        "result": result,
+        "sources": qa.sources(first),
+        "trace": {},
+    }
+
+
+def _parts_answer_one(parsed: dict, spec: dict, question: str) -> dict:
     op = spec["parts_op"]
     region = (parsed.get("regions") or ["전국"])[0]
     year = parsed.get("year") or lookup._years(spec["sources"][0])[1]

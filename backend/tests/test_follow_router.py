@@ -99,3 +99,41 @@ def test_chart_without_readable_shape_goes_back_to_existing_path(monkeypatch) ->
     monkeypatch.setattr(s, "_follow_chat", chat)
     monkeypatch.setattr(s, "chart_request", lambda q: None)
     assert asyncio.run(s._routed(STATE, "다르게 보여 줘", None)) is None
+
+
+def test_explain_shows_basis_lines_of_last_answer(monkeypatch) -> None:
+    async def chat(prompt, system):
+        return '{"relation": "explain", "question": ""}'
+
+    last = {
+        **STATE["last"],
+        "answer": "값은 20.03%입니다.\n\n- 계산: A 1명 ÷ B 5명 × 100 = 20%\n※ 설명 줄\n출처: 표",
+    }
+    monkeypatch.setattr(s, "_follow_chat", chat)
+    res, _, _ = asyncio.run(s._routed({**STATE, "last": last}, "어떻게 계산했어?", None))
+    assert res["request_type"] == s.SOURCE
+    assert res["answer"].split("\n")[1:] == [
+        "- 계산: A 1명 ÷ B 5명 × 100 = 20%",
+        "※ 설명 줄",
+        "출처: 표",
+    ]
+
+
+def test_explain_without_basis_lines_goes_back_to_existing_path(monkeypatch) -> None:
+    async def chat(prompt, system):
+        return '{"relation": "explain", "question": ""}'
+
+    monkeypatch.setattr(s, "_follow_chat", chat)
+    assert asyncio.run(s._routed(STATE, "그건 뭐야?", None)) is None
+
+
+def test_refused_rewrite_falls_back_to_users_words(monkeypatch) -> None:
+    async def chat(prompt, system):
+        return '{"relation": "followup", "question": "다시 쓴 문장"}'
+
+    async def turn(state, question, selections=None, user_id=None):
+        return {"status": "out_of_scope", "answer": "범위 밖", "trace": {}}, {}, None
+
+    monkeypatch.setattr(s, "_follow_chat", chat)
+    monkeypatch.setattr(s, "_turn", turn)
+    assert asyncio.run(s._routed(STATE, "거기는?", None)) is None

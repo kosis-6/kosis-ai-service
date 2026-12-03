@@ -78,6 +78,19 @@ from app.services.qa.patterns import (
     YEAR_ASKED,
 )
 
+SPAN_KINDS = ("recent", "span", "span_from", "span_until", "until_now", "vs_now")
+
+
+def _over_period(parsed) -> bool:
+    """기간을 물었다: 상대 기간(최근 N년 · N년간 · ○년부터 · 지금까지)과 시작 해가 있거나,
+    시작 · 끝 해가 서로 다르다 ('2015년부터 2024년까지')"""
+    start, end = parsed.get("start_year"), parsed.get("end_year")
+    if not start:
+        return False
+    if end and end > start:
+        return True
+    return any(r.get("kind") in SPAN_KINDS for r in parsed.get("time_refs") or [])
+
 
 def _code_of(name):
     try:
@@ -606,6 +619,10 @@ def correct(question, parsed, today=None):
             and not parsed.get("group")
         ):
             fix("type", "value", "여러 지역의 합계를 물음")
+        elif parsed.get("type") == "compare" and _over_period(parsed):
+            # '최근 5년 A와 B 비교' · 'A와 B 10년간 변화 비교': 기간을 물었으니 한 해 비교가 아니라
+            # 지역마다 그 기간의 추이 (비교로 두면 기간을 버리고 마지막 해만 견줬다)
+            fix("type", "trend", "기간 동안 여러 지역을 견줌")
 
     names = measures.asked_indicators(question)
     if (

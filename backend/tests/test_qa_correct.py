@@ -2559,3 +2559,27 @@ def test_weight_or_more_is_not_read_as_triplets_or_more(question, indicator, mon
 def test_population_split_words_and_chart_words_are_not_indicators(question, llm, expected) -> None:
     p = qa.correct(question, parsed(**llm), TODAY)
     assert {k: p.get(k) for k in expected} == expected
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["최근 3년 광주와 대전 출생아 수 비교", "2015년부터 2024년까지 세종과 충북 인구 비교"],
+)
+def test_period_with_many_regions_is_trend_not_one_year_compare(question) -> None:
+    # 12/05: 기간 + '비교'면 유형이 compare 로 남아 기간을 버리고 마지막 해만 견줬다
+    p = parsed(
+        type="compare",
+        indicator="출생아 수" if "출생" in question else "총인구",
+        regions=["광주광역시", "대전광역시"],
+        start_year=2015,
+        end_year=2024 if "2024" in question else None,
+    )
+    out = qa.correct(question, p, today=TODAY)
+    assert out["type"] == "trend"
+
+
+def test_one_year_compare_of_regions_stays_compare() -> None:
+    p = parsed(
+        type="compare", indicator="출생아 수", regions=["광주광역시", "대전광역시"], year=2024
+    )
+    assert qa.correct("2024년 광주와 대전 출생아 수 비교", p, today=TODAY)["type"] == "compare"

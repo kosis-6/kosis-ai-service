@@ -27,6 +27,7 @@ from app.services import (
     charts,
     conversations,
     cross_indicator,
+    display,
     dynamic_indicator,
     figure,
     flow,
@@ -2327,7 +2328,9 @@ async def _restated(
     return res, sources, notice
 
 
-ROUTER_RELATIONS = {"new", "followup", "chart", "summary", "unclear"}
+ROUTER_RELATIONS = {"new", "followup", "chart", "summary", "explain", "unclear"}
+# 라우터 '설명'(직전 답의 용어 · 출처 · 계산을 물음): 직전 답에서 근거 줄만 모아 다시 보인다
+EXPLAIN_LINE = re.compile(r"^(※|- 계산:|출처:|통계표:)")
 # 라우터를 건너뛰는 되묻기: 이 되묻기의 답은 위의 전용 처리(연도 · 지역 · 표 고르기 · 지표)가 맡는다
 ROUTER_SKIPS_PENDING = {"year", "region", "table", "indicator"}
 
@@ -2356,12 +2359,22 @@ def wants_router(state: dict | None, selections: dict | None) -> bool:
     return ((state or {}).get("pending") or {}).get("missing") not in ROUTER_SKIPS_PENDING
 
 
+def explain_text(last: dict) -> str | None:
+    """직전 답의 근거 줄(계산 · '※' 설명 · 출처 · 통계표). 없으면 None"""
+    answer = (last.get("answer") or "").split("\n")
+    lines = [ln.strip() for ln in answer if EXPLAIN_LINE.match(ln.strip())]
+    if not lines:
+        return None
+    return "\n".join(["직전 답의 계산과 근거입니다.", *dict.fromkeys(lines)])
+
+
 async def _routed(
     state: dict, question: str, user_id: int | None
 ) -> tuple[dict, dict, str | None] | None:
     """FOLLOW_ROUTER: 대화 기록 전체를 LLM 에 주고 새 말을 가른다.
     · chart: 직전 차트를 그 모양으로 (모양을 못 읽으면 기존 경로)
     · summary: 답이 여럿이면 대화 정리, 하나면 직전 답 요약
+    · explain: 직전 답의 근거 줄(계산 · 용어 설명 · 출처)
     · new · followup: 다시 쓴 완전한 질문을 앞 대화 없이(새 질문 경로 전체) 처리
     · unclear · 실패: None → 기존 경로"""
     try:
@@ -2379,12 +2392,21 @@ async def _routed(
     if relation == "summary" and last.get("answer"):
         if len(state.get("history") or []) > 1:
             return await _talk_summary(state, question, user_id)
-        return _reuse(state, summary_text(last, question), last.get("chart"), SUMMARY), (
-            state.get("sources") or {}
-        ), None
+        return (
+            _reuse(state, summary_text(last, question), last.get("chart"), SUMMARY),
+            (state.get("sources") or {}),
+            None,
+        )
+    if relation == "explain" and (text := explain_text(last)):
+        return _reuse(state, text, None, SOURCE), state.get("sources") or {}, None
     if relation not in ("new", "followup") or not rewritten:
         return None
     res, sources, notice = await _turn(None, rewritten, None, user_id)
+    if res.get("status") in table_guide.REFUSED and rewritten != question:
+        # 다시 쓴 문장이 범위 밖으로 갔다: 문장을 바꿔 표 찾기가 놓쳤을 수 있으니 (같은 뜻의
+        # 다른 말에 표 찾기 결과가 달라짐) 사용자의 말 그대로 기존 경로에 맡긴다
+        flow.add("이어 묻기 라우터", "기존 경로로", f"다시 쓴 문장이 {res.get('status')}")
+        return None
     res["request_type"] = CHANGE if relation == "followup" else NEW
     res["question"] = rewritten
     res["routed_question"] = rewritten
@@ -5817,6 +5839,8 @@ async def handle(
         if res.get("status") == "no_joint_table" and (each := await _each_instead(res, asked)):
             res, sources = each, each.get("sources") or {}
         await _judged(res, state, asked, user_id)
+        # 숫자 표시 요청(소수 N자리 · 만 명 단위): 판정이 끝난 마지막 답의 첫머리에 그 방식으로
+        display.apply(res, asked)
         if res.get("status") in UNCOMPUTED:
             computing = [c for c in calls if c.get("stage") not in AFTER_ANSWER_STAGES]
             if limited := llm_calls.last_rate_limit(computing):
