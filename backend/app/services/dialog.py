@@ -95,7 +95,7 @@ def apply_answer(slots: dict[str, Any], picked: dict[str, Any], last_turn: bool)
     slots = copy.deepcopy(slots)
     c = slots["conditions"]
     if "target" in picked:
-        slots["target"] = picked["target"]
+        slots["target"], slots["target_picked"] = picked["target"], True
     if "sex" in picked:
         c["sex"] = picked["sex"]
     if "year" in picked:
@@ -138,12 +138,14 @@ def follow_up(
     if state["status"] == "clarify":
         picked = match_member(answer, state["asked"]) or {}
         picked.update({k: selections[k] for k in ("target", "sex") if k in selections})
-        if "edition" in selections:
-            picked["tbl_id"] = selections["edition"]
+        if edition := selections.get("edition"):
+            shown = [o for a in state["asked"] if a["axis"] == "edition" for o in a["options"]]
+            picked["edition" if edition in shown else "tbl_id"] = edition
         if not picked:
             return None
         merged = apply_answer(slots, picked, last_turn)
-        return search.resolve(tables, merged, state["family_id"], allow_clarify=not last_turn)
+        ask_more = not (last_turn or picked.get("anything"))
+        return search.resolve(tables, merged, state["family_id"], allow_clarify=ask_more)
     return None
 
 
