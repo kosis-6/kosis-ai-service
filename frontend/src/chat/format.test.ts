@@ -7,9 +7,11 @@ import {
   memberAnswer,
   metaLine,
   noticeLines,
+  openOptions,
   otherVersions,
   pathText,
   safeUrl,
+  settlePicked,
   splitLinks,
 } from "./format";
 
@@ -100,10 +102,33 @@ describe("되묻기 선택", () => {
     expect(defaultOption({ axis: "sex", options: ["계", "남", "여"] })).toBe("계");
     expect(defaultOption({ axis: "target", options: ["혼인 귀화자", "기타"] })).toBeUndefined();
   });
-  it("대상·성별은 selections 로, 판은 문장으로 보낸다", () => {
+  const AXES = [
+    { axis: "target", options: ["전체", "혼인 귀화자"] },
+    { axis: "edition", options: ["2015~2024", "2007~2015", "2015"] },
+  ];
+  const COMBOS = [
+    { target: "전체", edition: "2015~2024" },
+    { target: "혼인 귀화자", edition: "2007~2015" },
+    { target: "혼인 귀화자", edition: "2015" },
+  ];
+  it("고른 대상의 표가 있는 연도만 보인다", () => {
+    expect(openOptions(AXES, COMBOS, { target: "혼인 귀화자" }, "edition")).toEqual(["2007~2015", "2015"]);
+    expect(openOptions(AXES, COMBOS, { target: "전체", edition: "2015~2024" }, "target")).toEqual(AXES[0].options);
+    expect(openOptions(AXES, undefined, { target: "혼인 귀화자" }, "edition")).toEqual(AXES[1].options);
+  });
+  it("대상을 바꿔 없는 조합이 되면 연도를 남은 것 중 최신으로 바꾼다", () => {
+    expect(settlePicked(AXES, COMBOS, { target: "혼인 귀화자", edition: "2015~2024" })).toEqual({
+      target: "혼인 귀화자",
+      edition: "2007~2015",
+    });
+    const fine = { target: "혼인 귀화자", edition: "2015" };
+    expect(settlePicked(AXES, COMBOS, fine)).toEqual(fine);
+    expect(settlePicked(AXES, COMBOS, { target: "혼인 귀화자" })).toEqual({ target: "혼인 귀화자" });
+  });
+  it("고른 것을 문장과 selections 로 함께 보낸다", () => {
     expect(memberAnswer({ target: "혼인 귀화자", sex: "여", edition: "2007~2015" })).toEqual({
       text: "혼인 귀화자, 여, 2007~2015년판",
-      selections: { target: "혼인 귀화자", sex: "여" },
+      selections: { target: "혼인 귀화자", sex: "여", edition: "2007~2015" },
     });
   });
 });
