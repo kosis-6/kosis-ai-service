@@ -1199,7 +1199,9 @@ def choose(
     multi: tuple[int, list[str], str] | None = None,
     quiet: dict[int, str] | None = None,
     bands: dict[int, tuple[list[str], str]] | None = None,
+    chosen: bool = False,
 ):
+    """chosen: 사용자가 되묻기에서 고른 표다. 질문의 말이 칸 이름에 없어도 표의 합계로 답한다"""
     forced = forced or {}
     plan = Plan()
     sex = parsed.get("sex") or "계"
@@ -1381,11 +1383,20 @@ def choose(
         and not (plan.sex_dim and sex in ("남", "여"))
         and quiet is None
         and not term_in_axis(str(parsed.get("term") or ""), dims)
+        and not (chosen and _whole_table(plan, dims, region_dim))
     ):
         return None, "질문의 말과 맞는 칸이 없음"
     if pending:
         return None, pending
     return plan, None
+
+
+def _whole_table(plan: Plan, dims: list[Dim], region_dim: int | None) -> bool:
+    """고른 칸이 모두 합계이거나 하나뿐인 칸인가: 표 전체의 값"""
+    return all(
+        d.no == region_dim or len(d.codes) == 1 or (d.total() and plan.pick.get(d.no) == d.total())
+        for d in dims
+    )
 
 
 def term_variants(term: str) -> list[str]:
@@ -2374,6 +2385,14 @@ def _plain_name(
         return f"{name} {subject} 건수", joined  # '30대 남자 수 … 건' → '30대 남자 혼인 건수'
     if unit in ("명", "천명") and subject.endswith("인구") and _norm(subject) not in _norm(name):
         return f"{name} {subject}", joined  # '내국인-이혼 수' → '내국인-이혼 인구'
+    if (
+        unit in ("명", "천명")
+        and PERSON_SUBJECT.search(_norm(subject))
+        and not PERSON_SUBJECT.search(_norm(name))
+        and _norm(name) in _norm(subject)
+    ):
+        # 사람이 아닌 칸 이름이 표 대상 안에 있다 ('한국국적' ⊂ '한국국적을 취득한 자')
+        return f"{subject} 수", joined
     if any(w.endswith("수") for w in name.split()):
         return name, joined  # 칸 이름에 이미 '수'가 있다 ('이동자수 경기도 수'가 되지 않게)
     return f"{name} 수", joined
@@ -2712,6 +2731,7 @@ def build(
         multi,
         quiet,
         bands or None,
+        chosen=bool((slots or {}).get("table_chosen")),
     )
     if plan and category and plan.multi and list(plan.multi[1]) == list(multi[1]):
         plan.multi_word = category
@@ -2826,6 +2846,12 @@ def build(
         target,
         counted,
     )
+    group = (slots or {}).get("table_target")
+    whole_table = _whole_table(plan, dims, region_dim)
+    by_group = counted and display_unit in ("명", "천명") and _is_group(group)
+    by_group = by_group and (whole_table or _norm(group) not in _norm(name))
+    if by_group:
+        name = _group_name(group, name, tbl_nm, whole_table)
     if base := PER_UNITS.get(unit):
         display_unit = f"{base} {'건' if re.search(r'혼인|이혼', name) else '명'}"
     spec = {
@@ -2844,7 +2870,7 @@ def build(
     if len(child_counts := agegroup.child_counts(question)) == 1:
         spec["child_count"] = list(next(iter(child_counts)))
     axis = next((d.name for d in dims if d.no == region_dim), "")
-    if cell_name.needs(joined, axis):
+    if cell_name.needs(joined, axis) and not by_group:
         # 칸 이름을 이어 붙인 이름 · 역할이 있는 지역 분류: _try_once 가 HCX-DASH-002 로 다시 짓는다
         spec["name_cells"] = {"rule": name, "table": tbl_nm, "axis": axis, "unit": display_unit}
     kind = parsed.get("type")
@@ -3916,6 +3942,9 @@ async def _compute_target(
         }
         if cover := entry.get("band_cover"):  # 대안 답변: 가장 가까운 구간의 칸 묶음
             slots["band_cover"] = cover
+        slots.update(table_scope(entry, conditions))
+        if found.get("table_chosen") and entry.get("picked"):
+            slots["table_chosen"] = True
         return slots, handoff_notice(entry, u, combine, found.get("notice"))
 
     def wants_llm(res, ask, sub: dict) -> bool:
@@ -4011,6 +4040,10 @@ async def _compute_target(
         """칸을 못 골랐을 때 되묻지 않는다: 첫 후보 칸으로 답하고 후보를 settled 에
         남긴다. 판정이 거절하면 repick(ask_session._repick_compute)이 나머지 후보를 하나씩 계산한다.
         표를 건너뛰면 정답 표를 두고 떠나는 것이라 그렇게도 하지 않는다"""
+        if slots.get("table_chosen"):
+            # 통계표를 찾던 질문이다: 아무 칸 값이나 내지 않고 고른 표를 안내한다
+            sub["dynamic"][-1]["first_skip"] = f"고른 표의 {ask.dim_name}을 정하지 못함 → 표 안내"
+            return None, None
         code, name = ask.options[0]
         names = " · ".join(n for _, n in ask.options[:MAX_ASK_OPTIONS])
         preset = [
@@ -4162,6 +4195,9 @@ async def _compute_target(
             together = (picked.together[0], list(picked.together[1]), op)
         preset: list[dict] = []
         first_notes: list[str] = []
+        if slots.get("table_chosen") and any(len(g.cells) > 1 for g in picked.unsure):
+            sub["dynamic"][-1]["cell_llm_skip"] = "고른 표의 칸을 정하지 못함 → 표 안내"
+            return None, None
         if picked.unsure:
             # 칸 고르기 LLM 이 못 고른 분류: 묻지 않고 표도 버리지 않는다.
             # 합계로 채우면 비율의 분자까지 합계가 되어 100%가 되므로(통근 중 자가용) 합계가
@@ -4963,6 +4999,9 @@ async def _try_once(
             step["skip_kind"] = SKIP_TABLE
             return population_limit_answer(parsed, tbl_id, org_id, tbl_nm, limit), None
     extra = {"fetch_sem": fetch_sem} if fetch_sem is not None else {}
+    table_sex = (slots or {}).get("table_sex")
+    if table_sex and parsed.get("sex") == table_sex:
+        parsed = {**parsed, "sex": None}  # 표가 이미 그 성별만 세었다: 칸에서 찾지 않는다
     spec, why = await _build(tbl_id, org_id, question, parsed, step, forced, slots, **extra)
     band_changed = None
     if spec is not None:
@@ -5001,6 +5040,8 @@ async def _try_once(
     notice = table_notice(notice, bool(spec.get("couple")))
     if notice and (notice := notice.strip(" .")):
         spec["note"] = f"{spec['note'].rstrip(' .')}. {notice}"
+    if area := await run_in_threadpool(table_area, (slots or {}).get("table_target")):
+        spec["area"] = area
     if spec.get("parts_op"):
         res = await run_in_threadpool(parts_answer, parsed, spec, question)
         # parts_answer 는 독립 실행도 되도록 빈 trace 를 돌려준다. 요청 처리 중에는 빈 trace 로
@@ -5020,6 +5061,8 @@ async def _try_once(
             if got.get("reason"):
                 step["x_reason"] = got["reason"]
         return None, None
+    if table_sex:
+        spec, parsed = _one_sex_table(spec, table_sex), {**parsed, "sex": table_sex}
     flags: list = []
     flag_scope = lookup.EMPTY_FLAGS.set(flags)
     try:
@@ -5178,6 +5221,8 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     rows = [x for x in rows if x["value"] is not None or x["label"] not in filled]
     if first is None:
         return {"status": "missing_data", "answer": "", "result": {"status": "missing_data"}}
+    if spec.get("area") and first.get("region") == "전국":
+        first = {**first, "region": spec["area"]}
     unit, name = first.get("unit") or "", spec["name"]
     when = f"{years[0]}~{years[-1]}년" if len(years) > 1 else f"{year}년"
     where = f"{when} {first.get('region') or region}"
@@ -5740,6 +5785,43 @@ async def _build_partial(
     ms = round((time.perf_counter() - start) * 1000)
     step["partial"] = {"requests": sent, "rows": len(part.rows), "ms": ms}
     return spec, why
+
+
+def table_scope(entry: dict, conditions: dict) -> dict:
+    """표 전체가 한 성별 · 한 대상만 센 것 (칸으로는 나뉘지 않는다): 칸 고르기 · 이름에 쓴다"""
+    out = {"table_target": entry.get("target")}
+    if entry.get("sex") in ("남", "여") and entry["sex"] == conditions.get("sex"):
+        out["table_sex"] = entry["sex"]
+    return out
+
+
+def table_area(target: str | None) -> str | None:
+    """표의 대상이 지역이면 그 이름 ('서울·인천·경기'): 합계가 전국이 아니라 그 지역의 값이다"""
+    parts = [p for p in search.TARGET_PARTS.split(target or "") if p.strip()]
+    found = [indicators.resolve_region(p) for p in parts]
+    # '전체'도 전국의 다른 이름으로 찾아진다: 지역을 좁힌 표가 아니다
+    narrowed = all(r.get("status") == "ok" and r.get("kind") != "전국" for r in found)
+    return target if found and narrowed else None
+
+
+def _is_group(group: str | None) -> bool:
+    """표가 한 대상('기타 외국인')만 센 것인가 (전체 · 지역이 아닌 대상)"""
+    return bool(group) and group != "전체" and table_area(group) is None
+
+
+def _group_name(group: str, name: str, tbl_nm: str, whole: bool) -> str:
+    """한 대상만 센 표의 지표 이름. 칸 이름('외국인')만 쓰면 전체를 센 값으로 읽힌다"""
+    person = bool(PERSON_SUBJECT.search(_norm(group)))
+    if whole:
+        return f"{group} 수" if person else f"{table_subject(tbl_nm)} 중 {group} 수"
+    return f"{group if person else f'{table_subject(tbl_nm)}({group})'} 중 {name}"
+
+
+def _one_sex_table(spec: dict, sex: str) -> dict:
+    """한 성별만 센 표('…(여)')의 계산 방법: 성별 칸이 없어도 값이 그 성별의 것임을 남긴다.
+    남기지 않으면 성별을 나누지 못한 전체 값으로 안내된다. 다른 성별에는 쓰지 않는다"""
+    sources = [{**s, "by_sex": s.get("by_sex") or {sex: {}}} for s in spec["sources"]]
+    return {**spec, "sources": sources, "fixed": {**(spec.get("fixed") or {}), "sex": sex}}
 
 
 def _with_spec(parsed: dict, spec: dict) -> dict:
