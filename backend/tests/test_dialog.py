@@ -186,3 +186,33 @@ def test_anything_is_not_asked_again_even_without_a_whole_target() -> None:
     state = _state("clarify", [{"axis": "target", "options": [t for _, t in rows]}])
     result = dl.follow_up(tables, state, "아무거나")
     assert result["status"] != "clarify" and result["table"]["tbl_id"] == "A"
+
+
+@pytest.mark.parametrize(
+    ("answer", "picked", "period"),
+    [
+        ("선택", {"target": "혼인 귀화자", "edition": "2007~2015"}, (2007, 2015, None)),
+        ("선택", {"target": "혼인 귀화자", "edition": "2015~2015"}, (2015, None, None)),
+        ("혼인 귀화자, 2007~2015년판", None, (2007, 2015, None)),
+        ("혼인 귀화자, 2010년부터 2013년까지", None, (2010, 2013, None)),
+        ("혼인 귀화자, 2010년", None, (2010, None, None)),
+        ("혼인 귀화자, 최근 5년", None, (None, None, 5)),
+        ("최근 3년", None, (None, None, 3)),
+        ("아무거나", None, (None, None, None)),
+    ],
+)
+def test_chosen_years_are_kept_as_the_period_to_show(answer, picked, period) -> None:
+    result = dl.follow_up(
+        se.prepare(_naturalized()), _state("clarify", NEW_EDITION), answer, picked
+    )
+    c = result["slots"]["conditions"]
+    assert (c["year"], c["year_end"], c.get("recent")) == period
+
+
+def test_year_in_the_question_stays_when_an_edition_is_chosen() -> None:
+    state = _state("clarify", NEW_EDITION)
+    state["slots"]["conditions"]["year"] = 2010
+    picked = {"target": "혼인 귀화자", "sex": "전체", "edition": "2007~2015"}
+    result = dl.follow_up(se.prepare(_naturalized()), state, "선택", picked)
+    assert result["slots"]["conditions"]["year"] == 2010
+    assert result["slots"]["conditions"]["year_end"] is None
