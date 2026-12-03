@@ -74,7 +74,7 @@ def names(monkeypatch: pytest.MonkeyPatch) -> None:
             (t.find(n), t.find(n) + len(n), real or n) for n, real in aliases.items() if n in t
         ],
     )
-    monkeypatch.setattr(indicators, "specs", lambda: dict.fromkeys(known, {}))
+    monkeypatch.setattr(indicators, "specs", lambda: {n: {"name": n} for n in known})
     monkeypatch.setattr(
         indicators, "find_regions", lambda t: [r for r in ("서울", "부산") if r in t]
     )
