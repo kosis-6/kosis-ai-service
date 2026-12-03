@@ -1610,6 +1610,20 @@ def test_follow_up_unit_word_with_one_province_is_a_ranking_inside_it() -> None:
     # 변경 추출이 단위만 적고 지역을 빠뜨렸으면 질문이 말한 시도로
     got = s.unit_scope_changes({"level": "구"}, rank, "서울 구별로 보여줘")
     assert (got["level"], got["sido"], got["type"]) == ("시군구", "서울", "rank")
+    # 변경 추출이 순위가 아닌 유형을 적었으면 지역을 범위로 옮기지 않는다: 범위는 순위만 읽어
+    # 그 시도 조건이 빠지고 전국으로 답한다 ('서울 구별 출생아 수 추이' → 전국 추이)
+    for kind in ("trend", "value", "compare"):
+        got = s.unit_scope_changes({**seoul, "type": kind}, value)
+        assert got == {**seoul, "level": "시군구", "type": kind}
+        c, _ = s.apply_changes(value, got)
+        assert (c["type"], c["regions"], c.get("sido")) == (kind, ["서울"], None)
+    assert s.unit_scope_changes({"level": "구", "type": "trend"}, rank, "서울 구별 추이") == {
+        "level": "시군구",
+        "type": "trend",
+    }
+    # 순위라고 적었으면 지금처럼 범위로
+    got = s.unit_scope_changes({**seoul, "type": "rank"}, value)
+    assert (got["sido"], got["type"]) == ("서울", "rank")
     # 모르는 단위 · 이미 표준인 값은 그대로
     unknown = {"level": "읍면동"}
     assert s.unit_scope_changes(unknown, rank) is unknown

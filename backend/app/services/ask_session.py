@@ -854,7 +854,9 @@ def unit_scope_changes(changes: dict, conditions: dict, question: str = "") -> d
     그 시도 한 곳으로 바뀌어 값 하나로 답한다 (순위 뒤 '서울 구별 인구분포' → 서울 전체 인구).
     시 한 곳이면 그 시 안의 구 목록(within)으로. 변경 추출이 단위만 적고 지역을 빠뜨렸으면 질문이
     말한 지역으로 본다. 지역을 더하거나 뺀 변경 · 범위를 이미 적은 변경은 단위만 표준 값으로
-    고친다"""
+    고친다. 변경 추출이 순위가 아닌 유형(추이 · 값 · 비교)을 적었을 때도 단위만 고친다: 범위
+    (sido · within)는 순위만 읽어, 지역을 범위로 옮기면 그 시도 조건이 빠지고 전국으로 답한다
+    ('서울 구별 출생아 수 추이' → 전국 추이)"""
     level = changes.get("level")
     std = LEVEL_WORDS.get(level.strip().removesuffix("별")) if isinstance(level, str) else None
     if std is None:
@@ -862,6 +864,8 @@ def unit_scope_changes(changes: dict, conditions: dict, question: str = "") -> d
     out = {**changes, "level": std}
     region = out.get("regions")
     if std != "시군구" or out.get("sido") or out.get("within"):
+        return out
+    if out.get("type") not in (None, "rank"):
         return out
     if region is None:
         names = indicators.find_regions(question) if question else []
