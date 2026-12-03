@@ -1,7 +1,9 @@
+import pytest
+
 from app.services import dialog as dl
 from app.services import search as se
 from app.services import slots as sl
-from tests.test_search import _naturalized
+from tests.test_search import _naturalized, _t
 
 ASKED = [
     {"axis": "target", "options": ["전체", "기타", "혼인 귀화자"]},
@@ -120,3 +122,67 @@ def test_handle_retries_rejected_answer_with_previous_question(monkeypatch) -> N
 def test_match_member_by_target_part() -> None:
     asked = [{"axis": "target", "options": ["서울·인천·경기", "부산·울산·경남", "강원"]}]
     assert dl.match_member("부산", asked) == {"target": "부산·울산·경남"}
+
+
+def _without_new_marriage() -> list[dict]:
+    """혼인 귀화자에는 새 판(2015~2015)이 없는 묶음"""
+    gone = ("혼인 귀화자계_new", "혼인 귀화자여_new")
+    return se.prepare([r for r in _naturalized() if r["tbl_id"] not in gone])
+
+
+def test_clarify_lists_only_combinations_that_have_a_table() -> None:
+    result = se.resolve(_without_new_marriage(), _state("clarify", ASKED)["slots"], "F1")
+    assert result["status"] == "clarify"
+    combos = result["clarify_combos"]
+    assert {"target": "전체", "sex": "전체", "edition": "2015~2015"} in combos
+    assert {"target": "혼인 귀화자", "sex": "여", "edition": "2007~2015"} in combos
+    marriage = {c["edition"] for c in combos if c["target"] == "혼인 귀화자"}
+    assert marriage == {"2007~2015"}
+
+
+NEW_EDITION = [*ASKED[:2], {"axis": "edition", "options": ["2007~2015", "2015~2015"]}]
+
+
+def test_edition_selection_takes_the_shown_years_or_a_table_id() -> None:
+    tables = se.prepare(_naturalized())
+    for edition in ("2015~2015", "혼인 귀화자계_new"):
+        picked = {"target": "혼인 귀화자", "sex": "전체", "edition": edition}
+        result = dl.follow_up(tables, _state("clarify", NEW_EDITION), "선택", picked)
+        assert (result["status"], result["table"]["tbl_id"]) == ("ok", "혼인 귀화자계_new")
+
+
+def test_missing_edition_is_told_instead_of_silently_swapped() -> None:
+    picked = {"target": "혼인 귀화자", "sex": "전체", "edition": "2015~2015"}
+    state = _state("clarify", NEW_EDITION)
+    result = dl.follow_up(_without_new_marriage(), state, "선택", picked)
+    assert (result["status"], result["table"]["tbl_id"]) == ("partial_match", "혼인 귀화자계_old")
+    assert result["notes"] == ["고른 대상에는 2015~2015년 판이 없어 2007~2015년 판을 골랐습니다"]
+
+
+@pytest.mark.parametrize(("target", "tbl_id"), [("강원", "NEW"), ("강원도", "OLD")])
+def test_picked_target_is_used_as_written_not_by_its_synonym(target: str, tbl_id: str) -> None:
+    rows = [("NEW", "강원", 2020), ("OLD", "강원도", 1995)]
+    tables = se.prepare(
+        [
+            _t(i, f"통근 인구({t})", y, y, "F1", family_name="통근 인구", target=t)
+            for i, t, y in rows
+        ]
+    )
+    asked = [{"axis": "target", "options": ["강원", "강원도"]}]
+    state = _state("clarify", asked)
+    for answer, picked in (("선택", {"target": target}), (target, None)):
+        result = dl.follow_up(tables, state, answer, picked)
+        assert result["table"]["tbl_id"] == tbl_id
+
+
+def test_anything_is_not_asked_again_even_without_a_whole_target() -> None:
+    rows = [("A", "보건소"), ("B", "사회복지관")]
+    tables = se.prepare(
+        [
+            _t(i, f"이용 여부 - {t}", 2025, 2025, "F1", family_name="이용 여부", target=t)
+            for i, t in rows
+        ]
+    )
+    state = _state("clarify", [{"axis": "target", "options": [t for _, t in rows]}])
+    result = dl.follow_up(tables, state, "아무거나")
+    assert result["status"] != "clarify" and result["table"]["tbl_id"] == "A"
