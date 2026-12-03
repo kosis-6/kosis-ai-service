@@ -749,7 +749,14 @@ def said_other_subject(question: str, regions: list[str] | None = None) -> str |
     if not (said := SUBJECT_ONLY.fullmatch(question.strip())):
         return None
     word = said["word"]
-    if (
+    if not _is_subject(word) or any(word in str(r) or str(r) in word for r in regions or []):
+        return None
+    return word
+
+
+def _is_subject(word: str) -> bool:
+    """볼 통계를 가리키는 낱말인가 (지역 · 기간 · 성별 · 연령 · 보는 방식 · 묻는 말이 아님)"""
+    return not (
         word in NOT_SUBJECT
         or ASKING_WORD.match(word)
         or word in VIEW_WORDS
@@ -760,10 +767,41 @@ def said_other_subject(question: str, regions: list[str] | None = None) -> str |
         or qa.resolved_ages(word)
         or timeref.find(word)
         or indicators.find_regions(word)
-        or any(word in str(r) or str(r) in word for r in regions or [])
-    ):
-        return None
-    return word
+    )
+
+
+# '… 통계 찾아줘' · '… 통계표 보여줘' · '… 통계'
+STATS_WANTED = re.compile(
+    r"(?:통계표?|자료|데이터|현황)\s*(?:을|를|만)?\s*(?:좀|더|다시)?\s*"
+    r"(?:(?P<find>찾|검색|조회)[가-힣\s]*|(?:알려|보여)[가-힣\s]*)?[?.!~]*\s*$"
+)
+# 앞 답을 가리키거나 꾸미기만 하는 말: '다른 통계 찾아줘' · '방금 본 자료 보여줘'
+POINTING_WORD = re.compile(
+    r"^(?:방금|아까|직전|이전|지금|해당|관련|비슷|유사|다른|같은|나머지|최신|세부|상세|원본"
+    r"|정확|자세|공식|많|적은|높|낮|연도|단위)"
+)
+
+
+def wants_other_statistics(question: str) -> bool:
+    """볼 통계를 스스로 말하고 찾아 달라는 질문인가 ('국적 취득한 외국인 통계 찾아줘').
+    사전에 없는 통계라 지표를 말하지 않은 것으로 읽히면 앞 질문의 지표로 답하게 된다"""
+    wanted = STATS_WANTED.search(question)
+    if not wanted or says_context(question):
+        return False
+    said = question[: wanted.start()]
+    compact = "".join(said.split())
+    known = [compact[start:end] for start, end, _ in indicators.find_in_text(said)]
+    words = [dynamic_indicator.JOSA_TAIL.sub("", w) for w in re.findall(r"[가-힣]+", said)]
+    subject = [
+        w
+        for w in words
+        if len(w) >= 2
+        and w not in dynamic_indicator.GENERIC_WORDS
+        and not POINTING_WORD.match(w)
+        and not any(w in name or name in w for name in known)
+        and _is_subject(w)
+    ]
+    return len(subject) >= (1 if wanted["find"] else 2)
 
 
 CONTEXT_WORDS = re.compile(r"같이|추가|빼|빼고|제외|대신|그대로|거기|거기에|보다|도\s")
@@ -3134,6 +3172,9 @@ async def _turn(
         return await _new(question, None)
 
     has_talk_request = not _talk_split_inner.get() and talk_summary_words(question)
+    if not has_talk_request and await asyncio.to_thread(wants_other_statistics, question):
+        flow.add("후속 질문", "새 질문으로", "볼 통계를 스스로 말함 → 앞 조건을 이어받지 않음")
+        return await _new(question, None)
     if (
         HOUSEHOLD_AGE_RATIO.fullmatch(question)
         or qa.housing_population_condition(question)
