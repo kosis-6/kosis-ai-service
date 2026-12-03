@@ -2226,10 +2226,20 @@ def _nation_owners(plan: Plan, dims: list[Dim], tbl_nm: str, unit: str) -> dict[
 
 def _nation_word(word: str, owners: dict[str, str]) -> str:
     """국적 칸 이름에 '국적'과 그 주인을 붙인다: '베트남' → '베트남 국적 외국인 아내'.
-    칸 이름만 두면 '베트남 혼인 건수' · '태국 수'처럼 무엇의 국적인지 빠진다 (12/03)"""
+    칸 이름만 두면 '베트남 혼인 건수' · '태국 수'처럼 무엇의 국적인지 빠진다 (12/03).
+    나라가 아닌 칸은 '국적'을 뒤에 붙이지 않는다: '무국적' → '무국적 등록외국인',
+    '미상' → '국적 미상 등록외국인' ('무국적 국적' · '미상 국적'이 되지 않게)"""
     if word not in owners:
         return word
-    return " ".join(x for x in (word, "국적", owners[word]) if x)
+    owner = owners[word]
+    core = _norm(word)
+    if core == "무국적":
+        head = (word,)
+    elif core in ("미상", "국적미상"):
+        head = ("국적 미상",)
+    else:
+        head = (word, "국적")
+    return " ".join(x for x in (*head, owner) if x)
 
 
 def _plain_name(
