@@ -268,3 +268,10 @@ def test_composition_parts_dim_covers_only_that_breakdown(monkeypatch) -> None:
     u = {"topic": "출생 구성", "conditions": {"items": [], "classes": ["연령대"]}}
     rec = _run(monkeypatch, "연령대별 구성", parsed, parts, [POP_ITEMS, AGES, order], u)
     assert rec["decision"] == dict_binding.HAND_OFF
+
+
+def test_plural_word_is_part_of_the_indicator() -> None:
+    # '아이들'의 '들'을 떼면 노령화지수 별칭('노인 대 아이')의 말이다: 사전 답을 넘기지 않는다
+    words = dict_binding._indicator_words({"name": "노령화지수", "aliases": ["노인 대 아이"]}, {})
+    assert dict_binding._in_indicator("아이들", words)
+    assert not dict_binding._in_indicator("학생들", words)

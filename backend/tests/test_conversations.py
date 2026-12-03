@@ -169,7 +169,8 @@ def test_chart_view_is_saved_on_own_answer(client: TestClient) -> None:
     login(3)
     assert client.put(url, json={"view": "table"}).status_code == 204
     assert client.put(url, json={"view": "bar"}).status_code == 409  # 그 모양으로 못 그리는 차트
-    assert client.put(url, json={"view": "pie"}).status_code == 422
+    assert client.put(url, json={"view": "pie"}).status_code == 204  # 새 보기도 받는다
+    assert client.put(url, json={"view": "donut"}).status_code == 422
     other = "/conversations/A_1/turns/8/chart-view"
     assert client.put(other, json={"view": "line"}).status_code == 404
     login(9)

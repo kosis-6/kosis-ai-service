@@ -1,8 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { splitAnswer } from "./Answer";
 import {
+  DOWN_STEPS,
   LINE_COLORS,
+  MAP_STEPS,
   MAX_OVERLAP,
+  NO_DATA,
+  UP_STEPS,
+  binOf,
+  changeRows,
+  changeUnit,
+  chartViews,
+  difference,
+  mapName,
+  mapScale,
+  quantileBreaks,
+  shortRegion,
   PART_COLORS,
   axisTick,
   changeText,
@@ -116,5 +129,68 @@ describe("지역마다 작은 그래프", () => {
 
   it("겹쳐 그리는 선은 색 개수까지", () => {
     expect(MAX_OVERLAP).toBe(LINE_COLORS.length);
+  });
+});
+
+describe("새 보기 도우미", () => {
+  it("보기 목록은 서버가 정한 것을 따르고, 없으면 예전처럼 종류로 정한다", () => {
+    expect(chartViews({ type: "bar", views: ["bar", "map", "table"] })).toEqual(["bar", "map", "table"]);
+    expect(chartViews({ type: "line" })).toEqual(["line", "bar", "table"]);
+    expect(chartViews({ type: "line", series: Array.from({ length: MAX_OVERLAP + 1 }, (_, i) => String(i)) })).toEqual(["line", "table"]);
+    expect(chartViews({ type: "parts" })).toEqual(["bar", "table"]);
+  });
+
+  it("증감은 해마다 앞 해 대비, 지역별 꺾은선은 처음 대비 마지막 해 (큰 순)", () => {
+    const single = changeRows({ rows: [{ label: "2022", value: 0.1 }, { label: "2023", value: 0.3 }, { label: "2024", value: null }] });
+    expect(single).toEqual([
+      { label: "2023", value: 0.2, from: "2022", to: "2023" }, // 부동소수 오차 없이
+      { label: "2024", value: null, from: "2023", to: "2024" },
+    ]);
+    const multi = changeRows({
+      series: ["서울", "부산"],
+      rows: [
+        { label: "2020", value: null, values: [10, 5] },
+        { label: "2021", value: null, values: [8, null] },
+        { label: "2022", value: null, values: [9, 9] },
+      ],
+    });
+    expect(multi.map((r) => [r.label, r.value])).toEqual([["부산", 4], ["서울", -1]]);
+    expect(changeUnit("%")).toBe("%p");
+    expect(changeUnit("명")).toBe("명");
+    expect(difference(23.9, 19.4)).toBe(4.5);
+  });
+
+  it("지도 색은 값 수가 비슷하게 나뉜 구간의 한 색 진하기", () => {
+    const values = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    const breaks = quantileBreaks(values, 5);
+    expect(breaks).toEqual([3, 5, 7, 9]);
+    expect(binOf(1, breaks)).toBe(0);
+    expect(binOf(9, breaks)).toBe(4);
+    const scale = mapScale(values, "명");
+    expect(scale.diverging).toBe(false);
+    expect(scale.color(10)).toBe(MAP_STEPS[4]);
+    expect(scale.color(null)).toBe(NO_DATA);
+    expect(scale.legend).toHaveLength(5);
+    // 값 종류가 적으면 구간도 적고 진한 쪽 단계를 쓴다
+    expect(mapScale([5, 5, 9], "명").legend.map((l) => l.color)).toEqual(MAP_STEPS.slice(3));
+  });
+
+  it("늘고 준 값의 지도는 줄어듦 파랑 · 늘어남 빨강 (0이 가운데)", () => {
+    const scale = mapScale([-30, -10, 5, 20, 40], "명");
+    expect(scale.diverging).toBe(true);
+    expect(scale.color(-30)).toBe(DOWN_STEPS[1]);
+    expect(scale.color(5)).toBe(UP_STEPS[0]);
+    expect(scale.color(40)).toBe(UP_STEPS[1]);
+    expect(scale.color(0)).toBe(NO_DATA);
+  });
+
+  it("예전 지역 이름은 지도 이름으로, 이름표는 짧게", () => {
+    expect(mapName("강원도")).toBe("강원특별자치도");
+    expect(mapName("전라북도 전주시")).toBe("전북특별자치도 전주시");
+    expect(mapName("경상북도 군위군")).toBe("대구광역시 군위군");
+    expect(mapName("경상북도 포항시")).toBe("경상북도 포항시");
+    expect(shortRegion("서울특별시")).toBe("서울");
+    expect(shortRegion("경기도 수원시")).toBe("수원시");
+    expect(shortRegion("세종특별자치시")).toBe("세종");
   });
 });

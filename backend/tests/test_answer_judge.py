@@ -49,6 +49,22 @@ def test_describe_ranking_says_how_many_are_shown() -> None:
     assert "전체 17곳 중 상위 3곳을 답함" in high
 
 
+def test_describe_ranking_of_every_region_is_a_list_of_values() -> None:
+    # '시도별 고령인구 비율': 모든 시도 값을 정렬해 보인 답을 '순위'로만 적으면 판정이 막는다
+    ranking = [{"region": f"시도{i}"} for i in range(17)]
+    result = {
+        "status": "ok",
+        "indicator": "고령인구 비율",
+        "level": "시도",
+        "order": "높은 순",
+        "total_regions": 17,
+        "ranking": ranking,
+        "year": 2025,
+    }
+    text = answer_judge.describe(result)
+    assert "형태: 시도별 값 전부 — 17곳 모두의 값을 높은 순으로 정렬해 보임" in text
+
+
 def test_describe_split_answer_and_single_value() -> None:
     one = {"status": "ok", "indicator": "사망자 수", "year": 2024, "sex": "남", "unit": "명"}
     other = {**one, "sex": "여"}
@@ -519,6 +535,38 @@ def test_total_item_cell_shows_its_sibling_cells(monkeypatch) -> None:
     assert (
         answer_judge.total_cell_siblings({"status": "ok", "value": 1}) == ""
     )  # 사전 답은 해당 없음
+
+
+def test_describe_ranking_shows_values_of_each_category() -> None:
+    # 지표 이름이 '인구'뿐이라 판정이 "신자 수를 물었으나 전체 인구수로 답함"으로 막았다:
+    # 순위 값이 구분마다의 수라는 것과 그 값을 보인다
+    res = {
+        "status": "ok",
+        "indicator": "인구",
+        "value": 10726463,
+        "parts_op": {
+            "op": "rank",
+            "dim": "종교",
+            "top": 2,
+            "of": 9,
+            "labels": ["불교", "기독교(개신교)"],
+            "values": ["10,726,463명", "8,616,438명"],
+        },  # fmt: skip
+        "categories": [
+            {"label": "불교", "value": 10726463},
+            {"label": "기독교(개신교)", "value": 8616438},
+        ],
+    }
+    text = answer_judge.describe(res)
+    assert "값은 종교 칸마다의 수 (전체 합계 아님)" in text
+    assert "(불교 10,726,463명, 기독교(개신교) 8,616,438명)" in text
+
+
+def test_describe_aging_index_shows_times() -> None:
+    res = {"status": "ok", "indicator": "노령화지수", "value": 1157.87, "year": 2025,
+           "unit": "유소년인구 100명당 명"}  # fmt: skip
+    text = answer_judge.describe(res)
+    assert "배수: 65세 이상 인구가 0~14세 인구의 약 11.6배입니다." in text
 
 
 def test_table_scope_line_for_an_answer_computed_from_a_table(monkeypatch) -> None:

@@ -36,9 +36,10 @@ class Swap:
     others: list[str] = field(default_factory=list)  # 다른 대안 (후속 버튼용)
     why: str = ""  # 바꾼 이유만 (follow가 이어 쓸 때)
     because: str = ""  # 바꾸게 된 원래 status (region_not_in_year · out_of_range …)
+    first_because: str = ""  # 두 번 바꿨을 때 처음 바꾸게 된 status (follow)
 
     def record(self) -> dict[str, Any]:
-        return {
+        out = {
             "name": self.name,
             "from": self.before,
             "to": self.after,
@@ -46,6 +47,9 @@ class Swap:
             "applied": self.change,
             "because": self.because,
         }
+        if self.first_because:
+            out["first_because"] = self.first_because
+        return out
 
 
 def _single_year(q: dict) -> int | None:
@@ -56,7 +60,8 @@ def _single_year(q: dict) -> int | None:
 
 
 def year_swap(q: dict, result: dict) -> Swap | None:
-    """그해에 없던 지역 → 생긴 해, 수록 기간 전 연도 → 첫해. 미래 연도는 바꾸지 않는다"""
+    """그해에 없던 지역 → 생긴 해, 수록 기간 전 연도 → 첫해, 연간 자료가 아직 없는 해 → 월별
+    자료가 공표된 달까지의 합. 월별 자료도 없는 미래 연도는 바꾸지 않는다"""
     y = _single_year(q)
     if y is None:
         return None
@@ -69,7 +74,16 @@ def year_swap(q: dict, result: dict) -> Swap | None:
         why = f"{josa(where, '은는')} {born}년에 생겼고"
         return Swap("연도", f"{y}년", f"{born}년", {"year": born}, lead, why=why, because=status)
     if status == "out_of_range" and (span := result.get("available_years")):
-        lo, _ = span
+        lo, hi = span
+        last = result.get("latest_month") or []
+        this_year = len(last) == 2 and last[0] == y and not q.get("months")
+        if isinstance(hi, int) and y > hi and this_year:
+            # 연간 자료가 아직 없는 해: 월별 자료가 공표된 달까지의 합 (건수 지표만 lookup 이 단다)
+            m = last[1]
+            span_text = f"1~{m}월" if m > 1 else "1월"
+            lead = f"{y}년 연간 자료는 아직 없어 공표된 {y}년 {span_text} 누적 값으로 답합니다."
+            change = {"months": [1, m]}
+            return Swap("기간", f"{y}년 연간", f"{y}년 {span_text}", change, lead, because=status)
         if not isinstance(lo, int) or y >= lo:
             return None
         what = result.get("indicator") or "이 통계"
@@ -92,8 +106,17 @@ def follow(first: Swap, q: dict, again: dict) -> Swap | None:
         if first.why
         else second.lead.replace(second.before, first.before)
     )
-    # 두 번째로 바꾼 까닭(수록 기간 전)이 마지막 값을 정했으니 그 까닭을 남긴다
-    return Swap("연도", first.before, second.after, second.change, lead, because=second.because)
+    # 두 번째로 바꾼 까닭(수록 기간 전)이 마지막 값을 정했으니 그 까닭을 남기고, 처음 까닭
+    # (그해에 없던 지역)도 따로 둔다: 지표와 상관없이 참인 까닭이라 사전 답을 남길지 가른다
+    return Swap(
+        "연도",
+        first.before,
+        second.after,
+        second.change,
+        lead,
+        because=second.because,
+        first_because=first.because,
+    )
 
 
 OPEN_END = 100  # 'N세 이상' 구간의 끝으로 보는 나이
@@ -299,10 +322,13 @@ def applied_conditions(parsed: dict, result: dict) -> dict:
 
 
 def is_age_item(item: str) -> bool:
+    """검색 항목이 연령 표현 하나뿐인가. '중년층' · '청년층'처럼 '층'이 붙은 말도 연령 묶음이다"""
     text = agegroup.native_to_digits(item).strip()
     span = agegroup.span(text)
     return bool(
-        AGE_RANGE.fullmatch(text) or AGE_POINT.fullmatch(text) or (span and span.expr == text)
+        AGE_RANGE.fullmatch(text)
+        or AGE_POINT.fullmatch(text)
+        or (span and span.expr in (text, text.removesuffix("층")))
     )
 
 

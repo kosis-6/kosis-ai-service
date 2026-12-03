@@ -227,6 +227,16 @@ def _measure_phrase(part):
     )
 
 
+# 지역을 묶어 보는 말 ('시도별' · '시군구마다'). 낱말 처음부터 맞춘다 ('연도별'의 '도별'이 아님)
+GROUP_SCOPE = re.compile(
+    r"^(?:시도|시·도|시군구|시·군·구|광역시도|지역|시|도|구|군|읍면동)(?:별|마다)(?:로|의|로는)?$"
+)
+
+
+def _group_words(text):
+    return [w for w in text.split() if GROUP_SCOPE.match(w)]
+
+
 def _share_measure_scope(part, sibling):
     shared = []
     if not patterns._says_year(part):
@@ -240,6 +250,9 @@ def _share_measure_scope(part, sibling):
             shared.append("전국")
         elif len(places := indicators.find_regions(sibling)) == 1:
             shared.append(places[0])
+    if not _group_words(part):
+        # '2025년 시도별 고령인구 비율과 합계출산율': 합계출산율도 시도별로 (산점도 · 나란히 보기)
+        shared += _group_words(sibling)[:1]
     return " ".join([*shared, part, "알려줘"])
 
 
@@ -340,16 +353,32 @@ def _says_age(text):
 SHARED_WHEN = re.compile(r"^(?:(?:19|20)\d{2}년?|작년|올해|지난해|재작년|최근)")
 
 
+# 둘 중 어느 쪽인지 묻는 말 ('외국인 신부가 많아 외국인 신랑이 많아?'): 앞 '많아' 뒤에서 나눈다
+EITHER_OR = re.compile(
+    r"(?:(?<=많아)|(?<=높아)|(?<=낮아)|(?<=적어)|(?<=커)|(?<=작아)|(?<=많니)|(?<=높니))\??\s+"
+)
+
+
 def measure_question(question, measure):
-    parts = [p.strip() for p in MEASURE_JOIN.split(question.strip()) if p and p.strip()]
+    parts = [
+        q.strip()
+        for p in MEASURE_JOIN.split(question.strip())
+        if p and p.strip()
+        for q in EITHER_OR.split(p)
+        if q.strip()
+    ]
     key = indicators._norm(measure)
     own = next((p for p in parts if key in indicators._norm(p)), measure)
+    grouped = bool(_group_words(own))
     shared = [
         w
         for p in parts
         if p != own and indicators.find_in_text(p)
         for w in p.split()
-        if SHARED_WHEN.match(w) or indicators.find_regions(w) or _resolve_short_region(w)
+        if SHARED_WHEN.match(w)
+        or indicators.find_regions(w)
+        or _resolve_short_region(w)
+        or (not grouped and GROUP_SCOPE.match(w))
     ]
     return " ".join([*shared, own])
 

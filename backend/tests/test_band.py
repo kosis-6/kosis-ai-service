@@ -151,6 +151,36 @@ def test_open_end_does_not_hold_the_boundary_cell() -> None:
     assert band.union_codes(years, ask) == ["10", "11", "12", "13", "14"]
 
 
+GESTATION = Dim(
+    0,
+    "항목",
+    {"T00": "총계", "T11": "~23주", "T12": "24~27주", "T13": "28~31주", "T14": "32~35주",
+     "T25": "36주", "T30": "37주", "T35": "38주", "T60": "43주~", "T90": "미상"},
+)  # fmt: skip
+GESTATION_TITLE = "시도/임신기간별 출생"
+
+
+def test_weeks_before_means_under() -> None:
+    """임신 'N주 전에 태어난'은 N주 미만이다. 'N년 전'은 그만큼 앞선 때라 구간이 아니다"""
+    ask = band.parse_ask("임신 37주 전에 태어난 아기")[0][0]
+    assert ask == band.Band(None, 37, "주", open_hi=True)
+    assert band.union_codes(GESTATION, ask) == ["T11", "T12", "T13", "T14", "T25"]
+    assert band.parse_ask("37주 이전 출생")[0][0] == ask
+    assert band.parse_ask("5년 전 살던 곳") == []
+    assert band.parse_ask("37주 전체 출생") == []
+
+
+def test_definition_word_names_the_same_literal_range(monkeypatch) -> None:
+    """'37주 전에 태어난 조산아': 글자 구간과 정의어가 같은 칸이면 정의어 이름으로 둔다 (정의어
+    조건이 칸에 이어졌는지 이름으로 확인한다). 칸이 다르면 글자로 말한 구간을 그대로 둔다"""
+    monkeypatch.setattr(band, "words", lambda: (band.Word("조산아", "임신기간", "37주 미만"),))
+    found = band.find(["임신 37주 전에 태어난 조산아 비율"], [GESTATION], None, GESTATION_TITLE)
+    cells = ("T11", "T12", "T13", "T14", "T25")
+    assert found == [band.Union(0, cells, "조산아(37주 미만)", defined=True)]
+    found = band.find(["36주 전에 태어난 조산아"], [GESTATION], None, GESTATION_TITLE)
+    assert found == [band.Union(0, ("T11", "T12", "T13", "T14"), "36주 전")]
+
+
 def test_defined_words_point_to_their_axes() -> None:
     assert band.defined_axes(["2024년 서울 고령산모 비율"]) == ["모의 연령"]
     assert band.defined_axes(["황혼이혼 건수"]) == ["결혼생활기간", "동거기간"]
@@ -168,3 +198,57 @@ def test_open_range_without_an_axis_in_its_unit_is_unplaced() -> None:
     assert band.unplaced_asks("2024년 3kg 이상 출생아 수", [items, weight], None) == []
     assert band.unplaced_asks("65세 이상 인구", [items], None) == []
     assert band.unplaced_asks("2016~2025년 출생아 수", [items], None) == []
+
+
+MARRIED = Dim(3, "결혼생활기간별", {"00": "계", "01": "1년미만", "03": "1년", "06": "2년",
+                                     "09": "3년", "30": "10~14년", "50": "20년이상"})  # fmt: skip
+WEEKS = Dim(0, "항목", {"T00": "총계", "T11": "~23주", "T12": "24~27주", "T13": "28~31주",
+                        "T14": "32~35주", "T25": "36주", "T60": "43주~"})  # fmt: skip
+
+
+def test_measure_asks_read_ranges_within_and_points() -> None:
+    """'N년 M개월' · 'N년 반'은 한 수로, '안에 · 이내'는 그 길이 미만, '만에'는 한 점"""
+    assert band.measure_asks("3.2kg 이상으로") == [(band.Band(3.2, None, "kg"), "3.2kg 이상")]
+    assert band.measure_asks("결혼하고 1년 6개월 안에 태어난") == [
+        (band.Band(None, 1.5, "년", open_hi=True), "1년 6개월 이내")
+    ]
+    assert band.measure_asks("같이 산 지 7년 반 만에 갈라선") == [
+        (band.Band(7.5, 7.5, "년"), "7년 반")
+    ]
+    assert band.measure_asks("임신 30~35주") == [(band.Band(30, 35, "주"), "30~35주")]
+    assert band.measure_asks("3년 사이 변화") == []
+    assert band.measure_asks("9년 만에 증가") == []  # 칸 단위(1년)로 말한 점은 때를 말한다
+    assert band.measure_asks("3년 안팎") == []
+
+
+def test_nearest_cover_picks_the_closest_boundaries() -> None:
+    """경계 차이가 가장 작은 이어진 칸 묶음. 같으면 한쪽 끝만 말한 구간('1년 6개월 안에')은 물은
+    구간을 다 품는 묶음, 양 끝을 말한 구간('30~35주')은 물은 구간 안쪽의 묶음"""
+    ask = band.measure_asks("3.2kg 이상")[0][0]
+    assert band.nearest_cover(WEIGHT, ask) == (["50", "60", "70", "80"], "3.0kg 이상")
+    ask = band.measure_asks("1년 6개월 안에")[0][0]
+    assert band.nearest_cover(MARRIED, ask) == (["01", "03"], "2년 미만")
+    assert band.nearest_cover(MARRIED, band.measure_asks("18개월 이내")[0][0]) == (
+        ["01", "03"],
+        "2년 미만",
+    )
+    ask = band.measure_asks("30~35주")[0][0]
+    assert band.nearest_cover(WEEKS, ask) == (["T14"], "32~35주")
+    assert band.nearest_cover(WEEKS, ask, single=True) == (["T14"], "32~35주")
+    # 한 점은 그 점을 담은 칸 하나 ('20년이상'처럼 다른 칸을 품는 넓은 칸은 보지 않는다)
+    ask = band.measure_asks("7년 반 만에")[0][0]
+    assert band.nearest_cover(COHABIT, ask) == (["02"], "5∼9년")
+
+
+def test_cover_fit_tells_exact_near_and_unrelated_cells() -> None:
+    ask = band.measure_asks("30~35주")[0][0]
+    assert band.cover_fit(WEEKS, ask, ["T14"]) == band.Fit(False, True, 2)
+    assert not band.cover_fit(WEEKS, ask, ["T25"]).overlaps
+    assert band.cover_fit(WEEKS, band.measure_asks("28~35주")[0][0], ["T13", "T14"]).exact
+    assert band.cover_fit(MOTHER, ask, ["35"]) is None  # 주 단위 축이 아니다
+    # '1년' 칸은 [1, 2): '1년 6개월 안에'와 같지 않고, '2년 미만'(1년미만 + 1년)이 더 가깝다
+    ask = band.measure_asks("1년 6개월 안에")[0][0]
+    assert not band.cover_fit(MARRIED, ask, ["01", "03"]).exact
+    assert band.cover_gap(MARRIED, ask, ["01", "03"]) < band.cover_gap(MARRIED, ask, ["03"])
+    # 다른 칸을 품는 넓은 칸('20년이상')으로 정확히 덮은 경우
+    assert band.cover_fit(COHABIT, band.parse_ask("20년 이상")[0][0], ["05"]).exact

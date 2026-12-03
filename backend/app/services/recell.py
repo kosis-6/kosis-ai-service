@@ -1,6 +1,6 @@
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from starlette.concurrency import run_in_threadpool
@@ -23,6 +23,8 @@ JUDGE = "judge"  # repick: 판정이 빠졌다고 본 조건 (칸 잇기가 다 
 class Fix:
     binding: Binding
     notice: str | None
+    # 질문 조건보다 넓은 칸으로 답한 것: (질문의 말, 표의 칸) — 답 첫머리에 밝힌다
+    broad: list[tuple[str, str]] = field(default_factory=list)
 
 
 def conditions(
@@ -195,7 +197,7 @@ def apply(
     out = Binding(b.tbl_id, bound, [], list(b.skipped))
     lines = [f"질문의 '{a}'을(를) 표의 '{c}'(으)로 보고 계산했습니다" for a, c in read_as]
     lines += [f"질문의 '{a}'은(는) 표에 따로 없어 '{c}' 기준으로 답했습니다" for a, c in broad]
-    return Fix(out, ". ".join(lines) or None)
+    return Fix(out, ". ".join(lines) or None, broad)
 
 
 async def fix(

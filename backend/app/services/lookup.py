@@ -225,7 +225,7 @@ def _dim_labels_db(tbl_id, dim):
 
 def _age_codes(src, band):
     lo, hi = band
-    if hi is None and lo <= src.get("age_min", 0):
+    if hi is None and lo <= src.get("age_min", 0) and src.get("age_total"):
         return [src["age_total"]]
     starts = {}
     for code, name in _dim_labels(src["table"], src["age_dim"]):
@@ -248,13 +248,17 @@ def _age_codes(src, band):
 
 
 def _cell_filters(src, item_key, filters, age_codes):
-    pairs = [("v.item_key", 0, src.get(item_key) or src.get("item_id"))]
+    age_dim = _dim_no(src["age_dim"]) if src.get("age_dim") and age_codes is not None else None
+    pairs = []
+    if age_dim != 0:
+        pairs.append(("v.item_key", 0, src.get(item_key) or src.get("item_id")))
     for col, val in filters.items():
         dim = _dim_no(col)
         pairs.append((f"v.c{dim}", dim, val))
-    if src.get("age_dim") and age_codes is not None:
-        dim = _dim_no(src["age_dim"])
-        pairs.append((f"v.c{dim}", dim, age_codes))
+    if age_dim is not None:
+        # 연령이 항목 칸인 표('모의 연령별출산율:15-19세' · '20-24세')는 항목 열로 거른다
+        column = "v.item_key" if age_dim == 0 else f"v.c{age_dim}"
+        pairs.append((column, age_dim, age_codes))
     return [(column, dim, val if isinstance(val, list) else [val]) for column, dim, val in pairs]
 
 
@@ -269,6 +273,7 @@ def _conds(src, item_key, filters, age_codes):
 
 
 EMPTY_FLAGS: ContextVar[list | None] = ContextVar("empty_flags", default=None)
+HIDDEN = partial_table.HIDDEN
 MONTHS: ContextVar[tuple[int, int] | None] = ContextVar("months", default=None)
 
 
@@ -308,12 +313,22 @@ def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, month
     지역 코드는 region_code_map으로 맞춘다. 같은 원래 코드가 연도에 따라 다른 기준 코드가 되므로
     (예: 부천 원미구 2015년 41195, 2024년 41192) 그 연도에 유효한 대응만 쓴다.
     장래추계는 추계 당시 행정구역 기준이라 유효 연도를 보지 않는다.
+    더하는 칸 중 하나라도 비공개(X)면 그 합은 None 이다: X 는 값이 있는데 감춘 칸이라 빼고 더하면
+    실제보다 작은 값이 정확한 값처럼 나간다.
     이 질문에서 칸만 받은 표면 받은 행으로 같은 계산을 한다 (partial_table.sum_rows)"""
     tbl = src["table"]
     if (part := partial_table.active(tbl)) is not None:
-        return partial_table.sum_rows(
-            part, src, codes, y0, y1, item_key, filters, age_codes, group_dim, _projection(tbl)
-        )
+        flags = EMPTY_FLAGS.get()
+        marks: list | None = [] if flags is not None else None
+        got = partial_table.sum_rows(
+            part, src, codes, y0, y1, item_key, filters, age_codes, group_dim, _projection(tbl),
+            marks,
+        )  # fmt: skip
+        if flags is not None:
+            national = part.region_dim is None or src.get("national_only")
+            places = ("00",) if national else codes
+            flags += marks + _absent_marks({(k[0], str(k[1])) for k in got}, y0, y1, False, places)
+        return got
     period_sql, year_sql, period_params = _period_where(y0, y1, monthly)
     conds, params = _conds(src, item_key, filters, age_codes)
     complete_dims = set(src.get("complete_dims") or [])
@@ -361,7 +376,8 @@ def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, month
     flag_sql = ", max(v.flag) filter (where v.value is null) as flag" if flags is not None else ""
     rows = _rows(
         f"""
-        select {year_sql} as year, {rc} as rc{part}, sum(v.value)::float8 as v, count(v.value) as n
+        select {year_sql} as year, {rc} as rc{part}, sum(v.value)::float8 as v, count(v.value) as n,
+               count(*) filter (where v.value is null and v.flag = '{HIDDEN}') as hidden
                {flag_sql}
         from stat_value v{region_sql}
         where v.tbl_key = ? and {period_sql}
@@ -379,7 +395,105 @@ def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, month
 
     if flags is not None:
         flags += _empty_marks(rows, y0, y1, monthly, ("00",) if region_dim is None else codes)
-    return {key(r): (r["v"] if r["n"] else None) for r in rows}
+    got = {key(r): (r["v"] if r["n"] and not r["hidden"] else None) for r in rows}
+    if src.get("additive") and region_dim is not None and not _projection(tbl):
+        args = (y0, y1, item_key, filters, age_codes, group_dim, monthly)
+        _fill_cities(got, src, codes, *args)
+        if src.get("national_sum") and "00" in map(str, codes):
+            _fill_nation(got, src, *args)
+    return got
+
+
+@lru_cache
+def _districts():
+    """시 코드 → 그 시의 일반구 [(코드, 시작 연도, 끝 연도)]. 일반구 코드의 앞 네 자리에 0을 붙이면
+    그 시의 코드다 (장안구 41111 → 수원시 41110, 의창구 48121 → 창원시 48120)"""
+    try:
+        rows = _rows("select region_code, valid_from, valid_to from regions where kind = '일반구'")
+    except Exception:
+        return {}
+    out: dict[str, list] = {}
+    for r in rows:
+        code = str(r["region_code"])
+        out.setdefault(code[:4] + "0", []).append((code, r["valid_from"], r["valid_to"]))
+    return out
+
+
+@lru_cache
+def _provinces():
+    """시도 [(코드, 시작 연도, 끝 연도)]"""
+    try:
+        rows = _rows("select region_code, valid_from, valid_to from regions where kind = '시도'")
+    except Exception:
+        return []
+    return [(str(r["region_code"]), r["valid_from"], r["valid_to"]) for r in rows]
+
+
+def _fill_nation(got, src, y0, y1, item_key, filters, age_codes, group_dim, monthly):
+    """전국 행이 기준 지역에 연결되지 않은 표(출처에 national_sum 표시)는 그 해 시도들의 합을 전국
+    값으로 채운다. 시도 가운데 하나라도 값이 없으면 채우지 않는다"""
+    periods = _asked_periods(y0, y1, monthly)
+    present = {(k[0], str(k[1])) for k in got}
+    wanted = {}
+    for p in periods:
+        year = p // 100 if monthly else p
+        here = [
+            code
+            for code, start, end in _provinces()
+            if (start is None or year >= start) and (end is None or year <= end)
+        ]
+        if here and (p, "00") not in present:
+            wanted[p] = here
+    if not wanted:
+        return
+    codes = sorted({c for here in wanted.values() for c in here})
+    plain = {k: v for k, v in src.items() if k not in ("additive", "national_sum")}
+    quiet = EMPTY_FLAGS.set(None)
+    try:
+        rows = _sum(plain, codes, y0, y1, item_key, filters, age_codes, group_dim, monthly)
+    finally:
+        EMPTY_FLAGS.reset(quiet)
+    parts = {k[2] for k in rows} if group_dim else {None}
+    for p, here in wanted.items():
+        for part in parts:
+            values = [rows.get((p, c, part) if group_dim else (p, c)) for c in here]
+            if all(v is not None for v in values):
+                got[(p, "00", part) if group_dim else (p, "00")] = sum(values)
+
+
+def _fill_cities(got, src, codes, y0, y1, item_key, filters, age_codes, group_dim, monthly):
+    """표에 시 행이 없고 일반구 행만 있는 시점(통합 창원시 · 안산시처럼)은 그 해 일반구들의 합을 시
+    값으로 채운다. 더해도 되는 칸(_additive)일 때만 부른다. 그 해의 일반구 가운데 하나라도 행이
+    없거나 값이 없으면(비공개 X 포함) 채우지 않는다"""
+    kids = _districts()
+    periods = _asked_periods(y0, y1, monthly)
+    present = {(k[0], str(k[1])) for k in got}
+    wanted = {}
+    for city in map(str, codes):
+        for p in periods:
+            year = p // 100 if monthly else p
+            here = [
+                code
+                for code, start, end in kids.get(city, [])
+                if (start is None or year >= start) and (end is None or year <= end)
+            ]
+            if here and (p, city) not in present:
+                wanted[(p, city)] = here
+    if not wanted:
+        return
+    child_codes = sorted({c for here in wanted.values() for c in here})
+    plain = {k: v for k, v in src.items() if k != "additive"}
+    quiet = EMPTY_FLAGS.set(None)  # 일반구의 빈 칸 표시는 시의 비공개 판단에 넣지 않는다
+    try:
+        rows = _sum(plain, child_codes, y0, y1, item_key, filters, age_codes, group_dim, monthly)
+    finally:
+        EMPTY_FLAGS.reset(quiet)
+    parts = {k[2] for k in rows} if group_dim else {None}
+    for (p, city), here in wanted.items():
+        for part in parts:
+            values = [rows.get((p, c, part) if group_dim else (p, c)) for c in here]
+            if all(v is not None for v in values):
+                got[(p, city, part) if group_dim else (p, city)] = sum(values)
 
 
 def _asked_periods(y0, y1, monthly):
@@ -394,13 +508,21 @@ def _asked_periods(y0, y1, monthly):
 
 
 def _empty_marks(rows, y0, y1, monthly, codes):
-    """값이 없는 칸마다 그 표시: 빈 행은 flag(X 등, 없으면 None), 물었는데 행이 아예 없는
-    (시점, 지역)은 None. 비공개 안내(qa._suppressed)는 이것이 모두 X 일 때만 낸다: 여러 칸을 나눠
-    계산할 때 X 칸과 그냥 빈 칸 · 없는 칸이 섞여도 전체를 비공개로 보지 않게 (11/30 #291 리뷰)"""
+    """값이 없는 칸마다 그 표시: 빈 행은 flag(X 등, 없으면 None), 더한 칸 중 X 가 있어 합을 못 낸
+    행은 X, 물었는데 행이 아예 없는 (시점, 지역)은 None. 비공개 안내(qa._suppressed)는 이것이 모두
+    X 일 때만 낸다: 여러 칸을 나눠 계산할 때 X 칸과 그냥 빈 칸 · 없는 칸이 섞여도 전체를 비공개로
+    보지 않게"""
+    marks = [
+        HIDDEN if r.get("hidden") else r.get("flag") for r in rows if not r["n"] or r.get("hidden")
+    ]
     present = {(r["year"], str(r["rc"])) for r in rows}
-    marks = [r.get("flag") for r in rows if not r["n"]]
+    return marks + _absent_marks(present, y0, y1, monthly, codes)
+
+
+def _absent_marks(present, y0, y1, monthly, codes):
+    """물었는데 행이 아예 없는 (시점, 지역)마다 None"""
     asked = [(p, str(c)) for p in _asked_periods(y0, y1, monthly) for c in codes]
-    return marks + [None for k in asked if k not in present]
+    return [None for k in asked if k not in present]
 
 
 def _fetch(src, codes, y0, y1, age_codes=None, parts=None):
@@ -446,6 +568,12 @@ def _resolve(spec, names, year):
     return regs
 
 
+def _additive(spec, src):
+    """이 출처의 칸을 지역끼리 더해도 되는가: 지표가 건수이거나 분자 · 분모 칸으로 계산하는 비율
+    (분자 · 분모가 각각 건수라 더한 뒤 나눠도 맞다). 공표된 비율 · 평균 칸은 더하면 안 된다"""
+    return spec.get("unit") in OPERAND_UNITS or bool(src.get("den_item_id"))
+
+
 def _pick(spec, level, y0, y1, sex):
     fits = []
     for s in _sources_for_sex(spec, sex):
@@ -455,7 +583,7 @@ def _pick(spec, level, y0, y1, sex):
             continue
         eff = _effective(s, sex)
         if eff is not None:
-            fits.append(eff)
+            fits.append({**eff, "additive": _additive(spec, eff)})
     if not fits:
         top = max((s["level"] for s in spec["sources"]), key=LEVELS.get)
         return None, {
@@ -486,12 +614,28 @@ def _pick(spec, level, y0, y1, sex):
             "available_years": [lo, hi],
             "latest_month": [y, m],
         }
-    return None, {
+    out = {
         "status": "out_of_range",
         "indicator": spec["name"],
         "reason": f"{spec['name']} 자료는 {lo}~{hi}년만 있습니다.",
         "available_years": [lo, hi],
     }
+    if y0 == y1 > hi and kind_of(spec) == "count" and (m := _ytd_month(spec, level, y1, sex)):
+        # 연간 자료가 아직 없는 해: 월별 자료가 공표된 달 (대안 답변이 1월~그달 합으로 답한다)
+        out["latest_month"] = [y1, m]
+    return None, out
+
+
+def _ytd_month(spec, level, year, sex) -> int | None:
+    """그해 월별 자료가 공표된 마지막 달. 그해 월별 값이 없거나 월별 출처가 없으면 None"""
+    src = _pick_monthly(spec, level, sex)
+    if src is None:
+        return None
+    try:
+        _, last = _month_range(src["table"], _items(src))
+    except (StatsTableMissing, StatsNotLoadedError):
+        return None  # 월별 표가 적재되지 않음: 연간 범위 안내만
+    return last % 100 if last and last // 100 == year else None
 
 
 def _latest_month(sources) -> int | None:
@@ -508,13 +652,17 @@ def _ages(src, ages):
     if not ages:
         if src.get("age_default"):
             return list(src["age_default"]), "", []
+        if src.get("age_dim") and not src.get("age_total"):
+            raise AgeMismatch  # 전 연령 칸이 없는 표('연령별 출산율'): 연령 구간을 말해야 한다
         return (([src["age_total"]] if src.get("age_dim") else None), "", [])
     if not src.get("age_dim"):
         raise AgeMismatch
     band = tuple(ages[0])
     codes = _age_codes(src, band)
+    if src.get("age_single") and len(codes) != 1:
+        raise AgeMismatch  # 비율 칸('연령별 출산율')은 연령 칸 여럿을 더할 수 없다
     notes = []
-    if codes == [src["age_total"]]:
+    if src.get("age_total") and codes == [src["age_total"]]:
         age = src["age_min"]
         notes.append(f"표에 {age}세 미만이 없어 {age}세 이상 전체로 계산했습니다")
         return codes, "", notes
@@ -529,7 +677,6 @@ def _band_mismatch(spec, src, ages):
             "indicator": name,
             "reason": f"{josa(name, '은는')} 연령으로 나눈 자료가 없습니다.",
         }
-    lo, hi = ages[0]
     bands = sorted(
         {
             b
@@ -538,6 +685,18 @@ def _band_mismatch(spec, src, ages):
         },
         key=lambda b: b[0],
     )
+    if not ages:
+        labels = [ind_mod.age_label(b) for b in bands]
+        return {
+            "status": "band_mismatch",
+            "indicator": name,
+            "reason": f"{josa(name, '은는')} 연령 구간마다 값이 있어 볼 연령 구간을 말해 "
+            "주셔야 합니다.",
+            "available_bands": labels,
+            "available_band_ranges": [list(b) for b in bands],
+            "alternative": f"볼 수 있는 구간: {', '.join(labels)}",
+        }
+    lo, hi = ages[0]
     top = hi if hi is not None else lo + 10
     near = [b for b in bands if b[0] <= top + 5 and (b[1] is None or b[1] >= lo - 5)]
     labels = [ind_mod.age_label(b) for b in (near or bands)]
@@ -1076,6 +1235,8 @@ def _month_range(tbl_id, item_ids):
 
 
 TABLE_CACHES = (
+    _districts,
+    _provinces,
     _table,
     _tbl_key,
     _codes_db,

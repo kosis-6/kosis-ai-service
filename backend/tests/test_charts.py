@@ -470,3 +470,69 @@ def test_indicators_with_different_units_or_shapes_are_not_one_chart() -> None:
     series = [{"year": 2023, "value": 1}, {"year": 2024, "value": 2}]
     shapes = [_measure("출생아 수", 2, "명", series=series), _measure("사망자 수", 3, "명")]
     assert charts.build({"status": "ok", "split": shapes, "split_by": "indicator"}) is None
+
+
+SIDO = ["서울특별시", "부산광역시", "대구광역시", "인천광역시", "광주광역시"]
+
+
+def test_views_follow_chart_type() -> None:
+    series = [{"year": 2022, "value": 1.0}, {"year": 2023, "value": 2.0}]
+    line = charts.build({**BASE, "series": series})
+    assert line["views"] == ["line", "bar", "change", "table"]
+    crowded = {"type": "line", "series": [str(i) for i in range(charts.MAX_LINES + 1)]}
+    assert charts.views(crowded) == ["line", "change", "table"]
+    assert charts.views({"type": "parts"}) == ["bar", "pie", "table"]
+    assert charts.views({"type": "scatter"}) == ["scatter", "table"]
+    # 예전에 저장한 차트(views · map 없음)도 같은 기준으로 본다
+    assert charts.view_fits({"type": "bar"}, "bar") and not charts.view_fits({"type": "bar"}, "map")
+    assert charts.default_view({"type": "parts"}) == "bar"
+    Chart(**line)
+
+
+def test_region_bars_carry_all_regions_for_the_map() -> None:
+    items = [{"region": "전국", "value": 100.0}] + [
+        {"region": f"경기도 {i}시", "value": float(i)} for i in range(charts.MAX_BARS + 5)
+    ]
+    chart = charts.build({**BASE, "year": 2024, "values": items})
+    assert len(chart["rows"]) == charts.MAX_BARS  # 막대는 자른다
+    assert chart["map"]["level"] == "시군구"
+    assert len(chart["map"]["rows"]) == charts.MAX_BARS + 5  # 지도는 전국을 빼고 모두
+    assert chart["views"] == ["bar", "map", "table"]
+    Chart(**chart)
+    sido = charts.build({**BASE, "values": [{"region": r, "value": 1.0} for r in SIDO]})
+    assert sido["map"]["level"] == "시도"
+
+
+def test_map_needs_region_names_of_one_level() -> None:
+    assert charts.map_level(SIDO) == "시도"
+    assert charts.map_level(["서울특별시 종로구", "세종특별자치시", "경기도 수원시"]) == "시군구"
+    assert charts.map_level(["서울특별시", "부산광역시"]) is None  # 너무 적다
+    assert charts.map_level([*SIDO, "서울특별시 종로구"]) is None  # 수준이 섞임
+    assert charts.map_level(["2020년", "2021년", "2022년"]) is None
+    assert charts.map_level(["경기도 수원시 장안구", "경기도 성남시", "경기도 고양시"]) is None
+    years = charts.build(
+        {**BASE, "values": [{"region": f"{y}년", "value": 1.0} for y in (1, 2, 3)]}
+    )
+    assert "map" not in years and years["views"] == ["bar", "table"]
+
+
+def _by_region(name: str, unit: str, values: list[float]) -> dict:
+    items = [{"region": r, "value": v} for r, v in zip(SIDO, values, strict=False)]
+    return {"status": "ok", "indicator": name, "unit": unit, "year": 2024, "values": items}
+
+
+def test_two_indicators_over_regions_are_a_scatter() -> None:
+    split = [
+        _by_region("고령인구 비율", "%", [19.4, 23.9, 20.1, 17.5, 15.8]),
+        _by_region("합계출산율", "가임여성 1명당 명", [0.58, 0.68, 0.75, 0.76, 0.79]),
+    ]
+    chart = charts.build({"status": "ok", "split": split, "split_by": "indicator"})
+    assert chart["type"] == "scatter" and chart["views"] == ["scatter", "table"]
+    assert chart["series"] == ["고령인구 비율", "합계출산율"]
+    assert chart["units"] == ["%", "가임여성 1명당 명"]
+    assert chart["rows"][0] == {"label": "서울특별시", "value": None, "values": [19.4, 0.58]}
+    assert chart["title"] == "2024년 고령인구 비율 · 합계출산율"
+    Chart(**chart)
+    # 함께 값이 있는 지역이 적으면 점으로 그리지 않는다
+    few = [_by_region("가", "%", [1.0, 2.0, 3.0]), _by_region("나", "%", [1.0, 2.0, 3.0])]
+    assert charts.build({"status": "ok", "split": few, "split_by": "indicator"}) is None

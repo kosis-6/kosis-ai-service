@@ -21,13 +21,21 @@ OFFICIAL = {
 KINDS = ("value", "compare", "trend", "rank")
 DIGITS = 2
 
-PER = re.compile(r"^(?P<n>[\d,]+|천|만|백|십)?(?:명|세대|건|가구)?당$")
+# 기준 수: '100' · '1,000' · '천' · '1천' · '10만' (숫자와 자릿수 말을 섞어 쓴 것까지)
+NUM = r"(?:[\d,]+(?:십|백|천|만)*|(?:십|백|천|만)+)"
+PER = re.compile(rf"^(?P<n>{NUM})?(?:명|세대|건|가구)?당$")
+# 'A 인구 100명당 (몇 명)': 분자가 분모 바로 앞에 오고 기준 수가 뒤에 온다
+PER_AFTER = re.compile(rf"^(?P<n>{NUM})(?:명|세대|건|가구)?당")
 VERSUS = re.compile(r"^(?:의|에)?대비$")
-WITHIN = re.compile(r"^(?:중|가운데|중에서|에서)$")
-RATE_AFTER = re.compile(r"^(?:의)?(?:비율|비중|퍼센트|몇퍼센트|몇프로|%)")
+WITHIN = re.compile(r"^(?:중|중에|가운데|중에서|에서)$")
+# 'A 중 B 비율' · 'A에서 B가 차지하는 비중' · 'A 중 B가 몇 % 차지해'
+RATE_AFTER = re.compile(
+    r"^(?:이|가|은|는)?(?:차지하는|차지한|차지하고있는)?(?:의)?"
+    r"(?:비율|비중|퍼센트|몇퍼센트|몇프로|몇%|%)"
+)
 NUMBERS = {"천": 1000, "만": 10000, "백": 100, "십": 10}
 RATE_ANYWHERE = re.compile(r"비율|비중|퍼센트|몇프로|%")
-LEADING_NUMBER = re.compile(r"([\d,]+|천|만|백)$")
+LEADING_NUMBER = re.compile(rf"({NUM})$")
 BARE_HOUSEHOLD = re.compile(r"세대(?!\s*수)(?=\s*(?:[\d,]+|천|만|백)?\s*(?:세대)?\s*당)")
 
 
@@ -136,7 +144,9 @@ def _countable(name: str) -> bool:
     return sp.get("unit") in COUNT_UNITS and sp.get("kind") != "composition"
 
 
-BARE_PER_PEOPLE = re.compile(r"(?<![가-힣\d,])((?:[\d,]+|천|만)\s*명\s*당)")
+BARE_PER_PEOPLE = re.compile(
+    r"(?<![가-힣\d,])((?:[\d,]+\s*(?:십|백|천|만)*|(?:십|백|천|만)+)\s*명\s*당)"
+)
 
 
 def _bare_per_people(question: str) -> str:
@@ -217,6 +227,12 @@ def detect(question: str) -> Cross | None:
         return _division(b, a, after)
     if found := _diff_or_times(a, b, between, after, plus):
         return found
+    if not between and not plus and (m := PER_AFTER.match(after)):
+        # '이사한 사람 인구 100명당 몇 명': 앞이 분자, 바로 뒤가 기준(분모)
+        scale = _number(m.group("n"))
+        if scale <= 0:
+            return None
+        return Cross(num=a, den=b, scale=scale, form="per", official=OFFICIAL.get((a, b, scale)))
     if not between and not plus and (m := AFTER_VERSUS.match(after)):
         scale = 100 if RATE_ANYWHERE.search(after[m.end() :]) else 1
         official = OFFICIAL.get((a, b, scale))
@@ -226,7 +242,7 @@ def detect(question: str) -> Cross | None:
         n = m.group("n")
         if not n and between == "당" and (pre := LEADING_NUMBER.search(text[:a_start])):
             n = pre.group(1)
-        scale = NUMBERS.get(n) if n in NUMBERS else int(n.replace(",", "")) if n else 1
+        scale = _number(n)
         if scale <= 0:
             return None
     elif VERSUS.match(between):
@@ -247,7 +263,10 @@ def _division(num: str, den: str, after: str) -> Cross:
     return Cross(num=num, den=den, scale=scale, form=form)
 
 
-MARKER = re.compile(r"^(?P<stem>.*?)(?P<n>[\d,]+|천|만|백)?(?P<unit>명|세대|가구|건)?당$")
+MARKER = re.compile(rf"^(?P<stem>.*?)(?P<n>{NUM})?(?P<unit>명|세대|가구|건)?당$")
+NUMBER_TOKEN = re.compile(rf"^{NUM}$")
+# 'A 중 B가 차지하는 비중'의 '가 차지하는': B 이름이 아니다
+SHARE_VERB = re.compile(r"\s*(?:이|가)?\s*차지하(?:는|고\s*있는)\s*(?=(?:의\s*)?(?:비율|비중)$)")
 VERSUS_TOKEN = re.compile(r"^(?P<stem>.*?)(?:의|에)?대비$")
 WITHIN_TOKENS = {"중", "중에", "가운데", "중에서"}
 ENDING = re.compile(
@@ -261,9 +280,15 @@ COUNT_PHRASE = re.compile(r"(?:수|인구|가구|건수|건|사람|세대)$")
 
 
 def _number(n: str | None) -> int:
+    """'1천' → 1000, '10만' → 100000, '천' → 1000, '1,000' → 1000"""
     if not n:
         return 1
-    return NUMBERS.get(n) or int(n.replace(",", ""))
+    text = re.sub(r"[\s,]", "", n)
+    digits = re.match(r"\d*", text).group()
+    value = int(digits) if digits else 1
+    for unit in text[len(digits) :]:
+        value *= NUMBERS[unit]
+    return value
 
 
 def _left_phrase(tokens: list[str]) -> str:
@@ -313,6 +338,19 @@ def _side(phrase: str) -> tuple[str | None, str | None]:
     return None, phrase
 
 
+def _per_base_tail(phrase: str) -> tuple[tuple[str | None, str | None], str] | None:
+    """'이사 다닌 사람 인구' → (분자 쪽, 분모 지표). 마지막 말이 사전 건수 지표(인구 · 사람)이고
+    그 앞말이 센 대상일 때만"""
+    words = phrase.split()
+    if len(words) < 2:
+        return None
+    den, _ = _side(words[-1])
+    num = _side(" ".join(words[:-1]))
+    if den is None or num == (None, None) or num[0] == den:
+        return None
+    return num, den
+
+
 def detect_partial(question: str, both: bool = False) -> Cross | None:
     if detect(question) is not None:
         return None
@@ -323,7 +361,7 @@ def detect_partial(question: str, both: bool = False) -> Cross | None:
             stem, n = (m["stem"], m["n"]) if m else ("", None)
             if stem:
                 left = [*left, stem]
-            if not n and left and (left[-1] in NUMBERS or left[-1].replace(",", "").isdigit()):
+            if not n and left and NUMBER_TOKEN.match(left[-1]):
                 n = left.pop()
             form, scale = "per", _number(n)
         elif m := VERSUS_TOKEN.match(t):
@@ -338,8 +376,16 @@ def detect_partial(question: str, both: bool = False) -> Cross | None:
             form, scale = "within", 100
         else:
             continue
-        right_phrase = _right_phrase(right)
-        den_name, den_new = _side(_left_phrase(left))
+        right_phrase = SHARE_VERB.sub(" ", _right_phrase(right)).strip()
+        left_phrase = _left_phrase(left)
+        den_name, den_new = _side(left_phrase)
+        if form == "per" and not right_phrase and (split := _per_base_tail(left_phrase)):
+            # '이사 다닌 사람 인구 100명당 몇 명꼴': 뒤에 센 대상이 없으면 기준 앞말이 분자다
+            (num_name, num_new), den_name = split
+            if num_new:
+                return Cross(num=num_new, den=den_name, scale=scale, form=form, dynamic="num")
+            official = OFFICIAL.get((num_name, den_name, scale))
+            return Cross(num=num_name, den=den_name, scale=scale, form=form, official=official)
         if form != "per":
             if not den_name and _names_ratio(right_phrase):
                 # "전체 가구 중 1인 가구 비율": 분모가 사전 지표가 아니면 비율 지표 자체를 물은 것.

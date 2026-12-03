@@ -487,6 +487,41 @@ def test_parent_moves_districts_to_their_sido_and_next_get_uses_them() -> None:
     assert pe.validate([{"op": "parent"}], 1)  # of 가 없으면 검증에서 걸린다
 
 
+def test_aggregate_of_one_region_keeps_the_value_as_it_is() -> None:
+    """지역이 하나면 모을 것이 없다: 이름에 '경상남도 합'이 붙지 않고 값 그대로"""
+    one = Table({"경상남도": {"2006": 5111.0}}, "국제결혼 이주자", "명", "국제결혼 이주자")
+    one.meta["cells"] = {"tbl_id": "T", "cells": "항목 인원"}
+    out = pe.aggregate(one, "sum")
+    assert out.rows == one.rows and out.label == "국제결혼 이주자"
+    assert out.meta["cells"] == one.meta["cells"]  # 칸 기록은 그대로 ('이미 들어 있어' 안내에 씀)
+    assert out.meta["agg"]["members"] == ["경상남도"] and out.meta["agg"]["single"]
+    two = Table({"부산": {"2006": 1.0}, "울산": {"2006": 2.0}}, "x", "명", "x")
+    assert pe.aggregate(two, "sum").rows == {"부산·울산 합": {"2006": 3.0}}
+
+
+def test_sum_of_a_total_cell_and_its_part_keeps_the_total() -> None:
+    """같은 표에서 '성별 계'(남 + 여 + 자녀)에 '성별 자녀'를 또 더하지 않는다: 계 값만 쓰고 밝힌다.
+    하위 칸끼리(남 + 여) · 다른 표의 값은 지금처럼 더한다"""
+
+    def cell(value, cells, tbl="TX_A039"):
+        t = Table({"경상남도": {"2006": value}}, "국제결혼 이주자", "명", "국제결혼 이주자")
+        t.meta["cells"] = {"tbl_id": tbl, "cells": cells}
+        return t
+
+    total, child = cell(5111.0, "항목 인원, 성별 계"), cell(1238.0, "항목 인원, 성별 자녀")
+    out = pe.combine(total, child, "sum")
+    assert out.rows == {"경상남도": {"2006": 5111.0}}
+    assert out.meta["total_only"] == {"dim": "성별", "total": "계", "part": "자녀"}
+    male, female = cell(2000.0, "항목 인원, 성별 남"), cell(1873.0, "항목 인원, 성별 여")
+    assert pe.combine(male, female, "sum").rows == {"경상남도": {"2006": 3873.0}}
+    # 같은 조사의 다른 판(표 ID가 다름)이라도 칸 구성이 같으면 계만 쓴다
+    other_edition = cell(1238.0, "항목 인원, 성별 자녀", tbl="TX_OTHER")
+    assert pe.combine(total, other_edition, "sum").rows == {"경상남도": {"2006": 5111.0}}
+    # 항목이 다른 값끼리는 더한다 (같은 칸이 하나도 없다)
+    births = cell(1238.0, "항목 출생, 성별 자녀", tbl="TX_OTHER")
+    assert pe.combine(total, births, "sum").rows == {"경상남도": {"2006": 6349.0}}
+
+
 def test_aggregate_after_combine_expects_only_the_regions_both_sides_have() -> None:
     """지역 목록이 다른 두 값을 계산하면 공통 지역만 남는다: 있어야 할 지역도 그 공통 지역이다.
     한쪽 목록(서울 · 부산)을 그대로 쓰면 '서울 자료 없음'으로 부산의 값까지 못 낸다 (#302 리뷰)"""

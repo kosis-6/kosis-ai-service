@@ -20,7 +20,15 @@ from app.services import (
     substitute,
     table_cache,
 )
-from app.services.qa import computing, correction, figures, parsing, understanding, wording
+from app.services.qa import (
+    computing,
+    correction,
+    figures,
+    parsing,
+    patterns,
+    understanding,
+    wording,
+)
 from app.services.qa.patterns import PERIOD_KINDS, SUPPRESSED_GUIDE, SUPPRESSED_WHY
 
 RECENT_WORDS = re.compile(r"최근|최신|현재|요즘|요새|지금|올해|금년")
@@ -227,6 +235,15 @@ async def answer(parsed, trace=None, question=""):
             correction._hard_ungrounded(parsed, "월별 값 없음")
             parsed["gate_reasons"] = ["월을 물었는데 사전 표에 월별 값이 없음"]
             flow.add("사전 게이트", "넘김", parsed["gate_reasons"][0])
+        elif has_values(result) and question and (missed := _dictionary_misses(question, parsed)):
+            # 사전 답이 물은 꼴(남녀 나누기 · 기준 N명)을 담지 못한다:
+            # 그 꼴로 집계한 표를 찾게 넘긴다
+            correction._hard_ungrounded(parsed, missed)
+            parsed["gate_reasons"] = [missed]
+            flow.add("사전 게이트", "넘김", missed)
+            # 표 경로가 값을 내지 못해 이 답이 남으면 물은 꼴과 다른 점을 밝힌다
+            for leaf in figures._leaves(result):
+                leaf["notes"] = [*(leaf.get("notes") or []), _MISS_NOTES[missed.split(":")[0]]]
         settings = get_settings()
         # 사전 지름길 (D1): 질문에 지표 이름이 글자로 없어 '근거 없음'이 된 것은 바로 넘기지 않고
         # 사전 게이트가 조건을 검사한다. 조건을 모두 담았으면 사전 답을 둔다
@@ -284,6 +301,39 @@ async def answer(parsed, trace=None, question=""):
         "sources": wording.sources(result),
         "trace": trace,
     }
+
+
+UNIT_BASE = re.compile(r"(\d[\d,]*)\s*명당")
+SEX_MISS = "남녀를 나눠 물었는데 사전 표에 성별 구분이 없음"
+BASE_MISS = "기준 인원이 다름"
+_MISS_NOTES = {
+    SEX_MISS: "이 통계의 기본 표에는 성별 구분이 없어 남녀를 나누지 못하고 전체 값으로 답했습니다",
+    BASE_MISS: "물은 기준 인원과 이 통계의 기준 인원이 달라 이 통계의 기준으로 답했습니다",
+}
+
+
+def _dictionary_misses(question, parsed):
+    """사전 지표의 표로는 낼 수 없는 꼴을 물었는가 (이유 문장, 없으면 None).
+    - 남녀를 나눠 물었는데 사전 표에 성별 구분이 없다 (남녀를 말없이 합친 값이 된다)
+    - 기준 N명당을 물었는데 사전 지표의 기준이 다르다 (인구 10만 명당 ↔ 1,000명당)"""
+    sp = indicators.spec(parsed.get("indicator") or "")
+    if sp is None or parsed.get("cross") or parsed.get("indicators"):
+        return None
+    if (
+        parsed.get("split_sex")
+        and parsed.get("type") in ("value", "trend", "compare")
+        and sp["name"] not in computing.NO_SEX_SPLIT
+        and sp.get("method") == "lookup"
+        and not any(s.get("by_sex") for s in sp.get("sources") or [])
+    ):
+        return SEX_MISS
+    asked = patterns.asked_base(question)
+    own = UNIT_BASE.search(sp.get("unit") or "")
+    # 출생성비의 기준 인원은 계산이 바꿔 낸다 (birth_ratio_base)
+    rebased = parsed.get("birth_ratio_base") is not None
+    if asked and own and not rebased and asked != int(own[1].replace(",", "")):
+        return f"{BASE_MISS}: {asked:,}명당을 물었는데 사전 지표는 {own[1]}명당"
+    return None
 
 
 def flow_result(result):

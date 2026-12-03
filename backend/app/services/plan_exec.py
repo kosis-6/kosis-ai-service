@@ -27,6 +27,7 @@ regions 는 "all" · 지역 이름 목록 · {"from_step": k} 셋 중 하나. ye
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -293,11 +294,44 @@ def _combine_value(a: float | None, b: float | None, how: str, scale: float) -> 
     return _round(a - b)  # diff · which_larger
 
 
+TOTAL_CELL = re.compile(r"(?:^|\s)(?:계|합계|총계|소계|전체)$")
+
+
+def _total_and_part(a: Table, b: Table) -> tuple[Table, dict[str, str]] | None:
+    """더하려는 두 값이 같은 항목 칸을 두고 한 분류만 다르고 한쪽이 그 분류의 계 칸이면 (계 쪽 표,
+    무엇을 뺐는지). 계에 다른 쪽이 이미 들어 있다 ('국제결혼이주자, 성별 계' + '국제결혼이주자, 성별
+    자녀' → '성별 계'만). 같은 조사의 판이 달라 표 ID가 달라도 칸 구성이 같으면 같다"""
+    ca, cb = a.meta.get("cells") or {}, b.meta.get("cells") or {}
+    if not ca.get("cells") or not cb.get("cells"):
+        return None
+    sa = {s.strip() for s in str(ca.get("cells") or "").split(",") if s.strip()}
+    sb = {s.strip() for s in str(cb.get("cells") or "").split(",") if s.strip()}
+    only_a, only_b = sa - sb, sb - sa
+    if not sa & sb or len(only_a) != 1 or len(only_b) != 1:
+        return None
+    x, y = only_a.pop(), only_b.pop()
+    dim_x, _, val_x = x.rpartition(" ")
+    dim_y, _, val_y = y.rpartition(" ")
+    if not dim_x or dim_x != dim_y:
+        return None
+    if TOTAL_CELL.search(x) and not TOTAL_CELL.search(y):
+        return a, {"dim": dim_x, "total": val_x, "part": val_y}
+    if TOTAL_CELL.search(y) and not TOTAL_CELL.search(x):
+        return b, {"dim": dim_y, "total": val_y, "part": val_x}
+    return None
+
+
 def combine(
     a: Table, b: Table, how: str, scale: float = 1.0, *, rhs_factor: float | None = None
 ) -> Table:
     """같은 지역 · 같은 시점끼리. 한쪽이 시점 하나뿐이면 그 값을 모든 시점에 쓴다.
     두 결과가 모두 값 하나(모은 값 · 순위 1곳)이고 지역이 다르면 그 두 값끼리"""
+    if how == "sum" and (found := _total_and_part(a, b)) is not None:
+        whole, kept = found
+        rows = {r: dict(v) for r, v in whole.rows.items()}
+        out = Table(rows, whole.indicator, whole.unit, whole.label, order=whole.order)
+        out.meta = {**whole.meta, "total_only": kept}
+        return out
     regions = [r for r in a.regions() if r in b.rows]
     if not regions and len(a.rows) == 1 and len(b.rows) == 1:
         return _combine_scalars(a, b, how, scale)
@@ -400,6 +434,12 @@ def aggregate(t: Table, how: str, over: str = "regions", asked: list[str] | None
     skipped = [r for r in t.regions() if r != NATION and r not in members]
     # 가져올 때부터 값이 없어 줄이 없는 지역 (get 이 남긴 것)
     skipped += [r for r in t.meta.get("no_data") or [] if r not in t.rows and r not in skipped]
+    if len(members) == 1 and len(t.rows) == 1 and not skipped:
+        # 지역이 하나면 모을 것이 없다: 그 값 · 이름 · 칸 기록 그대로 ('경상남도 합의 …'처럼 이름에
+        # '합'이 붙지 않게). 모은 기록은 남긴다
+        out = Table(dict(t.rows), t.indicator, t.unit, t.label, order=t.order)
+        out.meta = {**t.meta, "agg": {"how": how, "over": over, "members": members, "single": True}}
+        return out
     # 셋까지는 이름을, 그보다 많으면 개수만 ('17곳 평균'): 이름이 길어 문장이 읽히지 않는다
     shown = "·".join(members) if len(members) <= 3 else f"{len(members)}곳"
     key = f"{shown} {AGG_KO[how]}"

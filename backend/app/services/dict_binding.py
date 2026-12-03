@@ -117,6 +117,8 @@ def _indicator_words(sp: dict, parsed: dict) -> list[str]:
 
 def _in_indicator(value: str, words: list[str]) -> bool:
     v = _norm(value)
+    if len(v) >= 3 and v.endswith("들"):
+        v = v[:-1]  # 복수 '들'은 지표 낱말에 없다 ('아이들' → 노령화지수 별칭 '노인 대 아이')
     return len(v) >= 2 and any(v in w or w in v for w in words)
 
 

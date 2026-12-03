@@ -5,7 +5,16 @@ from dataclasses import dataclass
 
 GROUPS = [
     (
-        ("생산가능인구", "생산연령인구", "생산가능 인구", "일하는 나이대", "일할 나이"),
+        (
+            "생산가능인구",
+            "생산연령인구",
+            "생산가능 인구",
+            "일하는 나이대",
+            "일할 나이",
+            "일하는 나이",
+            "일하는 연령",
+            "일할 연령",
+        ),
         15,
         64,
         "생산가능인구 15~64세 (인구총조사 기준)",
@@ -190,6 +199,46 @@ def child_counts(text: str, *, child_axis: bool = False) -> set[tuple[int, int |
         limits = {"이상": (lo, None), "초과": (lo + 1, None), "이하": (0, lo), "미만": (0, lo - 1)}
         out.add(limits.get(match["limit"], (lo, hi)))
     return out
+
+
+# 출산 순위 (첫째 · 둘째 …): 칸은 '2아' · '셋째아' · '넷째아 이상', 질문은 '둘째 이상' ·
+# '둘째부터' · '첫째 말고'. 자녀 수와 같은 (처음, 끝) 범위로 읽는다 (끝 None = 이상)
+ORDINAL = {
+    "첫": 1, "둘": 2, "셋": 3, "넷": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9,
+}  # fmt: skip
+ORDER_WORD = r"(첫|둘|셋|넷|다섯|여섯|일곱|여덟|아홉)째"
+ORDER_CELL = re.compile(rf"^(?:(\d+)|{ORDER_WORD})아(이상)?$")
+ORDER_ASK = re.compile(
+    rf"{ORDER_WORD}\s*(?:아이?|애)?\s*(?:(이상|부터|이후)|(이하|까지)|(말고|빼고|제외|외에))?"
+)
+
+
+def birth_orders(text: str, *, cell: bool = False) -> set[tuple[int, int | None]]:
+    """출산 순위 범위. cell: 표의 칸 이름 하나 ('2아' → (2, 2), '넷째아 이상' → (4, None)).
+    질문은 범위 말(이상 · 부터 · 이하 · 까지)이 붙은 순위가 먼저고, 없으면 뺀 순위('첫째 말고' →
+    둘째 이상), 그것도 없으면 말한 순위 하나"""
+    if cell:
+        m = ORDER_CELL.match(re.sub(r"\s+", "", text))
+        if not m:
+            return set()
+        n = int(m[1]) if m[1] else ORDINAL[m[2]]
+        return {(n, None if m[3] else n)}
+    ranged, excluded, plain = set(), set(), set()
+    for m in ORDER_ASK.finditer(text):
+        n = ORDINAL[m[1]]
+        if m[2]:
+            ranged.add((n, None))
+        elif m[3]:
+            ranged.add((1, n))
+        elif m[4]:
+            excluded.add(n)
+        else:
+            plain.add((n, n))
+    if ranged:
+        return ranged
+    if excluded == {1} and not plain:
+        return {(2, None)}
+    return plain
 
 
 def count_digits(text: str) -> str:

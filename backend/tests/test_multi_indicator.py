@@ -482,6 +482,21 @@ def test_filter_then_lookup_uses_top_region(world) -> None:
     assert "인구가 가장 높은 지역은 경기도입니다" in res["answer"]
 
 
+def test_filter_then_lookup_needs_a_word_that_picks_one_region(world) -> None:
+    # 계획이 대상의 조건('…가 함께 사는 가구의')을 거르는 지표로 나눴다: 1위 지역을 골라 그
+    # 지역으로 답하면 질문한 지역(부산 금정구)을 버린다. 이 계산을 하지 않는다
+    world["values"] = {
+        "부부와 형제자매가 사는 가구": lambda p: _rank("가구", ["경기도 고양시"]),
+        "85세 이상 인구": lambda p: _value("85세 이상 인구", 7, "명", region=p["regions"][0]),
+    }
+    targets = [_target("부부와 형제자매가 사는 가구", role="filter"), _target("85세 이상 인구")]
+    found = _found(targets, "filter_then_lookup")
+    parsed = {**BASE, "regions": ["부산광역시 금정구"]}
+    res, trace = run("부산 금정구 부부와 형제자매가 사는 가구의 85세 이상 인구", found, parsed)
+    assert res is None and world["asked"] == []
+    assert trace["multi"]["skip"] == "고르는 말이 없는 filter_then_lookup"
+
+
 def test_filter_then_lookup_lowest_region_says_lowest(world) -> None:
     world["values"] = {
         "인구": lambda p: _rank("인구", ["세종특별자치시", "제주특별자치도"]),
@@ -513,7 +528,25 @@ def test_intersect_of_one_group_has_no_number(world) -> None:
     assert res["status"] == "no_joint_table" and "value" not in res["result"]
     assert "함께 만족하는 대상을 따로 집계한 통계표를 찾지 못했습니다" in res["answer"]
     assert res["tables"]["recommendations"][0]["tbl_id"] == "T1"
-    assert world["asked"] == []
+    # 조건마다의 값을 먼저 계산해 본다 (둘 다 못 내면 거절 그대로)
+    assert [a[0] for a in world["asked"]] == ["노인 1인 가구", "연금 수급자"]
+
+
+def test_intersect_without_joint_table_shows_each_value(world, monkeypatch) -> None:
+    """두 조건을 함께 가진 수를 집계한 표가 없으면 거절 대신 조건마다의 값을 보이고, 함께 가진
+    수는 알 수 없다고 첫 문장에 밝힌다 (밝힌 대안이라 판정에 넘기지 않는다)"""
+    world["values"] = {
+        "노인 1인 가구": _value("노인 1인 가구", 300),
+        "연금 수급자": _value("연금 수급자", 900, "명"),
+    }
+    found = _found([_target("노인 1인 가구"), _target("연금 수급자")], "intersect")
+    monkeypatch.setattr(multi_indicator, "_dictionary_value", lambda res: True)  # 사전 지표
+    res, _ = run("2020년 서울 노인 1인 가구 중 연금 수급자 수", found)
+    assert res["status"] == "ok" and res["result"]["no_joint_each"]
+    first = res["answer"].split("\n")[0]
+    assert "'노인 1인 가구' · '연금 수급자' 조건을 함께 가진 대상을" in first
+    assert "그 수는 알 수 없습니다" in first
+    assert [p["indicator"] for p in res["result"]["split"]] == ["노인 1인 가구", "연금 수급자"]
 
 
 def test_intersect_uses_joint_table_for_original_question(world) -> None:
@@ -898,3 +931,91 @@ def test_single_indicator_target_uses_the_understood_dictionary_indicator(monkey
     for flag in ({"grounded": False}, {"unsupported": True}):
         p = multi_indicator.target_parsed({**BASE, "indicator": "고령인구 비율", **flag}, target)
         assert p["indicator"] != "고령인구 비율"
+
+
+def test_each_value_needs_dictionary_indicators(world) -> None:
+    """표에서 바로 계산한 값(사전 지표 아님)은 판정 없이 내보내지 않는다: 거절 그대로"""
+    world["values"] = {
+        "농업 종사자": _value("농업 종사자", 10),
+        "외국인 혼인": _value("외국인 혼인", 5),
+    }
+    found = _found([_target("농업 종사자"), _target("외국인 혼인")], "intersect")
+    res, _ = run("농사짓는 남자가 외국 여자랑 결혼한 건수", found)
+    assert res["status"] == "no_joint_table"
+
+
+def test_ratio_accepts_two_cells_compared_in_one_table(world) -> None:
+    """'낮 인구가 밤 인구의 몇 배': 한 표의 두 칸을 견준 답(차이 · 몇 배)이면 그 답을 쓴다"""
+
+    def one_table(parsed):
+        return {
+            "status": "ok",
+            "answer": "주간 인구가 상주인구보다 289,347명 많습니다 (3.48배).",
+            "result": {
+                "status": "ok",
+                "value": 289347,
+                "year": 2010,
+                "parts_op": {"op": "compare", "higher": "주간 인구", "times": 3.48},
+            },
+            "parsed": {},
+        }
+
+    q = "2010년 서울 중구 낮 인구가 밤 인구의 몇 배였어?"
+    world["values"] = {
+        q: one_table,
+        "낮 인구": _value("낮 인구", 1),
+        "밤 인구": _value("밤 인구", 3),
+    }
+    found = _found(
+        [_target("낮 인구", cands=("T1", "T9")), _target("밤 인구", cands=("T9", "T3"))], "ratio"
+    )
+    res, trace = run(q, found)
+    assert res["result"]["parts_op"]["times"] == 3.48
+    assert [a[0] for a in world["asked"]] == [q]
+
+
+def test_joint_candidates_ignore_item_checks() -> None:
+    """질문 전체 상위 표의 항목 조건(item:) ✘는 칸을 계산할 때 확인하므로 후보에서 빼지 않는다"""
+    h = {
+        "whole": [
+            {"tbl_id": "W1", "checks": {"year": True, "item:농업": False}},
+            {"tbl_id": "W2", "checks": {"year": False}},
+        ]
+    }
+    targets = [_target("농업 종사 남자", cands=("A",)), _target("외국인과 혼인", cands=("B",))]
+    assert [c["tbl_id"] for c in multi_indicator.joint_candidates(h, targets)] == ["W1"]
+
+
+def test_joint_candidates_need_every_target() -> None:
+    """지표가 셋이면 세 지표의 후보에 모두 있는 표만 '함께 있는 표'다: 후보가 같은 앞 두 지표의
+    표가 질문 전체 상위 표를 밀어내지 않는다"""
+    h = {"whole": [{"tbl_id": "W1", "checks": {"year": True}}]}
+    targets = [
+        _target("농업 종사 남자", cands=("A", "B", "C")),
+        _target("어업 종사 남자", cands=("A", "B", "C")),
+        _target("외국인과 혼인", cands=("D",)),
+    ]
+    assert [c["tbl_id"] for c in multi_indicator.joint_candidates(h, targets)] == ["W1"]
+    two = targets[:2]
+    assert [c["tbl_id"] for c in multi_indicator.joint_candidates(h, two)] == ["A", "B", "C"]
+
+
+def test_either_or_question_is_told_apart_and_own_tables_come_first() -> None:
+    """'A가 많아 B가 많아?'도 지표마다 나눈다. 같은 검색 문장으로 찾아 후보가 같으면 제목에 그 지표
+    이름(동의어 포함)이 있는 표를 앞에 둔다: 아니면 두 지표가 같은 1위 표의 같은 칸으로 계산된다"""
+    question = "국제결혼 중에 외국인 신부가 많아 외국인 신랑이 많아?"
+    same = "시도별 배우자 국적별 혼인 건수"
+    cands = [
+        {"tbl_id": "W", "tbl_nm": "시도/시군구/외국인 아내의 국적별 혼인"},
+        {"tbl_id": "F", "tbl_nm": "성별/현재국적별/혼인상태별 외국인(15세 이상)-시도"},
+        {"tbl_id": "H", "tbl_nm": "시도/시군구/외국인 남편의 국적별 혼인"},
+    ]
+    targets = [
+        {"span": "외국인 신부", "question": same, "candidates": cands},
+        {"span": "외국인 신랑", "question": same, "candidates": cands},
+    ]
+    bride, groom = multi_indicator._told_apart(question, targets)
+    assert bride["question"] == "국제결혼 중에 외국인 신부가 많아"
+    assert groom["question"] == "외국인 신랑이 많아?"
+    assert [c["tbl_id"] for c in bride["candidates"]] == ["W", "F", "H"]
+    assert [c["tbl_id"] for c in groom["candidates"]] == ["H", "W", "F"]
