@@ -37,13 +37,17 @@ import {
   mapName,
   mapScale,
   maxAbs,
+  pairRows,
   panels,
+  pyramidRows,
+  pyramidStep,
   rowLabel,
   seriesMax,
   seriesRows,
   shortRegion,
   shortUnit,
   withUnit,
+  type PairRow,
 } from "./chartFormat";
 import { loadMap, type MapShape } from "./maps";
 
@@ -334,8 +338,148 @@ function MultiColumnView({ chart }: { chart: Chart }) {
   );
 }
 
+function PairTip({ active, payload, chart }: { active?: boolean; payload?: readonly { payload?: unknown }[]; chart: Chart }) {
+  const row = payload?.[0]?.payload as PairRow | undefined;
+  if (!active || !row) return null;
+  const [a, b] = chart.series ?? ["", ""];
+  return (
+    <div className="chart-tip">
+      <span>{row.label}</span>
+      {[[a, row.s0] as const, [b, row.s1] as const].map(([name, value], i) => (
+        <span key={name} className="chart-tip-row">
+          <span className="parts-key" style={{ background: LINE_COLORS[i] }} />
+          {name}
+          <strong>{withUnit(value == null ? null : Math.abs(value), chart.unit)}</strong>
+        </span>
+      ))}
+      {row.total != null && (
+        <span className="chart-tip-row">
+          합계
+          <strong>{withUnit(row.total, chart.unit)}</strong>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function PairLegend({ chart }: { chart: Chart }) {
+  return (
+    <ul className="parts-legend chart-legend">
+      {(chart.series ?? []).map((name, i) => (
+        <li key={name}>
+          <span className="parts-key" style={{ background: LINE_COLORS[i] }} />
+          {name}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function pairSummary(chart: Chart): string {
+  const [a, b] = chart.series ?? ["", ""];
+  const of = (i: number, r: Chart["rows"][number]) => withUnit(r.values?.[i], chart.unit);
+  return `${chart.title}: ${chart.rows.map((r) => `${r.label} ${a} ${of(0, r)} ${b} ${of(1, r)}`).join(", ")}`;
+}
+
+/** 행이 시도 수(17)보다 많으면(연령대별) 막대마다 숫자를 쓰지 않고 가로축 눈금으로 읽는다 */
+const PAIR_LABEL_ROWS = 17;
+
+/** 남녀 막대: 나란히 놓거나(묶음) 쌓는다(누적. 막대 끝의 수는 남녀 합) */
+function PairBarView({ chart, stacked }: { chart: Chart; stacked: boolean }) {
+  const rows = pairRows(chart);
+  const labeled = rows.length <= PAIR_LABEL_ROWS;
+  const top = stacked ? Math.max(0, ...rows.map((r) => r.total ?? 0)) : seriesMax(chart);
+  const tip = { fontSize: 11, fill: INK };
+  const shown = (v: unknown) => (typeof v === "number" ? withUnit(v, chart.unit) : "");
+  return (
+    <>
+      <PairLegend chart={chart} />
+      <div role="img" aria-label={pairSummary(chart)}>
+        <ResponsiveContainer width="100%" height={rows.length * (stacked ? (labeled ? 36 : 24) : labeled ? 48 : 34) + (labeled ? 16 : 40)}>
+          <BarChart data={rows} layout="vertical" margin={{ top: 4, right: labeled ? 84 : 24, bottom: 4, left: 0 }} barGap={2} barCategoryGap={stacked ? "22%" : "18%"}>
+            {!labeled && <CartesianGrid horizontal={false} stroke={GRID} />}
+            <XAxis
+              type="number"
+              hide={labeled}
+              domain={[0, "auto"]}
+              tickLine={false}
+              axisLine={false}
+              tick={TICK}
+              tickFormatter={(v: number) => axisTick(v, top)}
+            />
+            <YAxis type="category" dataKey="label" width={labelWidth(rows)} tickLine={false} axisLine={false} tick={{ fontSize: 12, fill: INK }} interval={0} />
+            <Tooltip cursor={{ fill: HOVER }} content={(p) => <PairTip {...p} chart={chart} />} />
+            {stacked ? (
+              <>
+                <Bar dataKey="s0" stackId="sexes" fill={LINE_COLORS[0]} stroke={SURFACE} strokeWidth={1} maxBarSize={20} {...DRAW} />
+                <Bar dataKey="s1" stackId="sexes" fill={LINE_COLORS[1]} stroke={SURFACE} strokeWidth={1} maxBarSize={20} radius={[0, 4, 4, 0]} {...DRAW}>
+                  {labeled && <LabelList dataKey="total" position="right" {...tip} formatter={shown} />}
+                </Bar>
+              </>
+            ) : (
+              (["s0", "s1"] as const).map((key, i) => (
+                <Bar key={key} dataKey={key} fill={LINE_COLORS[i]} maxBarSize={16} radius={[0, 4, 4, 0]} {...DRAW}>
+                  {labeled && <LabelList dataKey={key} position="right" {...tip} formatter={shown} />}
+                </Bar>
+              ))
+            )}
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </>
+  );
+}
+
+/** 인구 피라미드: 연령대마다 남자는 왼쪽, 여자는 오른쪽. 나이가 많은 쪽이 위 */
+function PyramidView({ chart }: { chart: Chart }) {
+  const rows = pyramidRows(chart);
+  const step = pyramidStep(seriesMax(chart));
+  return (
+    <>
+      <PairLegend chart={chart} />
+      <div role="img" aria-label={pairSummary(chart)}>
+        <ResponsiveContainer width="100%" height={rows.length * 20 + 40}>
+          <BarChart data={rows} layout="vertical" stackOffset="sign" margin={{ top: 4, right: 24, bottom: 4, left: 0 }} barCategoryGap={2}>
+            <CartesianGrid horizontal={false} stroke={GRID} />
+            <XAxis
+              type="number"
+              domain={[-2 * step, 2 * step]}
+              ticks={[-2 * step, -step, 0, step, 2 * step]}
+              tickLine={false}
+              axisLine={false}
+              tick={TICK}
+              tickFormatter={(v: number) => axisTick(Math.abs(v), 2 * step)}
+            />
+            <YAxis type="category" dataKey="label" width={labelWidth(rows)} tickLine={false} axisLine={false} tick={TICK} interval={0} />
+            <Tooltip cursor={{ fill: HOVER }} content={(p) => <PairTip {...p} chart={chart} />} />
+            <Bar dataKey="s0" stackId="sexes" fill={LINE_COLORS[0]} radius={[0, 4, 4, 0]} {...DRAW} />
+            <Bar dataKey="s1" stackId="sexes" fill={LINE_COLORS[1]} radius={[0, 4, 4, 0]} {...DRAW} />
+            <ReferenceLine x={0} stroke={SURFACE} strokeWidth={2} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </>
+  );
+}
+
 function signColor(value: number | null | undefined): string {
   return (value ?? 0) < 0 ? DOWN : UP;
+}
+
+/** 막대의 가로축은 늘 0을 담는다. 값이 모두 음수일 때 0이 빠지면 막대 길이가 값과 달라진다 */
+const WITH_ZERO: [(lo: number) => number, (hi: number) => number] = [(lo) => Math.min(0, lo), (hi) => Math.max(0, hi)];
+
+/** 가로 막대의 수: 막대 오른쪽에 쓴다. 음수는 0의 오른쪽에 써서 왼쪽 이름과 겹치지 않게 */
+function signedLabel(format: (value: number) => string) {
+  return function SignedLabel({ x, y, width, height, value }: { x?: unknown; y?: unknown; width?: unknown; height?: unknown; value?: unknown }) {
+    if (typeof value !== "number") return null;
+    const end = Math.max(Number(x), Number(x) + Number(width));
+    return (
+      <text x={end + 6} y={Number(y) + Number(height) / 2} dominantBaseline="central" fontSize={12} fill={INK}>
+        {format(value)}
+      </text>
+    );
+  };
 }
 
 function BarView({ chart }: { chart: Chart }) {
@@ -344,7 +488,7 @@ function BarView({ chart }: { chart: Chart }) {
   return (
     <ResponsiveContainer width="100%" height={rows.length * 36 + 16}>
       <BarChart data={rows} layout="vertical" margin={{ top: 4, right: 72, bottom: 4, left: 0 }}>
-        <XAxis type="number" hide domain={negative ? ["auto", "auto"] : [0, "auto"]} />
+        <XAxis type="number" hide domain={negative ? WITH_ZERO : [0, "auto"]} />
         <YAxis
           type="category"
           dataKey="label"
@@ -358,13 +502,7 @@ function BarView({ chart }: { chart: Chart }) {
         {negative && <ReferenceLine x={0} stroke={MUTED} />}
         <Bar dataKey="value" fill={SERIES} maxBarSize={20} radius={[0, 4, 4, 0]} {...DRAW}>
           {negative && rows.map((r) => <Cell key={r.label} fill={signColor(r.value)} />)}
-          <LabelList
-            dataKey="value"
-            position="right"
-            fontSize={12}
-            fill={INK}
-            formatter={(v: unknown) => (typeof v === "number" ? withUnit(v, chart.unit) : "")}
-          />
+          <LabelList dataKey="value" content={signedLabel((v) => withUnit(v, chart.unit))} />
         </Bar>
       </BarChart>
     </ResponsiveContainer>
@@ -528,13 +666,13 @@ function ChangeView({ chart }: { chart: Chart }) {
   return (
     <ResponsiveContainer width="100%" height={rows.length * 32 + 16}>
       <BarChart data={rows} layout="vertical" margin={{ top: 4, right: 72, bottom: 4, left: 0 }}>
-        <XAxis type="number" hide domain={["auto", "auto"]} />
+        <XAxis type="number" hide domain={WITH_ZERO} />
         <YAxis type="category" dataKey="label" width={labelWidth(rows)} tickLine={false} axisLine={false} tick={{ fontSize: 12, fill: INK }} interval={0} />
         <ReferenceLine x={0} stroke={MUTED} />
         <Tooltip cursor={{ fill: HOVER }} content={(p) => <ChangeTip {...p} unit={unit} />} />
         <Bar dataKey="value" maxBarSize={20} radius={4} {...DRAW}>
           {rows.map(fill)}
-          <LabelList dataKey="value" position="right" fontSize={12} fill={INK} formatter={(v: unknown) => (typeof v === "number" ? signed(v, unit) : "")} />
+          <LabelList dataKey="value" content={signedLabel((v) => signed(v, unit))} />
         </Bar>
       </BarChart>
     </ResponsiveContainer>
@@ -709,6 +847,8 @@ function MapView({ chart }: { chart: Chart }) {
 
 function SeriesTableView({ chart }: { chart: Chart }) {
   const names = chart.series ?? [];
+  // 남녀 막대 · 피라미드는 더할 수 있는 값이면 남녀 합도 보인다
+  const summed = (chart.type === "group" || chart.type === "pyramid") && chart.rows.every((r) => r.value != null);
   return (
     <table className="chart-table">
       <thead>
@@ -722,6 +862,7 @@ function SeriesTableView({ chart }: { chart: Chart }) {
               </th>
             );
           })}
+          {summed && <th scope="col">{`합계 (${chart.unit})`}</th>}
         </tr>
       </thead>
       <tbody>
@@ -731,6 +872,7 @@ function SeriesTableView({ chart }: { chart: Chart }) {
             {names.map((name, i) => (
               <td key={name}>{formatValue(r.values?.[i])}</td>
             ))}
+            {summed && <td>{formatValue(r.value)}</td>}
           </tr>
         ))}
       </tbody>
@@ -774,6 +916,7 @@ function unitLine(chart: Chart, view: ChartView): string {
     const span = chart.series?.length && rows.length ? ` · ${rows[0].label}년 대비 ${rows[rows.length - 1].label}년` : " · 앞 해 대비";
     return `단위: ${changeUnit(chart.unit)}${span} · 늘어남은 빨강, 줄어듦은 파랑`;
   }
+  if (view === "stack") return `단위: ${chart.unit} · 막대 길이는 ${(chart.series ?? []).join("와 ")}를 더한 수`;
   return `단위: ${chart.unit}`;
 }
 
@@ -782,6 +925,8 @@ function ChartBody({ chart, view, crowded }: { chart: Chart; view: ChartView; cr
   if (view === "map") return <MapView chart={chart} />;
   if (view === "pie") return <PieView chart={chart} />;
   if (view === "change") return <ChangeView chart={chart} />;
+  if (view === "pyramid") return <PyramidView chart={chart} />;
+  if (chart.type === "group" || chart.type === "pyramid") return <PairBarView chart={chart} stacked={view === "stack"} />;
   if (chart.type === "scatter") return <ScatterView chart={chart} />;
   if (chart.type === "parts") return <PartsView chart={chart} />;
   if (chart.type === "bar") return <BarView chart={chart} />;

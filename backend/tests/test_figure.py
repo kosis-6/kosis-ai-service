@@ -511,3 +511,17 @@ def test_old_snapshot_without_figures_still_reads_its_figure():
 )
 def test_why_not(res, why):
     assert figure.why_not(res) == why
+
+
+def test_trend_by_sex_is_one_figure_per_sex():
+    """남녀로 나눈 추이 · 지역별 값: 지표는 같아도 성별로 가를 수 있다"""
+
+    def trend(sex, *values):
+        series = [{"year": 2020 + i, "value": v} for i, v in enumerate(values)]
+        return ok(indicator="총인구", unit="명", region="서울특별시", sex=sex, series=series)
+
+    figs = figure.figures_of(_split(trend("남", 5, 4), trend("여", 6, 7)))
+    assert [f["label"] for f in figs] == [
+        "2020년~2021년 서울특별시 남성 총인구",
+        "2020년~2021년 서울특별시 여성 총인구",
+    ]

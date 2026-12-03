@@ -182,3 +182,35 @@ def test_pair_sex_needs_an_indicator_that_splits_by_sex(monkeypatch) -> None:
         "indicators": [{"span": "인구", "search": "인구", "dict": "총인구", "scope": "in"}],
     }
     assert replan.runnable(pop, base) is None
+
+
+def test_resolve_takes_a_shape_change_even_when_the_plan_is_the_same() -> None:
+    """답의 형태(값 하나 ↔ 추이)는 계획에 없는 칸이다. 형태만 바꾼 재계획은 지표 · 결합이 처음과
+    같아 '처음 계획과 같음'으로 버려졌고, 변화를 물은 질문에 값 하나로 답한 것을 고칠 길이 없었다"""
+    same = {"measure": "count", "changed": "형태", **FIRST}
+    assert replan.resolve({**same, "shape": "same"}, "q", FIRST, "count", "value")[0] is None
+    assert replan.resolve(same, "q", FIRST, "count", "value")[0] is None
+    p, _ = replan.resolve({**same, "shape": "trend"}, "q", FIRST, "count", "value")
+    assert p is not None and p["shape"] == "trend"
+    # 지금 형태와 같은 값을 냈으면 바뀐 것이 없다
+    assert replan.resolve({**same, "shape": "value"}, "q", FIRST, "count", "value")[0] is None
+    # 순위 · 비교처럼 이 칸이 다루지 않는 형태의 답은 건드리지 않는다
+    assert replan.resolve({**same, "shape": "trend"}, "q", FIRST, "count", "rank")[0] is None
+
+
+def test_apply_to_parsed_moves_the_shape_into_the_reading() -> None:
+    plan = {**FIRST, "shape": "trend"}
+    parsed = {"type": "value", "year": 2025, "asked": {"latest": True, "top": None}}
+    out = replan.apply_to_parsed(plan, parsed)
+    assert out["type"] == "trend" and out["year"] is None and "latest" not in out["asked"]
+    back = replan.apply_to_parsed(
+        {**FIRST, "shape": "value"}, {"type": "trend", "start_year": 2020, "end_year": 2025}
+    )
+    assert back["type"] == "value" and back["start_year"] is None and back["asked"]["latest"]
+
+
+def test_user_text_shows_the_first_answer_shape_only_when_it_can_change() -> None:
+    v = {"reason": "형태가 다름", "missing": "변화를 물음"}
+    assert "처음 답의 형태: 값 하나" in replan.user_text("q", FIRST, v, "count", [], "value")
+    assert "처음 답의 형태" not in replan.user_text("q", FIRST, v, "count", [], "rank")
+    assert "shape" in replan.user_text("q", FIRST, v, "count", [])

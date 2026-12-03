@@ -1065,7 +1065,8 @@ def rank(
     target=None,
     within=None,
 ):
-    src, err = _pick(spec, "시도" if level == "시도" and not sido else "시군구", year, year, sex)
+    sido_source = ind_mod.sido_level(level) and not sido
+    src, err = _pick(spec, "시도" if sido_source else "시군구", year, year, sex)
     if err:
         return err
     try:

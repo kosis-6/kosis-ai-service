@@ -50,6 +50,14 @@ def leaves(result: dict[str, Any]) -> list[dict[str, Any]]:
     return [result]
 
 
+def _count_unit(p: dict[str, Any]) -> str | None:
+    """구성 답이 비중과 함께 보인 수의 단위 ('807,478명 (8.68%)'). 비중만 있으면 None"""
+    parts = p.get("parts") or []
+    if p.get("unit") != "%" or not parts or any(x.get("count") is None for x in parts):
+        return None
+    return p.get("count_unit") or "명"
+
+
 def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     """답의 형태(와 기간). 무엇을 주는지 적어야 판정이 '변화를 물었는데 값만 줬다'고 보지 않는다"""
     notes = [str(n) for n in p.get("notes") or []]
@@ -127,8 +135,26 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     if parts := p.get("parts"):
         # 구성비 (indicators.composition · lookup.composition): 항목마다 비중을 냈다. 이 칸이 없으면
         # '형태: 값 하나'로 보여 판정이 "구성비를 물었으나 값 하나로 답함"으로 막는다
-        shown = ", ".join(f"{x.get('label')} {x.get('share')}%" for x in parts[:8])
         more = f" 외 {len(parts) - 8}개" if len(parts) > 8 else ""
+        if p.get("unit") == "명":
+            # 연령대별 인구: 비중만 적으면 판정이 "수를 물었는데 %로 답함"으로 막는다
+            shown = ", ".join(f"{x['label']} {x['count']:,}명" for x in parts[:8])
+            line = f"형태: 구분별 수 — {len(parts)}개 구분마다의 사람 수 ({shown}{more})"
+            if only := p.get("one_at_a_time"):
+                line += (
+                    f". 지역 하나 · 한 해씩만 보이는 답이라 {only}만 답하고, "
+                    "다른 지역 · 연도는 따로 물으라고 답에 밝힘 (조건 누락 · 기간 오류 아님)"
+                )
+            return [line]
+        if unit := _count_unit(p):
+            shown = ", ".join(
+                f"{x['label']} {x['count']:,}{unit} · {x['share']}%" for x in parts[:8]
+            )
+            return [
+                f"형태: 구성 — 전체를 {len(parts)}개 항목으로 나눠 항목마다 수({unit})와 비중(%)을 "
+                f"함께 답함 ({shown}{more})"
+            ]
+        shown = ", ".join(f"{x.get('label')} {x.get('share')}%" for x in parts[:8])
         return [f"형태: 구성비 — 전체를 {len(parts)}개 항목으로 나눈 비중 ({shown}{more})"]
     if cats := p.get("categories"):
         # 값이 큰 순으로 보여 준다: 분류 순위("어느 나라 사람이 제일 많아")의 답은 categories 에
@@ -252,7 +278,8 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         # 'A 중 B 비율' (qa._share_of · _share_in): 값과 함께 그 비율을 냈다
         one.append(f"계산: {share.get('base')} 값으로 나눈 비율 {share.get('value')}%")
     if p.get("unit"):
-        one.append(f"단위: {p['unit']}")
+        counted = _count_unit(p)
+        one.append(f"단위: {counted}, %" if counted else f"단위: {p['unit']}")
     from app.services import indicators
 
     if times := indicators.times_text(str(p.get("indicator") or ""), p.get("value")):
@@ -268,6 +295,25 @@ def _part(p: dict[str, Any], top: int | None) -> str:
     return " / ".join(one)
 
 
+# 두 지표 계산의 꼴(cross_indicator.Cross.form) → 요약에 적을 말과 기호. 없으면 나누기
+OPERAND_WORDS = {"diff": ("뺀", "−"), "sum": ("더한", "+")}
+
+
+def _operands_line(p: dict[str, Any]) -> str | None:
+    """두 값을 계산한 답이 실제로 쓴 두 값과 그 표 (이미 가져와 계산했다는 것을 보인다).
+    계산은 답이 한 그대로 적는다: 차이를 '÷'로 적으면 판정이 맞는 답을 틀린 계산으로 본다"""
+    ops = [o for o in p.get("operands") or [] if isinstance(o, dict) and o.get("value") is not None]
+    if p.get("method") != "cross" or len(ops) != 2:
+        return None
+    verb, sign = OPERAND_WORDS.get((p.get("cross") or {}).get("form"), ("나눈", "÷"))
+    shown = [
+        f"{o.get('label')} {o['value']:,}{o.get('unit') or ''}"
+        + (f" ({o['tbl_id']})" if o.get("tbl_id") else "")
+        for o in ops
+    ]
+    return f"이미 가져와 {verb} 두 값: {shown[0]} {sign} {shown[1]}"
+
+
 def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None) -> str | None:
     """판정에 보여 줄 답 요약. 값이 있는 답이 아니면 None"""
     if not result or result.get("status") != "ok":
@@ -277,13 +323,19 @@ def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None
     # 칸을 더한 답(parts_answer)의 '형태: 합계 — …를 더한 값'은 _part 가 결과의 parts_op 로 쓴다
     # (#292 의 합계 블록과 같은 일이라 하나만 둔다)
     lines = [_part(p, top) for p in parts[:MAX_PARTS]]
+    # 두 통계표의 값을 나눈 답(cross)은 나뉜 쪽 표도 적는다: 분자 표만 보이면 판정이 "분모를
+    # 다른 표에서 가져와야 함"으로 막아, 맞게 계산한 답이 답변 불가로 바뀌었다 (12/03)
+    used = [x for p in parts for x in (p, *(p.get("extra_sources") or []))]
     tables = list(
         dict.fromkeys(
-            str(p.get("source") or p.get("tbl_id"))
-            for p in parts
-            if p.get("source") or p.get("tbl_id")
+            str(x.get("source") or x.get("tbl_id"))
+            for x in used
+            if x.get("source") or x.get("tbl_id")
         )
     )
+    for p in parts[:MAX_PARTS]:
+        if line := _operands_line(p):
+            lines.append(line)
     if tables:
         lines.append("사용한 통계표: " + " / ".join(tables[:MAX_PARTS]))
     if result.get("kind") == "composite" and result.get("steps_text"):

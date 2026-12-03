@@ -321,7 +321,7 @@ def _dictionary_misses(question, parsed):
         return None
     if (
         parsed.get("split_sex")
-        and parsed.get("type") in ("value", "trend", "compare")
+        and parsed.get("type") in computing.SEX_SPLIT_KINDS
         and sp["name"] not in computing.NO_SEX_SPLIT
         and sp.get("method") == "lookup"
         and not any(s.get("by_sex") for s in sp.get("sources") or [])

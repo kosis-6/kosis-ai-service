@@ -28,7 +28,7 @@ MODEL = "HCX-007"  # GemmaClient 는 GEMMA_MODEL 로 바꿔 보낸다
 MAX_TOKENS = 600
 # 판정 이유 → LLM 이 고쳐도 되는 칸. 대상이 다르면 다른 통계를 쓴 것이라 search 도 열어 준다
 EDITABLE = {
-    "형태가 다름": "combine, indicators",
+    "형태가 다름": "shape, combine, indicators",
     "조건이 빠짐": "combine, indicators",
     "계산이 빠짐": "combine, indicators",
     "기간이 다름": "combine, indicators",
@@ -89,11 +89,23 @@ def kind_of(parsed: dict, first: dict) -> str:
     return "count"
 
 
-def user_text(question: str, first: dict, verdict: dict, kind: str, tried: list[str]) -> str:
+# 계획 다시가 바꿀 수 있는 답의 형태 (질문 이해의 유형 → 프롬프트에 보여 줄 말)
+SHAPE_NAMES = {"value": "값 하나", "trend": "연도별 추이"}
+
+
+def user_text(
+    question: str,
+    first: dict,
+    verdict: dict,
+    kind: str,
+    tried: list[str],
+    shape_now: str | None = None,
+) -> str:
     reason = str(verdict.get("reason") or "")
     lines = [
         f"질문: {question}",
         f"묻는 값의 종류: {kind}",
+        *([f"처음 답의 형태: {SHAPE_NAMES[shape_now]}"] if shape_now in SHAPE_NAMES else []),
         f"고쳐도 되는 칸: {EDITABLE.get(reason, EDITABLE_DEFAULT)}",
         "처음 계획:",
         json.dumps(first, ensure_ascii=False),
@@ -113,12 +125,15 @@ def _signature(p: dict) -> tuple:
     return inds, c.get("op") or "none", c.get("num"), c.get("den"), c.get("within"), c.get("axis")
 
 
-def resolve(new: dict, question: str, first: dict, kind: str) -> tuple[dict | None, str]:
+def resolve(
+    new: dict, question: str, first: dict, kind: str, shape_now: str | None = None
+) -> tuple[dict | None, str]:
     """LLM 출력 → 쓸 수 있는 계획. (계획, 메모) / 못 쓰면 (None, 이유)
     - 처음 계획 프롬프트와 같은 보정 (근거 없는 조건 삭제 · 연도 규칙 · dict 채우기)
     - num/den 번호 → 지표 span (multi_indicator.ratio_order 가 span 으로 방향을 정한다)
     - 종류 잠금: 비율을 물었는데 건수 계획(또는 반대)이면 거부
-    - 처음 계획과 같으면 거부 (다음 행동으로)"""
+    - 처음 계획과 같으면 거부 (다음 행동으로). 단 답의 형태(shape)를 값 하나 ↔ 추이로 바꾼
+      계획은 지표 · 결합이 같아도 새 계획이다: 형태는 계획에 없는 칸이라 같아 보인다"""
     p = planner.correct(question, planner.parse(json.dumps(new)))
     measure = new.get("measure")
     if kind == "ratio" and measure == "count" or kind == "count" and measure == "ratio":
@@ -134,8 +149,12 @@ def resolve(new: dict, question: str, first: dict, kind: str) -> tuple[dict | No
     _collapse_split(p)
     first_filled = copy.deepcopy(first)
     planner.fill_dict(first_filled)  # 처음 계획에도 같은 dict 채우기를 적용해 같은 조건으로 견준다
-    if _signature(p) == _signature(first_filled):
+    shape = new.get("shape")
+    reshaped = shape in SHAPE_NAMES and shape_now in SHAPE_NAMES and shape != shape_now
+    if _signature(p) == _signature(first_filled) and not reshaped:
         return None, "처음 계획과 같음"
+    if reshaped:
+        p["shape"] = shape
     p["measure"] = measure
     p["changed"] = new.get("changed")
     return p, str(new.get("changed") or "")
@@ -236,6 +255,14 @@ def apply_to_parsed(p: dict, parsed: dict, question: str = "") -> dict:
     out = dict(parsed)
     if len(live) != 1:
         return out
+    if p.get("shape") == "trend":
+        # 값 하나 → 추이: 기간을 말하지 않은 추이는 계산 쪽이 최근 연도들로 채운다
+        asked = {k: v for k, v in (out.get("asked") or {}).items() if k != "latest"}
+        out.update(type="trend", year=None, start_year=None, end_year=None, asked=asked)
+    elif p.get("shape") == "value":
+        # 추이 → 값 하나: 연도를 말하지 않았으면 가장 최근 값
+        asked = {**(out.get("asked") or {}), "latest": True}
+        out.update(type="value", start_year=None, end_year=None, asked=asked)
     op = c.get("op")
     if op == "sum" and c.get("over") in ("region", "year"):
         out["aggregate"] = "sum"
@@ -283,8 +310,9 @@ async def call(
     kind = kind_of(parsed, first)
     record: dict[str, Any] = {"first": copy.deepcopy(first), "kind": kind}
     trace["replan"] = record
+    shape_now = parsed.get("type")
     try:
-        raw = await _ask(user_text(question, first, verdict, kind, tried))
+        raw = await _ask(user_text(question, first, verdict, kind, tried, shape_now))
     except HcxError as e:
         record["error"] = f"{type(e).__name__}: {e}"
         return None
@@ -292,12 +320,14 @@ async def call(
         record["error"] = "JSON 아님"
         return None
     record["raw"] = raw
-    p, note = resolve(raw, question, first, kind)
+    p, note = resolve(raw, question, first, kind, shape_now)
     record["note"] = note
     if p is None:
         return None
     if why := runnable(p, parsed):
         record["not_runnable"] = why
         return None
-    record["plan"] = {k: p.get(k) for k in ("shared", "indicators", "combine", "measure")}
+    record["plan"] = {
+        k: p.get(k) for k in ("shared", "indicators", "combine", "measure", "shape") if k in p
+    }
     return p

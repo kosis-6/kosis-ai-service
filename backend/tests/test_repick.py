@@ -96,23 +96,22 @@ def test_repick_keeps_its_clarification_when_the_next_table_fails(monkeypatch, r
     question = {"status": "ambiguous", "clarification": {"kind": "table_cell"}}
 
     async def repick(*_):
-        ask_session._retry_outcome.set(ask_session._outcome_of(question))
-        return None, "칸 다시"
+        return ask_session.Tried(None, "칸 다시", outcome=ask_session._outcome_of(question))
 
     async def retable(*_):
         if raises:
             raise RuntimeError("표 조회 실패")
-        ask_session._retry_outcome.set(ask_session._outcome_of({"status": "missing_data"}))
-        return None, "다음 표"
+        missing = ask_session._outcome_of({"status": "missing_data"})
+        return ask_session.Tried(None, "다음 표", outcome=missing)
 
     monkeypatch.setattr(ask_session, "_repick_compute", repick)
     monkeypatch.setattr(ask_session, "_retable", retable)
 
     async def run():
         action = agent_action.Action(agent_action.REPICK, "시험", fallback=agent_action.RETABLE)
-        again, _ = await ask_session._retry(action, _res(), VERDICT, None, "질문", None)
-        assert again is None
-        assert ask_session._retry_outcome.get()["clarification"] == question
+        tried = await ask_session._retry(action, _res(), VERDICT, None, "질문", None)
+        assert tried.answer is None
+        assert tried.outcome["clarification"] == question
 
     asyncio.run(run())
 

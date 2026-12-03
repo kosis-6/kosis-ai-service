@@ -58,6 +58,33 @@ export function seriesMax(chart: Pick<Chart, "rows">): number {
   return Math.max(0, ...chart.rows.flatMap((r) => (r.values ?? []).map((v) => Math.abs(v ?? 0))));
 }
 
+/** 남녀를 나란히 놓거나(묶음) 쌓거나(누적) 마주 놓는(피라미드) 막대의 행. total: 남녀 합 (더할 수 없는 값이면 null) */
+export type PairRow = { label: string; s0: number | null; s1: number | null; total: number | null };
+
+export function pairRows(chart: Pick<Chart, "rows">): PairRow[] {
+  return chart.rows.map((r) => ({
+    label: r.label,
+    s0: r.values?.[0] ?? null,
+    s1: r.values?.[1] ?? null,
+    total: r.value ?? null,
+  }));
+}
+
+/** 피라미드의 행: 나이가 많은 쪽이 위, 첫 값(남자)은 왼쪽으로 뻗게 음수로 */
+export function pyramidRows(chart: Pick<Chart, "rows">): PairRow[] {
+  return pairRows(chart)
+    .map((r) => ({ ...r, s0: r.s0 == null ? null : -r.s0 }))
+    .reverse();
+}
+
+/** 피라미드 가로축 한 칸: 가장 긴 막대를 담는 깔끔한 수 (한쪽에 두 칸) */
+export function pyramidStep(max: number): number {
+  if (!(max > 0)) return 1;
+  const half = max / 2;
+  const base = 10 ** Math.floor(Math.log10(half));
+  return ([1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((n) => n * base >= half) ?? 10) * base;
+}
+
 export function fitsLabel(share: number): boolean {
   return share >= 9;
 }
@@ -92,6 +119,8 @@ export const VIEW_LABELS: Record<ChartView, string> = {
   change: "증감",
   scatter: "산점도",
   map: "지도",
+  stack: "누적",
+  pyramid: "피라미드",
 };
 
 /** 그릴 수 있는 보기. 서버가 정한 목록(chart.views)을 따르고, 없으면(예전에 저장한 대화) 종류로 정한다 */

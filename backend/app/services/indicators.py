@@ -1487,6 +1487,68 @@ def composition(region, year, by="age", sex="계"):
     return _mark_monthly(out, total_comp.get("as_of"), year)
 
 
+# 답이 보이는 값은 비중이 아니라 사람 수다
+AGE_BANDS = "연령대별 인구"
+AGE_BANDS_SPEC = {
+    "unit": "명",
+    "formula": "1세별 인구를 연령대마다 더함 (비중은 전체 인구로 나눈 값)",
+}
+OLDEST = 100  # 주민등록인구 표의 마지막 나이 칸 (100세 이상)
+
+
+def _ages_of(code, year, sex):
+    """한 지역 · 한 성별의 1세별 인구와 기준 시점 (연간 자료면 None)"""
+    if month := _month_comps([code], sex, year, year).get((year, code)):
+        return month.get("ages") or {}, f"{month['year']}년 {month['month']}월 말"
+    rows = _rows(
+        "select age, sum(population) as n from population"
+        " where age is not null and sex = ? and year = ? and region_code = ? group by age",
+        [sex, year, code],
+    )
+    return {r["age"]: r["n"] for r in rows}, None
+
+
+def age_bands(region, year, sexes=("계",), step=5):
+    """연령대별 인구 → [성별마다 하나]. 남 · 여를 주면 인구 피라미드.
+    계산할 수 없으면 그 이유를 담은 결과 하나"""
+    name, ind, regs, err = _prepare("총인구", [region], year)
+    if err:
+        return [err]
+    reg = regs[0]
+    if bad := _check(name, ind, reg, year, year):
+        return [bad]
+    found = {sex: _ages_of(reg["region_code"], year, sex) for sex in sexes}
+    if len({as_of for _, as_of in found.values()}) > 1 or not all(a for a, _ in found.values()):
+        reason = f"{reg['display']} {year}년 연령별 인구 자료가 없습니다."
+        return [
+            _base(AGE_BANDS, AGE_BANDS_SPEC, "missing_data", region=reg["display"], reason=reason)
+        ]
+    bands = [(lo, min(lo + step, OLDEST) - 1) for lo in range(0, OLDEST, step)]
+    out = []
+    for sex, (ages, as_of) in found.items():
+        counts = {
+            f"{lo}~{hi}세": sum(n for age, n in ages.items() if lo <= age <= hi) for lo, hi in bands
+        }
+        counts[f"{OLDEST}세 이상"] = sum(n for age, n in ages.items() if age >= OLDEST)
+        total = sum(counts.values())
+        shares = analysis.composition(counts, total)
+        part = _base(
+            AGE_BANDS,
+            AGE_BANDS_SPEC,
+            region=reg["display"],
+            year=year,
+            sex=sex,
+            by="age",
+            total=int(total),
+            parts=[
+                {"label": label, "count": int(n), "share": round(shares[label], 2)}
+                for label, n in counts.items()
+            ],
+        )
+        out.append(_mark_monthly(part, as_of, year))
+    return out
+
+
 def districts(region):
     """일반구가 있는 시면 그 일반구들(행정구역 코드: 시 코드 앞 4자리가 같은 '일반구'), 아니면 []"""
     reg = resolve_region(region) if isinstance(region, str) else region
@@ -1499,6 +1561,23 @@ def districts(region):
     )
 
 
+# 시도 가운데 한 종류만 보는 순위 단위: 이름 끝으로 고른다 ('도' = 도 · 특별자치도, 특별시 ·
+# 광역시 · 특별자치시는 빠진다). '시' 단위(전국 시군구 가운데 시)와 같은 방식이다
+SIDO_KINDS = {"도": "%도", "광역시": "%광역시"}
+RANK_LEVELS = ("시도", "시군구", "시", *SIDO_KINDS)
+
+
+def sido_level(level) -> bool:
+    """순위 대상이 시도인가 (시도 전체 또는 그 가운데 도 · 광역시)"""
+    return level == "시도" or level in SIDO_KINDS
+
+
+def rank_level(level) -> str:
+    """순위 결과에 적을 단위 이름. 모르는 값은 실제로 순위를 매긴 단위(시군구)로 적는다:
+    받은 값을 그대로 적으면 시군구 순위를 '도 순위'라고 말하게 된다"""
+    return level if level in RANK_LEVELS else "시군구"
+
+
 def rank_where(level, sido=None, within=None):
     if within:
         # 시 안의 일반구 목록 ('수원시 구별'): 범위를 그 시로 좁힌다
@@ -1509,6 +1588,12 @@ def rank_where(level, sido=None, within=None):
         return where, [w["region_code"][:4] + "%"], f"{w['display']} 구"
     if level == "시도":
         where, params, scope = "r.kind = '시도'", [], "시도"
+    elif level in SIDO_KINDS:
+        where, params, scope = (
+            "r.kind = '시도' and r.region_name like ?",
+            [SIDO_KINDS[level]],
+            level,
+        )
     elif level == "시":
         where, params, scope = "r.is_basic and r.region_name like '%시'", [], "시"
     else:
@@ -1619,7 +1704,7 @@ def rank(
         ind,
         year=year,
         sex=sex,
-        level="구" if within else level,
+        level="구" if within else rank_level(level),
         order="낮은 순" if ascending else "높은 순",
         total_regions=len(items),
         ranking=items[:top] if top else items,

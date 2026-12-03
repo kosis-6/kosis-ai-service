@@ -237,7 +237,8 @@ def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
 
 
 def figures_of(result: dict | None, parsed: dict | None = None) -> list[dict] | None:
-    """답의 대표 수치 목록. 지표 하나면 [figure], 지표 여럿을 함께 물은 묶음이면 지표마다 하나.
+    """답의 대표 수치 목록. 지표 하나면 [figure], 지표 여럿을 함께 물은 묶음이면 지표마다,
+    남녀로 나눈 추이 · 지역별 값 · 연령대별 인구면 성별마다 하나.
     한 지표라도 figure 를 만들지 못하면 None (일부만 담지 않는다). 교집합 답은 결론('둘 다 상위
     3곳인 곳')이 figure 에 없어 담지 않는다"""
     r = result or {}
@@ -250,7 +251,7 @@ def figures_of(result: dict | None, parsed: dict | None = None) -> list[dict] | 
     figs = [figure_of(p, parsed) for p in r["split"]]
     if len(figs) < 2 or any(f is None for f in figs):
         return None
-    names = [f.get("indicator") for f in figs if f]
+    names = [(f["indicator"], f["conditions"]["sex"]) for f in figs if f]
     if len(set(names)) < len(names):  # 같은 지표를 가를 수 없는 묶음 (연령 구간 등)
         return None
     return [f for f in figs if f]
