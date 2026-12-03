@@ -47,7 +47,7 @@ def _judge(monkeypatch: pytest.MonkeyPatch, *verdicts: dict) -> None:
 
 
 def _retry(monkeypatch: pytest.MonkeyPatch, *outcomes) -> None:
-    """다시 계산 결과를 순서대로. (답, 방법, outcome): outcome 은 _retry_outcome 에 둔다"""
+    """다시 계산 결과를 순서대로. (답, 방법, outcome): outcome 은 Tried.outcome 으로"""
     seq = iter(outcomes)
 
     async def retry(action, res, verdict, state, asked, user_id, done=None):
@@ -55,8 +55,7 @@ def _retry(monkeypatch: pytest.MonkeyPatch, *outcomes) -> None:
         if isinstance(attempt, Exception):
             raise attempt
         again, how, outcome = attempt
-        ask_session._retry_outcome.set(outcome)
-        return again, how
+        return ask_session.Tried(again, how, outcome=outcome)
 
     monkeypatch.setattr(ask_session, "_retry", retry)
 
@@ -291,7 +290,7 @@ def test_ok_verdict_leaves_the_answer_alone(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_recompute_reports_clarification_and_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """_retable 이 값을 못 내면 그 이유(status · 되묻기)를 _retry_outcome 에 둔다"""
+    """_retable 이 값을 못 내면 그 이유(status · 되묻기)를 돌려주는 값(Tried.outcome)에 담는다"""
     asking = {"status": "clarify_question", "clarification": {"kind": "table_cell"}}
     outs = iter([asking, {"status": "band_mismatch"}, None])
 
@@ -302,12 +301,11 @@ def test_recompute_reports_clarification_and_failure(monkeypatch: pytest.MonkeyP
     found = {"handoff": {"targets": [{"candidates": [{"tbl_id": "DT_1B04006"}, {"tbl_id": "B"}]}]}}
     res = {**_first_answer(), "parsed": {"indicator": "x", "dynamic_spec": {"name": "x"}}}
 
-    # asyncio.run 은 컨텍스트를 복사하므로 outcome 은 같은 태스크 안에서 읽는다
     async def one(expected_status, expect_ask):
         ask_session._found_now.set(found)
-        ask_session._retry_outcome.set(None)
-        again, how = await ask_session._retable(res, None, "q", None)
-        out = ask_session._retry_outcome.get()
+        tried = await ask_session._retable(res, None, "q", None)
+        again, how = tried
+        out = tried.outcome
         assert again is None and how == "다음 후보 표"
         assert out["status"] == expected_status
         assert (out["clarification"] is not None) is expect_ask
