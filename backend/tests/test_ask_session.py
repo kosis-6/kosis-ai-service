@@ -787,6 +787,9 @@ def test_latest_after_a_prediction_keeps_place_without_llm(talk: Talk) -> None:
         ("노인 비율은?", {"indicator": "고령인구 비율"}, None),  # 비율을 물었다
         ("어르신은 몇 퍼센트야?", {"indicator": "고령인구 비율"}, None),
         ("사망자는?", {"indicator": "사망자 수"}, None),
+        # 연령 말 밖에 지표가 있으면 그 지표 그대로 (총인구로 덮지 않는다)
+        ("70세 이상 혼인 건수는?", {"indicator": "70세 이상 혼인 건수"}, None),
+        ("30대 사망자는?", {"indicator": "30대 사망자 수"}, None),
     ],
 )
 def test_age_word_indicator_becomes_population_with_ages(
@@ -845,10 +848,10 @@ def test_there_after_a_ranking_is_the_first_region() -> None:
     """순위 뒤 '거기 혼인 건수는?': 변경 추출이 '거기'를 비워 두면 순위 유형이 남아 새 지표의
     순위로 답했다. 앞 답의 1위 지역 한 곳의 값으로"""
     ranked = {"ranking": [{"region": "세종특별자치시", "rank": 1}, {"region": "서울", "rank": 2}]}
-    assert s.ranked_regions(ranked) == ["세종특별자치시", "서울"]
+    assert s.ranked_regions(ranked) == ["세종특별자치시"]
     state = {
         "conditions": {"indicator": "합계출산율", "type": "rank", "level": "시도", "top": 1},
-        "last": {"ranked": ["세종특별자치시", "서울"]},
+        "last": {"ranked": ["세종특별자치시"]},
     }
     one = {"regions": {"op": "set", "value": ["세종특별자치시"]}, "type": "value"}
     for said in ("거기 혼인 건수는?", "그 지역은 사망자가 몇 명이야?", "1위 지역 출생아 수는?"):
@@ -859,6 +862,35 @@ def test_there_after_a_ranking_is_the_first_region() -> None:
     assert s.pointed_region_changes("거기는?", {**state, "last": {}}, {}) is None
     value = {**state, "conditions": {**state["conditions"], "type": "value"}}
     assert s.pointed_region_changes("거기는?", value, {}) is None  # 순위 뒤에만
+
+
+def test_there_after_a_ranking_keeps_rank_numbers_ties_and_trend() -> None:
+    """PR #309 리뷰: '12위 지역'의 끝자리를 1위로 읽음 · 공동 1위 중 한 곳만 남음 ·
+    '거기 … 추이'가 한 해 값이 됨"""
+    state = {
+        "conditions": {"indicator": "조혼인율", "type": "rank", "level": "시도"},
+        "last": {"ranked": ["대전", "울산"]},
+    }
+    # 두 자릿수 순위는 1위가 아니다: 변경 추출이 찾은 지역 그대로
+    for said in ("12위 지역 이혼 건수는?", "21위 시도 혼인 건수는?"):
+        assert s.pointed_region_changes(said, state, {"indicator": "이혼 건수"}) is None
+    # 공동 1위면 그 지역 모두
+    rows = [
+        {"region": "대전", "rank": 1},
+        {"region": "울산", "rank": 1},
+        {"region": "광주", "rank": 3},
+    ]
+    assert s.ranked_regions({"ranking": rows}) == ["대전", "울산"]
+    both = s.pointed_region_changes("1위 지역들 이혼 건수는?", state, {"indicator": "이혼 건수"})
+    assert both == {
+        "indicator": "이혼 건수",
+        "regions": {"op": "set", "value": ["대전", "울산"]},
+        "type": "value",
+    }
+    # 변경 추출이 추이로 적었으면 추이와 기간을 지키고 지역만 채운다
+    trend = {"indicator": "이혼 건수", "type": "trend", "start_year": 2014, "end_year": 2023}
+    kept = s.pointed_region_changes("그 지역 이혼 건수 흐름은?", state, trend)
+    assert kept == {**trend, "regions": {"op": "set", "value": ["대전", "울산"]}}
 
 
 def test_age_change_is_applied_like_inheritance() -> None:

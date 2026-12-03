@@ -1241,23 +1241,35 @@ def out_of_range_period(changes: dict, state: dict) -> dict:
     return {**rest, "year": changes["end_year"]}
 
 
-# 순위 답 뒤 앞 답의 지역을 가리키는 말 ('거기 사망자는?' · '그 지역 혼인 건수는?' · '1위 지역은?')
+# 순위 답 뒤 앞 답의 지역을 가리키는 말 ('거기 사망자는?' · '그 지역 혼인 건수는?' · '1위 지역은?').
+# '11위' · '21위'의 끝자리 1위는 아니다
 POINTED_REGION = re.compile(
-    r"거기|그곳|그\s*(?:지역|시도|도시|곳|동네)|1\s*위(?:\s*(?:지역|시도|한\s*곳|인\s*곳))?"
+    r"거기|그곳|그\s*(?:지역|시도|도시|곳|동네)"
+    r"|(?<!\d)1\s*위(?:\s*(?:지역|시도|한\s*곳|인\s*곳))?"
 )
 
 
 def ranked_regions(result: dict) -> list[str]:
-    """순위 답의 지역 이름을 순위대로 (앞 다섯 곳)"""
-    rows = result.get("ranking") or []
-    names = [r.get("region") for r in sorted(rows, key=lambda r: r.get("rank") or 0)]
-    return [n for n in names if isinstance(n, str) and n][:5]
+    """순위 답의 1위 지역 이름. 값이 같아 공동 1위면 그 지역 모두"""
+    rows = [
+        r
+        for r in result.get("ranking") or []
+        if isinstance(r.get("region"), str) and r.get("region")
+    ]
+    if not rows:
+        return []
+    rows.sort(key=lambda r: r.get("rank") if r.get("rank") is not None else 10**9)
+    first = rows[0].get("rank")
+    if first is None:
+        return [rows[0]["region"]]
+    return [r["region"] for r in rows if r.get("rank") == first]
 
 
 def pointed_region_changes(question: str, state: dict, changes: dict) -> dict | None:
-    """순위 답 뒤 '거기 사망자는?': '거기'는 앞 답의 1위 지역이다. 변경 추출이 [직전 답]에서
-    지역을 찾아 적어야 하는데 자주 비워 두어, 순위 유형이 남아 새 지표의 순위로 답했다.
-    코드가 1위 지역 한 곳의 값으로 바꾼다"""
+    """순위 답 뒤 '거기 사망자는?': '거기'는 앞 답의 1위 지역(공동 1위면 그 지역 모두)이다.
+    변경 추출이 [직전 답]에서 지역을 찾아 적어야 하는데 자주 비워 두어, 순위 유형이 남아 새 지표의
+    순위로 답했다. 코드가 1위 지역으로 바꾸고, 순위 유형만 값으로 바꾼다 (변경 추출이 추이 ·
+    비교로 적었으면 그 유형과 기간은 그대로)"""
     if state["conditions"].get("type") != "rank" or not POINTED_REGION.search(question):
         return None
     if indicators.find_regions(POINTED_REGION.sub(" ", question)):
@@ -1267,7 +1279,9 @@ def pointed_region_changes(question: str, state: dict, changes: dict) -> dict | 
         return None
     dropped = ("regions", "type", "top", "ascending", "level", "sido", "within")
     rest = {k: v for k, v in changes.items() if k not in dropped}
-    return {**rest, "regions": {"op": "set", "value": ranked[:1]}, "type": "value"}
+    kind = changes.get("type")
+    kind = kind if kind in TYPES and kind != "rank" else "value"
+    return {**rest, "regions": {"op": "set", "value": list(ranked)}, "type": kind}
 
 
 # 기간만 자료 마지막 해로 바꾸는 말 ('그럼 가장 최근 값만 알려 줘' · '지금 기준으로')
@@ -1292,6 +1306,11 @@ def latest_changes(question: str, conditions: dict) -> dict | None:
     return {"latest": True}
 
 
+# 연령 말을 지운 지표 이름에 남아도 되는 말 ('고령인구' → '', '어르신 인구' → ' 인구',
+# '고령인구 비율' → ' 비율'). '사망자 수'처럼 다른 지표 말이 남으면 연령 지표가 아니다
+AGE_ONLY_INDICATOR_REST = re.compile(r"\s*(?:인구|사람|층)?\s*(?:수|비율|비중)?\s*")
+
+
 def age_indicator_changes(question: str, changes: dict) -> dict | None:
     """이어 묻기에서 '노인 몇 명인지도' · '거기 어르신은?': 변경 추출이 연령 말을 지표('고령인구')로
     적어 사전에 없는 지표로 표 안내가 되거나, 사람 수를 물었는데 비율 지표('고령인구 비율')로
@@ -1299,6 +1318,8 @@ def age_indicator_changes(question: str, changes: dict) -> dict | None:
     name = (changes.get("indicator") or "").strip()
     if not name or not qa.resolved_ages(name) or not (bands := qa.resolved_ages(question)):
         return None
+    if not AGE_ONLY_INDICATOR_REST.fullmatch(_without_ages(name)):
+        return None  # 연령 말 밖에 지표가 있다 ('65세 이상 사망자 수'는 사망자 수)
     canonical = indicators.canonical_name(name)
     if canonical is not None and (
         dynamic_indicator.PCT_ASK.search(question) or "비율" not in canonical
@@ -3018,7 +3039,9 @@ async def _turn(
                     flow.add("후속 질문", "연령 지표를 인구 + 연령으로", label)
                 if (pointed := pointed_region_changes(question, state, changes)) is not None:
                     delta["changes"] = changes = pointed
-                    flow.add("후속 질문", "앞 답의 1위 지역", pointed["regions"]["value"][0])
+                    flow.add(
+                        "후속 질문", "앞 답의 1위 지역", ", ".join(pointed["regions"]["value"])
+                    )
                 if (period := out_of_range_period(changes, state)) is not changes:
                     delta["changes"] = period
                     flow.add("후속 질문", "범위 밖 뒤 기간", f"{period['year']}년 한 해")
@@ -3309,7 +3332,7 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
     if split_by := (res.get("result") or {}).get("split_by"):
         last["split_by"] = split_by  # 그림 바꾸기 안내가 값이 여럿인 답을 알게 (redraw)
     if ranked := ranked_regions(res.get("result") or {}):
-        last["ranked"] = ranked  # 순위 뒤 '거기는?'이 가리키는 1위 지역 (1곳 순위는 차트가 없다)
+        last["ranked"] = ranked  # 순위 뒤 '거기는?'이 가리키는 1위 지역 (공동 1위면 모두)
     answered = [*(prev.get("answered") or [])]
     if entry := answered_entry(res, answer_line(last)):
         answered.append(entry)
