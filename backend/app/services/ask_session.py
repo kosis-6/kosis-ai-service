@@ -27,6 +27,7 @@ from app.services import (
     charts,
     conversations,
     cross_indicator,
+    dialog,
     dynamic_indicator,
     figure,
     flow,
@@ -40,6 +41,7 @@ from app.services import (
     question_clarify,
     refusal,
     reports,
+    search,
     search_llm,
     slots,
     substitute,
@@ -1022,20 +1024,27 @@ def table_choice_options(found: dict) -> list[str]:
     return options
 
 
+CHOICE_SPACE = re.compile(r"[\s,/·.?!]+")
+CHOICE_YEAR = re.compile(r"(?:19|20)\d{2}(?:~(?:19|20)\d{2})?(?:년도?)?판?")
+CHOICE_TAIL = re.compile(r"(?:년도|년|판|해줘|해주세요|괜찮아|이요|어|아|요|으로|로|만)*")
+SEX_CHOICE = {"남": ("남자", "남성"), "여": ("여자", "여성")}
+
+
 def is_choice_reply(question: str, options: list[str]) -> bool:
-    if indicators.find_in_text(question):
+    """통계표 되묻기에 고른 답인가: 선택지 · 연도 · '아무거나'를 빼면 남는 말이 없다"""
+    if not options:
         return False
-    q = re.sub(r"\s+", "", question).strip(" .?!")
-    if re.fullmatch(r"[1-9](?:번)?(?:이요|요)?", q):
-        return bool(options)
-    for option in options:
-        word = re.sub(r"\s+", "", option)
-        if word and q in {word, word + "요", word + "이요", word + "로", word + "으로"}:
-            return True
-    parts = [p.strip() for p in re.split(r"[,/·]", question)]
-    return len(parts) > 1 and all(
-        re.sub(r"\s+", "", part) in {re.sub(r"\s+", "", o) for o in options} for part in parts
-    )
+    said = CHOICE_SPACE.sub("", question)
+    if re.fullmatch(r"[1-9](?:번)?(?:이요|요)?", said):
+        return True
+    words = {
+        CHOICE_SPACE.sub("", w) for o in options for w in (o, *o.split("·"), *SEX_CHOICE.get(o, ()))
+    }
+    rest = dialog.ANYTHING.sub(" ", said)
+    for word in sorted(filter(None, words), key=len, reverse=True):
+        rest = rest.replace(word, " ")
+    rest = CHOICE_YEAR.sub(" ", rest)
+    return rest != said and all(CHOICE_TAIL.fullmatch(part) for part in rest.split())
 
 
 def pending_of(result: dict, question: str) -> dict | None:
@@ -2445,6 +2454,61 @@ async def _answer(conditions: dict, trace: dict | None = None, question: str = "
     return res
 
 
+CELL_FILTER = re.compile(r"c(\d+)_id")
+
+
+async def _other_sex_table(conditions: dict, trace: dict) -> dict | None:
+    """성별마다 표가 따로인 통계('…(남)' · '…(여)')에서 성별만 바꿔 물음: 짝이 되는 표의 같은 칸으로
+    답한다. 표를 다시 찾으면 이름이 비슷한 다른 통계가 잡힌다. 짝이 없으면 None"""
+    spec = conditions.get("dynamic_spec") or {}
+    if len(spec.get("sources") or []) != 1 or qa._dynamic_fits(conditions):
+        return None
+    source = spec["sources"][0]
+    tables = await search.load_tables()
+    here = next((t for t in tables if t["tbl_id"] == source["table"]), None)
+    want = conditions.get("sex") or "계"
+    if here is None or here.get("sex") in (None, want):
+        return None
+    same = ("family_id", "target", "edition")
+    there = next(
+        (t for t in tables if t["sex"] == want and all(t[k] == here[k] for k in same)), None
+    )
+    cells = {
+        m[1]: v for k, v in (source.get("filters") or {}).items() if (m := CELL_FILTER.match(k))
+    }
+    if there is None or not all(isinstance(v, str) for v in cells.values()):
+        return None
+    entry = {"tbl_nm": there["table_name"], "sex": want, "target": there["target"]}
+    scope = {"sex": want if want != "계" else None}
+    slots = {
+        "table_name": entry["tbl_nm"],
+        "table_words": [entry["tbl_nm"], entry["target"]],
+        "table_chosen": True,
+        **dynamic_indicator.table_scope(entry, scope),
+    }
+    trace.setdefault("dynamic", [])
+    # 읽을 칸은 정해져 있다: 지표 이름('… 중 기타')의 글자로 다른 칸을 고르지 않게 이름을 비운다
+    q = {**conditions, "dynamic_spec": None, "indicator": "", "term": ""}
+    try:
+        res, _ = await dynamic_indicator._try(
+            there["tbl_id"],
+            there["org_id"],
+            inherited_question(q),
+            q,
+            trace,
+            {int(no): code for no, code in cells.items()},
+            slots,
+        )
+    except Exception:
+        logger.exception("성별이 다른 짝 표 계산 실패: %s", there["tbl_id"])
+        return None
+    if not res or res.get("status") != "ok":
+        return None
+    flow.add("후속 질문", "성별이 다른 짝 표", there["tbl_id"])
+    res["chart"] = charts.build(res.get("result"))
+    return res
+
+
 HOUSEHOLD_AGE_TABLE = "DT_1PL1502"
 HOUSEHOLD_AGE_RATIO = re.compile(
     r"^\s*(?P<year>(?:19|20)\d{2})\s*년\s+(?P<region>.+?)\s+"
@@ -3008,6 +3072,9 @@ async def _turn(
             return computed, {}, None
         res = table_guide.tables_answer(found)
         res["request_type"] = REPLY
+        if table_guide.waiting_choice(found) and (pending or {}).get("original_question"):
+            # 한 번 더 되묻는다: 다음에 고르면 원래 질문으로 계산한다
+            res["question"], res["parsed"] = pending["original_question"], pending["parsed"]
         return res, {}, None
     if pending and pending.get("missing") == "year":
         if merged := ask_followup.merge(pending["original_question"], question):
@@ -3321,7 +3388,9 @@ async def _turn(
                             conditions = {
                                 k: v for k, v in conditions.items() if k not in PREV_ROUTE
                             }
-                        res = await _answer(conditions, trace, question if gated else "")
+                        if changed == {"sex"}:
+                            res = await _other_sex_table(conditions, trace)
+                        res = res or await _answer(conditions, trace, question if gated else "")
                         if gated and (res.get("parsed") or {}).get("gate_reasons"):
                             # 변경 추출이 사전 지표로 바꿔 넣었는데 사용자의 말에 그 지표가
                             # 담지 못한 조건이 있다 ('전체 이혼 수 중 외국인 아내와 이혼한 수의
@@ -4304,9 +4373,10 @@ def changed_for_judge(before: dict, after: dict, changed: set[str], said: dict) 
 
 def judge_question(res: dict, state: dict | None, question: str) -> tuple[str, str]:
     """판정에 보여 줄 질문 · 다시 계산에서 찾을 질문.
-    새 질문은 둘 다 그 질문. 이어 묻기는 복원 문장(FOLLOW_RESTATE)이 있으면 그것, 없으면 판정에는
-    '앞 질문 → 이어서: 이번 말'(우리가 이어받은 조건이 맞는지를 사용자 말로 보도록), 다시 계산의
-    표 찾기에는 이어받은 조건으로 만든 질문(search_question).
+    새 질문은 둘 다 그 질문. 되묻기에서 통계표를 골랐으면 판정에 고른 것도 보인다.
+    이어 묻기는 복원 문장(FOLLOW_RESTATE)이 있으면 그것, 없으면 판정에는 '앞 질문 → 이어서:
+    이번 말'(우리가 이어받은 조건이 맞는지를 사용자 말로 보도록), 다시 계산의 표 찾기에는 이어받은
+    조건으로 만든 질문(search_question).
     짧은 말('부산은?')로 찾으면 앞 조건을 잃는다"""
     asked = res.get("question") or question
     recent = (state or {}).get("recent") or []
@@ -4314,6 +4384,8 @@ def judge_question(res: dict, state: dict | None, question: str) -> tuple[str, s
         # 다른 지표 이어 묻기('이혼은?'): 앞 대화의 지역 · 기간을 붙여 계산했다. 말만 보이면 판정이
         # "단순히 건수를 물었는데 기간 변화로 답함"으로 막는다
         return (f"{recent[-1]} → 이어서: {question}" if recent else restated), restated
+    if chosen := res.get(TABLE_CHOICE):
+        return f"{asked} → 이어서: {chosen}", asked
     if res.get("request_type") != CHANGE or asked != question:
         return asked, asked
     shown = f"{recent[-1]} → 이어서: {question}" if recent else question
@@ -4523,6 +4595,7 @@ def _check_table(res: dict, entry: dict, found: dict | None, asked: str, hits: l
         "conditions": u.get("conditions") or {},
         "topic": u.get("topic"),
         "table_words": [entry.get("tbl_nm"), entry.get("target")],
+        **dynamic_indicator.table_scope(entry, u.get("conditions") or {}),
     }
     dims, _, _ = dynamic_indicator.schema(entry["tbl_id"])
     used = _used_codes(res, entry["tbl_id"], dims)
@@ -4997,8 +5070,10 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         first = {"verdict": "retry", "reason": failure, "missing": _failure_missing(res)}
         record = {"first": first, "entry": NO_VALUE_ENTRY}
         flow.add("값 없는 실패", failure, first["missing"] or "-")
-    if res.get("request_type") == CHANGE:
-        # 이어 묻기: 판정이 걸어도 처음 답을 버리지 않는다 (고친 값이 판정을 통과할 때만 바꾼다)
+    chosen = bool(res.get(TABLE_CHOICE))
+    if res.get("request_type") == CHANGE or chosen:
+        # 이어 묻기 · 고른 통계표의 답: 판정이 걸어도 처음 답을 버리지 않는다 (고친 값이 판정을
+        # 통과할 때만 바꾼다)
         record["keep_first"] = True
     elif failure is None and first["verdict"] == "retry" and first.get("reason") in PARTIAL_REASONS:
         # 안전장치 B (11/30): 값이 있는 처음 답을 판정이 '기간이 다름'(물은 기간 일부만 자료가
@@ -5025,6 +5100,8 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         flow.add("답 판정", "밝히고 뺀 지표", f"판정이 짚은 '{first['missing']}'는 범위 밖")
         record["disclosed_left_out"] = True
         return
+    if first["verdict"] == "refuse" and chosen:
+        return _loop_end(res, record, "refuse", None, original)
     if first["verdict"] == "refuse":
         code = "out_of_scope"
         why = f"답 판정: {first.get('reason')} · {first.get('missing') or '-'}"
@@ -5043,7 +5120,8 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
     verdict = first
     tried = llm_tried = 0
     no_value = failure is not None
-    done: set[str] = set()
+    # 사용자가 고른 통계표는 다른 표로 바꾸지 않는다 (그 표의 칸만 다시 고른다)
+    done: set[str] = {agent_action.RETABLE, agent_action.REPLAN} if chosen else set()
     attempts: list[dict] = []
     record["attempts"] = attempts
     asked_back: dict | None = None  # 다시 계산이 낸 되묻기 (고리 끝 경우 3)
@@ -5559,6 +5637,9 @@ def _also_asked_note(also: str, found: dict | None) -> str:
     return f"함께 물은 {said} 맞는 통계표를 찾지 못해 답에 넣지 못했습니다."
 
 
+TABLE_CHOICE = "table_choice"  # 되묻기에서 고른 통계표로 낸 답: 고른 것을 판정에 보일 말
+
+
 async def _after_table_choice(pending: dict | None, found: dict) -> dict | None:
     original = (pending or {}).get("original_question")
     parsed = (pending or {}).get("parsed")
@@ -5566,17 +5647,31 @@ async def _after_table_choice(pending: dict | None, found: dict) -> dict | None:
         return None
     trace: dict = {}
     try:
-        computed = await dynamic_indicator.compute_from_handoff(original, parsed, found, trace)
+        computed = await dynamic_indicator.compute_from_handoff(
+            original, parsed, {**found, "table_chosen": True}, trace
+        )
     except Exception:
         logger.exception("표를 고른 뒤 바로 계산 실패")
         return None
     if not computed or computed.get("status") != "ok":
         return None
+    _keep(found)
+    # 고른 표의 계산 방법이다: 원래 질문의 것으로 저장하면 다음에는 되묻지 않고 이 표로 답한다
+    trace.pop("plan_cache_candidates", None)
     res = dict(computed)
     res["chart"] = charts.build(res.get("result"))
     await _attach_cards(res, original)
     res.update(request_type=REPLY, question=original, trace=trace)
+    res[TABLE_CHOICE] = _table_choice_text(parsed, found)
     return res
+
+
+def _table_choice_text(parsed: dict, found: dict) -> str:
+    """고른 통계표와, 되묻기에 답하며 말한 연도"""
+    recs = found.get("recommendations") or [{}]
+    text = f"'{recs[0].get('tbl_nm') or '고른'}' 통계표로"
+    year = ((found.get("parsed") or {}).get("conditions") or {}).get("year")
+    return f"{year}년, {text}" if year and year != parsed.get("year") else text
 
 
 async def _axis_rank(asked: str, parsed: dict, trace: dict) -> dict | None:
