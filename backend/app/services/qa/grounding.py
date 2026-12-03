@@ -43,9 +43,37 @@ from app.services.qa.patterns import (
 )
 
 
+def _districts_not_province(question, parsed, fix):
+    """질문에서 시군구만 말했는데 그 시도로 넓혀 읽은 지역을 질문의 시군구로 되돌린다
+    ('강남구 출생아 수' → 서울특별시). 시도도 따로 말했으면 ('서울과 강남구') 그대로 둔다"""
+    if re.search(r"빼고|제외|말고", question):
+        return
+    names = []
+    for n in indicators.find_regions(question):
+        if names and _next_to(question, names[-1], n):
+            names[-1] = f"{names[-1]} {n}"  # '서울 강남구'의 서울은 강남구가 있는 곳이다
+        else:
+            names.append(n)
+    said = [(n, indicators.resolve_region(n)) for n in names]
+    said = [(n, reg) for n, reg in said if reg["status"] == "ok"]
+    regions = []
+    for r in parsed.get("regions") or []:
+        reg = indicators.resolve_region(r)
+        code = reg.get("region_code") if reg.get("kind") == "시도" else None
+        inside = [n for n, s in said if s["kind"] != "시도" and s.get("sido_code") == code]
+        if code and inside and all(s["region_code"] != code for _, s in said):
+            regions += inside
+        else:
+            regions.append(r)
+    regions = list(dict.fromkeys(regions))
+    if regions != (parsed.get("regions") or []):
+        fix("regions", regions, "시도로 넓혀 읽음 → 질문의 시군구")
+
+
 def _ground_regions(question, parsed, fix):
     if parsed.get("group"):
         return
+    _districts_not_province(question, parsed, fix)
     text = indicators._norm(question)
     found = set()
     for name in indicators.find_regions(question):
