@@ -74,6 +74,11 @@ class Settings(BaseSettings):
     # gemma 가 실패해도 HCX 로 넘기지 않는다 (비교 실험이 섞이지 않게): 복원은 기존 경로로
     # 가고 흐름에 "실패"가 남는다. 기본은 hcx
     follow_llm: Literal["hcx", "gemma"] = "hcx"
+    # 이어 묻기 라우터 (12/04 실험, FOLLOW_ROUTER=true 로 켠다). 앞 대화가 있으면 규칙보다 먼저
+    # LLM(follow_llm)이 대화 기록 전체(질문 + 답 첫 줄)를 보고 new · followup · chart · summary ·
+    # unclear 로 가르고, 통계를 묻는 말이면 혼자 서는 완전한 질문으로 다시 써 새 질문 경로로
+    # 보낸다. 되묻기 답 · 인사 · 범위 밖 검사는 그대로 먼저 돈다. 호출이 실패하면 기존 경로로
+    follow_router: bool = False
     # 조건 → 칸 잇기 1단계 (app/services/binding.py, docs/cell_binding_design_2026-11-23.md).
     # true: 바로 계산이 표 하나를 계산할 때 같은 표로 잇기를 돌려 처리 기록에만 남긴다
     # (답은 그대로).

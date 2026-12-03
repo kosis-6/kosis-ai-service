@@ -17,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.agent import replan, report_offer, report_router
 from app.core.config import get_settings
-from app.prompts.qa import FOLLOW_SYSTEM, RESTATE_SYSTEM, TALK_SPLIT_SYSTEM
+from app.prompts.qa import FOLLOW_SYSTEM, RESTATE_SYSTEM, ROUTER_SYSTEM, TALK_SPLIT_SYSTEM
 from app.services import (
     agegroup,
     agent_action,
@@ -2327,6 +2327,72 @@ async def _restated(
     return res, sources, notice
 
 
+ROUTER_RELATIONS = {"new", "followup", "chart", "summary", "unclear"}
+# 라우터를 건너뛰는 되묻기: 이 되묻기의 답은 위의 전용 처리(연도 · 지역 · 표 고르기 · 지표)가 맡는다
+ROUTER_SKIPS_PENDING = {"year", "region", "table", "indicator"}
+
+
+def talk_history(state: dict) -> str:
+    """라우터에 줄 대화 기록: 'k. 사용자: 질문 / 챗봇: 답 첫 줄'"""
+    lines = []
+    for k, turn in enumerate(state.get("talk") or [], 1):
+        lines.append(f"{k}. 사용자: {turn.get('q') or ''}\n   챗봇: {turn.get('a') or ''}")
+    return "\n".join(lines)
+
+
+def parse_route(raw: str) -> dict:
+    objects = qa._json_objects(raw or "")
+    data = objects[0] if objects else {}
+    relation = str(data.get("relation") or "").strip().lower()
+    return {
+        "relation": relation if relation in ROUTER_RELATIONS else "",
+        "question": " ".join(str(data.get("question") or "").split()),
+    }
+
+
+def wants_router(state: dict | None, selections: dict | None) -> bool:
+    if not get_settings().follow_router or selections or not (state or {}).get("talk"):
+        return False
+    return ((state or {}).get("pending") or {}).get("missing") not in ROUTER_SKIPS_PENDING
+
+
+async def _routed(
+    state: dict, question: str, user_id: int | None
+) -> tuple[dict, dict, str | None] | None:
+    """FOLLOW_ROUTER: 대화 기록 전체를 LLM 에 주고 새 말을 가른다.
+    · chart: 직전 차트를 그 모양으로 (모양을 못 읽으면 기존 경로)
+    · summary: 답이 여럿이면 대화 정리, 하나면 직전 답 요약
+    · new · followup: 다시 쓴 완전한 질문을 앞 대화 없이(새 질문 경로 전체) 처리
+    · unclear · 실패: None → 기존 경로"""
+    try:
+        raw = await _follow_chat(question, ROUTER_SYSTEM.replace("{HISTORY}", talk_history(state)))
+    except Exception:
+        logger.exception("이어 묻기 라우터 실패 → 기존 경로")
+        raw = ""
+    r = parse_route(raw)
+    relation, rewritten = r["relation"], r["question"]
+    flow.add("이어 묻기 라우터", relation or "실패", rewritten or (raw or "응답 없음")[:200])
+    last = state.get("last") or {}
+    if relation == "chart" and last.get("answer") and (shape := chart_request(question)):
+        chart, text = redraw(last.get("chart"), shape, last.get("status"), last.get("split_by"))
+        return _reuse(state, text, chart, CHART), state.get("sources") or {}, None
+    if relation == "summary" and last.get("answer"):
+        if len(state.get("history") or []) > 1:
+            return await _talk_summary(state, question, user_id)
+        return _reuse(state, summary_text(last, question), last.get("chart"), SUMMARY), (
+            state.get("sources") or {}
+        ), None
+    if relation not in ("new", "followup") or not rewritten:
+        return None
+    res, sources, notice = await _turn(None, rewritten, None, user_id)
+    res["request_type"] = CHANGE if relation == "followup" else NEW
+    res["question"] = rewritten
+    res["routed_question"] = rewritten
+    if isinstance(res.get("trace"), dict):
+        res["trace"]["router"] = {**r, "asked": question}
+    return res, sources, notice
+
+
 async def extract(state: dict, question: str, trace: dict) -> dict:
     system = (
         FOLLOW_SYSTEM.replace("{STATE}", state_text(state["conditions"], state["sources"]))
@@ -2977,6 +3043,9 @@ async def _turn(
         else:
             return _clarification_answer(original, pending["clarification"]), {}, None
 
+    if wants_router(state, selections) and not chat_reply(question):
+        if (routed := await _routed(state, question, user_id)) is not None:
+            return routed
     if metros := question_clarify.metro_count(question):
         return _clarification_answer(question, metros), {}, None
     if scope := question_clarify.stated_scope(question):
@@ -5741,7 +5810,7 @@ async def handle(
         _found_now.set(None)
         res, sources, notice = await _turn(state, question, selections, user_id)
         talk = res.get("talk_summary")
-        asked = talk["asked"] if talk else question
+        asked = talk["asked"] if talk else (res.get("routed_question") or question)
         read = res.pop(CHART_READ, None)
         await _attach_tables(res, state, asked, user_id)
         await refusal.finalize(res, asked)
@@ -5780,6 +5849,9 @@ async def handle(
             )
         after = next_state(state, question, res, sources)
         after["user_id"] = user_id
+        # 라우터(FOLLOW_ROUTER)가 볼 대화 기록: 모든 턴의 질문과 답 첫 줄
+        line = {"q": question, "a": lead(res.get("answer") or "")[:300]}
+        after["talk"] = [*((state or {}).get("talk") or []), line][-RECENT:]
         if listed:
             report_offer.update(state, res, after, user_id)
         if talk:
