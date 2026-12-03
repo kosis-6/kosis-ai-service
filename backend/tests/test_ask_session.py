@@ -1688,6 +1688,62 @@ def test_choice_reply_requires_actual_option() -> None:
     assert not s.is_choice_reply("새 질문", options)
 
 
+CLARIFY_OPTIONS = ["전체", "기타", "혼인 귀화자", "전체", "남", "여", "2015~2024", "2007~2015"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "혼인 귀화자, 전체, 2015~2024년판",
+        "2007~2015년판",
+        "혼인 귀화자, 여, 2010년",
+        "혼인 귀화자 여자로 해줘",
+        "아무거나",
+        "상관없어요",
+    ],
+)
+def test_choice_reply_reads_years_sex_words_and_anything(reply: str) -> None:
+    assert s.is_choice_reply(reply, CLARIFY_OPTIONS)
+    assert not s.is_choice_reply(reply, [])
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["2010년 서울 인구", "전체 인구 알려줘", "여자 혼인 건수", "혼인 귀화자가 뭐야?", "부산은?"],
+)
+def test_question_with_other_words_is_not_a_choice_reply(question: str) -> None:
+    assert not s.is_choice_reply(question, CLARIFY_OPTIONS)
+
+
+def test_choice_reply_reads_one_place_of_a_joined_option() -> None:
+    options = ["서울·인천·경기", "강원"]
+    assert s.is_choice_reply("서울·인천·경기", options)
+    assert s.is_choice_reply("인천", options)
+
+
+def test_second_table_clarification_keeps_the_original_question(
+    talk: Talk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiting = {
+        "status": "clarify",
+        "answer": "대상을 골라 주세요.",
+        "clarify": {"axes": [{"axis": "target", "options": ["전체", "혼인 귀화자"]}]},
+    }
+
+    async def find(question, session_id, selections, user_id):
+        talk.searched.append((question, session_id, selections))
+        return {**waiting, "recommendations": []}
+
+    monkeypatch.setattr(table_guide, "find_tables", find)
+    talk.parsed = {**BASE, "type": "value", "indicator": "반려동물 수"}
+    talk.say("국적 취득한 외국인 통계")
+    res = talk.say("아무거나")
+    assert res["request_type"] == s.REPLY and res["question"] == "국적 취득한 외국인 통계"
+    state = talk.store[talk.sid][0]
+    assert state["pending"]["original_question"] == "국적 취득한 외국인 통계"
+    assert state["pending"]["parsed"]["indicator"] == "반려동물 수"
+
+
 def test_both_inherited_conditions_can_be_dropped_without_mutating_input() -> None:
     sources = {**USER, "period": "inherited", "regions": "inherited"}
     original = {**BASE, "regions": [], "start_year": 2021}
@@ -2658,6 +2714,7 @@ def test_after_table_choice_computes_with_original_question(monkeypatch) -> None
 
     async def fake_compute(question, parsed, found, trace):
         seen.append(question)
+        trace["plan_cache_candidates"] = [{"key": "원래질문"}]
         return {"status": "ok", "answer": "값", "result": {"status": "ok", "value": 1}}
 
     async def no_cards(res, asked):
@@ -2667,9 +2724,18 @@ def test_after_table_choice_computes_with_original_question(monkeypatch) -> None
     monkeypatch.setattr(s, "_attach_cards", no_cards)
     monkeypatch.setattr(table_guide, "waiting_choice", lambda found: False)
     pending = {"missing": "table", "original_question": "원래 질문", "parsed": {"type": "value"}}
-    res = asyncio.run(s._after_table_choice(pending, {"status": "ok"}))
+    found = {
+        "status": "ok",
+        "recommendations": [{"tbl_nm": "고른 표"}],
+        "parsed": {"conditions": {"year": 2010}},
+    }
+    res = asyncio.run(s._after_table_choice(pending, found))
     assert res["question"] == "원래 질문" and res["request_type"] == s.REPLY
     assert seen == ["원래 질문"]
+    # 판정은 되묻기에서 고른 것까지 본다. 고른 표의 계산 방법은 원래 질문의 것으로 저장하지 않는다
+    shown, asked = s.judge_question(res, None, "혼인 귀화자, 2010년")
+    assert shown == "원래 질문 → 이어서: 2010년, '고른 표' 통계표로" and asked == "원래 질문"
+    assert "plan_cache_candidates" not in res["trace"]
     assert asyncio.run(s._after_table_choice({"missing": "table"}, {"status": "ok"})) is None
 
 
@@ -4524,3 +4590,67 @@ def test_unknown_town_goes_on_to_table_search() -> None:
 )
 def test_chart_request_tells_bar_kinds_apart(question, view) -> None:
     assert s.chart_request(question) == view
+
+
+def _pair_tables(monkeypatch: pytest.MonkeyPatch) -> list:
+    def table(tbl_id: str, sex: str, family: str = "F1", target: str = "기타") -> dict:
+        return {
+            "tbl_id": tbl_id, "org_id": "110", "table_name": f"취득한 자-{target}({sex})",
+            "family_id": family, "target": target, "edition": "2007~2015", "sex": sex,
+        }  # fmt: skip
+
+    tables = [
+        table("OTHER", "남", family="F2"),
+        table("ALL", "남", target="전체"),
+        table("M", "남"),
+        table("F", "여"),
+    ]
+
+    async def load_tables():
+        return tables
+
+    tried: list = []
+
+    async def _try(tbl_id, org_id, question, parsed, trace, forced, slots=None):
+        tried.append((tbl_id, question, forced, slots))
+        return {"status": "ok", "parsed": parsed, "result": {"status": "ok", "value": 1}}, None
+
+    monkeypatch.setattr(s.search, "load_tables", load_tables)
+    monkeypatch.setattr(dynamic_indicator, "_try", _try)
+    return tried
+
+
+def _one_sex_conditions(sex: str, table: str = "F") -> dict:
+    spec = {
+        "name": "취득한 자 중 기타 수",
+        "fixed": {"sex": "여"},
+        "sources": [{"table": table, "item_id": "A6", "filters": {"c2_id": "T"}}],
+    }
+    return {
+        **BASE, "type": "value", "indicator": spec["name"], "term": spec["name"],
+        "year": 2015, "sex": sex, "dynamic_spec": spec,
+    }  # fmt: skip
+
+
+def test_other_sex_is_read_from_the_paired_table_with_the_same_cells(monkeypatch) -> None:
+    tried = _pair_tables(monkeypatch)
+    res = asyncio.run(s._other_sex_table(_one_sex_conditions("남"), {}))
+    assert res["status"] == "ok"
+    ((tbl_id, question, forced, slots),) = tried
+    assert tbl_id == "M" and forced == {2: "T"}
+    assert slots["table_sex"] == "남" and slots["table_target"] == "기타"
+    assert "기타" not in question  # 지표 이름의 글자로 '기타' 칸을 고르지 않게
+
+
+@pytest.mark.parametrize(
+    ("sex", "table"),
+    [
+        ("여", "F"),  # 성별을 바꾸지 않음
+        ("계", "F"),  # 짝이 되는 표가 없음
+        ("남", "NOT_LISTED"),
+    ],
+)
+def test_other_sex_without_a_paired_table_goes_the_usual_way(monkeypatch, sex, table) -> None:
+    tried = _pair_tables(monkeypatch)
+    assert asyncio.run(s._other_sex_table(_one_sex_conditions(sex, table), {})) is None
+    assert not tried
