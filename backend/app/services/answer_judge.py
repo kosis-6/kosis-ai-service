@@ -241,6 +241,9 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         one.append(f"계산: {formula}")
     if p.get("region"):
         one.append(f"지역: {p['region']}")
+    if p.get("stage") and p.get("value") is not None:
+        # 단계를 물은 말: 값이 든 단계를 답 첫 문장에 적었다. 요약에 없으면 "단계로 답해야 함"
+        one.append(f"단계: {p['value']}{p.get('unit') or ''}는 {p['stage']} (답 문장에 적음)")
     one += _shape(p, top)
     # 물은 기간이 연간 자료 끝 뒤로 넘는 추이 (qa._period_tail): 그 뒤 해를 무엇으로 채웠는지
     # 적는다. 없으면 '기간: …~(연간 끝)년'만 보여 판정이 "물은 기간보다 짧음"으로 막는다

@@ -96,6 +96,8 @@ def _value_text(r):
         # 물은 말로 이름 붙인 비율: 무엇을 나눴는지 값 바로 뒤에 (multi_indicator._two)
         value = f"{value}({inline})"
     text = f"{_when(r)} {r['region']}의 {_josa(name, '은는')} {value}입니다." + meaning
+    if stage := r.get("stage"):
+        text += f" {stage}."  # 단계를 물은 말 (computing.stage_of)
     if times := indicators.times_text(r["indicator"], r["value"]):
         text += f" {times}"
     negative = NEGATIVE_MEANING.get(r["indicator"])

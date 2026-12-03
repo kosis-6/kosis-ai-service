@@ -2559,3 +2559,29 @@ def test_weight_or_more_is_not_read_as_triplets_or_more(question, indicator, mon
 def test_population_split_words_and_chart_words_are_not_indicators(question, llm, expected) -> None:
     p = qa.correct(question, parsed(**llm), TODAY)
     assert {k: p.get(k) for k in expected} == expected
+
+
+def test_stage_word_makes_a_statistics_question_and_asks_the_stage(monkeypatch) -> None:
+    """수를 묻는 낱말 없이 지표의 단계 말('고령화 단계' · '초고령 사회')로 물은 말도 그 지표의 값을
+    구해야 답하는 통계 질문이다. 값이 든 단계까지 답하게 표시한다"""
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    q = "2024년 고령화 단계는 고령화 사회, 고령 사회, 초고령 사회 중 어디야"
+    p = qa.correct(q, parsed(type="other", indicator="", year=2024), TODAY)
+    assert (p["type"], p["indicator"]) == ("value", "고령인구 비율")
+    assert p["asked"]["stage"] is True
+    # 단계 말이 아닌 별칭으로 물으면 단계를 붙이지 않는다
+    p = qa.correct("2024년 고령화율 몇 퍼센트야", parsed(indicator="고령인구 비율"), TODAY)
+    assert not (p.get("asked") or {}).get("stage")
+    assert qa.parsing.stage_asked("초고령 사회야?") and not qa.parsing.stage_asked("인구 몇 명")
+
+
+def test_stage_of_a_value_follows_the_dictionary_thresholds() -> None:
+    from app.services.qa import computing
+
+    sp = indicators.spec("고령인구 비율")
+    assert computing.stage_of(sp, 20.03) == "초고령 사회(20% 이상)에 해당합니다"
+    assert computing.stage_of(sp, 19.99) == "고령 사회(14% 이상)에 해당합니다"
+    assert computing.stage_of(sp, 7) == "고령화 사회(7% 이상)에 해당합니다"
+    assert computing.stage_of(sp, 6.9) == "고령화 사회(7% 이상)에 못 미칩니다"
+    assert computing.stage_of(sp, None) is None
+    assert computing.stage_of(indicators.spec("총인구"), 100) is None

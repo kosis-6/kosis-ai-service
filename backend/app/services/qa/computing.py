@@ -73,6 +73,19 @@ def basis_note(sp, term):
     return sp.get("basis_note") if indicators._norm(term) in terms else None
 
 
+def stage_of(sp, value):
+    """값이 든 단계 (사전의 stages). '초고령 사회(20% 이상)에 해당합니다' 꼴. 단계가 없는 지표 ·
+    값이 없으면 None"""
+    stages = sorted(sp.get("stages") or [], key=lambda s: s["at"])
+    if not stages or value is None:
+        return None
+    unit = sp.get("unit") or ""
+    met = [s for s in stages if value >= s["at"]]
+    if met:
+        return f"{met[-1]['name']}({met[-1]['at']:g}{unit} 이상)에 해당합니다"
+    return f"{stages[0]['name']}({stages[0]['at']:g}{unit} 이상)에 못 미칩니다"
+
+
 def age_basis_note(group):
     basis = group["basis"].replace(" (", " · ").replace(")", "")
     return (
@@ -848,6 +861,15 @@ def _compute(q):
             for r in figures._leaves(result):
                 note = f"{josa(wording.repr_q(term), '을를')} {ro(sp['name'])} 보고 답했습니다"
                 r["notes"] = [note] + r.get("notes", [])
+    stage_asked = (q.get("asked") or {}).get("stage")
+    if result.get("status") == "ok" and stage_asked and sp.get("stages"):
+        # 단계를 물은 말('고령화 단계는 어디야'): 값마다 그 값이 든 단계를 답 문장에 적고
+        # 기준을 알린다
+        for r in figures._leaves(result):
+            if stage := stage_of(sp, r.get("value")):
+                r["stage"] = stage
+                if rule := sp.get("stages_rule"):
+                    r["notes"] = [rule] + r.get("notes", [])
     # 연령 칸이 없는 표라 연령 말을 빼고 계산했으면(ignore_ages) 연령 안내를 붙이지 않는다
     ages_ignored = bool((q.get("dynamic_spec") or {}).get("ignore_ages"))
     group = None if ages_ignored else q.get("age_group")

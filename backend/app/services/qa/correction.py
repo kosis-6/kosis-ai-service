@@ -210,7 +210,7 @@ def correct(question, parsed, today=None):
     if kind == "other" and CAUSAL.search(question):
         fix("type", "causal", "원인·효과를 묻는 질문")
         kind = "causal"
-    elif kind == "other" and STATS_WORDS.search(question):
+    elif kind == "other" and (STATS_WORDS.search(question) or parsing.stage_asked(question)):
         kind = "compare" if len(parsed.get("regions") or []) > 1 else "value"
         if COMPOSITION_WORDS.search(question) and re.search(rf"남녀|{SEX_WORD}|연령", question):
             kind = "composition"
