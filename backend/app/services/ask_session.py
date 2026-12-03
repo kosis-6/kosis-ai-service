@@ -424,7 +424,8 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         c["sex"] = changes["sex"]
         c.pop("split_sex", None)
         if c.get("by") == qa.patterns.AGE_SEX and c["sex"] != "계":
-            c["by"] = "age"  # 인구 피라미드 뒤의 '남자만': 그 성별의 연령 구성
+            # 인구 피라미드 뒤의 '남자만': 그 성별의 연령대별 인구
+            c["by"], c["age_step"] = "age", c.get("age_step") or 5
         changed.add("sex")
     if changes.get("split_sex"):
         c["sex"], c["split_sex"] = "계", True
@@ -445,6 +446,8 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         c["type"] = changes["type"]
         if changes.get("by") or c.get("by") == qa.patterns.AGE_SEX:
             c["by"] = changes.get("by")
+        if c.get("by") != qa.patterns.AGE_SEX:
+            c.pop("age_step", None)
         changed.add("view")
     if isinstance(changes.get("top"), int) and 0 < changes["top"] <= 300:
         c["top"] = changes["top"]
@@ -1013,13 +1016,9 @@ SEX_VIEW_WORDS = re.compile(
 )
 
 
-def only_splits_by_sex(question: str, state: dict) -> bool:
-    """직전 답을 남녀로 나누라는 말뿐인가 ('남녀로 나눠줘' · '남녀 묶음 막대로'). 다른 조건이 있으면
-    변경 추출에 맡긴다. 이미 나눈 답이면 아니다: 그림만 바꾸면 된다"""
-    chart = (state.get("last") or {}).get("chart") or {}
+def only_sex_view_words(question: str) -> bool:
+    """남녀로 나눠 보자는 말과 그림 말뿐인가. 다른 조건이 있으면 변경 추출에 맡긴다"""
     if not qa.SEX_SPLIT.search(question) or len(question) > CHART_MAX_CHARS:
-        return False
-    if chart.get("type") in ("group", "pyramid") or state["conditions"].get("split_sex"):
         return False
     rest = SEX_VIEW_WORDS.sub(" ", question)
     for pattern in [*CHART_WORDS.values(), CHART_NOUN]:
@@ -1027,11 +1026,33 @@ def only_splits_by_sex(question: str, state: dict) -> bool:
     return bool(CHART_ONLY_REST.fullmatch(rest))
 
 
+def only_splits_by_sex(question: str, state: dict) -> bool:
+    """직전 답을 남녀로 나누라는 말뿐인가 ('남녀로 나눠줘' · '남녀 묶음 막대로').
+    이미 나눈 답이면 아니다: 그림만 바꾸면 된다"""
+    chart = (state.get("last") or {}).get("chart") or {}
+    if chart.get("type") in ("group", "pyramid") or state["conditions"].get("split_sex"):
+        return False
+    return only_sex_view_words(question)
+
+
+def region_sex_changes(question: str, conditions: dict) -> dict | None:
+    """직전 지표를 지역별 · 남녀로 함께 나누라는 말의 지역 변경 ('시도별로 남녀 비교해줘')"""
+    if not (by_region := REGION_SPLIT.search(question)):
+        return None
+    if not only_sex_view_words(REGION_SPLIT.sub(" ", question)):
+        return None
+    return region_split_changes(by_region[0], conditions)
+
+
 def sex_split_question(question: str, state: dict) -> str | None:
     """남녀로 나눌 자료가 사전 표에 없는 지표면 앞 조건을 붙인 온전한 질문
     ('2025년 시도별 남녀 사망자 수 순위'). 성별 구분이 있는 다른 표는 새 질문 경로가 찾는다"""
     c = state["conditions"]
-    if not only_splits_by_sex(question, state) or sex_view_changes(question, state):
+    if sex_view_changes(question, state):
+        return None
+    if by_region := region_sex_changes(question, c):
+        c, _ = apply_changes(c, by_region)
+    elif not only_splits_by_sex(question, state):
         return None
     name = c.get("term") or c.get("indicator")
     if not name or c.get("indicators") or c.get("type") not in qa.computing.SEX_SPLIT_KINDS:
@@ -1058,6 +1079,10 @@ def sex_view_changes(question: str, state: dict) -> dict | None:
         if not conditions.get("regions"):
             changes["regions"] = {"op": "set", "value": [conditions.get("sido") or "전국"]}
         return changes
+    if by_region := region_sex_changes(q, conditions):
+        listed, _ = apply_changes(conditions, by_region)
+        splits = qa.computing._splits_by_sex({**listed, "sex": "계"})
+        return {**by_region, "split_sex": True} if splits else None
     if not only_splits_by_sex(q, state):
         return None
     if conditions.get("type") == "composition" and conditions.get("by") in (None, "age"):
@@ -1071,6 +1096,7 @@ def sex_view_changes(question: str, state: dict) -> dict | None:
 
 BY_GU = re.compile(r"(시군구|구|군)\s*(별|마다)")
 BY_SIDO = re.compile(r"(시도|지역)\s*(별|마다)")
+REGION_SPLIT = re.compile(r"(?<![가-힣])(?:시군구|구|군|시도|지역)\s*(?:별|마다)(?:로)?")
 REGION_SPLIT_ONLY = re.compile(
     r"(?:시군구|구|군|시도|지역)\s*(?:별|마다)(?:로)?\s*"
     r"(?:(?:더\s*)?(?:자세히|자세하게|상세히|상세하게|구체적으로)\s*)?"

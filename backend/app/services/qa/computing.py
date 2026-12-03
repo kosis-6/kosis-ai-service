@@ -169,7 +169,7 @@ def _annual_only(name):
     """인구 계산 지표: 한 달을 물으면 KOSIS 월별 자료의 그달 말 값이고(기준 시점 as_of),
     그 값을 받지 못했거나 여러 달을 물으면 연간(12월 말) 값이다 (lookup 지표는 월별 자료를
     쓰거나 값 없음으로 끝난다)"""
-    if name == "인구 구성":
+    if name in ("인구 구성", indicators.AGE_BANDS):
         return True
     sp = indicators.spec(name or "")
     return bool(sp) and sp.get("method") != "lookup"
@@ -684,6 +684,8 @@ def _compute(q):
                 year = indicators.latest_year(regions[:1])
             if q.get("by") == AGE_SEX:
                 return figures._age_sex(q, regions, year)
+            if by == "age" and (step := q.get("age_step")):
+                return indicators.age_bands(regions[0], year, (sex,), step)[0]
             return indicators.composition(regions[0], year, by, sex)
         except StatsTableMissing as e:
             if e.tbl_id:

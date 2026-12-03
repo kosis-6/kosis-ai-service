@@ -107,7 +107,8 @@ def _age_axis(question, parsed, ages):
     """주민등록인구를 연령대로 나눈 질문이면 나누는 방식: 남녀도 함께면 AGE_SEX
     ('연령대별 남녀 인구' · '인구 피라미드'), 아니면 "age" ('연령별 인구 분포').
     지역별 목록이나 연도별 추이는 축이 하나 더 있어 해당하지 않는다"""
-    if ages or parsed.get("indicator") != "총인구" or not parsed.get("grounded"):
+    people = indicators.canonical_name(parsed.get("indicator") or "") == "총인구"
+    if ages or not people or not parsed.get("grounded"):
         return None
     if PYRAMID.search(question):
         return AGE_SEX
@@ -117,10 +118,11 @@ def _age_axis(question, parsed, ages):
         or parsed.get("type") == "trend"
     ):
         return None
-    by_age = BY_AGE.search(question)
-    if (by_age or AGE_STEP.search(question)) and SEX_SPLIT.search(question):
+    if not (BY_AGE.search(question) or AGE_STEP.search(question)):
+        return None
+    if SEX_SPLIT.search(question):
         return None if SEX_TOTAL.search(question) else AGE_SEX
-    return "age" if by_age else None
+    return "age"
 
 
 def _placed_sub_area(question, area, mapped):
@@ -384,6 +386,10 @@ def correct(question, parsed, today=None):
             kind = "composition"
         if parsed.get("by") not in (None, "age"):
             fix("by", "age", "연령대별 인구")
+        step = AGE_STEP.search(question)
+        if step or not COMPOSITION_WORDS.search(question):
+            # 구성비를 묻지 않으면 세 연령층의 비중이 아니라 연령대마다의 사람 수로 답한다
+            parsed["age_step"] = int(step[1]) if step else 5
         if not parsed.get("regions"):
             fix("regions", ["전국"], "지역을 말하지 않음")
     elif age_axis == AGE_SEX:

@@ -257,6 +257,17 @@ def test_age_breakdown_asked_by_a_composition_split_by_age_keeps_the_answer(monk
     assert any("지표 사전이 쓰지 않는 칸" in r for r in rec["reasons"])
 
 
+def test_age_breakdown_split_by_sex_keeps_the_answer(monkeypatch) -> None:
+    """인구 피라미드는 남 · 여 결과로 나뉘어 있어 맨 위에는 나눈 방식이 없다"""
+    _pop_spec(monkeypatch)
+    u = {"topic": "인구 피라미드", "conditions": {"items": [], "classes": ["연령"]}}
+    pyramid = {**RESULT, "split": [{**AGE_SHARES, "sex": sex} for sex in ("남", "여")]}
+    parsed = {"indicator": "총인구", "term": "인구 피라미드"}
+    q = "2025년 전국 인구 피라미드 보여줘"
+    rec = _run(monkeypatch, q, parsed, pyramid, [POP_ITEMS, AGES], u)
+    assert rec["decision"] == dict_binding.KEEP and rec["reasons"] == []
+
+
 def test_composition_parts_dim_covers_only_that_breakdown(monkeypatch) -> None:
     order = Dim(3, "출산순위별", {"00": "계", "01": "첫째", "02": "둘째"})
     _pop_spec(monkeypatch, {"table": "DT_X", "parts_dim": "c3", "parts_total": "00"})

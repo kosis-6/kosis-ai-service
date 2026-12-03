@@ -353,6 +353,12 @@ def _composition_text(r):
         )
     by = "성별" if r["by"] == "sex" else "연령대별"
     whom = SEX_WORDS.get(r.get("sex"), "")
+    if r["indicator"] == indicators.AGE_BANDS:
+        most = max(r["parts"], key=lambda p: p["count"])
+        return (
+            f"{_when(r)} {r['region']} {whom}인구 {r['total']:,}명 가운데 가장 많은 연령대는 "
+            f"{most['label']}({most['count']:,}명, {most['share']}%)입니다."
+        )
     listed = ", ".join(f"{p['label']} {p['share']}%" for p in r["parts"])
     biggest = max(r["parts"], key=lambda p: p["share"])
     return (
@@ -619,10 +625,10 @@ def _body(r):
         return lines
     if "parts" in r:
         unit = r.get("count_unit", "명")
-        title = r.get("subject") or "인구"
-        lines = [
-            f"{r['region']} {r['year']}년 {title} 구성 ({r['sex']}, 전체 {r['total']:,}{unit})"
-        ]
+        bands = name == indicators.AGE_BANDS
+        title = name if bands else f"{r.get('subject') or '인구'} 구성"
+        when = _when(r) if bands else f"{r['year']}년"
+        lines = [f"{r['region']} {when} {title} ({r['sex']}, 전체 {r['total']:,}{unit})"]
         lines += [f"- {p['label']}: {p['count']:,}{unit} ({p['share']}%)" for p in r["parts"]]
         return lines
     if (ops := r.get("operands")) and all(o.get("value") is not None for o in ops):

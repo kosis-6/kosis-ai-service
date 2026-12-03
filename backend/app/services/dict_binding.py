@@ -78,7 +78,8 @@ def _source(
             decided[int(m[1])] = set(codes)
             if len(codes) == 1:
                 forced[int(m[1])] = codes[0]
-    return tbl_id, forced, decided, sp, _split_dims(tbl_id, result, source)
+    # 남녀로도 나눈 구성(인구 피라미드)은 남 · 여 결과가 같은 분류를 쓴다
+    return tbl_id, forced, decided, sp, _split_dims(tbl_id, qa._leaves(result)[0], source)
 
 
 def _split_dims(tbl_id: str, result: dict, source: dict) -> set[int]:
@@ -277,7 +278,8 @@ def judge(
     words = _indicator_words(sp, parsed)
     reasons = _unbound_reasons(b, parsed, words) + _ignored(b, tbl_id, decided, words, split)
     # 연령대로 나눈 구성이면 '연령별'은 답이 담은 말이다
-    said = qa.patterns.BY_AGE.sub(" ", question) if result.get("by") == "age" else question
+    by_age = all(r.get("by") == "age" for r in qa._leaves(result))
+    said = qa.patterns.BY_AGE.sub(" ", question) if by_age else question
     if vocab and (missed := unreflected_words(said, tbl_id, words, vocab)):
         reasons.append(f"질문의 '{', '.join(missed)}'이 사전 지표 표의 칸에 없음")
     requested = None

@@ -1487,7 +1487,9 @@ def composition(region, year, by="age", sex="계"):
     return _mark_monthly(out, total_comp.get("as_of"), year)
 
 
-AGE_SEX = {**COMPOSITION, "formula": "연령대별 인구 ÷ 그 성별의 인구 × 100"}
+# 답이 보이는 값은 비중이 아니라 사람 수다
+AGE_BANDS = "연령대별 인구"
+AGE_BANDS_SPEC = {"unit": "명", "formula": "1세별 인구를 연령대마다 더함"}
 OLDEST = 100  # 주민등록인구 표의 마지막 나이 칸 (100세 이상)
 
 
@@ -1503,8 +1505,8 @@ def _ages_of(code, year, sex):
     return {r["age"]: r["n"] for r in rows}, None
 
 
-def age_sex(region, year, step=5):
-    """연령대별 남녀 인구(인구 피라미드) → [남자의 연령대 구성, 여자의 연령대 구성].
+def age_bands(region, year, sexes=("계",), step=5):
+    """연령대별 인구 → [성별마다 하나]. 남 · 여를 주면 인구 피라미드.
     계산할 수 없으면 그 이유를 담은 결과 하나"""
     name, ind, regs, err = _prepare("총인구", [region], year)
     if err:
@@ -1512,10 +1514,12 @@ def age_sex(region, year, step=5):
     reg = regs[0]
     if bad := _check(name, ind, reg, year, year):
         return [bad]
-    found = {sex: _ages_of(reg["region_code"], year, sex) for sex in ("남", "여")}
+    found = {sex: _ages_of(reg["region_code"], year, sex) for sex in sexes}
     if len({as_of for _, as_of in found.values()}) > 1 or not all(a for a, _ in found.values()):
         reason = f"{reg['display']} {year}년 연령별 인구 자료가 없습니다."
-        return [_base("인구 구성", AGE_SEX, "missing_data", region=reg["display"], reason=reason)]
+        return [
+            _base(AGE_BANDS, AGE_BANDS_SPEC, "missing_data", region=reg["display"], reason=reason)
+        ]
     bands = [(lo, min(lo + step, OLDEST) - 1) for lo in range(0, OLDEST, step)]
     out = []
     for sex, (ages, as_of) in found.items():
@@ -1526,8 +1530,8 @@ def age_sex(region, year, step=5):
         total = sum(counts.values())
         shares = analysis.composition(counts, total)
         part = _base(
-            "인구 구성",
-            AGE_SEX,
+            AGE_BANDS,
+            AGE_BANDS_SPEC,
             region=reg["display"],
             year=year,
             sex=sex,

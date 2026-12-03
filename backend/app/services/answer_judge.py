@@ -50,6 +50,14 @@ def leaves(result: dict[str, Any]) -> list[dict[str, Any]]:
     return [result]
 
 
+def _count_unit(p: dict[str, Any]) -> str | None:
+    """구성 답이 비중과 함께 보인 수의 단위 ('807,478명 (8.68%)'). 비중만 있으면 None"""
+    parts = p.get("parts") or []
+    if p.get("unit") != "%" or not parts or any(x.get("count") is None for x in parts):
+        return None
+    return p.get("count_unit") or "명"
+
+
 def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     """답의 형태(와 기간). 무엇을 주는지 적어야 판정이 '변화를 물었는데 값만 줬다'고 보지 않는다"""
     notes = [str(n) for n in p.get("notes") or []]
@@ -127,8 +135,20 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     if parts := p.get("parts"):
         # 구성비 (indicators.composition · lookup.composition): 항목마다 비중을 냈다. 이 칸이 없으면
         # '형태: 값 하나'로 보여 판정이 "구성비를 물었으나 값 하나로 답함"으로 막는다
-        shown = ", ".join(f"{x.get('label')} {x.get('share')}%" for x in parts[:8])
         more = f" 외 {len(parts) - 8}개" if len(parts) > 8 else ""
+        if p.get("unit") == "명":
+            # 연령대별 인구: 비중으로 적으면 판정이 "수를 물었는데 %로 답함"으로 막는다
+            shown = ", ".join(f"{x['label']} {x['count']:,}명" for x in parts[:8])
+            return [f"형태: 구분별 수 — {len(parts)}개 구분마다의 사람 수 ({shown}{more})"]
+        if unit := _count_unit(p):
+            shown = ", ".join(
+                f"{x['label']} {x['count']:,}{unit} · {x['share']}%" for x in parts[:8]
+            )
+            return [
+                f"형태: 구성 — 전체를 {len(parts)}개 항목으로 나눠 항목마다 수({unit})와 비중(%)을 "
+                f"함께 답함 ({shown}{more})"
+            ]
+        shown = ", ".join(f"{x.get('label')} {x.get('share')}%" for x in parts[:8])
         return [f"형태: 구성비 — 전체를 {len(parts)}개 항목으로 나눈 비중 ({shown}{more})"]
     if cats := p.get("categories"):
         # 값이 큰 순으로 보여 준다: 분류 순위("어느 나라 사람이 제일 많아")의 답은 categories 에
@@ -252,7 +272,8 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         # 'A 중 B 비율' (qa._share_of · _share_in): 값과 함께 그 비율을 냈다
         one.append(f"계산: {share.get('base')} 값으로 나눈 비율 {share.get('value')}%")
     if p.get("unit"):
-        one.append(f"단위: {p['unit']}")
+        counted = _count_unit(p)
+        one.append(f"단위: {counted}, %" if counted else f"단위: {p['unit']}")
     from app.services import indicators
 
     if times := indicators.times_text(str(p.get("indicator") or ""), p.get("value")):

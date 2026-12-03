@@ -2,6 +2,8 @@ import re
 from math import isfinite
 from typing import Any
 
+from app.services import indicators
+
 MAX_BARS = 15
 MAX_PAIRS = 17  # 남녀 묶음 막대의 지역 수: 시도는 모두 그린다 (지도 보기가 없다)
 MAX_PARTS = 6
@@ -246,6 +248,20 @@ def _bar(
         "rows": rows,
         "note": note,
         "map": _map(items),
+    }
+
+
+def _age_bands(result: dict) -> dict | None:
+    """연령대별 인구: 나이 순서의 막대"""
+    rows = [{"label": p["label"], "value": p["count"]} for p in result["parts"]]
+    if len(rows) < 2:
+        return None
+    return {
+        "type": "bar",
+        "title": _title(_when(result), result.get("region"), result["indicator"], _sex(result)),
+        "category": "연령대",
+        "rows": rows,
+        "unit": "명",
     }
 
 
@@ -543,7 +559,8 @@ def build(result: dict | None) -> dict | None:
     elif result.get("ranking"):
         chart = _bar(result, result["ranking"], result.get("order"), ranked=True)
     elif result.get("parts"):
-        chart = _parts(result)
+        bands = result.get("indicator") == indicators.AGE_BANDS
+        chart = _age_bands(result) if bands else _parts(result)
     else:
         chart = None
     if chart is None:

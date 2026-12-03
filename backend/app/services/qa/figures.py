@@ -733,7 +733,7 @@ def _combine(parts, by=None):
 
 def _age_sex(q, regions, year):
     """연령대별 남녀 인구 (인구 피라미드). 지역 하나 · 한 해씩만 그린다"""
-    result = _combine(indicators.age_sex(regions[0], year, q.get("age_step") or 5))
+    result = _combine(indicators.age_bands(regions[0], year, ("남", "여"), q.get("age_step") or 5))
     if result.get("status") == "ok" and (len(regions) > 1 or len(q.get("years_said") or []) > 1):
         first = result["split"][0]
         first.setdefault("notes", []).append(

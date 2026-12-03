@@ -2472,6 +2472,11 @@ def test_weight_or_more_is_not_read_as_triplets_or_more(question, indicator, mon
             {"type": "composition", "indicator": "총인구", "by": "age_sex", "grounded": True},
         ),
         (
+            "부산 연령별 성별 인구 분포 알려줘",
+            {"type": "composition", "indicator": "인구", "regions": ["부산"], "by": "age"},
+            {"type": "composition", "by": "age_sex", "grounded": True},
+        ),
+        (
             "2025년 서울 구별 남녀 인구를 누적 막대그래프로 그려줘",
             {"type": "composition", "indicator": "누적 막대그래프", "year": 2025, "level": "구"},
             {"type": "rank", "indicator": "총인구", "sido": "서울", "split_sex": True},
@@ -2479,7 +2484,17 @@ def test_weight_or_more_is_not_read_as_triplets_or_more(question, indicator, mon
         (
             "서울 연령별 인구 알려줘",
             {"type": "value", "indicator": "총인구", "regions": ["서울"]},
-            {"type": "composition", "indicator": "총인구", "by": None, "grounded": True},
+            {"type": "composition", "indicator": "총인구", "by": None, "age_step": 5},
+        ),
+        (
+            "2025년 서울 10세 단위 인구",
+            {"type": "value", "indicator": "총인구", "regions": ["서울"]},
+            {"type": "composition", "indicator": "총인구", "age_step": 10},
+        ),
+        (
+            "2025년 서울 연령대별 인구 구성비",
+            {"type": "composition", "indicator": "총인구", "regions": ["서울"], "by": "age"},
+            {"type": "composition", "by": "age", "age_step": None},
         ),
         # 인구를 좁히는 말이 있으면 총인구로 답하지 않는다
         (

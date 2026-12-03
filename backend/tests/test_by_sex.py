@@ -3,7 +3,7 @@
 import pytest
 
 from app.services import ask_session as s
-from app.services import qa
+from app.services import charts, qa
 
 pytestmark = pytest.mark.needs_data
 
@@ -21,6 +21,20 @@ def test_age_bands_by_sex_add_up_to_the_population() -> None:
     lines = qa.render(result).splitlines()
     assert lines[0] == "서울특별시 2024년 연령대별 남녀 인구"
     assert len([x for x in lines if x.startswith("- ")]) == 21
+
+
+def test_age_bands_count_people_instead_of_three_shares() -> None:
+    q = {"type": "composition", "indicator": "총인구", "regions": ["서울"], "year": 2024}
+    both = qa.compute({**q, "by": "age", "age_step": 5, "sex": "계"})
+    men, women = qa.compute({**q, "by": "age_sex", "sex": "계"})["split"]
+    assert [x["count"] for x in both["parts"]] == [
+        m["count"] + w["count"] for m, w in zip(men["parts"], women["parts"], strict=True)
+    ]
+    most = max(both["parts"], key=lambda x: x["count"])
+    assert f"가장 많은 연령대는 {most['label']}({most['count']:,}명" in qa.summary(both)
+    chart = charts.build(both)
+    assert (chart["type"], chart["category"], chart["unit"]) == ("bar", "연령대", "명")
+    assert [r["label"] for r in chart["rows"]] == [x["label"] for x in both["parts"]]
 
 
 def test_region_list_by_sex_is_ranked_for_each_sex() -> None:
@@ -70,6 +84,33 @@ def test_split_by_sex_leaves_other_requests(question, state) -> None:
     assert s.sex_view_changes(question, state) is None
 
 
+@pytest.mark.parametrize(
+    ("question", "level", "sido"),
+    [
+        ("시도별로 남녀 비교해줘", "시도", None),
+        ("구별로 남녀 나눠서 누적 막대로 보여줘", "시군구", "서울특별시"),
+    ],
+)
+def test_regions_and_sexes_together_keep_the_last_indicator(question, level, sido) -> None:
+    for last in (
+        _answered(type="value", regions=["서울특별시"]),
+        _answered({"type": "pyramid"}, type="composition", by="age_sex", regions=["서울특별시"]),
+    ):
+        changes = s.sex_view_changes(question, last)
+        c, _ = s.apply_changes(last["conditions"], changes)
+        assert (c["type"], c["level"], c["sido"], c["regions"]) == ("rank", level, sido, [])
+        assert c["split_sex"] and c["indicator"] == "총인구"
+        result = qa.compute(c)
+        assert [p["sex"] for p in result["split"]] == ["남", "여"] and result["split"][0]["ranking"]
+
+
+def test_regions_and_sexes_of_an_indicator_without_sexes_ask_the_whole_question() -> None:
+    last = _answered(type="value", regions=["서울특별시"], indicator="사망자 수")
+    question = "시도별로 남녀 비교해줘"
+    assert s.sex_view_changes(question, last) is None
+    assert s.sex_split_question(question, last) == "2025년 시도별 남녀 사망자 수 순위"
+
+
 def test_pyramid_request_turns_the_last_population_answer_into_age_bands() -> None:
     state = _answered(type="value", regions=["서울특별시"])
     conditions, _ = s.apply_changes(
@@ -86,7 +127,9 @@ def test_one_sex_after_a_split_drops_the_split() -> None:
     assert conditions["sex"] == "여" and not conditions.get("split_sex")
     pyramid = _answered(type="composition", by="age_sex", regions=["서울특별시"])["conditions"]
     conditions, _ = s.apply_changes(pyramid, {"sex": "남"})
-    assert (conditions["by"], conditions["sex"]) == ("age", "남")
+    assert (conditions["by"], conditions["sex"], conditions["age_step"]) == ("age", "남", 5)
+    conditions, _ = s.apply_changes(conditions, {"type": "composition"})
+    assert "age_step" not in conditions  # '구성비로 보여줘'는 세 연령층의 비중
 
 
 @pytest.mark.parametrize(
