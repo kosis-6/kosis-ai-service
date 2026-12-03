@@ -595,3 +595,25 @@ def test_wrong_target_answer_can_still_end_as_a_retry_refusal(
     _retry(monkeypatch, (_refused_again(), "계획 다시", None))
     res = _run(_first_answer())
     assert res["status"] == "partial_match"
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [RETRY, {"reason": "답할 수 없는 질문", "missing": "통계표를 찾는 말", "verdict": "refuse"}],
+)
+def test_answer_from_the_table_the_user_chose_is_kept(monkeypatch, verdict: dict) -> None:
+    """되묻기에서 고른 통계표의 값은 판정이 걸어도 다른 표 · 답변 불가로 바꾸지 않는다"""
+    _judge(monkeypatch, verdict)
+
+    async def retry(*args, **kwargs):
+        raise AssertionError("고른 표를 두고 다른 표로 다시 계산함")
+
+    monkeypatch.setattr(ask_session, "_retry", retry)
+    first = {
+        **_first_answer(),
+        "request_type": ask_session.REPLY,
+        ask_session.TABLE_CHOICE: "'고른 표' 통계표로",
+    }
+    res = _run(first)
+    assert res["status"] == "ok" and "933만" in res["answer"]
+    assert res["answer"].endswith(ask_session.CAUTION)
