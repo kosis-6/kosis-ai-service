@@ -133,3 +133,32 @@ describe("지표 여럿을 함께 물은 답", () => {
     expect(html.match(/서울 출생아 수랑 1인 가구 수/g)).toHaveLength(1);
   });
 });
+
+describe("보고서의 남녀 그래프", () => {
+  const base = {
+    title: "2025년 전국 연령대별 남녀 인구", unit: "명", category: "연령대", series: ["남자", "여자"],
+    rows: [{ label: "0~4세", value: 5, values: [3, 2] }, { label: "5~9세", value: 9, values: [4, 5] }],
+  };
+  const bars = (svg: string) => [...svg.matchAll(/<rect x="([\d.]+)" y="[\d.]+" width="([\d.]+)" height="(?:15|16|20)"/g)].map((m) => [Number(m[1]), Number(m[2])]);
+
+  it("피라미드는 남녀를 가운데에서 마주 놓고, 나이가 많은 쪽이 위다", () => {
+    const svg = chartSvg({ ...base, type: "pyramid", views: ["pyramid", "bar", "stack", "table"] });
+    const [men, women] = bars(svg);
+    expect(men[0] + men[1]).toBeLessThan(women[0]);
+    expect(svg.indexOf("5~9세")).toBeLessThan(svg.indexOf("0~4세"));
+  });
+
+  it("누적은 여자를 남자 뒤에 잇고 합을 쓴다", () => {
+    const svg = chartSvg({ ...base, type: "group", view: "stack" });
+    const [men, women] = bars(svg);
+    expect(women[0]).toBeCloseTo(men[0] + men[1] + 2);
+    expect(svg).toContain(">9</text>");
+  });
+
+  it("묶음 막대는 값이 없는 쪽을 그리지 않는다", () => {
+    const rows = [{ label: "서울특별시", value: null, values: [18.7, null] }];
+    const svg = chartSvg({ ...base, rows, type: "group", unit: "%", views: ["bar", "table"] });
+    expect(bars(svg)).toHaveLength(1);
+    expect(svg).not.toContain("NaN");
+  });
+});

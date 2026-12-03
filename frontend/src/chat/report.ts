@@ -1,5 +1,5 @@
 import type { Applied, Chart, Source } from "../api/types";
-import { DOWN, LINE_COLORS, UP, changeRows, changeUnit, shortRegion } from "./chartFormat";
+import { DOWN, LINE_COLORS, UP, changeRows, changeUnit, chartViews, pairRows, shortRegion } from "./chartFormat";
 import { safeUrl } from "./format";
 import type { Figure, Report, ReportLine, ReportResult } from "./reports";
 import reportCssUrl from "./report.css?url&no-inline";
@@ -74,14 +74,58 @@ function changeSvg(chart: Chart): string {
     marks += `<text x="140" y="${y + 15}" text-anchor="end">${escape(chart.series?.length ? r.label : `${r.label}년`)}</text>`;
     if (number(n)) marks += `<rect x="${Math.min(x(0), x(n))}" y="${y}" width="${Math.abs(x(n) - x(0))}" height="20" fill="${n < 0 ? DOWN : UP}"/><text x="${Math.max(x(n), x(0)) + 8}" y="${y + 15}">${escape(`${n > 0 ? "+" : ""}${value(n)}`)}</text>`;
   });
-  const basis = chart.series?.length ? "지역마다 처음 대비 마지막 해" : "앞 해 대비";
+  const basis = chart.series?.length ? "처음 대비 마지막 해" : "앞 해 대비";
   return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(unit)} · ${basis} 증감 · 늘어남은 빨강, 줄어듦은 파랑</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg></figure>`;
+}
+
+/** 남녀 막대: 나란히(묶음) · 쌓아서(누적) · 마주 놓아(인구 피라미드) */
+function pairSvg(chart: Chart): string {
+  const view = chart.view ?? chartViews(chart)[0];
+  const pyramid = view === "pyramid", stacked = view === "stack";
+  const names = chart.series ?? [];
+  const rows = pyramid ? pairRows(chart).reverse() : pairRows(chart);
+  const all = rows.flatMap((r) => [r.s0, r.s1]).filter(number);
+  if (!all.length) return "";
+  const left = 150, right = 640;
+  const pitch = pyramid ? 20 : stacked ? 28 : 40;
+  const height = rows.length * pitch + 55;
+  const most = Math.max(0, ...(stacked ? rows.map((r) => r.total ?? 0) : all));
+  const zero = pyramid ? (left + 85 + right) / 2 : left;
+  const width = (n: number) => Math.abs(n) / (most || 1) * (pyramid ? (right - left - 85) / 2 : right - left);
+  const rect = (x: number, y: number, n: number, h: number, i: number, label: string) =>
+    `<rect x="${x}" y="${y}" width="${width(n)}" height="${h}" fill="${colors[i]}"><title>${escape(`${label} ${names[i] ?? ""}: ${value(n)} ${chart.unit}`)}</title></rect>`;
+  const text = (x: number, y: number, n: number, end = false) => `<text x="${x}" y="${y}"${end ? ' text-anchor="end"' : ""}>${escape(value(n))}</text>`;
+  let marks = names.map((name, i) => `<rect x="${left + i * 90}" y="8" width="10" height="10" fill="${colors[i]}"/><text x="${left + 15 + i * 90}" y="17">${escape(name)}</text>`).join("");
+  rows.forEach((r, i) => {
+    const y = 34 + i * pitch;
+    marks += `<text x="140" y="${y + pitch / 2 + 1}" text-anchor="end">${escape(r.label)}</text>`;
+    const pair = [r.s0, r.s1];
+    if (pyramid) {
+      if (number(r.s0)) marks += rect(zero - 1 - width(r.s0), y, r.s0, 16, 0, r.label) + text(zero - 7 - width(r.s0), y + 12, r.s0, true);
+      if (number(r.s1)) marks += rect(zero + 1, y, r.s1, 16, 1, r.label) + text(zero + 7 + width(r.s1), y + 12, r.s1);
+    } else if (stacked) {
+      let x = zero;
+      pair.forEach((n, j) => {
+        if (!number(n)) return;
+        marks += rect(x, y, n, 20, j, r.label);
+        x += width(n) + 2;
+      });
+      if (number(r.total)) marks += text(x + 6, y + 15, r.total);
+    } else {
+      pair.forEach((n, j) => {
+        if (number(n)) marks += rect(zero, y + j * 17, n, 15, j, r.label) + text(zero + width(n) + 8, y + 12 + j * 17, n);
+      });
+    }
+  });
+  const basis = stacked ? ` · 막대 끝의 수는 ${names.join("와 ")}를 더한 수` : "";
+  return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)}${escape(basis)}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
 }
 
 export function chartSvg(chart: Chart): string {
   const rows = chart.rows;
   if (!rows.length || chart.view === "table") return "";
   if (chart.type === "scatter") return scatterSvg(chart);
+  if (chart.type === "group" || chart.type === "pyramid") return pairSvg(chart);
   if (chart.view === "change") return changeSvg(chart);
   if (chart.type === "line" && (chart.crowded ?? (chart.series?.length ?? 0) > colors.length)) return gridSvg(chart);
   const width = 780, left = 150, right = 730;
