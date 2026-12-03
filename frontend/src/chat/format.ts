@@ -1,4 +1,4 @@
-import type { Axis, Family, Parsed, Recommendation, SearchResponse } from "../api/types";
+import type { Axis, Family, Parsed, Picked, Recommendation, SearchResponse } from "../api/types";
 
 export const AXIS_LABELS: Record<string, string> = { target: "대상", sex: "성별", edition: "연도" };
 const CHECK_LABELS: Record<string, string> = {
@@ -48,6 +48,28 @@ export function defaultOption(a: Axis): string | undefined {
   return a.options.find((o) => o === "전체" || o === "계");
 }
 
+/** 앞 축에서 고른 것과 함께 표가 있는 선택지 (대상 → 성별 → 연도 순). combos 가 없는 지난 답은 모두 보인다 */
+export function openOptions(axes: Axis[], combos: Picked[] | undefined, picked: Picked, axis: string): string[] {
+  const at = axes.findIndex((a) => a.axis === axis);
+  if (!combos?.length) return axes[at].options;
+  const before = axes.slice(0, at).filter((a) => picked[a.axis]);
+  const open = combos.filter((c) => before.every((a) => c[a.axis] === picked[a.axis]));
+  return axes[at].options.filter((o) => open.some((c) => c[axis] === o));
+}
+
+/** 앞 축을 바꿔 표가 없는 조합이 되면 뒤 축을 남은 선택지의 기본값으로 바꾼다 */
+export function settlePicked(axes: Axis[], combos: Picked[] | undefined, picked: Picked): Picked {
+  const next = { ...picked };
+  for (const { axis } of axes) {
+    const options = openOptions(axes, combos, next, axis);
+    if (!next[axis] || options.includes(next[axis])) continue;
+    const other = defaultOption({ axis, options });
+    if (other) next[axis] = other;
+    else delete next[axis];
+  }
+  return next;
+}
+
 export function otherVersions(fam: Family | undefined): string | null {
   const versions = [
     ...(fam?.members ?? []).map((m) => m.label),
@@ -93,15 +115,13 @@ export function safeUrl(url: string): string | undefined {
   return /^https?:\/\//i.test(url) ? url : undefined;
 }
 
-export function memberAnswer(picked: Record<string, string>): { text: string; selections: Record<string, string> } {
+export function memberAnswer(picked: Picked): { text: string; selections: Picked } {
   const parts: string[] = [];
-  const selections: Record<string, string> = {};
-  for (const axis of ["target", "sex"]) {
-    if (picked[axis]) {
-      parts.push(picked[axis]);
-      selections[axis] = picked[axis];
-    }
+  const selections: Picked = {};
+  for (const axis of ["target", "sex", "edition"]) {
+    if (!picked[axis]) continue;
+    parts.push(axis === "edition" ? `${picked[axis]}년판` : picked[axis]);
+    selections[axis] = picked[axis];
   }
-  if (picked.edition) parts.push(`${picked.edition}년판`);
   return { text: parts.join(", "), selections };
 }
