@@ -316,6 +316,42 @@ def test_describe_composition_lists_its_parts_not_one_value() -> None:
     ) in text
 
 
+def test_describe_composition_shows_the_counts_the_answer_shows() -> None:
+    """답은 '807,478명 (8.68%)'인데 비중만 보이면 '연령별 인구'를 물은 답이 막힌다"""
+    res = {
+        "status": "ok",
+        "indicator": "인구 구성",
+        "unit": "%",
+        "by": "age",
+        "parts": [
+            {"label": "유소년인구(0~14세)", "count": 807478, "share": 8.68},
+            {"label": "고령인구(65세 이상)", "count": 1900102, "share": 20.43},
+        ],
+    }
+    text = answer_judge.describe(res, {"type": "composition"})
+    assert "항목마다 수(명)와 비중(%)을 함께 답함 (유소년인구(0~14세) 807,478명 · 8.68%" in text
+    assert "단위: 명, %" in text
+
+
+def test_describe_age_bands_by_sex_as_people_not_shares() -> None:
+    """비중으로 적으면 판정이 "인구 수를 물었는데 구성비로 답함"으로 막는다"""
+    part = {
+        "indicator": "연령대별 인구",
+        "unit": "명",
+        "region": "전국",
+        "year": 2025,
+        "by": "age",
+        "parts": [
+            {"label": "0~4세", "count": 642614, "share": 2.53},
+            {"label": "5~9세", "count": 874056, "share": 3.44},
+        ],
+    }
+    res = {"status": "ok", "split": [{**part, "sex": sex} for sex in ("남", "여")]}
+    text = answer_judge.describe(res, {"type": "composition", "by": "age_sex"})
+    assert "2개 구분마다의 사람 수 (0~4세 642,614명, 5~9세 874,056명)" in text
+    assert "구성비" not in text and "%" not in text
+
+
 def test_describe_month_sum_says_all_months_were_added() -> None:
     # 달 묶음 합: 달 이름을 넷만 적으면 판정이 "1~4월만 더함"으로 봤다 → 범위와 달 수를 적는다
     res = {
@@ -628,3 +664,29 @@ def test_table_scope_line_for_each_part_of_a_split_answer(monkeypatch) -> None:
     assert line == f"[입국자 수] 이 통계표가 세는 대상 (통계표 주석): {note}"
     # 사전 답만 나눈 결과에는 더하지 않는다
     assert asyncio.run(answer_judge.table_scope({"status": "ok", "split": [births]})) == ""
+
+
+def test_describe_shows_both_values_and_tables_of_a_divided_answer() -> None:
+    """두 통계표의 값을 나눈 답: 분모 쪽 값과 표도 적는다 (분자 표만 보이면 '분모를 가져와야 함')"""
+    result = {
+        "status": "ok", "indicator": "인구 중 등록외국인 수 비율", "unit": "%", "value": 1.11,
+        "method": "cross", "formula": "등록외국인 수 ÷ 인구 × 100",
+        "source": "법무부, 등록외국인 현황 (DT_A)", "tbl_id": "DT_A",
+        "extra_sources": [{"source": "행정안전부, 인구수 (DT_B)", "tbl_id": "DT_B"}],
+        "operands": [
+            {"label": "등록외국인 수", "value": 6178, "unit": "명", "tbl_id": "DT_A"},
+            {"label": "인구", "value": 556330, "unit": "명", "tbl_id": "DT_B"},
+        ],
+    }  # fmt: skip
+    text = answer_judge.describe(result)
+    assert "이미 가져와 나눈 두 값: 등록외국인 수 6,178명 (DT_A) ÷ 인구 556,330명 (DT_B)" in text
+    assert "사용한 통계표: 법무부, 등록외국인 현황 (DT_A) / 행정안전부, 인구수 (DT_B)" in text
+    assert "이미 가져와 나눈" not in answer_judge.describe({**result, "method": "lookup"})
+    # 계산은 답이 한 그대로 적는다: 차이 · 합을 '÷'로 적지 않는다
+    marriages = {"label": "혼인 건수", "value": 30, "unit": "건", "tbl_id": "DT_A"}
+    divorces = {"label": "이혼 건수", "value": 12, "unit": "건", "tbl_id": "DT_B"}
+    gap = {**result, "unit": "건", "value": 18, "operands": [marriages, divorces]}
+    text = answer_judge.describe({**gap, "cross": {"form": "diff"}})
+    assert "이미 가져와 뺀 두 값: 혼인 건수 30건 (DT_A) − 이혼 건수 12건 (DT_B)" in text
+    text = answer_judge.describe({**gap, "value": 42, "cross": {"form": "sum"}})
+    assert "이미 가져와 더한 두 값: 혼인 건수 30건 (DT_A) + 이혼 건수 12건 (DT_B)" in text

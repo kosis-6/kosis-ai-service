@@ -1,7 +1,7 @@
 import re
 from typing import Any
 
-from app.services import qa
+from app.services import indicators, qa
 
 MAX_POINTS = 4
 MAX_HEADLINE = 110
@@ -138,6 +138,10 @@ def _region_trends(result: dict) -> tuple[str, list[str]] | None:
 def _composition(r: dict) -> tuple[str, list[str]]:
     parts = r["parts"]
     unit = r.get("count_unit", "명")
+    if r.get("indicator") == indicators.AGE_BANDS:
+        most, *rest = sorted(parts, key=lambda p: -p["count"])
+        listed = ", ".join(f"{x['label']} {x['count']:,}명" for x in rest[:2])
+        return qa._composition_text(r), [f"그다음은 {listed}입니다."]
     biggest = max(parts, key=lambda p: p["share"])
     focus = (r.get("asked") or {}).get("focus") or []
     if r.get("subject"):

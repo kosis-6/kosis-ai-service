@@ -353,6 +353,12 @@ def _composition_text(r):
         )
     by = "성별" if r["by"] == "sex" else "연령대별"
     whom = SEX_WORDS.get(r.get("sex"), "")
+    if r["indicator"] == indicators.AGE_BANDS:
+        most = max(r["parts"], key=lambda p: p["count"])
+        return (
+            f"{_when(r)} {r['region']} {whom}인구 {r['total']:,}명 가운데 가장 많은 연령대는 "
+            f"{most['label']}({most['count']:,}명, {most['share']}%)입니다."
+        )
     listed = ", ".join(f"{p['label']} {p['share']}%" for p in r["parts"])
     biggest = max(r["parts"], key=lambda p: p["share"])
     return (
@@ -422,8 +428,34 @@ def _region_trend_end(r):
     )
 
 
+def _age_sexes(r):
+    """연령대별 남녀 인구(indicators.age_sex)의 (남, 여) 구성 결과. 아니면 None"""
+    parts = r.get("split") or []
+    if len(parts) != 2 or [p.get("sex") for p in parts] != ["남", "여"]:
+        return None
+    if any(not p.get("parts") or p.get("by") != "age" for p in parts):
+        return None
+    men, women = parts
+    same = [x["label"] for x in men["parts"]] == [x["label"] for x in women["parts"]]
+    return (men, women) if same else None
+
+
+def _age_sex_text(men, women):
+    total = men["total"] + women["total"]
+    share = round(men["total"] / total * 100, 1)
+    most = [max(p["parts"], key=lambda x: x["count"]) for p in (men, women)]
+    return (
+        f"{_when(men)} {men['region']} 인구 {total:,}명은 남자 {men['total']:,}명({share}%), "
+        f"여자 {women['total']:,}명({round(100 - share, 1)}%)입니다. 가장 많은 연령대는 "
+        f"남자 {most[0]['label']}({most[0]['count']:,}명), "
+        f"여자 {most[1]['label']}({most[1]['count']:,}명)입니다."
+    )
+
+
 def _split_text(r):
     parts = r["split"]
+    if pair := _age_sexes(r):
+        return _age_sex_text(*pair)
     if lead := substitute.shared_lead(parts):
         # 값마다 같은 대안 답변(같은 연도로 바꿈): 바꾼 사실은 맨 앞에 한 번만
         text = " ".join(summary({**p, "lead": None}) for p in parts)
@@ -513,6 +545,15 @@ def _signed(v, unit):
 def _body(r):
     unit = r.get("unit", "")
     name = r.get("indicator", "")
+    if pair := _age_sexes(r):
+        men, women = pair
+        return [
+            f"{men['region']} {_when(men)} 연령대별 남녀 인구",
+            *(
+                f"- {m['label']}: 남자 {m['count']:,}명 · 여자 {w['count']:,}명"
+                for m, w in zip(men["parts"], women["parts"], strict=True)
+            ),
+        ]
     if "split" in r:
         return [line for p in r["split"] for line in _body(p)]
     if "members" in r:
@@ -568,7 +609,8 @@ def _body(r):
         return lines
     if "ranking" in r:
         lines = [
-            f"{_when(r)} {name} {r['level']} 순위 ({r['order']}, 전체 {r['total_regions']}곳 중)"
+            f"{_when(r)} {_subject(r)} {r['level']} 순위 "
+            f"({r['order']}, 전체 {r['total_regions']}곳 중)"
         ]
         if r.get("change_from") and r.get("rank_by"):
             y0, y1, before = r["change_from"], r["year"], r.get("value_unit", unit)
@@ -583,10 +625,10 @@ def _body(r):
         return lines
     if "parts" in r:
         unit = r.get("count_unit", "명")
-        title = r.get("subject") or "인구"
-        lines = [
-            f"{r['region']} {r['year']}년 {title} 구성 ({r['sex']}, 전체 {r['total']:,}{unit})"
-        ]
+        bands = name == indicators.AGE_BANDS
+        title = name if bands else f"{r.get('subject') or '인구'} 구성"
+        when = _when(r) if bands else f"{r['year']}년"
+        lines = [f"{r['region']} {when} {title} ({r['sex']}, 전체 {r['total']:,}{unit})"]
         lines += [f"- {p['label']}: {p['count']:,}{unit} ({p['share']}%)" for p in r["parts"]]
         return lines
     if (ops := r.get("operands")) and all(o.get("value") is not None for o in ops):

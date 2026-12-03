@@ -169,6 +169,7 @@ _EXPORTS = {
         "SEX_WORDS",
         "_body",
         "_compare_text",
+        "_composition_text",
         "_filtered_text",
         "_projection_text",
         "_rank_text",

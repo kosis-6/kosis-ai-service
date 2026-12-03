@@ -244,6 +244,21 @@ def test_gap_counts_each_sex_of_a_split_answer_as_an_answered_target(monkeypatch
     assert asyncio.run(asked.gap("q", {}, by_sex))["missing"] == []
 
 
+def test_gap_does_not_count_a_bare_condition_as_another_indicator(monkeypatch):
+    """'시도별 남녀 비교해줘'의 '남녀'를 빠진 지표로 보면 엉뚱한 표 값을 덧붙인다"""
+    both = {"span": "남녀", "search": "시도별 남녀", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(both, op="compare")))
+    by_sex = {
+        "status": "ok",
+        "split": [
+            {"status": "ok", "indicator": "총인구", "sex": sex, "ranking": [{"region": "서울"}]}
+            for sex in ("남", "여")
+        ],
+    }
+    parsed = {"term": "총인구", "indicator": "총인구"}
+    assert asyncio.run(asked.gap("q", parsed, by_sex))["missing"] == []
+
+
 def test_gap_one_target_one_answer_is_the_same_target(monkeypatch):
     """'수성구에 이십대 얼마나 살아?': 물은 대상 '이십대' 하나를 사전이 '20대 인구'로 답했다.
     이름이 달라도 빠졌다고 보지 않는다. 전에는 표에서 연앙인구를 또 계산해 첫 줄에 놓았다 (12/01)"""

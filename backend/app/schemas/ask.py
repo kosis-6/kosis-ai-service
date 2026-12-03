@@ -5,8 +5,11 @@ from pydantic import BaseModel, Field, StringConstraints
 Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 SessionId = Annotated[str, StringConstraints(max_length=64)]
 ProgressId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{8,64}$")]
-# 차트 보기: 꺾은선 · 막대 · 표 · 원그래프 · 증감 막대 · 산점도 · 지도 (services/charts.VIEWS)
-ChartViewName = Literal["line", "bar", "table", "pie", "change", "scatter", "map"]
+# 차트 보기: 꺾은선 · 막대 · 표 · 원그래프 · 증감 막대 · 산점도 · 지도 · 누적 막대 · 인구 피라미드
+# (services/charts.VIEWS)
+ChartViewName = Literal[
+    "line", "bar", "table", "pie", "change", "scatter", "map", "stack", "pyramid"
+]
 
 
 class AskRequest(BaseModel):
@@ -56,7 +59,7 @@ class ChartRow(BaseModel):
     count: float | None = Field(default=None, description="구성비일 때 그 항목의 원래 값")
     values: list[float | None] | None = Field(
         default=None,
-        description="꺾은선이 여러 개일 때 series 순서의 값 (이때 value는 null)",
+        description="한 행에 값이 여럿일 때 series 순서의 값 (꺾은선 여러 개면 value는 null)",
     )
 
 
@@ -66,17 +69,19 @@ class ChartMap(BaseModel):
 
 
 class Chart(BaseModel):
-    type: Literal["line", "bar", "parts", "scatter"] = Field(
+    type: Literal["line", "bar", "parts", "scatter", "group", "pyramid"] = Field(
         description="line: 연도별 꺾은선 / bar: 가로 막대 (큰 순·순위 순) / parts: 구성비 나뉜 막대"
         " / scatter: 지역별 두 지표 (rows의 values = [가로축 값, 세로축 값], series = 두 지표 이름)"
+        " / group: 지역별 남녀 묶음 막대 / pyramid: 연령대별 남녀 인구"
+        " (둘 다 rows의 values = [남자, 여자], value = 남녀 합이며 더할 수 없는 값이면 null)"
     )
     title: str
     unit: str = Field(description="값의 단위 (%, 명 등)")
-    category: str = Field(description="행이 무엇인지 (연도 / 지역 / 항목)")
+    category: str = Field(description="행이 무엇인지 (연도 / 지역 / 항목 / 연령대 / 성별)")
     rows: list[ChartRow]
     count_unit: str | None = Field(default=None, description="count의 단위")
     series: list[str] | None = Field(
-        default=None, description="꺾은선이 여러 개일 때 선 이름 (지역). 없으면 선 하나"
+        default=None, description="한 행에 값이 여럿일 때 그 이름 (지역 · 남녀). 없으면 값 하나"
     )
     note: str | None = Field(default=None, description="차트 아래 알림 (일부만 그린 경우 등)")
     view: ChartViewName | None = Field(

@@ -669,7 +669,7 @@ export interface components {
              * Chart View
              * @description 로그인하지 않은 화면에서 마지막 차트를 바꾼 보기 (꺾은선 · 막대 · 표 등). 저장할 곳이 없어 질문과 함께 보낸다. '자세히 말해줘'처럼 직전 차트를 다시 쓰는 답이 이 모양으로 그린다. 로그인한 대화는 답에 저장한 보기를 서버가 읽으므로 보내지 않는다
              */
-            chart_view?: ("line" | "bar" | "table" | "pie" | "change" | "scatter" | "map") | null;
+            chart_view?: ("line" | "bar" | "table" | "pie" | "change" | "scatter" | "map" | "stack" | "pyramid") | null;
             /**
              * Progress Id
              * @description 화면이 만든 임의 id. 답을 기다리는 동안 GET /ask/progress/{progress_id}로 지금 하는 처리 단계를 읽는다
@@ -831,10 +831,10 @@ export interface components {
         Chart: {
             /**
              * Type
-             * @description line: 연도별 꺾은선 / bar: 가로 막대 (큰 순·순위 순) / parts: 구성비 나뉜 막대 / scatter: 지역별 두 지표 (rows의 values = [가로축 값, 세로축 값], series = 두 지표 이름)
+             * @description line: 연도별 꺾은선 / bar: 가로 막대 (큰 순·순위 순) / parts: 구성비 나뉜 막대 / scatter: 지역별 두 지표 (rows의 values = [가로축 값, 세로축 값], series = 두 지표 이름) / group: 지역별 남녀 묶음 막대 / pyramid: 연령대별 남녀 인구 (둘 다 rows의 values = [남자, 여자], value = 남녀 합이며 더할 수 없는 값이면 null)
              * @enum {string}
              */
-            type: "line" | "bar" | "parts" | "scatter";
+            type: "line" | "bar" | "parts" | "scatter" | "group" | "pyramid";
             /** Title */
             title: string;
             /**
@@ -844,7 +844,7 @@ export interface components {
             unit: string;
             /**
              * Category
-             * @description 행이 무엇인지 (연도 / 지역 / 항목)
+             * @description 행이 무엇인지 (연도 / 지역 / 항목 / 연령대 / 성별)
              */
             category: string;
             /** Rows */
@@ -856,7 +856,7 @@ export interface components {
             count_unit?: string | null;
             /**
              * Series
-             * @description 꺾은선이 여러 개일 때 선 이름 (지역). 없으면 선 하나
+             * @description 한 행에 값이 여럿일 때 그 이름 (지역 · 남녀). 없으면 값 하나
              */
             series?: string[] | null;
             /**
@@ -868,12 +868,12 @@ export interface components {
              * View
              * @description 처음 보여 줄 모양. '막대그래프로', '지도로'라고 했을 때 (없으면 views의 첫 보기)
              */
-            view?: ("line" | "bar" | "table" | "pie" | "change" | "scatter" | "map") | null;
+            view?: ("line" | "bar" | "table" | "pie" | "change" | "scatter" | "map" | "stack" | "pyramid") | null;
             /**
              * Views
              * @description 그릴 수 있는 보기 (첫 번째가 기본). 화면의 보기 버튼이 이 목록을 따른다. 없으면(예전에 저장한 대화) 화면이 type으로 정한다
              */
-            views?: ("line" | "bar" | "table" | "pie" | "change" | "scatter" | "map")[] | null;
+            views?: ("line" | "bar" | "table" | "pie" | "change" | "scatter" | "map" | "stack" | "pyramid")[] | null;
             /**
              * Units
              * @description 산점도의 축별 단위 (series 순서). 그때 unit은 빈 문자열
@@ -920,7 +920,7 @@ export interface components {
             count?: number | null;
             /**
              * Values
-             * @description 꺾은선이 여러 개일 때 series 순서의 값 (이때 value는 null)
+             * @description 한 행에 값이 여럿일 때 series 순서의 값 (꺾은선 여러 개면 value는 null)
              */
             values?: (number | null)[] | null;
         };
