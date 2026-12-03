@@ -58,3 +58,21 @@ def test_cache_keeps_recent_questions(monkeypatch) -> None:
 def test_off_backend_skips_embedding(monkeypatch) -> None:
     _setup(monkeypatch, backend="off")
     assert asyncio.run(vs.embed_query("q")) is None
+
+
+def test_adapter_fills_tables_added_after_the_file(tmp_path, monkeypatch) -> None:
+    rng = np.random.default_rng(1)
+    base = rng.normal(size=(3, 8)).astype(np.float32)
+    base /= np.linalg.norm(base, axis=1, keepdims=True)
+    weight, bias = rng.normal(size=(2, 8)).astype(np.float32), np.ones(2, dtype=np.float32)
+    hyper = np.stack([vs._expmap0((weight @ x + bias) * 0.5) for x in base])
+    path = tmp_path / "adapter.npz"
+    np.savez(
+        path, ids=np.array(["A", "B"]), base=base[:2], hyper=hyper[:2], W=weight, b=bias,
+        log_scale=np.log(0.5),
+    )  # fmt: skip
+    monkeypatch.setattr(vs, "ADAPTER_FILE", str(path))
+    monkeypatch.setattr(vs, "_adapter", None)
+    assert vs.load_adapter(["B", "NEW", "A"], base[[1, 2, 0]]) is True
+    assert np.allclose(vs._adapter["hyper"], hyper[[1, 2, 0]], atol=1e-5)
+    assert np.allclose(vs._adapter["base"], base[[1, 2, 0]])

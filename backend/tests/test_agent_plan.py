@@ -296,3 +296,33 @@ def test_spans_naming_different_regions_are_not_merged() -> None:
     }  # fmt: skip
     assert pl.merge_same_measure("2020년 서울 인구와 2025년 부산 인구 차이", p) == []
     assert len(p["indicators"]) == 2
+
+
+def _share_plan(num: str, den: str) -> dict:
+    return {
+        "shared": {},
+        "indicators": [{"span": den, "search": den}, {"span": num, "search": num}],
+        "combine": {"op": "ratio", "num": num, "den": den},
+    }
+
+
+def test_count_within_a_whole_is_not_a_ratio() -> None:
+    p = _share_plan("월세로 사는 가구 수", "1인가구")
+    assert pl.count_within_whole("2025년 1인가구 중 월세로 사는 가구 수", p)
+    assert [i["span"] for i in p["indicators"]] == ["1인가구 중 월세로 사는 가구 수"]
+    assert p["combine"]["op"] == "none"
+
+
+@pytest.mark.parametrize(
+    ("question", "num", "den"),
+    [
+        ("1인가구 중 월세로 사는 가구 비율", "월세로 사는 가구", "1인가구"),
+        ("1인가구 중 월세로 사는 가구 수는 몇 %야?", "월세로 사는 가구 수", "1인가구"),
+        ("월세로 사는 가구 수를 1인가구로 나눈 값", "월세로 사는 가구 수", "1인가구"),
+        ("출생아 수와 사망자 수", "출생아 수", "사망자 수"),
+    ],
+)
+def test_ratio_plan_is_kept_when_a_share_is_asked(question: str, num: str, den: str) -> None:
+    p = _share_plan(num, den)
+    assert pl.count_within_whole(question, p) == []
+    assert p["combine"]["op"] == "ratio" and len(p["indicators"]) == 2

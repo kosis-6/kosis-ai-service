@@ -1259,10 +1259,11 @@ def _load_version():
         """
         select (select count(*) from stat_load) as n,
                (select max(loaded_at) from stat_load) as loaded_at,
-               (select max(finished_at) from app.load_jobs where status = 'done') as job_done_at
+               (select max(finished_at) from app.load_jobs where status = 'done') as job_done_at,
+               (select max(loaded_at) from catalog.table_meta) as catalog_at
     """
     )[0]
-    return r["n"], r["loaded_at"], r["job_done_at"]
+    return r["n"], r["loaded_at"], r["job_done_at"], r["catalog_at"]
 
 
 def _forget_search_tables():

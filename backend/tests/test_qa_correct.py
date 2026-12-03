@@ -875,6 +875,10 @@ def test_unsplit_condition(question: str, condition) -> None:
         ("2020년대 인구", None),
         ("2025년말 인구", None),
         ("3대가구 인구", "3대가구"),
+        ("중년층 인구", None),
+        ("청년층 인구", None),
+        ("중년층 외국인 인구", "외국인"),
+        ("40~64세 유학생 인구", "유학생"),
     ],
 )
 def test_population_modifier(monkeypatch, question: str, word) -> None:

@@ -132,6 +132,23 @@ def test_choose_member_and_edition() -> None:
     assert table["tbl_id"] == "전체계_old" and notes
 
 
+def test_note_when_the_years_are_split_over_editions() -> None:
+    family = se.prepare(
+        [
+            _t("OLD", "통근 인구", 2020, 2020, "FA", edition_order=2, edition="2020"),
+            _t("NEW", "통근 인구", 2025, 2025, "FA", edition_order=1, edition="2025"),
+        ]
+    )
+    both = _slots("2020년 대비 2025년 통근 인구", "통근 인구", year=2020, year_end=2025)
+    assert se.choose(family, both)[2] == [
+        "2020~2025년을 모두 담은 판이 없어 2020년 판을 골랐습니다"
+    ]
+    none = _slots("2018년 통근 인구", "통근 인구", year=2018)
+    assert se.choose(family, none)[2] == [
+        "2018년을 담은 판이 없어 가장 가까운 2020년 판을 골랐습니다"
+    ]
+
+
 def test_find_statuses() -> None:
     tables = se.prepare(_naturalized())
     weather = _slots("오늘 날씨", "날씨")

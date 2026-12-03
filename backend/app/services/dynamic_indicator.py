@@ -742,6 +742,14 @@ def _same_numbers(word: str, name: str) -> bool:
     return set(NUMBER.findall(word)) <= set(NUMBER.findall(name))
 
 
+# 칸 이름에서 그 칸에 없는 것을 적은 괄호 ('전세(월세 없음)'은 월세가 아니다)
+DENIED = re.compile(r"\([^()]*(?:없음|제외)\s*\)")
+
+
+def _held(label: str) -> str:
+    return DENIED.sub("", label)
+
+
 def _word_hits(question: str, d: Dim, subject: str = "") -> list[str]:
     """질문 낱말이 칸 이름에 들어 있으면 그 칸을 말한 것으로 본다.
     표 이름(subject)에도 있는 낱말은 표의 주제다. 그런 낱말은 다음일 때 칸을 고른 말로 보지 않는다
@@ -761,7 +769,7 @@ def _word_hits(question: str, d: Dim, subject: str = "") -> list[str]:
     whole = {d.total()} | {
         c for c, n in d.codes.items() if is_subtotal(n) or _norm(n).endswith("전체")
     }
-    cells = [(c, _norm(n)) for c, n in d.codes.items() if c not in whole]
+    cells = [(c, _norm(_held(n))) for c, n in d.codes.items() if c not in whole]
     out: list[str] = []
     for w in words:
         found = [
@@ -853,7 +861,7 @@ def _category_words(
         leaves = _leaf_codes(d)
 
         def having(w: str, leaves=leaves, d=d) -> list[str]:
-            return [c for c in leaves if w in CELL_TOKEN.findall(d.codes[c])]
+            return [c for c in leaves if w in CELL_TOKEN.findall(_held(d.codes[c]))]
 
         for w in words:
             if w in CATEGORY_GENERIC:
@@ -1061,6 +1069,15 @@ def _multi_op(question: str) -> str | None:
     if SUM_WORDS.search(question):
         return "sum"
     return None
+
+
+def _asks_one_count(question: str, parsed: dict) -> bool:
+    """건수 하나를 물었는가. 칸끼리 견주거나 비율 · 구성을 물으면 걸린 칸을 더하지 않는다"""
+    return (
+        _multi_op(question) != "compare"
+        and not PCT_ASK.search(question)
+        and parsed.get("type") in (None, "value", "other", "trend")
+    )
 
 
 def _leaf_codes(d: Dim) -> list[str]:
@@ -2410,7 +2427,7 @@ def _total_plus_others(
         return f"{d.name}의 칸을 더해도 되는지 확인하지 못함"
 
     def same(rows) -> bool:
-        pairs = [(n, t) for n, t in rows if n is not None and t is not None]
+        pairs = [(n, t) for n, t, *_ in rows if n is not None and t is not None]
         return bool(pairs) and all(abs(n - t) <= max(0.5, abs(t) * 1e-6) for n, t in pairs)
 
     if same(apart):
@@ -2612,8 +2629,13 @@ def build(
     # 칸 이름이 글자로 있으면 그 매칭이 맡는다
     literal = _text_hits(question, dims, {region_dim}, tbl_nm)
     category = None
-    skip_sum = {region_dim, *literal} | ({comp[0]} if comp else set())
-    summed = _category_sum(question, dims, skip_sum, tbl_nm)
+    settled_dims = {region_dim} | ({comp[0]} if comp else set())
+    summed = _category_sum(question, dims, settled_dims | set(literal), tbl_nm)
+    if summed is None and literal and _asks_one_count(question, parsed):
+        # 글자로 걸린 칸이 한 낱말을 가진 칸 전부다 ('월세' → 보증금 있는 · 없는 월세): 더할 칸이다
+        same = _category_sum(question, dims, settled_dims, tbl_nm)
+        if same and set(literal.get(same[0][0], ())) == set(same[0][1]):
+            summed = same
     if multi is None and summed:
         multi, category = summed
     elif multi and summed and summed[0][0] == multi[0] and set(summed[0][1]) == set(multi[1]):
@@ -3291,6 +3313,14 @@ def _ratio_name(name: str, part: str, whole: str = "") -> str:
 CHECKS = MemoryCache("dynamic_checks", maxsize=1024, ttl=86400)
 
 
+def _rounding_slack(num: float, den: float, cells: int, summed: int) -> float:
+    """더한 칸의 합이 합계를 넘어도 되는 크기. 가중값으로 낸 표본 조사의 건수는 칸마다 따로 반올림해
+    값 하나가 0.5까지 어긋난다 (6칸과 합계면 3.5). 소수 값은 반올림 단위를 몰라 0.5만 둔다"""
+    if cells > 1 and float(num).is_integer() and float(den).is_integer():
+        return 0.5 * max(summed, cells + 1)
+    return 0.5
+
+
 def part_within_whole(src: dict, col: str, num: list[str], den: str | list[str]) -> str | None:
     if partial_table.active(src["table"]) is not None:
         return partial_table.CHECK_REASON
@@ -3305,14 +3335,18 @@ def part_within_whole(src: dict, col: str, num: list[str], den: str | list[str])
     if cached is not MISSING:
         return cached
     pairs = [
-        (n, d)
-        for n, d in _part_rows(src["table"], col, num, den, fixed, item)
+        (n, d, sum(summed))
+        for n, d, *summed in _part_rows(src["table"], col, num, den, fixed, item)
         if n is not None and d is not None
     ]
     if not pairs:
         why = "분자·분모 값이 함께 있는 칸이 없음"
     else:
-        bad = sum(1 for n, d in pairs if n > d + max(0.5, abs(d) * 1e-6))
+        bad = sum(
+            1
+            for n, d, summed in pairs
+            if n > d + max(_rounding_slack(n, d, len(num), summed), abs(d) * 1e-6)
+        )
         why = (
             f"분자가 분모보다 큰 지역·연도가 {bad}곳 (분자·분모 관계가 맞지 않음)" if bad else None
         )
@@ -3320,7 +3354,8 @@ def part_within_whole(src: dict, col: str, num: list[str], den: str | list[str])
     return why
 
 
-def _part_rows(tbl_id, col, num, den, fixed, item) -> list[tuple[float | None, float | None]]:
+def _part_rows(tbl_id, col, num, den, fixed, item) -> list[tuple]:
+    """지역·연도마다 (분자 합, 분모 합, 더한 값의 수)"""
     dim_no = lookup._dim_no(col)
     column = "v.item_key" if dim_no == 0 else f"v.c{dim_no}"
     known = lookup._codes(tbl_id, dim_no)
@@ -3350,13 +3385,14 @@ def _part_rows(tbl_id, col, num, den, fixed, item) -> list[tuple[float | None, f
     den_marks = ", ".join("?" for _ in den_keys)
     rows = _rows(
         f"select sum(v.value) filter (where {column} in ({marks}))::float8 as num,"
-        f" sum(v.value) filter (where {column} in ({den_marks}))::float8 as den"
+        f" sum(v.value) filter (where {column} in ({den_marks}))::float8 as den,"
+        f" count(v.value) filter (where {column} in ({marks}, {den_marks})) as summed"
         f" from stat_value v where v.tbl_key = ? and v.{lookup.YEARLY}"
         + "".join(f" and {c}" for c in conds)
         + f" group by {group}",
-        [*num_keys, *den_keys, lookup._tbl_key(tbl_id), *params],
+        [*num_keys, *den_keys, *num_keys, *den_keys, lookup._tbl_key(tbl_id), *params],
     )
-    return [(r["num"], r["den"]) for r in rows]
+    return [(r["num"], r["den"], r["summed"]) for r in rows]
 
 
 def _without_age(src: dict) -> dict:
@@ -5353,7 +5389,7 @@ def _confirmed_totals(spec: dict, col: str, rows: list[dict], code_of: dict[int,
             except Exception:
                 logger.exception("묶음 합계 확인 실패: %s", src["table"])
                 continue
-            pairs = [(n, d) for n, d in got if n is not None and d is not None]
+            pairs = [(n, d) for n, d, *_ in got if n is not None and d is not None]
         if all(abs(n - d) <= max(0.5, abs(d) * 1e-6) for n, d in pairs):
             out.append(rows[i])
     return out

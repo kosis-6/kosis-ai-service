@@ -42,7 +42,7 @@ def parse(content: str) -> Plan:
 def correct(question: str, p: Plan, today: date | None = None) -> Plan:
     p["_dropped"] = ground_plan(question, p)
     p["_fixed"] = fix_periods_and_level(question, p, today) + fix_indicators(question, p)
-    p["_fixed"] += merge_same_measure(question, p)
+    p["_fixed"] += merge_same_measure(question, p) + count_within_whole(question, p)
     fill_dict(p)
     return p
 
@@ -125,6 +125,31 @@ def merge_same_measure(question: str, p: Plan) -> list[tuple]:
             p["combine"] = {"op": "none", "num": None, "den": None, "note": "한 지표"}
         fixes.append(("같은 측정 합침", spans, keep["span"]))
     return fixes
+
+
+COUNT_ASKED = re.compile(r"몇\s*(?:명|가구|건|쌍|세대|호)|수(?:는|가|를|도)?(?=\s|[?？.]|$)")
+SHARE_ASKED = re.compile(
+    r"[%÷]|퍼센트|프로|비율|비중|몇\s*배|배율|대비|나누|나눈|나눠|차지|[가-힣]율|당\s"
+)
+
+
+def count_within_whole(question: str, p: Plan) -> list[tuple]:
+    """'1인가구 중 월세로 사는 가구 수'는 비율이 아니라 조건이 둘인 건수 하나다. 나눗셈 계획이면
+    분모를 조건으로 되돌려 한 지표로 둔다 (그대로 두면 0.45배로 답한다)"""
+    combine = p.get("combine") or {}
+    num, den = combine.get("num"), combine.get("den")
+    if combine.get("op") != "ratio" or not (num and den) or len(p.get("indicators") or []) != 2:
+        return []
+    if SHARE_ASKED.search(question) or not COUNT_ASKED.search(question):
+        return []
+    whole = re.search(rf"{re.escape(den)}\s*(?:중|가운데)(?:에서|에)?\s*{re.escape(num)}", question)
+    keep = next((i for i in p["indicators"] if i.get("span") == num), None)
+    if whole is None or keep is None:
+        return []
+    keep.update(span=whole[0], search=whole[0], dict=None)
+    p["indicators"] = [keep]
+    p["combine"] = {"op": "none", "num": None, "den": None, "note": "조건이 둘인 건수"}
+    return [("나눗셈을 건수로", [num, den], whole[0])]
 
 
 # search 앞의 지역 단위 말과 분류 축 말 ("시도별 노년부양비", "국적별 결혼이민자 수"): 사전 이름을
