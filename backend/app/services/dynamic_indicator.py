@@ -2361,8 +2361,8 @@ def _filled_years(src: dict, multi: tuple | None = None) -> tuple[int, int] | No
     잰다: 그 칸이 옛 자료뿐이면 표 전체가 그해까지인 것처럼 돼 마지막 해 값을 못 냈다
     (12/03). 견주지 않는 칸은 재지 않는다: 다른 칸에만 최근 값이 있으면 기간 제한이
     풀려, 견주는 칸에 값이 없는 해를 고른다.
-    순위는 칸마다 값이 있는 만큼 견주므로 칸들 가운데 가장 늦은 해까지, 비교 · 합계는 모든 칸에
-    값이 있어야 하므로 칸마다 잰 기간이 겹치는 해까지"""
+    순위 · 목록은 칸마다 값이 있는 만큼 보이므로 칸들 가운데 가장 늦은 해까지, 비교 · 합계는
+    모든 칸에 값이 있어야 하므로 칸마다 잰 기간이 겹치는 해까지"""
     if partial_table.active(src["table"]) is not None:
         return None
     try:
@@ -2388,20 +2388,28 @@ def _filled_span(src: dict) -> tuple[int | None, int | None]:
 
 
 def _period_probes(src: dict, multi: tuple | None) -> list[dict]:
-    """값이 있는 기간을 잴 칸들. 칸 하나 값 · 항목 축은 고른 칸 그대로. 순위는 견주는 칸 전체를
-    한 번에(가장 이른 해 ~ 가장 늦은 해), 비교 · 합계는 칸마다 따로 (겹치는 기간을 내려고)"""
+    """값이 있는 기간을 잴 칸들. 칸 하나 값 · 항목 축은 고른 칸 그대로. 비교 · 합계는 칸마다
+    따로 (겹치는 기간을 내려고), 그 밖(순위 · 분류별 목록)은 보이는 칸 전체를 한 번에
+    (가장 이른 해 ~ 가장 늦은 해): 칸마다 공표 시점이 달라도 최신 값이 있는 칸은 최신 해로 보인다"""
     if not multi or multi[0] == 0 or not src.get("filters") or not multi[1]:
         return [src]
     col = f"c{multi[0]}_id"
-    if multi[2] == "rank":
-        return [{**src, "filters": {**src["filters"], col: list(multi[1])}}]
-    return [{**src, "filters": {**src["filters"], col: code}} for code in multi[1]]
+    if multi[2] in NEEDS_EVERY_CELL:
+        return [{**src, "filters": {**src["filters"], col: code}} for code in multi[1]]
+    return [{**src, "filters": {**src["filters"], col: list(multi[1])}}]
+
+
+# 견주는 칸 모두에 값이 있어야 답이 되는 계산 (multi 의 세 번째 값)
+NEEDS_EVERY_CELL = ("compare", "sum")
 
 
 @lru_cache(maxsize=1024)
 def _filled_years_db(tbl_id: str, items: tuple, filters: tuple) -> tuple[int | None, int | None]:
     src = {"table": tbl_id, "item_id": list(items)}
-    conds, params = lookup._conds(src, "item_id", {k: v for k, v in filters}, None)
+    # 캐시 키로 쓰려고 튜플로 바꾼 칸 목록을 목록으로 되돌린다: 튜플째로 넘기면 칸 코드 하나로
+    # 읽혀 조건이 'false'가 되고 기간을 못 잰다
+    cells = {k: list(v) if isinstance(v, tuple) else v for k, v in filters}
+    conds, params = lookup._conds(src, "item_id", cells, None)
     row = _rows(
         "select min(v.period) as lo, max(v.period) as hi from stat_value v"
         f" where v.tbl_key = ? and v.{lookup.YEARLY} and v.value is not null"
