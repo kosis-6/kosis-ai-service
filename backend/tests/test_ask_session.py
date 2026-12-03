@@ -4654,3 +4654,44 @@ def test_other_sex_without_a_paired_table_goes_the_usual_way(monkeypatch, sex, t
     tried = _pair_tables(monkeypatch)
     assert asyncio.run(s._other_sex_table(_one_sex_conditions(sex, table), {})) is None
     assert not tried
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "국적 취득한 외국인 통계 찾아줘",
+        "국적 취득한 외국인 통계 보여줘",
+        "기관 및 시설 이용 여부 통계",
+        "성별 통근 통학지별 통근통학 인구 시군구 통계표 찾아줘",
+        "사할린동포 자료 검색해줘",
+    ],
+)
+def test_naming_other_statistics_does_not_inherit_the_previous_question(
+    talk: Talk, question: str
+) -> None:
+    talk.say("부산 출생아 최근 5년 보여 줘")
+    talk.parsed = {**BASE, "type": "value", "indicator": "", "term": "", "regions": []}
+    res = talk.say(question)
+    assert res["request_type"] == "new" and talk.extracted == []
+    assert talk.asked[-1] == question
+    assert not res["parsed"].get("indicator") and not res["parsed"].get("regions")
+    assert "이어받았습니다" not in (res.get("notice") or "")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "부산 통계 찾아줘",
+        "작년 자료 찾아줘",
+        "30대 여자 통계 찾아줘",
+        "시도별 통계 보여줘",
+        "출생아 수 통계 찾아줘",  # 사전 지표: 앞 지역 · 기간으로 답한다
+        "서울도 통계 찾아줘",
+        "다른 통계 찾아줘",
+        "방금 본 통계 보여줘",
+        "통계표 찾아줘",
+        "여자는?",
+    ],
+)
+def test_changing_a_condition_is_not_naming_other_statistics(question: str) -> None:
+    assert not s.wants_other_statistics(question)
