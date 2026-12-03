@@ -1,6 +1,7 @@
 import pytest
 
 from app.services import indicators
+from app.services.qa import grounding
 
 pytestmark = pytest.mark.needs_data
 
@@ -325,3 +326,22 @@ def test_change_rank_uses_the_asked_start_year():
     r = qa.compute(q)
     assert r["change_from"] == 2015 and r["notes"][0].startswith("2015년 → 2024년")
     assert qa.compute({**q, "start_year": None, "end_year": None})["change_from"] == 2023
+
+
+@pytest.mark.parametrize(
+    ("question", "read", "regions"),
+    [
+        ("2016~2020년 강남구 출생아 수", ["서울특별시"], ["강남구"]),
+        ("서울 강남구 인구", ["서울"], ["서울 강남구"]),
+        ("성남시 분당구 인구", ["경기도"], ["성남시 분당구"]),
+        ("강남구와 서초구 인구 비교", ["서울"], ["강남구", "서초구"]),
+        ("강남구가 서울에서 차지하는 인구 비중", ["서울"], ["서울"]),
+        ("서울 강남구 빼고 인구", ["서울"], ["서울"]),
+        ("광주 사망자 수", ["광주광역시"], ["광주광역시"]),
+        ("서울 인구", ["서울특별시"], ["서울특별시"]),
+    ],
+)
+def test_district_is_not_widened_to_its_province(question, read, regions) -> None:
+    parsed = {"type": "value", "regions": read}
+    grounding._ground_regions(question, parsed, lambda key, value, why: parsed.update({key: value}))
+    assert parsed["regions"] == regions
