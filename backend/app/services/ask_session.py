@@ -53,6 +53,8 @@ from app.services.hcx_client import RATE_LIMIT_CODE, HcxClient, HcxError
 from app.services.josa import josa
 from app.services.log_redaction import mask, redact
 from app.services.memory_cache import MISSING, MemoryCache
+from app.services.qa.patterns import LATEST as LATEST_WORD
+from app.services.qa.patterns import SEX_SPLIT, SEX_TOTAL
 
 logger = logging.getLogger(__name__)
 
@@ -305,6 +307,11 @@ def _names(value: Any) -> list[str]:
 
 
 def _same_region(a: str, b: str) -> bool:
+    """같은 지역인가. 둘 다 찾으면 지역 코드로 본다: 글자로만 보면 '부산'과 '부산 해운대구'를
+    같은 곳으로 봐 '부산 전체도 같이'가 더해지지 않는다. 못 찾으면 글자가 서로 들어 있는지로"""
+    found = [indicators.resolve_region(x) for x in (a, b)]
+    if all(f.get("status") == "ok" and f.get("region_code") for f in found):
+        return found[0]["region_code"] == found[1]["region_code"]
     a, b = a.replace(" ", ""), b.replace(" ", "")
     return a in b or b in a
 
@@ -322,9 +329,33 @@ def _without_gender(term: str, sex: str) -> str:
     return re.sub(rf"(?<![가-힣])(?:{word})\s*", "", term, count=1).strip()
 
 
+# 성별 말만으로 된 지표 이름 ('남자 여자' · '남녀'): 남 · 여 나눠 보기이지 따로 볼 지표가 아니다
+SEX_ONLY_TERM = re.compile(r"(?:남녀|남자|여자|남성|여성|성별|[\s,·와과및랑])+")
+
+
+def _without_sex_only_measures(c: dict) -> None:
+    """남 · 여 나눠 보기 답에 성별 말만으로 된 지표가 따로 남아 있으면 버린다. 첫 질문의 질문
+    분해가 '남자 여자'를 빠진 대상으로 세어 표 계산 지표(남자인구수)로 채우면, 이어 묻기가 그
+    지표를 따로 다시 묻느라(_measures_apart) 남 · 여 나눠 보기를 잃었다"""
+    measures = c.get("measure_conditions")
+    if not (c.get("split_sex") and isinstance(measures, dict)):
+        return
+    drop = [
+        name
+        for name, m in measures.items()
+        if SEX_ONLY_TERM.fullmatch(name or "") or SEX_ONLY_TERM.fullmatch(m.get("term") or "")
+    ]
+    if not drop:
+        return
+    c["measure_conditions"] = {k: v for k, v in measures.items() if k not in drop} or None
+    if c.get("indicators"):
+        c["indicators"] = [n for n in c["indicators"] if n not in drop] or None
+
+
 def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
     c = copy.deepcopy(conditions)
     changed: set[str] = set()
+    _without_sex_only_measures(c)
 
     if name := (changes.get("indicator") or "").strip():
         c["indicator"] = indicators.canonical_name(name) or name
@@ -345,6 +376,9 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
             c.pop(key, None)
         if c["indicator"] not in qa.BIRTH_RATIO_OPPOSITE:
             c.pop("birth_ratio_base", None)
+        if c.get("type") == "causal" and "type" not in changes:
+            # 원인을 묻던 앞 질문 뒤 '그럼 이혼 건수라도': 원인 유형이 남으면 다시 거절한다
+            c["type"] = "value"
         changed.add("indicator")
 
     if (
@@ -373,7 +407,14 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         changed.add("regions")
 
     year, start, end = (_year(changes.get(k)) for k in ("year", "start_year", "end_year"))
-    if start or end:
+    if changes.get("latest") is True:
+        # 기간을 비우면 계산이 자료 마지막 해로 답한다 (새 질문의 '요즘 …'과 같게). 예측을 묻던
+        # 앞 질문의 표시를 지운다: 남으면 다시 '예측할 수 없습니다'로 답한다
+        c["year"] = c["start_year"] = c["end_year"] = None
+        if c.pop("prediction", None) and c.get("type") == "trend":
+            c["type"] = "value"
+        changed.add("period")
+    elif start or end:
         c["start_year"] = start or c.get("start_year") or c.get("year")
         c["end_year"] = end or c.get("end_year") or c.get("year")
         if c["start_year"] and c["end_year"] and c["start_year"] > c["end_year"]:
@@ -401,13 +442,18 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         for key in ("movement_route", "movement_routes", "movement_reason", "movement_ratio"):
             c.pop(key, None)
 
-    if changes.get("sex") in ("계", "남", "여"):
+    if changes.get("split_sex") is True and c.get("type") != "composition":
+        # '성별로 나눠서': 첫 질문의 '남녀 각각'과 같게 합계 대신 남 · 여를 따로 계산한다
+        c["sex"], c["split_sex"] = "계", True
+        changed.add("sex")
+    elif changes.get("sex") in ("계", "남", "여"):
         old_sex = c.get("sex")
         if changes["sex"] == "계" and old_sex in ("남", "여"):
             term = c.get("term") or c.get("indicator") or ""
             if not dynamic_indicator.PCT_ASK.search(term):
                 c["term"] = _without_gender(term, old_sex)
         c["sex"] = changes["sex"]
+        c.pop("split_sex", None)  # 한 성별을 고르면 나눠 보기를 그만둔다
         changed.add("sex")
 
     if (bands := changes.get("ages")) and isinstance(bands, list):
@@ -749,12 +795,17 @@ def inherit(
         if "grounded" in prev:
             p["grounded"] = prev["grounded"]
         s["indicator"] = "inherited"
+    # '요즘 · 최근 · 지금' 같은 말로 시점을 말했다(최근 값). 연도 숫자가 없어 기간 출처가
+    # 기본값이어도 말한 시점이다: 앞 질문의 보는 방식 · 기간(추이 2021~2025)을 이어받지 않는다
+    # asked.latest 는 연도를 말하지 않은 값 질문에도 붙는다: 시점 말을 문장에서 직접 본다
+    said_latest = bool(question and LATEST_WORD.search(question))
     if (
         question
         and kind == "value"
         and prev.get("type") in ("trend", "compare", "rank")
         and s.get("regions") == "default"
         and s.get("period") == "default"
+        and not said_latest
         and not VIEW_ASK.search(question)
         and names_indicator(question, parsed)
     ):
@@ -789,6 +840,7 @@ def inherit(
             p["type"] = kind = "compare"
     if (
         s.get("period") == "default"
+        and not said_latest
         and prev_sources.get("period") in ("user", "inherited")
         and kind == prev.get("type")
     ):
@@ -1167,8 +1219,9 @@ def rank_scope_changes(question: str, conditions: dict) -> dict | None:
 # 연령 말을 지운 뒤 남아도 되는 말 ('65세 이상 여자만' → ' 여자만', '노인은?' → ' 은?')
 AGE_ONLY_REST = re.compile(
     rf"\s*{FOLLOW_LEAD}(?P<sex>남자|여자|남성|여성)?\s*(?:인구|사람|층)?\s*"
-    r"(?:만|은|는|도|의|으로|로)?\s*(?:만)?\s*"
-    r"(?:(?:보여|알려|바꿔|해)\s*(?:줘요?|주세요|줄래요?)?|어때요?|어떤가요)?\s*[?.!~]*\s*"
+    r"(?:만|은|는|(?P<also>도)|의|으로|로)?\s*(?:만)?\s*(?P<together>같이|함께)?\s*"
+    r"(?:(?:보여|알려|바꿔|해)\s*(?:줘요?|주세요|줄래요?)?|어때요?|어떤가요|보면요?|본다면)?"
+    r"\s*[?.!~]*\s*"
 )
 
 
@@ -1192,10 +1245,144 @@ def age_only_changes(question: str, conditions: dict) -> dict | None:
         return None
     if not (said := AGE_ONLY_REST.fullmatch(_without_ages(q))):
         return None
+    kept = conditions.get("ages") or []
+    if (said["also"] or said["together"]) and kept:
+        # '40대도 같이': 앞 연령에 더한다 (바꾸면 앞 연령 값이 빠진다)
+        bands = [list(b) for b in kept] + [b for b in bands if list(b) not in map(list, kept)]
     changes: dict = {"ages": bands}
     if said["sex"]:
         changes["sex"] = "남" if said["sex"] in ("남자", "남성") else "여"
     return changes
+
+
+def sex_split_changes(question: str, changes: dict) -> dict | None:
+    """'성별로 나눠서' · '남성 여성 각각은?': 변경 추출의 성별 칸은 계 · 남 · 여 하나뿐이라 둘 다를
+    적지 못하고 한 성별(남)을 고른다. 첫 질문과 같은 말 규칙(SEX_SPLIT)으로 남 · 여 나눠 보기로"""
+    if changes.get("indicator") or not SEX_SPLIT.search(question) or SEX_TOTAL.search(question):
+        return None
+    return {**{k: v for k, v in changes.items() if k != "sex"}, "split_sex": True}
+
+
+def compare_region_changes(question: str, conditions: dict, changes: dict) -> dict | None:
+    """'부산 평균이랑 견줘 줘': 비교로 바꾸면서 말한 지역을 변경 추출이 빠뜨렸다.
+    말한 지역을 더한다"""
+    if changes.get("type") != "compare" or changes.get("regions"):
+        return None
+    current = list(conditions.get("regions") or [])
+    said = [
+        name
+        for name in indicators.find_regions(question)
+        if indicators.resolve_region(name).get("status") == "ok"
+        and not any(_same_region(name, r) for r in current)
+    ]
+    if not said:
+        return None
+    if not current:
+        said = ["전국", *said]  # 지역을 말하지 않은 앞 질문은 전국: 비교에 남긴다
+    return {**changes, "regions": {"op": "add", "value": said}}
+
+
+def out_of_range_period(changes: dict, state: dict) -> dict:
+    """범위 밖이라 답하지 못한 연도 뒤 '있는 데까지만': 변경 추출은 끝 연도(자료 마지막 해)만
+    준다. 앞 연도(2060)를 시작으로 이어받으면 2025~2060 기간이 되니, 끝 연도 한 해로 본다"""
+    if (
+        (state.get("last") or {}).get("status") != "out_of_range"
+        or state["conditions"].get("start_year")
+        or changes.get("year")
+        or changes.get("start_year")
+        or not changes.get("end_year")
+    ):
+        return changes
+    rest = {k: v for k, v in changes.items() if k != "end_year"}
+    return {**rest, "year": changes["end_year"]}
+
+
+# 순위 답 뒤 앞 답의 지역을 가리키는 말 ('거기 사망자는?' · '그 지역 혼인 건수는?' · '1위 지역은?').
+# '11위' · '21위'의 끝자리 1위는 아니다
+POINTED_REGION = re.compile(
+    r"거기|그곳|그\s*(?:지역|시도|도시|곳|동네)"
+    r"|(?<!\d)1\s*위(?:\s*(?:지역|시도|한\s*곳|인\s*곳))?"
+)
+
+
+def ranked_regions(result: dict) -> list[str]:
+    """순위 답의 1위 지역 이름. 값이 같아 공동 1위면 그 지역 모두"""
+    rows = [
+        r
+        for r in result.get("ranking") or []
+        if isinstance(r.get("region"), str) and r.get("region")
+    ]
+    if not rows:
+        return []
+    rows.sort(key=lambda r: r.get("rank") if r.get("rank") is not None else 10**9)
+    first = rows[0].get("rank")
+    if first is None:
+        return [rows[0]["region"]]
+    return [r["region"] for r in rows if r.get("rank") == first]
+
+
+def pointed_region_changes(question: str, state: dict, changes: dict) -> dict | None:
+    """순위 답 뒤 '거기 사망자는?': '거기'는 앞 답의 1위 지역(공동 1위면 그 지역 모두)이다.
+    변경 추출이 [직전 답]에서 지역을 찾아 적어야 하는데 자주 비워 두어, 순위 유형이 남아 새 지표의
+    순위로 답했다. 코드가 1위 지역으로 바꾸고, 순위 유형만 값으로 바꾼다 (변경 추출이 추이 ·
+    비교로 적었으면 그 유형과 기간은 그대로)"""
+    if state["conditions"].get("type") != "rank" or not POINTED_REGION.search(question):
+        return None
+    if indicators.find_regions(POINTED_REGION.sub(" ", question)):
+        return None  # 지역을 직접 말했다
+    ranked = (state.get("last") or {}).get("ranked") or []
+    if not ranked:
+        return None
+    dropped = ("regions", "type", "top", "ascending", "level", "sido", "within")
+    rest = {k: v for k, v in changes.items() if k not in dropped}
+    kind = changes.get("type")
+    if kind not in TYPES or kind in ("value", "rank"):
+        kind = "compare" if len(ranked) > 1 else "value"
+    return {**rest, "regions": {"op": "set", "value": list(ranked)}, "type": kind}
+
+
+# 기간만 자료 마지막 해로 바꾸는 말 ('그럼 가장 최근 값만 알려 줘' · '지금 기준으로')
+LATEST_REPLY = re.compile(
+    rf"\s*{FOLLOW_LEAD}(?:(?:나와|나와\s*있는|있는)\s*)?(?:가장\s*|제일\s*)?"
+    r"(?:최근|최신|지금|현재)\s*(?:값|자료|수치|것|거|걸|기준|연도)?\s*"
+    r"(?:으로|로|만|은|는|이|가|을|를)?\s*(?:만)?\s*(?:으로|로)?\s*"
+    r"(?:(?:보여|알려|해|바꿔)\s*(?:줘요?|주세요|줄래요?)?|어때요?)?\s*[?.!~]*\s*"
+)
+
+
+def latest_changes(question: str, conditions: dict) -> dict | None:
+    """'그럼 가장 최근 값만 알려 줘': 기간만 자료 마지막 해로. 시간 읽기(timeref)는 '최근'만으로는
+    기간을 정하지 않고, 변경 추출은 예측 · 범위 밖 답 뒤에 연도를 비우거나 새 질문으로 읽어
+    같은 거절이 되풀이되거나 지역 · 지표를 잃었다"""
+    if not (conditions.get("indicator") or conditions.get("term")):
+        return None
+    if not LATEST_REPLY.fullmatch(question.strip()):
+        return None
+    if conditions.get("type") == "trend" and re.search(r"값|수치", question):
+        return {"latest": True, "type": "value"}  # 추이 뒤 '최근 값만': 한 해 값으로
+    return {"latest": True}
+
+
+# 연령 말을 지운 지표 이름에 남아도 되는 말 ('고령인구' → '', '어르신 인구' → ' 인구',
+# '고령인구 비율' → ' 비율'). '사망자 수'처럼 다른 지표 말이 남으면 연령 지표가 아니다
+AGE_ONLY_INDICATOR_REST = re.compile(r"\s*(?:인구|사람|층)?\s*(?:수|비율|비중)?\s*")
+
+
+def age_indicator_changes(question: str, changes: dict) -> dict | None:
+    """이어 묻기에서 '노인 몇 명인지도' · '거기 어르신은?': 변경 추출이 연령 말을 지표('고령인구')로
+    적어 사전에 없는 지표로 표 안내가 되거나, 사람 수를 물었는데 비율 지표('고령인구 비율')로
+    바꿨다. 첫 질문처럼 총인구 + 그 연령으로 본다"""
+    name = (changes.get("indicator") or "").strip()
+    if not name or not qa.resolved_ages(name) or not (bands := qa.resolved_ages(question)):
+        return None
+    if not AGE_ONLY_INDICATOR_REST.fullmatch(_without_ages(name)):
+        return None  # 연령 말 밖에 지표가 있다 ('65세 이상 사망자 수'는 사망자 수)
+    canonical = indicators.canonical_name(name)
+    if canonical is not None and (
+        dynamic_indicator.PCT_ASK.search(question) or "비율" not in canonical
+    ):
+        return None  # 사전 지표 그대로 ('노인 비율은?'은 고령인구 비율)
+    return {**changes, "indicator": "총인구", "ages": bands}
 
 
 def order_changes(question: str, conditions: dict) -> dict | None:
@@ -1812,11 +1999,13 @@ def parse_delta(raw: str) -> dict:
         kind = NEW
     chart = data.get("chart") if data.get("chart") in CHART_VIEWS else None
     # HCX가 그림 모양을 조건에 넣기도 한다 ("type": "bar" · "chart": "table"). 맞지 않는 type이
-    # 남으면 apply_changes가 보는 방식을 다시 맞추는 단계(_retype)를 건너뛴다
+    # 남으면 apply_changes가 보는 방식을 다시 맞추는 단계(_retype)를 건너뛴다.
+    # type 에 글자 대신 객체({"from": ..., "to": ...})를 넣기도 해서 글자일 때만 TYPES 와 비교한다
     changes = dict(changes)
     for key in ("type", "chart"):
-        if key in changes and (key == "chart" or changes[key] not in TYPES):
-            value = changes.pop(key)
+        value = changes.get(key)
+        if key in changes and (key == "chart" or not (isinstance(value, str) and value in TYPES)):
+            changes.pop(key)
             chart = chart or (value if value in CHART_VIEWS else None)
     if kind == CHANGE and not changes and not unclear:
         kind = CHART if chart else NEW
@@ -2830,6 +3019,9 @@ async def _turn(
                 "unclear": None,
             }
             flow.add("후속 질문", "연도 변경", f"{year_reply[1]}년")
+        elif latest := latest_changes(question, state["conditions"]):
+            delta = {"request_type": CHANGE, "changes": latest, "chart": None, "unclear": None}
+            flow.add("후속 질문", "최신 자료로", "자료 마지막 해")
         elif months := month_reply(question):
             delta = {"request_type": CHANGE, "changes": months, "chart": None, "unclear": None}
             flow.add("후속 질문", "달 변경", str(months))
@@ -2892,6 +3084,30 @@ async def _turn(
                 # 남는다 ('하위 3곳' 뒤 '상위 5곳은?')
                 delta["changes"] = {**changes, "ascending": low}
                 flow.add("후속 질문", "순위 순서", "낮은 순" if low else "높은 순")
+            if delta["request_type"] == CHANGE:
+                changes = delta.get("changes") or {}
+                if (split := sex_split_changes(question, changes)) is not None:
+                    delta["changes"] = changes = split
+                    flow.add("후속 질문", "남녀 나눠 보기", "남 · 여를 따로")
+                if (
+                    added := await asyncio.to_thread(
+                        compare_region_changes, question, state["conditions"], changes
+                    )
+                ) is not None:
+                    delta["changes"] = changes = added
+                    flow.add("후속 질문", "비교 지역 더함", ", ".join(added["regions"]["value"]))
+                if (aged := age_indicator_changes(question, changes)) is not None:
+                    delta["changes"] = changes = aged
+                    label = ", ".join(indicators.age_label(band) for band in aged["ages"])
+                    flow.add("후속 질문", "연령 지표를 인구 + 연령으로", label)
+                if (pointed := pointed_region_changes(question, state, changes)) is not None:
+                    delta["changes"] = changes = pointed
+                    flow.add(
+                        "후속 질문", "앞 답의 1위 지역", ", ".join(pointed["regions"]["value"])
+                    )
+                if (period := out_of_range_period(changes, state)) is not changes:
+                    delta["changes"] = period
+                    flow.add("후속 질문", "범위 밖 뒤 기간", f"{period['year']}년 한 해")
         recent = None
         if delta["request_type"] != NEW and not names_indicator(question, {}):
             anchor = next((r for r in timeref.find(question) if r["kind"] == "span_until"), None)
@@ -3181,6 +3397,8 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
     }
     if split_by := (res.get("result") or {}).get("split_by"):
         last["split_by"] = split_by  # 그림 바꾸기 안내가 값이 여럿인 답을 알게 (redraw)
+    if ranked := ranked_regions(res.get("result") or {}):
+        last["ranked"] = ranked  # 순위 뒤 '거기는?'이 가리키는 1위 지역 (공동 1위면 모두)
     answered = [*(prev.get("answered") or [])]
     if entry := answered_entry(res, answer_line(last)):
         answered.append(entry)
