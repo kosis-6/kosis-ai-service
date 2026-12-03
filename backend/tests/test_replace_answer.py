@@ -74,11 +74,17 @@ def test_given_trace_wins(cards):
     assert res["trace"] is keep
 
 
-def test_missing_trace_uses_earlier(cards):
+@pytest.mark.parametrize("include_trace", [True, False])
+def test_empty_or_missing_trace_keeps_only_earlier_diagnostics(cards, include_trace):
     res = _old()
-    keep = res["trace"]
-    asyncio.run(s._replace_answer(res, {"status": "ok", "result": {"status": "ok"}}, "q"))
-    assert res["trace"] is keep
+    res["request_type"] = s.CHANGE
+    res["trace"]["restate"] = {"asked": "앞 답에 사용한 복원 질문"}
+    new = {"status": "ok", "result": {"status": "ok"}}
+    if include_trace:
+        new["trace"] = {}
+    asyncio.run(s._replace_answer(res, new, "q"))
+    assert res["trace"] == {"hcx_raw": "{...}", "understand_ms": 10, "replaced": {"by": "tables"}}
+    assert not s.judgeable(res)
 
 
 def test_unless_clarify_and_if_ok(cards):

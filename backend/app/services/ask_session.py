@@ -4022,7 +4022,7 @@ def _swap_answer(
     차트 · 카드는 붙이지 않는다 (붙이려면 _replace_answer).
     sid    있으면 search_session 으로 넣는다 (다음 턴이 표 찾기를 이어받게)
     trace  주면 그 기록으로 둔다 (표 목록 답처럼 새 답에 요청 기록을 붙일 때).
-           안 주면 새 답의 기록을 쓰되, 새 답에 기록이 없으면 앞 기록을 쓴다.
+           안 주면 새 답의 기록을 쓰되, 새 답에 기록이 없으면 빈 기록에서 시작한다.
     어느 쪽이든 앞 기록에만 있는 키(질문 해석 · replaced 등)는 채워 넣는다. 계산 단계가 표마다
     따로 만든 기록(sub)을 새 답이 들고 와 앞 단계 기록이 사라지던 것을 막는다.
     판단에 읽는 키(_DECIDING_TRACE_KEYS)는 채우지 않는다 (답이 바뀌지 않게)"""
@@ -4031,8 +4031,8 @@ def _swap_answer(
     res.update(new)
     if trace is not None:
         res["trace"] = trace
-    elif "trace" not in res and before is not None:
-        res["trace"] = before
+    elif "trace" not in res and isinstance(before, dict):
+        res["trace"] = {}
     after = res.get("trace")
     if isinstance(before, dict) and isinstance(after, dict) and after is not before:
         for key, value in before.items():
