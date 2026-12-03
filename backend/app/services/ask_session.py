@@ -3988,10 +3988,20 @@ async def _cross_dynamic(res: dict, state: dict | None, asked: str, user_id: int
             return False
         if kind == "value" and not q.get("year") and got[side].get("year"):
             q["year"] = got[side]["year"]
+            # 통계표에서 구한 쪽의 해로 사전 쪽을 맞춘다. 연도를 말하지 않아 붙은 '최신 자료' 표시를
+            # 두면 사전 계산이 그 해 대신 최신 달 값을 내서, 두 값이 다시 어긋난다 (연간 ↔ 최신 달)
+            q["asked"] = {k: v for k, v in (q.get("asked") or {}).items() if k != "latest"}
     for side in ("num", "den"):
         if side in got:
             continue
-        known = {**q, "indicator": sides[side], "term": sides[side]}
+        # 질문 이해의 연령은 질문 전체에서 읽은 한 칸이다. 이쪽 말에 연령이 없으면 다른 쪽의
+        # 조건이다 ('경북 인구 중 80세 넘은 사람'의 80세 이상은 분자의 조건: 분모 '총인구'에 붙이면
+        # 분모가 80세 이상 인구가 된다). 통계표 쪽(_dynamic_side)에 있던 처리를 사전 쪽에도 둔다
+        known = {
+            **multi_indicator.without_unsaid_age(q, sides[side]),
+            "indicator": sides[side],
+            "term": sides[side],
+        }
         if kind == "rank":
             known["top"] = None
         try:

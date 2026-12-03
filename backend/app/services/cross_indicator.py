@@ -638,20 +638,11 @@ def _change(series: list[dict], c: Cross, raw: list[float] | None = None) -> dic
 def _part_of_whole(c: Cross, num: dict, den: dict) -> str | None:
     if c.form != "within":
         return None
+    # 값의 크기로 일부인지 가리지 않는다 (12/04 세진): 분자가 분모보다 크다는 검사는 잘못 계산된
+    # 한쪽을 거절로만 끝냈고, 반대 꼴의 잘못('80세 인구 대비 100세 인구'에 연령이 양쪽에 붙는 것)은
+    # 크기가 맞아 잡지 못했다. 단위가 다른 두 값만 막는다
     if num.get("unit") and den.get("unit") and num.get("unit") != den.get("unit"):
         return f"단위가 달라({num.get('unit')}, {den.get('unit')}) 한쪽이 다른 쪽의 일부가 아닙니다"
-
-    def values(r: dict) -> list:
-        if "value" in r:
-            return [r.get("value")]
-        rows = r.get("series") or r.get("values") or r.get("ranking") or []
-        return [row.get("value") for row in rows]
-
-    if any(
-        a is not None and b is not None and a > b
-        for a, b in zip(values(num), values(den), strict=False)
-    ):
-        return f"{c.num_label}이(가) {c.den}보다 커서 그 일부가 아닙니다"
     return None
 
 
