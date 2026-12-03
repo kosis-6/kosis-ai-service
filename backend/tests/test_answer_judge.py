@@ -646,3 +646,11 @@ def test_describe_shows_both_values_and_tables_of_a_divided_answer() -> None:
     assert "이미 가져와 나눈 두 값: 등록외국인 수 6,178명 (DT_A) ÷ 인구 556,330명 (DT_B)" in text
     assert "사용한 통계표: 법무부, 등록외국인 현황 (DT_A) / 행정안전부, 인구수 (DT_B)" in text
     assert "이미 가져와 나눈" not in answer_judge.describe({**result, "method": "lookup"})
+    # 계산은 답이 한 그대로 적는다: 차이 · 합을 '÷'로 적지 않는다
+    marriages = {"label": "혼인 건수", "value": 30, "unit": "건", "tbl_id": "DT_A"}
+    divorces = {"label": "이혼 건수", "value": 12, "unit": "건", "tbl_id": "DT_B"}
+    gap = {**result, "unit": "건", "value": 18, "operands": [marriages, divorces]}
+    text = answer_judge.describe({**gap, "cross": {"form": "diff"}})
+    assert "이미 가져와 뺀 두 값: 혼인 건수 30건 (DT_A) − 이혼 건수 12건 (DT_B)" in text
+    text = answer_judge.describe({**gap, "value": 42, "cross": {"form": "sum"}})
+    assert "이미 가져와 더한 두 값: 혼인 건수 30건 (DT_A) + 이혼 건수 12건 (DT_B)" in text

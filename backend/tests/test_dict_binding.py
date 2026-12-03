@@ -285,11 +285,17 @@ def test_word_naming_one_shown_part_of_a_composition_is_not_an_unused_cell(monke
     order = Dim(2, "출산순위별", {"00": "계", "01": "1아", "02": "2아", "09": "미상"})
     dims = [Dim(0, "항목", {"T1": "출생아수"}), order]
     monkeypatch.setattr(d, "schema", lambda tbl_id: (dims, None, "시도"))
-    result = {"parts": [{"label": "첫째"}]}
-    shown = dict_binding._split_dims("DT_X", result, {"parts_dim": "c2", "parts_total": "00"})
-    assert shown == {2: {"01", "02", "09"}}
+    # 표의 칸 이름 그대로 보이는 구성: 답에 실린 항목만이다. 빼기로 한 '미상'(exclude_labels) ·
+    # 값이 없어 빠진 항목은 답에 없으니 보인 것이 아니다 (합계 칸도 아니다)
+    plain = {"parts": [{"label": "1아"}, {"label": "2아"}]}
+    shown = dict_binding._split_dims("DT_X", plain, {"parts_dim": "c2", "parts_total": "00"})
+    assert shown == {2: {"01", "02"}}
+    # 칸을 묶어 이름 붙인 구성: 답에 실린 묶음의 칸만이다
+    result = {"parts": [{"label": "첫째"}, {"label": "둘째"}]}
     grouped = {"parts_dim": "c2", "parts_total": "00", "parts": {"첫째": ["01"], "둘째": ["02"]}}
     assert dict_binding._split_dims("DT_X", result, grouped) == {2: {"01", "02"}}
+    only_first = {"parts": [{"label": "첫째"}]}
+    assert dict_binding._split_dims("DT_X", only_first, grouped) == {2: {"01"}}
 
     def bound(code):
         b = NS(bound=[NS(dim=2, by="word", codes=[code], value=order.codes[code], cond="word")])

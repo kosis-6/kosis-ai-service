@@ -91,13 +91,17 @@ def _split_dims(tbl_id: str, result: dict, source: dict) -> dict[int, set[str]]:
     from app.services import lookup
 
     if col := source.get("parts_dim"):
-        # 구성 답이 보인 항목(첫째 · 둘째 …)의 코드: 그 항목 하나를 짚은 말도 사전 답이 담은 것이다
+        # 구성 답이 보인 항목(첫째 · 둘째 …)의 코드: 그 항목 하나를 짚은 말도 사전 답이 담은 것이다.
+        # 답에 실제로 실린 항목만이다: 빼기로 한 항목('미상' · '기타') · 값이 없는 항목 · 상위
+        # N개 밖의 항목은 답에 없으니 그것을 짚은 말은 담지 않은 것이다
         no = lookup._dim_no(col)
+        labels = {p.get("label") for p in result["parts"]}
         if groups := source.get("parts"):
-            shown = {c for codes in groups.values() for c in codes}
+            shown = {c for label, codes in groups.items() if label in labels for c in codes}
         else:
             codes = next((d.codes for d in di.schema(tbl_id)[0] if d.no == no), {})
-            shown = set(codes) - {source.get("parts_total")}
+            total = source.get("parts_total")
+            shown = {c for c, name in codes.items() if name in labels and c != total}
         return {no: shown}
 
     dims, region_dim, _ = di.schema(tbl_id)

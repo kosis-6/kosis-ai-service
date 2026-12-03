@@ -2353,34 +2353,49 @@ def _total_plus_others(
     return f"{d.name}의 {', '.join(d.codes[c] for c in others)} 칸이 합계에 들었는지 알 수 없음"
 
 
-def _filled_years(src: dict) -> tuple[int, int] | None:
+def _filled_years(src: dict, multi: tuple | None = None) -> tuple[int, int] | None:
     """고른 칸에 값이 있는 기간이 표(항목)의 기간보다 먼저 끝나면 그 기간. 아니면 None.
     같은 항목 아래 칸마다 공표 시점이 다른 표('사망자수'는 2025년, '기대수명'은 2024년까지):
-    연도를 말하지 않으면 마지막 해를 고르는데, 표의 마지막 해로 고르면 이 칸은 값이 없다"""
+    연도를 말하지 않으면 마지막 해를 고르는데, 표의 마지막 해로 고르면 이 칸은 값이 없다.
+    칸 여럿을 견주는 분류(multi)는 그 분류에 자리만 채운 칸 하나로 재지 않고 견주는 칸들로
+    잰다: 그 칸이 옛 자료뿐이면 표 전체가 그해까지인 것처럼 돼 마지막 해 값을 못 냈다
+    (12/03). 견주지 않는 칸은 재지 않는다: 다른 칸에만 최근 값이 있으면 기간 제한이
+    풀려, 견주는 칸에 값이 없는 해를 고른다.
+    순위는 칸마다 값이 있는 만큼 견주므로 칸들 가운데 가장 늦은 해까지, 비교 · 합계는 모든 칸에
+    값이 있어야 하므로 칸마다 잰 기간이 겹치는 해까지"""
     if partial_table.active(src["table"]) is not None:
         return None
     try:
         _, last = lookup._years(src)
-        found = _filled_years_db(
-            src["table"],
-            lookup._items(src),
-            tuple(sorted((k, tuple(v) if isinstance(v, list) else v)
-                         for k, v in (src.get("filters") or {}).items())),
-        )  # fmt: skip
+        spans = [_filled_span(probe) for probe in _period_probes(src, multi)]
     except Exception:
         logger.exception("칸의 값이 있는 기간 확인 실패: %s", src.get("table"))
         return None
-    lo, hi = found
-    return (lo, hi) if lo is not None and hi is not None and last and hi < last else None
+    spans = [(lo, hi) for lo, hi in spans if lo is not None and hi is not None]
+    if not spans:
+        return None
+    lo, hi = max(lo for lo, _ in spans), min(hi for _, hi in spans)
+    return (lo, hi) if lo <= hi and last and hi < last else None
 
 
-def _period_probe(src: dict, multi: tuple | None) -> dict:
-    """값이 있는 기간을 잴 칸. 칸 여럿을 견주는 분류(순위 · 합)는 자리만 채운 칸 하나로 재지 않는다:
-    그 칸이 옛 자료뿐이면 표 전체가 그해까지인 것처럼 돼 마지막 해 값을 못 냈다 (12/03)"""
-    if not multi or multi[0] == 0 or not src.get("filters"):
-        return src
+def _filled_span(src: dict) -> tuple[int | None, int | None]:
+    return _filled_years_db(
+        src["table"],
+        lookup._items(src),
+        tuple(sorted((k, tuple(v) if isinstance(v, list) else v)
+                     for k, v in (src.get("filters") or {}).items())),
+    )  # fmt: skip
+
+
+def _period_probes(src: dict, multi: tuple | None) -> list[dict]:
+    """값이 있는 기간을 잴 칸들. 칸 하나 값 · 항목 축은 고른 칸 그대로. 순위는 견주는 칸 전체를
+    한 번에(가장 이른 해 ~ 가장 늦은 해), 비교 · 합계는 칸마다 따로 (겹치는 기간을 내려고)"""
+    if not multi or multi[0] == 0 or not src.get("filters") or not multi[1]:
+        return [src]
     col = f"c{multi[0]}_id"
-    return {**src, "filters": {k: v for k, v in src["filters"].items() if k != col}}
+    if multi[2] == "rank":
+        return [{**src, "filters": {**src["filters"], col: list(multi[1])}}]
+    return [{**src, "filters": {**src["filters"], col: code}} for code in multi[1]]
 
 
 @lru_cache(maxsize=1024)
@@ -2663,7 +2678,7 @@ def build(
             age_total=d.total(),
             age_min=min(b[0] for b in bands if b),
         )
-    if years := _filled_years(_period_probe(src, plan.multi)):
+    if years := _filled_years(src, plan.multi):
         src["years"] = years
     unit, whole = _unit(tbl_id, plan.pick[0], _unit_cells(plan, dims, region_dim))
     unit = _member_unit(plan, dims, _name_unit(plan, dims, unit or ""))

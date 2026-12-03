@@ -268,17 +268,23 @@ def _part(p: dict[str, Any], top: int | None) -> str:
     return " / ".join(one)
 
 
+# 두 지표 계산의 꼴(cross_indicator.Cross.form) → 요약에 적을 말과 기호. 없으면 나누기
+OPERAND_WORDS = {"diff": ("뺀", "−"), "sum": ("더한", "+")}
+
+
 def _operands_line(p: dict[str, Any]) -> str | None:
-    """두 값을 나눈 답이 실제로 쓴 두 값과 그 표 (이미 가져와 나눴다는 것을 보인다)"""
+    """두 값을 계산한 답이 실제로 쓴 두 값과 그 표 (이미 가져와 계산했다는 것을 보인다).
+    계산은 답이 한 그대로 적는다: 차이를 '÷'로 적으면 판정이 맞는 답을 틀린 계산으로 본다"""
     ops = [o for o in p.get("operands") or [] if isinstance(o, dict) and o.get("value") is not None]
     if p.get("method") != "cross" or len(ops) != 2:
         return None
+    verb, sign = OPERAND_WORDS.get((p.get("cross") or {}).get("form"), ("나눈", "÷"))
     shown = [
         f"{o.get('label')} {o['value']:,}{o.get('unit') or ''}"
         + (f" ({o['tbl_id']})" if o.get("tbl_id") else "")
         for o in ops
     ]
-    return f"이미 가져와 나눈 두 값: {shown[0]} ÷ {shown[1]}"
+    return f"이미 가져와 {verb} 두 값: {shown[0]} {sign} {shown[1]}"
 
 
 def describe(result: dict[str, Any] | None, parsed: dict[str, Any] | None = None) -> str | None:

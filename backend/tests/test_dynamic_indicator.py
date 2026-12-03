@@ -4066,6 +4066,38 @@ def test_filled_period_is_not_measured_from_the_placeholder_cell_of_a_ranked_axi
     """국적별 순위처럼 한 분류의 칸 여럿을 견줄 때, 그 분류에 자리만 채운 칸으로 기간을 재지
     않는다"""
     src = {"table": "DT_X", "item_id": "T1", "filters": {"c1_id": "A01", "c3_id": "TOT"}}
-    assert d._period_probe(src, (1, ["A01", "A02"], "rank"))["filters"] == {"c3_id": "TOT"}
-    assert d._period_probe(src, None) is src  # 칸 하나 값은 그 칸의 기간으로
-    assert d._period_probe(src, (0, ["T1", "T2"], "sum")) is src  # 항목 축은 그대로
+    ranked = d._period_probes(src, (1, ["A01", "A02"], "rank"))
+    assert [p["filters"] for p in ranked] == [{"c1_id": ["A01", "A02"], "c3_id": "TOT"}]
+    assert d._period_probes(src, None) == [src]  # 칸 하나 값은 그 칸의 기간으로
+    assert d._period_probes(src, (0, ["T1", "T2"], "sum")) == [src]  # 항목 축은 그대로
+    # 비교 · 합계는 견주는 칸마다 따로 잰다
+    both = d._period_probes(src, (1, ["A01", "A02"], "compare"))
+    assert [p["filters"]["c1_id"] for p in both] == ["A01", "A02"]
+
+
+def test_filled_period_of_compared_cells_ignores_the_cells_not_compared(monkeypatch) -> None:
+    """비교 · 합계는 견주는 칸에 모두 값이 있는 해까지다. 견주지 않는 칸에만 최근 값이 있다고
+    기간 제한을 풀면, 견주는 칸에 값이 없는 해를 골라 '자료 없음'이 된다.
+    순위는 칸마다 값이 있는 만큼 견주므로 견주는 칸들 가운데 가장 늦은 해까지다"""
+    from app.services import lookup
+
+    ends = {"A01": (2015, 2021), "A02": (2016, 2021), "A03": (2015, 2025)}
+
+    def filled(tbl_id, items, filters):
+        codes = dict(filters)["c1_id"]
+        codes = [codes] if isinstance(codes, str) else list(codes)
+        return min(ends[c][0] for c in codes), max(ends[c][1] for c in codes)
+
+    monkeypatch.setattr(d, "_filled_years_db", filled)
+    monkeypatch.setattr(lookup, "_years", lambda src: (2015, 2025))
+    src = {"table": "DT_X", "item_id": "T1", "filters": {"c1_id": "A01"}}
+    # 두 칸 모두 2021년까지: 다른 칸(A03)의 2025년 값에 끌려가지 않는다
+    assert d._filled_years(src, (1, ["A01", "A02"], "compare")) == (2016, 2021)
+    assert d._filled_years(src, (1, ["A01", "A02"], "sum")) == (2016, 2021)
+    # 한 칸이라도 일찍 끝나면 그해까지
+    assert d._filled_years(src, (1, ["A01", "A03"], "compare")) == (2015, 2021)
+    # 순위: 견주는 칸 가운데 표의 마지막 해까지 값이 있는 칸이 있으면 제한하지 않는다
+    assert d._filled_years(src, (1, ["A01", "A03"], "rank")) is None
+    assert d._filled_years(src, (1, ["A01", "A02"], "rank")) == (2015, 2021)
+    # 칸 하나 값은 그 칸의 기간
+    assert d._filled_years(src) == (2015, 2021)
