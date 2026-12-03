@@ -4291,3 +4291,163 @@ def test_filled_period_query_keeps_a_list_of_cells_as_a_list(monkeypatch) -> Non
     assert d._filled_span(src) == (2015, 2021)
     assert seen == {"c1_id": ["A01", "A02"], "c3_id": "T"}
     d._filled_years_db.cache_clear()
+
+
+NATURALIZED = [
+    d.Dim(0, "항목", {"A5": "한국국적"}),
+    d.Dim(1, "행정구역(시군구)별", {"00": "합계", "11": "서울특별시"}),
+    d.Dim(2, "국적별", {"T": "합계", "CN": "중국", "VN": "베트남"}),
+]
+
+
+def test_item_that_is_not_a_person_takes_the_table_subject_as_its_name(
+    fake_table, monkeypatch
+) -> None:
+    fake_table["tables"]["NAT"] = (NATURALIZED, 1, "시군구")
+    fake_table["units"]["NAT"] = ("명", True)
+    title = {"tbl_nm": "이전국적별 한국국적을 취득한 자(계)"}
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: title)
+    spec, why = d.build("NAT", "한국국적 취득한 사람 수", {**BASE, "indicator": "", "term": ""})
+    assert spec is not None, why
+    assert spec["name"] == "한국국적을 취득한 자 수"
+
+
+@pytest.mark.parametrize("table_sex", ["여", None])
+def test_value_of_a_one_sex_table_is_marked_with_that_sex(monkeypatch, table_sex) -> None:
+    spec = {
+        "name": "혼인 귀화자 수",
+        "kind": "count",
+        "note": "",
+        "cells": "",
+        "fixed": {"sex": "계"},
+        "sources": [{"table": "F", "item_id": "A6"}],
+    }
+    seen = []
+
+    async def build(tbl_id, org_id, question, parsed, *args, **kwargs):
+        assert parsed["sex"] is None  # 표에 성별 칸이 없다: 성별을 칸에서 찾으면 값을 못 낸다
+        return spec, None
+
+    async def answer(parsed, trace, question):
+        seen.append(parsed)
+        return {"status": "ok", "answer": "", "parsed": parsed, "result": {"value": 1}}
+
+    monkeypatch.setattr(d, "_build", build)
+    monkeypatch.setattr(d, "band_fit", lambda *args: None)
+    monkeypatch.setattr(d.qa.service, "answer", answer)
+    slots = {"table_sex": table_sex} if table_sex else {}
+    parsed = {**BASE, "sex": table_sex, "year": 2015}
+    asyncio.run(d._try_once("F", None, "혼인 귀화자", parsed, {"dynamic": []}, {}, slots))
+    q = seen[0]
+    used = q["dynamic_spec"]
+    assert q["sex"] == table_sex
+    assert used["fixed"]["sex"] == (table_sex or "계")
+    if table_sex:
+        assert lookup._sources_for_sex(used, "여") and not lookup._sources_for_sex(used, "남")
+    assert "by_sex" not in spec["sources"][0]
+
+
+@pytest.mark.parametrize(
+    ("target", "area"),
+    [
+        ("서울·인천·경기", "서울·인천·경기"),
+        ("제주", "제주"),
+        ("전체", None),  # 전국의 다른 이름으로도 찾아진다
+        ("유학생", None),
+        ("서울·유학생", None),
+        (None, None),
+    ],
+)
+def test_table_area_is_only_a_target_made_of_regions(monkeypatch, target, area) -> None:
+    kinds = {"서울": "시도", "인천": "시도", "경기": "시도", "제주": "시도", "전체": "전국"}
+
+    def resolve(name):
+        kind = kinds.get(name)
+        return {"status": "ok", "kind": kind} if kind else {"status": "unknown_region"}
+
+    monkeypatch.setattr(indicators, "resolve_region", resolve)
+    assert d.table_area(target) == area
+
+
+def test_total_row_of_an_area_table_is_not_called_the_whole_country() -> None:
+    result = {
+        "region": "전국",
+        "split": [{"region": "전국", "value": 1}, {"region": "서울특별시", "value": 2}],
+        "share": {"base": "전국"},
+        "note": "전국",
+    }
+    d.qa.figures.label_area(result, "서울·인천·경기")
+    assert result["region"] == result["split"][0]["region"] == "서울·인천·경기"
+    assert result["share"]["base"] == "서울·인천·경기"
+    assert result["split"][1]["region"] == "서울특별시" and result["note"] == "전국"
+
+
+@pytest.mark.parametrize("sex", ["남", "여"])
+def test_table_scope_gives_the_sex_only_when_it_is_the_asked_one(sex: str) -> None:
+    entry = {"sex": sex, "target": "유학생"}
+    assert d.table_scope(entry, {"sex": sex}) == {"table_target": "유학생", "table_sex": sex}
+    assert d.table_scope(entry, {"sex": None}) == {"table_target": "유학생"}
+
+
+def test_chosen_table_answers_with_its_total_when_no_word_names_a_cell(
+    fake_table, monkeypatch
+) -> None:
+    fake_table["tables"]["NAT"] = (NATURALIZED, 1, "시군구")
+    fake_table["units"]["NAT"] = ("명", True)
+    title = {"tbl_nm": "이전국적별 한국국적을 취득한 자(계)"}
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: title)
+    question = "귀화한 사람 통계 찾아줘"
+    parsed = {**BASE, "indicator": "", "term": ""}
+    assert d.build("NAT", question, parsed) == (None, "질문의 말과 맞는 칸이 없음")
+    spec, why = d.build("NAT", question, parsed, slots={"table_chosen": True})
+    assert spec is not None, why
+    assert spec["sources"][0]["filters"] == {"c2_id": "T"}
+
+
+def test_chosen_table_without_a_total_is_not_answered_by_any_cell(fake_table, monkeypatch) -> None:
+    used = [
+        d.Dim(0, "항목", {"T1": "비율"}),
+        d.Dim(1, "이용 여부", {"0": "사례수", "1": "이용함", "2": "이용 안 함"}),
+    ]
+    fake_table["tables"]["USE"] = (used, None, "전국")
+    fake_table["units"]["USE"] = ("%", False)
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": "이용 여부 - 보건소"})
+    parsed = {**BASE, "indicator": "", "term": "", "regions": []}
+    spec, _ = d.build("USE", "통계 찾아줘", parsed, slots={"table_chosen": True})
+    assert spec is None
+
+
+GROUP_CELLS = [
+    d.Dim(0, "항목", {"A4": "외국인"}),
+    d.Dim(1, "행정구역(시군구)별", {"00": "합계", "11": "서울특별시"}),
+    d.Dim(2, "국적별", {"T": "합계", "CN": "중국", "VN": "베트남"}),
+]
+
+
+@pytest.mark.parametrize(
+    ("title", "group", "name"),
+    [
+        ("한국국적을 가지지 않은 자-기타 외국인(남)", "기타 외국인", "기타 외국인 수"),
+        ("한국국적을 취득한 자-기타(계)(2007~2015)", "기타", "한국국적을 취득한 자 중 기타 수"),
+    ],
+)
+def test_table_of_one_group_is_named_by_that_group(
+    fake_table, monkeypatch, title: str, group: str, name: str
+) -> None:
+    fake_table["tables"]["G"] = (GROUP_CELLS, 1, "시군구")
+    fake_table["units"]["G"] = ("명", True)
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": title})
+    monkeypatch.setattr(indicators, "resolve_region", lambda n: {"status": "unknown_region"})
+    slots = {"table_chosen": True, "table_target": group}
+    spec, why = d.build(
+        "G", "통계 찾아줘", {**BASE, "indicator": "", "term": "", "regions": []}, slots=slots
+    )
+    assert spec is not None, why
+    assert spec["name"] == name and "name_cells" not in spec
+
+
+def test_group_name_keeps_the_narrowed_cell() -> None:
+    title = "한국국적을 가지지 않은 자-기타 외국인(남)"
+    assert d._group_name("기타 외국인", "중국 국적자 수", title, False) == (
+        "기타 외국인 중 중국 국적자 수"
+    )
