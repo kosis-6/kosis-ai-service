@@ -1064,7 +1064,9 @@ def table_choice_options(found: dict) -> list[str]:
 
 CHOICE_SPACE = re.compile(r"[\s,/·.?!]+")
 CHOICE_YEAR = re.compile(r"(?:19|20)\d{2}(?:~(?:19|20)\d{2})?(?:년도?)?판?")
-CHOICE_TAIL = re.compile(r"(?:년도|년|판|해줘|해주세요|괜찮아|이요|어|아|요|으로|로|만)*")
+CHOICE_TAIL = re.compile(
+    r"(?:년도|년|판|부터|까지|에서|사이|해줘|해주세요|괜찮아|이요|어|아|요|으로|로|만)*"
+)
 SEX_CHOICE = {"남": ("남자", "남성"), "여": ("여자", "여성")}
 
 
@@ -1081,7 +1083,7 @@ def is_choice_reply(question: str, options: list[str]) -> bool:
     rest = dialog.ANYTHING.sub(" ", said)
     for word in sorted(filter(None, words), key=len, reverse=True):
         rest = rest.replace(word, " ")
-    rest = CHOICE_YEAR.sub(" ", rest)
+    rest = CHOICE_YEAR.sub(" ", timeref.RECENT_N_YEARS.sub(" ", rest))
     return rest != said and all(CHOICE_TAIL.fullmatch(part) for part in rest.split())
 
 
@@ -3107,7 +3109,7 @@ async def _turn(
             question, state["search_session"], selections, user_id
         )
         if computed := await _after_table_choice(pending, found):
-            return computed, {}, None
+            return computed, _chosen_sources(pending, found), None
         res = table_guide.tables_answer(found)
         res["request_type"] = REPLY
         if table_guide.waiting_choice(found) and (pending or {}).get("original_question"):
@@ -5687,6 +5689,7 @@ async def _after_table_choice(pending: dict | None, found: dict) -> dict | None:
     if not original or not parsed or table_guide.waiting_choice(found):
         return None
     trace: dict = {}
+    parsed = _with_chosen_period(parsed, found)
     try:
         computed = await dynamic_indicator.compute_from_handoff(
             original, parsed, {**found, "table_chosen": True}, trace
@@ -5707,12 +5710,45 @@ async def _after_table_choice(pending: dict | None, found: dict) -> dict | None:
     return res
 
 
+def _chosen_period(found: dict) -> tuple[int | None, int | None, int | None]:
+    """되묻기에서 고르거나 말한 연도 (시작, 끝, 최근 N년의 N). 한 해면 끝은 None"""
+    cond = (found.get("parsed") or {}).get("conditions") or {}
+    return cond.get("year"), cond.get("year_end"), cond.get("recent")
+
+
+def _chosen_sources(pending: dict, found: dict) -> dict[str, str]:
+    """되묻기에서 고른 조건은 기본값이 아니라 사용자가 말한 것이다"""
+    sources = sources_of(pending["original_question"], pending["parsed"])
+    if any(_chosen_period(found)):
+        sources["period"] = "user"
+    if ((found.get("parsed") or {}).get("conditions") or {}).get("sex"):
+        sources["sex"] = "user"
+    return sources
+
+
+def _with_chosen_period(parsed: dict, found: dict) -> dict:
+    """되묻기에서 기간('2007~2015년' · '최근 5년')을 골랐으면 마지막 해의 값 하나가 아니라 그 기간의
+    추이를 본다. 순위 · 비교처럼 보는 방식을 말한 질문은 그대로 둔다"""
+    start, end, recent = _chosen_period(found)
+    if parsed.get("type") not in (*NO_CONDITIONS, "value"):
+        return parsed
+    if recent:
+        return with_recent({**parsed, "type": "value"}, set(), recent)[0]
+    if not (start and end):
+        return parsed
+    return {**parsed, "type": "trend", "year": None, "start_year": start, "end_year": end}
+
+
 def _table_choice_text(parsed: dict, found: dict) -> str:
-    """고른 통계표와, 되묻기에 답하며 말한 연도"""
+    """고른 통계표와, 되묻기에 답하며 고르거나 말한 연도"""
     recs = found.get("recommendations") or [{}]
     text = f"'{recs[0].get('tbl_nm') or '고른'}' 통계표로"
-    year = ((found.get("parsed") or {}).get("conditions") or {}).get("year")
-    return f"{year}년, {text}" if year and year != parsed.get("year") else text
+    start, end, recent = _chosen_period(found)
+    if recent:
+        return f"최근 {recent}년, {text}"
+    if end:
+        return f"{start}~{end}년, {text}"
+    return f"{start}년, {text}" if start and start != parsed.get("year") else text
 
 
 async def _axis_rank(asked: str, parsed: dict, trace: dict) -> dict | None:
