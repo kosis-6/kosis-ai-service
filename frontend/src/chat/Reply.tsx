@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Axis, FamilyChoice, Parsed, Recommendation, SearchResponse } from "../api/types";
+import type { Axis, FamilyChoice, Parsed, Picked, Recommendation, SearchResponse } from "../api/types";
 import { Icon } from "../components/Icon";
 import {
   AXIS_LABELS,
@@ -10,9 +10,11 @@ import {
   memberAnswer,
   metaLine,
   noticeLines,
+  openOptions,
   otherVersions,
   pathText,
   safeUrl,
+  settlePicked,
   splitLinks,
 } from "./format";
 
@@ -89,14 +91,16 @@ export function AltCard({ r, parsed }: { r: Recommendation; parsed?: Parsed }) {
   );
 }
 
-function MemberChoices({ axes, busy, onSend }: { axes: Axis[]; busy: boolean; onSend: Send }) {
-  const [picked, setPicked] = useState<Record<string, string>>(() => {
-    const preset: Record<string, string> = {};
+type MemberProps = { axes: Axis[]; combos?: Picked[]; busy: boolean; onSend: Send };
+
+function MemberChoices({ axes, combos, busy, onSend }: MemberProps) {
+  const [picked, setPicked] = useState<Picked>(() => {
+    const preset: Picked = {};
     for (const a of axes) {
       const o = defaultOption(a);
       if (o) preset[a.axis] = o;
     }
-    return preset;
+    return settlePicked(axes, combos, preset);
   });
   const [sent, setSent] = useState(false);
 
@@ -105,7 +109,7 @@ function MemberChoices({ axes, busy, onSend }: { axes: Axis[]; busy: boolean; on
       const next = { ...prev };
       if (next[axis] === option) delete next[axis];
       else next[axis] = option;
-      return next;
+      return settlePicked(axes, combos, next);
     });
   }
   function send(text: string, selections?: Record<string, string>) {
@@ -120,7 +124,7 @@ function MemberChoices({ axes, busy, onSend }: { axes: Axis[]; busy: boolean; on
         <div className="axis" key={a.axis}>
           <span className="axis-label">{AXIS_LABELS[a.axis] || a.axis}</span>
           <div className="pills">
-            {a.options.map((o) => {
+            {openOptions(axes, combos, picked, a.axis).map((o) => {
               const on = picked[a.axis] === o;
               return (
                 <button
@@ -229,7 +233,9 @@ export function Reply({ data, fullAnswer, busy, onSend, onOthers, onAskAgain }: 
           {`다른 후보 ${recs.length - 1}개 보기  ⌄`}
         </button>
       )}
-      {data.clarify?.level === "member" && <MemberChoices axes={data.clarify.axes} busy={busy} onSend={onSend} />}
+      {data.clarify?.level === "member" && (
+        <MemberChoices axes={data.clarify.axes} combos={data.clarify.combos} busy={busy} onSend={onSend} />
+      )}
       {data.clarify?.level === "family" && (
         <FamilyChoices families={data.clarify.families} busy={busy} onSend={onSend} />
       )}
