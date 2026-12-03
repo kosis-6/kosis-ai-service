@@ -24,7 +24,8 @@ class AskRequest(BaseModel):
     )
     selections: dict[str, str] | None = Field(
         default=None,
-        description="통계표 선택지 버튼으로 고른 값 (family_id / target / sex). /search와 같다",
+        description="통계표 선택지 버튼으로 고른 값 (family_id / target / sex / edition)."
+        " /search와 같다",
     )
     chart_view: ChartViewName | None = Field(
         default=None,
