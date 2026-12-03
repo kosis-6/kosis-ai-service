@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services import agegroup, band, search_llm, synonyms, timeref, vector_search
+from app.services import agegroup, band, indicators, search_llm, synonyms, timeref, vector_search
 from app.services import slots as slot_parser
 from app.services import slots as slots_mod
 
@@ -103,11 +103,16 @@ def norm(value: str) -> str:
 TARGET_PARTS = re.compile(r"[,·/()]|\s및\s")
 
 
+def mentioned_whole(names: list[str], said: str) -> list[str]:
+    """이름 그대로 말한 대상 (더 긴 이름의 일부로만 걸린 것은 뺀다)"""
+    whole = [t for t in names if norm(t) in said]
+    return [t for t in whole if not any(norm(t) in norm(o) and t != o for o in whole)]
+
+
 def mentioned_targets(targets: list[str], said: str) -> list[str]:
     names = [t for t in dict.fromkeys(targets) if t and t != "전체"]
-    whole = [t for t in names if norm(t) in said]
-    if whole:
-        return [t for t in whole if not any(norm(t) in norm(o) and t != o for o in whole)]
+    if whole := mentioned_whole(names, said):
+        return whole
 
     def parts(t: str) -> list[str]:
         return [p for p in (norm(x) for x in TARGET_PARTS.split(t)) if len(p) >= 2]
@@ -203,6 +208,18 @@ def _set_family_last_year(tables: list[dict[str, Any]]) -> None:
         t["family_last_year"] = fam_last.get(t.get("family_id") or t["tbl_id"], t.get("end_year"))
 
 
+def _set_sex_tables(tables: list[dict[str, Any]]) -> None:
+    """성별마다 표가 따로인 통계: 같은 대상 · 같은 판의 성별 → 표 (남 · 여가 다 있을 때만)"""
+    groups: dict[tuple, dict[str, str]] = {}
+    for t in tables:
+        if t.get("sex"):
+            key = (t["family_id"], t["target"], t["edition"])
+            groups.setdefault(key, {}).setdefault(t["sex"], t["tbl_id"])
+    for t in tables:
+        found = groups.get((t.get("family_id"), t.get("target"), t.get("edition"))) or {}
+        t["sex_tables"] = found if t.get("sex") and {"남", "여"} <= found.keys() else None
+
+
 def prepare(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     tables = []
     for r in rows:
@@ -239,6 +256,7 @@ def prepare(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         )
         tables.append(t)
     _set_family_last_year(tables)
+    _set_sex_tables(tables)
     return tables
 
 
@@ -597,6 +615,24 @@ def ground_conditions(slots: dict[str, Any]) -> dict[str, Any]:
     return slots
 
 
+TARGET_MIN = 3
+
+
+def ground_target(slots: dict[str, Any], tables: list[dict[str, Any]]) -> dict[str, Any]:
+    """질문에 통계표 묶음의 대상 이름이 그대로 있는데 조건 뽑기가 놓쳤으면 채운다.
+    대상이 비면 그 대상을 담지 않은 표도 조건에 맞는 표가 된다
+    ('기타 외국인 남자 수' → 외국인 전체를 센 표)"""
+    if slots.get("target") or slots.get("exclude"):
+        return slots
+    names = {t["target"] for t in tables if t.get("target")} - {"전체"}
+    names = {n for n in names if len(norm(n)) >= TARGET_MIN and not indicators.find_regions(n)}
+    found = mentioned_whole(sorted(names), norm(slots.get("question") or ""))
+    said = {norm(w) for w in (slots.get("conditions") or {}).get("items") or []}
+    if len(found) == 1 and norm(found[0]) not in said:
+        slots["target"] = found[0]
+    return slots
+
+
 def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
     c = slots["conditions"]
     out: dict[str, bool] = {}
@@ -642,7 +678,7 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
         out["sex"] = t["has_total"] is not False
     for cls in c["classes"]:
         if cls == "성별":
-            ok = t["sex_coverage"] == "both"
+            ok = t["sex_coverage"] == "both" or bool(t.get("sex_tables"))
         elif cls == "가구주 성별":
             ok = any("가구주" in n and "성" in n for n in t["class_n"])
         else:
@@ -892,6 +928,29 @@ def fold(ranked: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(seen.values())
 
 
+def table_area(target: str | None) -> str | None:
+    """표의 대상이 지역이면 그 이름 ('서울·인천·경기'): 합계가 전국이 아니라 그 지역의 값이다"""
+    parts = [p for p in TARGET_PARTS.split(target or "") if p.strip()]
+    found = [indicators.resolve_region(p) for p in parts]
+    # '전체'도 전국의 다른 이름으로 찾아진다: 지역을 좁힌 표가 아니다
+    narrowed = all(r.get("status") == "ok" and r.get("kind") != "전국" for r in found)
+    return target if found and narrowed else None
+
+
+TABLES_WANTED = re.compile(r"통계|자료|데이터|현황")
+
+
+def unasked_area(table: dict[str, Any], slots: dict[str, Any]) -> bool:
+    """수를 묻는 질문이 지역을 말하지 않았는데 일부 지역만 담은 표인가.
+    통계표를 찾는 질문이면 지역마다 나눈 표도 후보다"""
+    question = slots.get("question") or ""
+    if not table.get("target") or slots["conditions"].get("region") or slots.get("target"):
+        return False
+    if TABLES_WANTED.search(question) or indicators.find_regions(question):
+        return False
+    return table_area(table["target"]) is not None
+
+
 def family_axes(rows: list[dict[str, Any]]) -> dict[str, list[str]]:
     def options(key: str) -> list[str]:
         values = {r[key] for r in rows if r[key] is not None}
@@ -1039,6 +1098,9 @@ def find(
             "reason": "질문에 맞는 통계표를 찾지 못했습니다",
         }
 
+    near = families[:TOP_FAMILIES]
+    asked = [f for f in near if not unasked_area(f["table"], slots)] or near
+    families[:TOP_FAMILIES] = [*asked, *(f for f in near if f not in asked)]
     top = families[0]
     others = [_family_brief(f) for f in families[1:TOP_FAMILIES]]
     result["other_families"] = others
@@ -1062,10 +1124,10 @@ def find(
                 for f in same[:17]
             ]  # fmt: skip
             return {**result, "status": "ambiguous", "reason": REGION_ASK}
-    if len(families) > 1 and top["score"] - families[1]["score"] < gap:
+    if len(asked) > 1 and top["score"] - asked[1]["score"] < gap:
         # 점수가 거의 같은 묶음은 사용자에게 거기서 거기로 보여 되묻지 않는다.
         # 조건 ✘가 적고 ✔가 많은 묶음을 고르고, 같으면 점수 순 (= 원래 1위)
-        close = [f for f in families[:TOP_FAMILIES] if top["score"] - f["score"] < gap]
+        close = [f for f in asked if top["score"] - f["score"] < gap]
         best = max(close, key=_condition_fit)
         result["close_families"] = [
             {"family_id": f["table"]["family_id"], "family_name": f["table"]["family_name"],
@@ -1228,6 +1290,7 @@ async def search(
     ground_conditions(slots)
     ready = max(parsed_at, embedded_at)
     tables = await load_tables()
+    ground_target(slots, tables)
     result = find(
         tables, slots, allow_clarify, dense, scope_by_llm=vector_search.get_settings().llm_pick
     )
