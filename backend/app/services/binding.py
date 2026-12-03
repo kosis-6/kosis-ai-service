@@ -194,6 +194,8 @@ def bind(
             out.bound.append(Bound("sex", sex, "value", sex_dim.no, [code], [sex_dim.codes[code]]))
         elif sex == "여" and search.FEMALE_ONLY_TABLE.search(name_n):
             out.bound.append(Bound("sex", sex, "table", note="표 전체가 여성"))
+        elif (slots or {}).get("table_sex") == sex:
+            out.bound.append(Bound("sex", sex, "table", note="표 전체가 그 성별"))
         else:
             out.unbound.append(Unbound("sex", sex, "표에 성별 구분이 없음"))
 
