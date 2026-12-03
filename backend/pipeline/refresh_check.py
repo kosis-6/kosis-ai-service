@@ -370,6 +370,12 @@ async def run_nightly() -> None:
 
 
 async def _safe_check() -> None:
+    from pipeline import catalog_sync
+
+    try:
+        await catalog_sync.sync()
+    except Exception:  # noqa: BLE001 - 새 표 찾기가 실패해도 적재된 표는 확인한다
+        logger.exception("새 표 찾기 실패")
     try:
         await check_all()
     except Exception:  # noqa: BLE001 - 확인이 실패해도 적재 프로세스는 계속 돈다

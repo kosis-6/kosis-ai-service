@@ -11,6 +11,7 @@
 캐시: data/embeddings/{모델}__{문서구성}.npy / .ids
       (노트북 notebooks/embedding_compare.ipynb와 같은 파일)
       표 ID가 모두 들어 있으면 다시 계산하지 않는다. 표 순서는 달라도 된다.
+      캐시에 없는 표가 있으면 DB에서 검색 문서가 같은 벡터를 먼저 쓰고 나머지만 계산한다.
 
 출력: table_embeddings (tbl_id, model, preset, document, embedding vector(1024))
       table_meta에서 다시 만들 수 있으므로 실행할 때마다 새로 만든다.
@@ -96,22 +97,65 @@ def embed(model: str, docs: list[str]) -> np.ndarray:
     return raw / np.linalg.norm(raw, axis=1, keepdims=True)
 
 
+def stored_vectors(url: str, model: str, preset: str) -> dict[str, tuple[str, np.ndarray]]:
+    """지금 DB에 있는 검색 문서와 벡터. KOSIS 목록에서 찾아 넣은 표는 캐시 파일에 없다"""
+    import psycopg
+
+    with psycopg.connect(url) as conn:
+        if conn.execute("SELECT to_regclass('catalog.table_embeddings')").fetchone()[0] is None:
+            return {}
+        rows = conn.execute(
+            "SELECT tbl_id, document, embedding::real[] FROM catalog.table_embeddings"
+            " WHERE model = %s AND preset = %s",
+            [model, preset],
+        ).fetchall()
+    return {tbl_id: (doc, np.array(v, dtype=np.float32)) for tbl_id, doc, v in rows}
+
+
 def vectors_for(
-    tables: list[dict[str, Any]], model: str, preset: str
+    tables: list[dict[str, Any]], model: str, preset: str, url: str | None = None
 ) -> tuple[list[str], np.ndarray, str]:
     ids = [t["tbl_id"] for t in tables]
     docs = [build(t, preset) for t in tables]
     cached = load_cache(model, preset, ids)
     if cached is not None:
         return docs, cached, f"캐시 {cache_path(model, preset).relative_to(ROOT)}"
+    stored = stored_vectors(url, model, preset) if url else {}
+    found = {
+        tbl_id: stored[tbl_id][1]
+        for tbl_id, doc in zip(ids, docs, strict=True)
+        if tbl_id in stored and stored[tbl_id][0] == doc
+    }
+    todo = [n for n, tbl_id in enumerate(ids) if tbl_id not in found]
+    if not todo:
+        return docs, np.array([found[i] for i in ids], dtype=np.float32), "DB에 있던 벡터"
     start = time.perf_counter()
-    vectors = embed(model, docs)
+    for n, vector in zip(todo, embed(model, [docs[n] for n in todo]), strict=True):
+        found[ids[n]] = vector
+    vectors = np.array([found[i] for i in ids], dtype=np.float32)
     save_cache(model, preset, ids, vectors)
-    return docs, vectors, f"계산 {time.perf_counter() - start:.0f}초 → 캐시 저장"
+    seconds = time.perf_counter() - start
+    return docs, vectors, f"{len(todo)}개 계산 {seconds:.0f}초 → 캐시 저장"
 
 
 def vector_literal(v: np.ndarray) -> str:
     return "[" + ",".join(f"{x:.7g}" for x in v) + "]"
+
+
+def upsert(
+    conn: Any, ids: list[str], docs: list[str], vectors: np.ndarray, model: str, preset: str
+) -> None:
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO catalog.table_embeddings (tbl_id, model, preset, document, embedding)"
+            " VALUES (%s, %s, %s, %s, %s::vector)"
+            " ON CONFLICT (tbl_id) DO UPDATE SET model = EXCLUDED.model, preset = EXCLUDED.preset,"
+            " document = EXCLUDED.document, embedding = EXCLUDED.embedding",
+            [
+                (tbl_id, model, preset, doc, vector_literal(v))
+                for tbl_id, doc, v in zip(ids, docs, vectors, strict=True)
+            ],
+        )
 
 
 def load(
@@ -157,7 +201,8 @@ def main() -> int:
         if not tables:
             print("table_meta가 비어 있음. pipeline.load_catalog를 먼저 실행", file=sys.stderr)
             return 1
-    docs, vectors, source = vectors_for(tables, args.model, args.preset)
+    url = None if args.dry_run else database_url()
+    docs, vectors, source = vectors_for(tables, args.model, args.preset, url)
     print(f"{args.model} · {args.preset} · 표 {len(tables)}개 · {vectors.shape} · {source}")
     if vectors.shape != (len(tables), DIM):
         print(f"벡터 크기가 ({len(tables)}, {DIM})이 아님", file=sys.stderr)
