@@ -8,7 +8,7 @@ import re
 import time
 from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from sqlalchemy import text
@@ -2722,52 +2722,37 @@ async def _turn(
         trace: dict = {}
         reverse_birth_ratio = qa.BIRTH_RATIO_OPPOSITE.get(state["conditions"].get("indicator"))
         if reverse_birth_ratio and BIRTH_RATIO_REVERSE_REPLY.fullmatch(question):
-            delta = {
-                "request_type": CHANGE,
-                "changes": {"indicator": reverse_birth_ratio, "sex": "계"},
-                "chart": None,
-                "unclear": None,
-            }
+            delta = _change({"indicator": reverse_birth_ratio, "sex": "계"})
         elif reverse_birth_ratio and (reply := BIRTH_RATIO_COUNT_REPLY.fullmatch(question)):
-            delta = {
-                "request_type": CHANGE,
-                "changes": {"birth_ratio_base": qa.birth_ratio_count(reply["count"])},
-                "chart": None,
-                "unclear": None,
-            }
+            delta = _change({"birth_ratio_base": qa.birth_ratio_count(reply["count"])})
         elif year_reply := YEAR_ONLY_REPLY.fullmatch(question):
-            delta = {
-                "request_type": CHANGE,
-                "changes": {"year": int(year_reply[1])},
-                "chart": None,
-                "unclear": None,
-            }
+            delta = _change({"year": int(year_reply[1])})
             flow.add("후속 질문", "연도 변경", f"{year_reply[1]}년")
         elif months := month_reply(question):
-            delta = {"request_type": CHANGE, "changes": months, "chart": None, "unclear": None}
+            delta = _change(months)
             flow.add("후속 질문", "달 변경", str(months))
         elif period_length_reply(question) or recent_trend_reply(question, state["conditions"]):
             # 기간 길이는 아래 recent_years가 읽어 '자료 마지막 해까지 N년'으로 바꾼다
-            delta = {"request_type": CHANGE, "changes": {}, "chart": None, "unclear": None}
+            delta = _change({})
             flow.add("후속 질문", "기간 길이 변경", f"{recent_years(question)}년")
         elif order := order_changes(question, state["conditions"]):
-            delta = {"request_type": CHANGE, "changes": order, "chart": None, "unclear": None}
+            delta = _change(order)
             flow.add("후속 질문", "순위 순서 변경", "낮은 순" if order["ascending"] else "높은 순")
         elif scope := await asyncio.to_thread(rank_scope_changes, question, state["conditions"]):
-            delta = {"request_type": CHANGE, "changes": scope, "chart": None, "unclear": None}
+            delta = _change(scope)
             flow.add("후속 질문", "목록 범위", scope.get("within") or scope.get("sido"))
         elif ages := await asyncio.to_thread(age_only_changes, question, state["conditions"]):
-            delta = {"request_type": CHANGE, "changes": ages, "chart": None, "unclear": None}
+            delta = _change(ages)
             label = ", ".join(indicators.age_label(band) for band in ages["ages"])
             flow.add("후속 질문", "연령 변경", label)
         elif composition_request(question):
             delta = parse_delta('{"request_type": "change", "changes": {"type": "composition"}}')
         elif split := await asyncio.to_thread(region_split_changes, question, state["conditions"]):
-            delta = {"request_type": CHANGE, "changes": split, "chart": None, "unclear": None}
+            delta = _change(split)
         elif region_only := region_only or await asyncio.to_thread(
             region_only_changes, question, state["conditions"]
         ):
-            delta = {"request_type": CHANGE, "changes": region_only, "chart": None, "unclear": None}
+            delta = _change(region_only)
         else:
             # 차트 말과 조건이 섞인 말은 조건 부분만 변경 추출에 준다. 섞인 채로 주면 HCX가
             # '그림 바꾸기'로 읽어 조건을 버리거나('남성만 막대로') 새 질문으로 읽는다.
@@ -3135,12 +3120,7 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
         kind, trace, parsed = res.get("request_type"), res.get("trace") or {}, res.get("parsed")
         computed = await dynamic_indicator.cached_answer(searched, parsed or {}, trace)
         if computed is not None:
-            res.clear()
-            res.update(computed)
-            if not res.get("clarification"):
-                res["chart"] = charts.build(res.get("result"))
-            res["request_type"], res["question"], res["search_session"] = kind, asked, sid
-            await _attach_cards(res, asked)
+            await _replace_answer(res, computed, asked, sid=sid, chart="unless_clarify")
             return
         try:
             found = _keep(await table_guide.find_tables(searched, sid, None, user_id))
@@ -3154,13 +3134,10 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
         except Exception:
             logger.exception("동적 지표 계산 실패")
             computed = None
-        res.clear()
         if computed is not None:
-            res.update(computed)
-            res["chart"] = charts.build(res.get("result"))
-            res["request_type"], res["question"], res["search_session"] = kind, asked, sid
-            await _attach_cards(res, asked)
+            await _replace_answer(res, computed, asked, sid=sid)
             return
+        res.clear()
         try:
             pair = (
                 None
@@ -3227,13 +3204,7 @@ async def _table_for_asked_year(
         "by": "tables_first",
         "reason": "changed_condition",
     }
-    kind = res.get("request_type")
-    res.clear()
-    res.update(computed)
-    res["chart"] = charts.build(res.get("result"))
-    await _attach_cards(res, asked)
-    res.setdefault("trace", trace)
-    res["request_type"], res["question"], res["search_session"] = kind, asked, sid
+    await _replace_answer(res, computed, asked, sid=sid)
     return True
 
 
@@ -3327,12 +3298,9 @@ async def _search_after(
                 "by": TABLES,
                 "reason": res.get("status"),
             }
-            kind = res.get("request_type")
-            res.clear()
-            res.update(table_guide.tables_answer(found, {"parsed": parsed}))
+            tables = table_guide.tables_answer(found, {"parsed": parsed})
+            _swap_answer(res, tables, asked, sid=sid, trace=trace)
             res["answer"] = f"{head}\n{res['answer']}"
-            res["trace"] = trace
-            res["request_type"], res["question"], res["search_session"] = kind, asked, sid
             return True
         if found.get("status") in ("ok", "partial_match") and recs:
             res["tables"] = {"status": "ok", "recommendations": recs}
@@ -3345,14 +3313,9 @@ async def _search_after(
         "by": computed.get("status"),
         "reason": res.get("status"),
     }
-    kind = res.get("request_type")
-    res.clear()
-    res.update(computed)
-    if not res.get("clarification"):
-        res["chart"] = charts.build(res.get("result"))
-        await _attach_cards(res, asked)
-    res.setdefault("trace", trace)
-    res["request_type"], res["question"], res["search_session"] = kind, asked, sid
+    await _replace_answer(
+        res, computed, asked, sid=sid, chart="unless_clarify", cards="unless_clarify"
+    )
     return True
 
 
@@ -3535,23 +3498,99 @@ async def _cross_dynamic(res: dict, state: dict | None, asked: str, user_id: int
             qa._add_yearly_change(r)
             qa._add_trend_facts(r)
         r["asked"] = {**(q.get("asked") or {}), "top": q.get("top")}
-    request_type = res.get("request_type")
-    res.clear()
-    res.update(
-        {
-            "status": result.get("status"),
-            "answer": f"{qa.summary(result)}\n\n{qa.render(result)}".strip(),
-            "parsed": {**parsed, "cross": c.as_dict()},
-            "result": result,
-            "sources": qa.sources(result),
-            "trace": trace,
-            "chart": charts.build(result) if result.get("status") == "ok" else None,
-        }
-    )
-    res["request_type"], res["question"], res["search_session"] = request_type, asked, sid
-    if result.get("status") == "ok":
-        await _attach_cards(res, asked)
+    new = {
+        "status": result.get("status"),
+        "answer": f"{qa.summary(result)}\n\n{qa.render(result)}".strip(),
+        "parsed": {**parsed, "cross": c.as_dict()},
+        "result": result,
+        "sources": qa.sources(result),
+    }
+    await _replace_answer(res, new, asked, sid=sid, chart="if_ok", cards="if_ok", trace=trace)
     return True
+
+
+def _change(changes: dict) -> dict:
+    """이어 묻기 규칙이 잡은 조건 변경 (차트 · 모호함 없음)"""
+    return {"request_type": CHANGE, "changes": changes, "chart": None, "unclear": None}
+
+
+# 갈아 끼운 답에 앞 기록을 채울 때 옮기지 않는 키: 뒤 단계(판정 고리 · 다음 턴)가 판단에 읽는다.
+# 옮기면 답이 바뀔 수 있어 새 답의 것만 둔다
+_DECIDING_TRACE_KEYS = frozenset(
+    {
+        "dynamic",
+        "handoff",
+        "answer_judge",
+        "refusal",
+        "restate",
+        "instruction_request",
+        "plan_cache",
+        "plan_cache_candidates",
+        "by",
+        "repick",
+        "_partial",
+        "dynamic_kept",
+        "search_session_id",
+    }
+)
+# 차트 · 카드를 붙이는 때: 늘 · 되묻기가 아니면 · 값이 ok 일 때만(아니면 차트 None) · 안 붙임
+Attach = Literal["always", "unless_clarify", "if_ok", "never"]
+
+
+def _swap_answer(
+    res: dict, new: dict, asked: str, *, sid: str | None = None, trace: dict | None = None
+) -> None:
+    """res 를 새 답으로 갈아 끼운다 (res 를 바꾸고 None). 질문 종류(request_type)는 그대로 둔다.
+    차트 · 카드는 붙이지 않는다 (붙이려면 _replace_answer).
+    sid    있으면 search_session 으로 넣는다 (다음 턴이 표 찾기를 이어받게)
+    trace  주면 그 기록으로 둔다 (표 목록 답처럼 새 답에 요청 기록을 붙일 때).
+           안 주면 새 답의 기록을 쓰되, 새 답에 기록이 없으면 앞 기록을 쓴다.
+    어느 쪽이든 앞 기록에만 있는 키(질문 해석 · replaced 등)는 채워 넣는다. 계산 단계가 표마다
+    따로 만든 기록(sub)을 새 답이 들고 와 앞 단계 기록이 사라지던 것을 막는다.
+    판단에 읽는 키(_DECIDING_TRACE_KEYS)는 채우지 않는다 (답이 바뀌지 않게)"""
+    kind, before = res.get("request_type"), res.get("trace")
+    res.clear()
+    res.update(new)
+    if trace is not None:
+        res["trace"] = trace
+    elif "trace" not in res and before is not None:
+        res["trace"] = before
+    after = res.get("trace")
+    if isinstance(before, dict) and isinstance(after, dict) and after is not before:
+        for key, value in before.items():
+            if key not in _DECIDING_TRACE_KEYS:
+                after.setdefault(key, value)
+    res["request_type"], res["question"] = kind, asked
+    if sid is not None:
+        res["search_session"] = sid
+
+
+async def _replace_answer(
+    res: dict,
+    new: dict,
+    asked: str,
+    *,
+    sid: str | None = None,
+    chart: Attach = "always",
+    cards: Attach = "always",
+    trace: dict | None = None,
+) -> None:
+    """_swap_answer 로 갈아 끼우고 차트 · 카드를 붙인다 (chart · cards 는 붙이는 때)"""
+    _swap_answer(res, new, asked, sid=sid, trace=trace)
+
+    def wanted(when: Attach) -> bool:
+        if when == "unless_clarify":
+            return not res.get("clarification")
+        if when == "if_ok":
+            return (res.get("result") or {}).get("status") == "ok"
+        return when == "always"
+
+    if wanted(chart):
+        res["chart"] = charts.build(res.get("result"))
+    elif chart == "if_ok":
+        res["chart"] = None
+    if wanted(cards):
+        await _attach_cards(res, asked)
 
 
 async def _attach_cards(res: dict, asked: str) -> None:
@@ -4151,7 +4190,6 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
     (#292 의 '거부된 값은 답변 불가'는 받지 않음 — 11/30 세진: 안전장치 B · keep_first 유지)"""
     attempts = record.get("attempts") or []
     real = [a for a in attempts if a.get("how") not in (None, "give_up", "timeout")]
-    kind = res.get("request_type")
     if record.get("keep_first"):
         asked_back, real = None, []  # 되묻기 · 답변 불가로 바꾸지 않고 아래 '처음 답 + 주의'로
     if record.get("entry") == NO_VALUE_ENTRY and asked_back is None:
@@ -4163,9 +4201,7 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
     if asked_back is not None:
         record["end"] = {"how": how, "case": "되묻기"}
         flow.add("고리 끝", "되묻기", f"{how}: 다시 계산이 낸 되묻기를 전달")
-        res.clear()
-        res.update(asked_back)
-        res["request_type"], res["question"] = kind, asked
+        _swap_answer(res, asked_back, asked)
         res.setdefault("trace", {})["answer_judge"] = record
         return
     if _disclosed_missed(res, record.get("first") or {}):
@@ -4184,9 +4220,7 @@ def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked:
         )  # fmt: skip
         why = f"답 판정 뒤 다시 계산 {len(real)}회 모두 값 없음 ({how}, 마지막 {last or '-'})"
         again = _refusal_answer(res, code, why)
-        res.clear()
-        res.update(again)
-        res["request_type"], res["question"] = kind, asked
+        _swap_answer(res, again, asked)
         res.setdefault("trace", {})["answer_judge"] = record
         return
     record["end"] = {"how": how, "case": "처음 답 + 주의"}
@@ -4363,7 +4397,6 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             return
     shown, asked = judge_question(res, state, question)
     original = res.get("question") or question  # 응답의 question 은 사용자 말 그대로
-    kind = res.get("request_type")
     if failure is None:
         progress.now(progress.CHECK)
         first = await answer_judge.verdict(shown, res.get("parsed"), res.get("result"))
@@ -4411,9 +4444,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         why = f"답 판정: {first.get('reason')} · {first.get('missing') or '-'}"
         flow.add("답변 불가 사유", code, why)
         refused = _refusal_answer(res, code, why)
-        res.clear()
-        res.update(refused)
-        res["request_type"], res["question"] = kind, original
+        _swap_answer(res, refused, original)
         res.setdefault("trace", {})["answer_judge"] = record
         return
     if first["verdict"] != "retry":
@@ -4587,13 +4618,9 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
             "attempt": len(attempts),
         }
         flow.add("다시 계산", "ok", f"{how}: {lead(again.get('answer') or '')}")
-        kind = res.get("request_type")
-        res.clear()
-        res.update(again)
+        await _replace_answer(res, again, original, cards="never")
+        await _attach_cards(res, asked)  # 카드는 고쳐 물은 말(asked)로, 질문은 처음 말(original)
         res.setdefault("trace", {})["answer_judge"] = record
-        res["chart"] = charts.build(res.get("result"))
-        await _attach_cards(res, asked)
-        res["request_type"], res["question"] = kind, original
         return
 
 
@@ -4621,12 +4648,7 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
     parsed = res.get("parsed") or {}
     found = None
     if parsed.get("rank_axis") and (axis := await _axis_rank(asked, parsed, trace)):
-        kind = res.get("request_type")
-        res.clear()
-        res.update(axis)
-        res["chart"] = charts.build(res.get("result"))
-        await _attach_cards(res, asked)
-        res["request_type"], res["question"], res["search_session"] = kind, asked, sid
+        await _replace_answer(res, axis, asked, sid=sid)
         return True
     if parsed.get("also_asked") and res.get("status") == "ok":
         return await _with_also_asked(res, parsed, asked, sid, user_id, trace)
@@ -4677,17 +4699,13 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
         "answer": lead(res.get("answer") or ""),
         "by": (computed or {}).get("status") or "tables",
     }
-    kind = res.get("request_type")
-    res.clear()
     if computed is not None:
-        res.update(computed)
-        if not res.get("clarification"):
-            res["chart"] = charts.build(res.get("result"))
-            await _attach_cards(res, asked)
+        await _replace_answer(
+            res, computed, asked, sid=sid, chart="unless_clarify", cards="unless_clarify"
+        )
     else:
-        res.update(table_guide.tables_answer(found, {"parsed": parsed}))
-        res["trace"] = trace
-    res["request_type"], res["question"], res["search_session"] = kind, asked, sid
+        tables = table_guide.tables_answer(found, {"parsed": parsed})
+        _swap_answer(res, tables, asked, sid=sid, trace=trace)
     return True
 
 
@@ -4760,12 +4778,7 @@ async def _with_also_asked(
         res["answer"] = f"{res.get('answer') or ''}\n※ {_also_asked_note(also, found)}"
         res["also_missing"] = also  # 한쪽만 답함: 보고서에 담지 않는다 (figure.reportable)
         return False
-    kind = res.get("request_type")
-    res.clear()
-    res.update(both)
-    res["chart"] = charts.build(res.get("result"))
-    await _attach_cards(res, asked)
-    res["request_type"], res["question"], res["search_session"] = kind, asked, sid
+    await _replace_answer(res, both, asked, sid=sid)
     return True
 
 
@@ -4900,12 +4913,7 @@ async def _fill_missing(
         else None
     )
     if both is not None:
-        kind = res.get("request_type")
-        res.clear()
-        res.update(both)
-        res["chart"] = charts.build(res.get("result"))
-        await _attach_cards(res, asked)
-        res["request_type"], res["question"], res["search_session"] = kind, asked, sid
+        await _replace_answer(res, both, asked, sid=sid)
     for span, found in missed:
         res["answer"] = f"{res.get('answer') or ''}\n※ {_also_asked_note(span, found)}"
         res["also_missing"] = res.get("also_missing") or span
