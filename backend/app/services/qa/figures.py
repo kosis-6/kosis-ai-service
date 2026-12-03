@@ -910,6 +910,19 @@ def _leaves(result):
     return [leaf for p in result["split"] for leaf in _leaves(p)]
 
 
+def label_area(value, area):
+    """표가 한 권역만 담으면 합계 행은 전국이 아니다: 결과에 적힌 '전국'을 그 권역 이름으로"""
+    if isinstance(value, list):
+        for v in value:
+            label_area(v, area)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if k in ("region", "base") and v == "전국":
+                value[k] = area
+            else:
+                label_area(v, area)
+
+
 def _sum_regions(result, q):
     if result.get("status") != "ok":
         return result
