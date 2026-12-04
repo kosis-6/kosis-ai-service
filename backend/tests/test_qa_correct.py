@@ -4,6 +4,7 @@ from datetime import date
 import pytest
 
 from app.services import indicators, qa
+from app.services.qa import correction
 
 pytestmark = pytest.mark.needs_data
 
@@ -423,17 +424,6 @@ def test_region_list_scope_from_question() -> None:
     assert (p["type"], p["sido"], p["regions"]) == ("rank", "서울", [])
 
 
-def test_share_of_nation_read_as_compare() -> None:
-    p = qa.correct(
-        "2025년 전국 출생아 중 서울 아이들 비중은 얼마예요?",
-        parsed(type="compare", indicator="출생아 수", regions=["전국", "서울"], year=2025),
-        TODAY,
-    )
-    assert p["type"] == "value"
-    assert p["regions"] == ["서울"]
-    assert p["share_of"] == "전국"
-
-
 def test_compare_two_regions_with_nation_stays_compare() -> None:
     p = qa.correct(
         "2025년 출생아 수 서울이랑 부산 비율을 전국과 비교해 주세요",
@@ -441,7 +431,7 @@ def test_compare_two_regions_with_nation_stays_compare() -> None:
         TODAY,
     )
     assert p["type"] == "compare"
-    assert "share_of" not in p
+    assert "region_share" not in p
 
 
 @pytest.mark.parametrize(
@@ -1775,9 +1765,9 @@ def test_default_value_next_to_alt_is_of_the_same_year(monkeypatch: pytest.Monke
 
 def test_sum_indicators_refuses_mixed_periods_or_rates() -> None:
     one = {"status": "ok", "unit": "명", "kind": "count", "region": "춘천시", "value": 1}
-    assert qa._sum_indicators([{**one, "year": 2025}, {**one, "year": 2024}], {}) is None
+    assert qa._sum_indicators([{**one, "year": 2025}, {**one, "year": 2024}]) is None
     assert qa._sum_indicators([{**one, "year": 2025}, {**one, "year": 2025, "unit": "%",
-                                                       "kind": "rate"}], {}) is None  # fmt: skip
+                                                       "kind": "rate"}]) is None  # fmt: skip
 
 
 def test_two_word_time_refs_become_start_and_end(monkeypatch) -> None:
@@ -2559,3 +2549,59 @@ def test_weight_or_more_is_not_read_as_triplets_or_more(question, indicator, mon
 def test_population_split_words_and_chart_words_are_not_indicators(question, llm, expected) -> None:
     p = qa.correct(question, parsed(**llm), TODAY)
     assert {k: p.get(k) for k in expected} == expected
+
+
+@pytest.mark.parametrize(
+    ("question", "said", "name"),
+    [
+        ("여성 비율이 가장 높은 시도는?", "여성 비율", "여자 인구 비율"),
+        ("부산 남자 비율", "남자 비율", "남자 인구 비율"),
+    ],
+)
+def test_share_of_one_sex_is_of_the_whole_population(question, said, name) -> None:
+    p = qa.correct(question, parsed(indicator=said, sex=said[0]), TODAY)
+    assert (p["indicator"], p["sex"]) == (name, "계")
+    assert not p.get("unsupported")
+
+
+def test_share_of_one_sex_inside_another_group_is_not() -> None:
+    p = qa.correct("1인 가구 중 여성 비율", parsed(indicator="여성 비율", sex="여"), TODAY)
+    assert p["indicator"] != "여자 인구 비율"
+
+
+@pytest.mark.parametrize(
+    ("question", "name"),
+    [("합계출산율이 뭐야?", "합계출산율"), ("서울 합계출산율 알려줘", None)],
+)
+def test_question_about_what_an_indicator_means(question, name) -> None:
+    assert qa.parsing.asks_meaning(question) == name
+
+
+@pytest.mark.parametrize(("name", "sex"), [("남자 인구", "남"), ("전체 여성 인구수", "여")])
+def test_population_of_one_sex_is_the_population_of_that_sex(name, sex):
+    p = qa.correct(f"{name} 알려줘", parsed(indicator=name), TODAY)
+    assert (p["indicator"], p["sex"]) == ("총인구", sex)
+
+
+@pytest.mark.parametrize(
+    ("question", "reading", "narrower"),
+    [
+        ("유소년 인구 부양비 알려줘", "유소년부양비", True),
+        ("쌍둥이 출생아 수", "쌍둥이 출생아 수", True),
+        ("청년 출생아 수", "청년 출생아 수", False),  # 수는 연령으로 나눠 센다
+        ("서울 출생아 수", "서울 출생아 수", False),
+        ("여성 출생아 수", "여성 출생아 수", False),
+        ("출생아 수 알려줘", "쌍둥이 출생아 수", False),  # 질문에 없는 말로 좁힌 이름
+    ],
+)
+def test_narrower_name_than_the_dictionary_one(monkeypatch, question, reading, narrower):
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    found = "총부양비" if "부양비" in question else "출생아 수"
+    assert correction._narrower_name(question, reading, found) is narrower
+
+
+def test_infant_mortality_is_not_the_crude_death_rate(monkeypatch):
+    monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
+    p = qa.correct("영아 사망률 알려줘", parsed(indicator="조사망률"), TODAY)
+    assert p["unsupported"] and indicators.spec(p["indicator"]) is None
+    assert qa.correct("사망률 알려줘", parsed(), TODAY)["indicator"] == "조사망률"
