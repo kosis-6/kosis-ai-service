@@ -788,11 +788,15 @@ def wants_other_statistics(question: str) -> bool:
     wanted = STATS_WANTED.search(question)
     if not wanted or says_context(question):
         return False
-    said = question[: wanted.start()]
+    return len(_unknown_subjects(question[: wanted.start()])) >= (1 if wanted["find"] else 2)
+
+
+def _unknown_subjects(said: str) -> list[str]:
+    """볼 통계를 가리키는 낱말 가운데 사전 지표의 이름이 아닌 것"""
     compact = "".join(said.split())
     known = [compact[start:end] for start, end, _ in indicators.find_in_text(said)]
     words = [dynamic_indicator.JOSA_TAIL.sub("", w) for w in re.findall(r"[가-힣]+", said)]
-    subject = [
+    return [
         w
         for w in words
         if len(w) >= 2
@@ -801,7 +805,44 @@ def wants_other_statistics(question: str) -> bool:
         and not any(w in name or name in w for name in known)
         and _is_subject(w)
     ]
-    return len(subject) >= (1 if wanted["find"] else 2)
+
+
+COUNT_ASKED = re.compile(
+    r"(?:인구|수|건수|비율|비중|[가-힣]율|[가-힣]률)(?:은|는|이|가)?\s*(?:[?.!~]|$)"
+)
+
+
+ASK_VERB = re.compile(r"^(?:알려|보여|찾아|궁금|말해|구해|계산|비교)")
+
+
+def asked_by_name(question: str, parsed: dict) -> dict:
+    """값을 못 낸 질문을 사전 지표로 읽었지만 그 지표가 담지 못한 말이 있으면('통학 인구' → 총인구)
+    지표를 질문에서 말한 이름으로 바꾼 조건: 이어 묻기('서울은?')가 사전 지표로 답하지 않게 한다"""
+    if parsed.get("grounded") is not False or not indicators.spec(parsed.get("indicator") or ""):
+        return parsed
+    words = [w.strip("?.!~,") for w in question.split()]
+    words = [
+        w
+        for w in words
+        if w
+        and not has_period(w)
+        and not indicators.find_regions(w)
+        and not ASKING_WORD.match(w)
+        and not ASK_VERB.match(w)
+        and not SEX_WORDS.search(w)
+    ]
+    name = re.sub(r"(?:은|는)$", "", " ".join(words))
+    kept = {k: v for k, v in parsed.items() if k not in PREV_ROUTE}
+    return {**kept, "indicator": "", "term": name} if name else parsed
+
+
+def names_other_statistics(question: str, conditions: dict) -> bool:
+    """앞 답의 지표에 없는 통계를 세는 말이나 기간과 함께 말했나
+    ('통근 인구' 뒤의 '2025년 통학 인구'): 바꿀 조건을 되물을 말이 아니라 새 질문이다"""
+    if says_context(question) or not (COUNT_ASKED.search(question) or has_period(question)):
+        return False
+    now = "".join(str(conditions.get(k) or "") for k in ("indicator", "term")).replace(" ", "")
+    return any(w not in now for w in _unknown_subjects(question))
 
 
 CONTEXT_WORDS = re.compile(r"같이|추가|빼|빼고|제외|대신|그대로|거기|거기에|보다|도\s")
@@ -1280,7 +1321,9 @@ def sex_view_changes(question: str, state: dict) -> dict | None:
         people = indicators.canonical_name(conditions.get("indicator") or "") == "총인구"
         return {"type": "composition", "by": qa.patterns.AGE_SEX} if people else None
     # 남자만 본 뒤의 '남녀로 나눠줘'도 나눈다
-    splits = qa.computing._splits_by_sex({**conditions, "sex": "계"})
+    splits = dynamic_indicator.survey_by_sex(
+        conditions.get("dynamic_spec")
+    ) or qa.computing._splits_by_sex({**conditions, "sex": "계"})
     return {"split_sex": True} if splits else None
 
 
@@ -1379,6 +1422,18 @@ def region_only_changes(question: str, conditions: dict) -> dict | None:
     if len(regions) > 1 and not _several_places(regions, rest):
         return None
     return {"regions": {"op": "add" if ALSO.match(rest) else "set", "value": regions}}
+
+
+SEX_REPLY = re.compile(
+    r"(?:그럼|그러면|그리고)?\s*(?P<sex>[남여])(?:자|성)(?:들)?(?:만|은|는)?\s*"
+    r"(?:(?:보여|알려)\s*줘요?|어때요?)?\s*[?.!~]*"
+)
+
+
+def sex_only_changes(question: str, conditions: dict) -> dict | None:
+    """성별만 바꾸자는 말이면 그 변경 ('여자는?')"""
+    said = SEX_REPLY.fullmatch(question.strip())
+    return {"sex": said["sex"]} if said and conditions.get("type") else None
 
 
 def rank_scope_changes(question: str, conditions: dict) -> dict | None:
@@ -2497,6 +2552,18 @@ async def _answer(conditions: dict, trace: dict | None = None, question: str = "
 CELL_FILTER = re.compile(r"c(\d+)_id")
 
 
+async def _survey_by_sex(conditions: dict, question: str, trace: dict) -> dict | None:
+    """조사 문항 답에서 성별만 바꾸거나 남녀로 나눠 물음: 같은 표의 그 성별 응답 비율로 답한다"""
+    spec = conditions.get("dynamic_spec")
+    if not dynamic_indicator.survey_by_sex(spec):
+        return None
+    res = await run_in_threadpool(dynamic_indicator.parts_answer, conditions, spec, question)
+    if res.get("status") != "ok":
+        return None
+    res.update(trace=trace, chart=charts.build(res["result"]))
+    return res
+
+
 async def _other_sex_table(conditions: dict, trace: dict) -> dict | None:
     """성별마다 표가 따로인 통계('…(남)' · '…(여)')에서 성별만 바꿔 물음: 짝이 되는 표의 같은 칸으로
     답한다. 표를 다시 찾으면 이름이 비슷한 다른 통계가 잡힌다. 짝이 없으면 None"""
@@ -3108,6 +3175,8 @@ async def _turn(
         found = await table_guide.find_tables(
             question, state["search_session"], selections, user_id
         )
+        if not table_guide.waiting_choice(found):
+            pending = await _with_understanding(pending)
         if computed := await _after_table_choice(pending, found):
             return computed, _chosen_sources(pending, found), None
         res = table_guide.tables_answer(found)
@@ -3142,6 +3211,7 @@ async def _turn(
     region_only = None
     if usable and (state.get("last") or {}).get("status") == TABLES:
         region_only = await asyncio.to_thread(region_only_changes, question, state["conditions"])
+        region_only = region_only or sex_only_changes(question, state["conditions"])
         usable = region_only is not None
     if not usable and summary_request(question):
         if ((state or {}).get("last") or {}).get("answer"):
@@ -3328,6 +3398,20 @@ async def _turn(
                 and await asyncio.to_thread(asks_other_people, question, state["conditions"])
             ):
                 delta["request_type"] = NEW
+            now = state["conditions"].get("indicator") or ""
+            if (
+                delta["request_type"] == CHANGE
+                and delta["changes"].get("indicator") in (None, now)
+                and dynamic_indicator.one_of_joined(question, now)
+            ):
+                # '통근·통학 인구' 뒤의 '서울 통근하는 사람 수': 앞 지표의 지역만 바꾼 것이 아니다
+                flow.add("후속 질문", NEW, "앞 지표가 합친 둘 중 하나만 물음")
+                delta["request_type"] = NEW
+            if delta["unclear"] and await asyncio.to_thread(
+                names_other_statistics, question, state["conditions"]
+            ):
+                flow.add("후속 질문", NEW, "앞 답에 없는 통계를 스스로 말함")
+                delta.update(request_type=NEW, unclear=None)
             if delta["request_type"] == CHANGE and asks_new_view(question, delta["changes"]):
                 # '시도별 출생아 수 순위는?': 지표와 보는 방식(순위 · 추이 …)을 함께 말했는데 변경
                 # 추출이 유형을 놓쳤다. 앞 조건에 지표만 바꿔 넣으면 앞 질문의 모양(값 · 묶음)으로
@@ -3432,7 +3516,9 @@ async def _turn(
                                 k: v for k, v in conditions.items() if k not in PREV_ROUTE
                             }
                         if changed == {"sex"}:
-                            res = await _other_sex_table(conditions, trace)
+                            res = await _survey_by_sex(
+                                conditions, question, trace
+                            ) or await _other_sex_table(conditions, trace)
                         res = res or await _answer(conditions, trace, question if gated else "")
                         if gated and (res.get("parsed") or {}).get("gate_reasons"):
                             # 변경 추출이 사전 지표로 바꿔 넣었는데 사용자의 말에 그 지표가
@@ -3492,7 +3578,7 @@ async def _turn(
     return await _new(question, state)
 
 
-PREV_ROUTE = ("grounded", "ungrounded_by", "gate_reasons", "dynamic_spec")
+PREV_ROUTE = ("grounded", "ungrounded_by", "gate_reasons", "other_cell", "dynamic_spec")
 
 
 def _dict_swap(changes: dict, conditions: dict) -> bool:
@@ -3625,6 +3711,8 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
             and parsed.get("type") not in NO_CONDITIONS
             and (parsed.get("term") or parsed.get("indicator"))
         )
+        if numeric:
+            parsed = asked_by_name(res.get("question") or question, parsed)
         found = res.get("tables")
         last = {
             "status": res.get("status"),
@@ -3654,7 +3742,10 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
             **_kept_report_agent(prev),
         }
     asked = res.get("question") or question
-    conditions = effective(res.get("parsed") or {}, res.get("result") or {})
+    parsed = res.get("parsed") or {}
+    if res.get("status") in UNCOMPUTED:
+        parsed = asked_by_name(asked, parsed)
+    conditions = effective(parsed, res.get("result") or {})
     if unconfirmed := conditions.pop("ungrounded_region", None):
         conditions["regions"] = [r for r in conditions.get("regions") or [] if r != unconfirmed]
         if conditions.get("sido") == unconfirmed:
@@ -5421,9 +5512,11 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
 
 def _exact_over_alternative(res: dict, computed: dict | None) -> bool:
     """사전 답은 물은 조건 그대로 값을 냈는데 다른 표는 조건을 바꿔서야(대안 답변) 값을 냈는가.
-    그러면 사전 답을 둔다 ('중년층 인구': 사전 40~64세 값 · 표 40~59세 대안)"""
+    그러면 사전 답을 둔다 ('중년층 인구': 사전 40~64세 값 · 표 40~59세 대안).
+    물은 칸이 아닌 다른 칸의 사전 값은 물은 조건 그대로가 아니다 ('혼인 귀화자' → 귀화자 전체)"""
     return (
         res.get("status") == "ok"
+        and not (res.get("parsed") or {}).get("other_cell")
         and not substitute.common_change(res.get("result"))
         and (computed or {}).get("status") == "ok"
         and bool(substitute.common_change((computed or {}).get("result")))
@@ -5681,6 +5774,18 @@ def _also_asked_note(also: str, found: dict | None) -> str:
 
 
 TABLE_CHOICE = "table_choice"  # 되묻기에서 고른 통계표로 낸 답: 고른 것을 판정에 보일 말
+
+
+async def _with_understanding(pending: dict | None) -> dict | None:
+    """'… 통계 있어?'처럼 표만 찾은 질문은 질문 이해를 거치지 않았다: 고른 표로 계산하도록 채운다"""
+    if not (pending and pending.get("original_question")) or pending.get("parsed"):
+        return pending
+    try:
+        parsed = await qa.understanding.understand(pending["original_question"])
+    except Exception:
+        logger.exception("고른 표로 계산할 질문 이해 실패")
+        return pending
+    return pending if parsed.get("type") == "parse_error" else {**pending, "parsed": parsed}
 
 
 async def _after_table_choice(pending: dict | None, found: dict) -> dict | None:
