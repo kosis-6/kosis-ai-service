@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { bundleBody, chartSvg } from "./report";
+import type { MapShape } from "./maps";
+import { bundleBody, mapLevels } from "./report";
+import { axisTicks, chartSvg } from "./reportChart";
 import type { Report } from "./reports";
 
 const report = (over: Partial<NonNullable<Report["content"]>> = {}): Report => ({
@@ -108,10 +110,90 @@ describe("보고서의 새 보기", () => {
     expect(svg).not.toMatch(/(width|height)="-/);
   });
 
-  it("지도 보기는 보고서에서 지역별 막대로 그리고 그렇다고 밝힌다", () => {
-    const svg = chartSvg({ type: "bar", view: "map", title: "t", unit: "명", category: "지역", rows: [{ label: "서울특별시", value: 1 }] });
-    expect(svg).toContain("지도 대신 지역별 막대");
-    expect(svg.match(/<rect /g)).toHaveLength(1);
+  const square = (code: string, name: string, x: number) => ({ code, name, d: `M${x} 0L${x + 10} 0 ${x + 10} 10 ${x} 10Z` });
+  const sido: MapShape = {
+    level: "시도", viewBox: "0 0 100 100", source: "행정경계 출처",
+    regions: [square("11", "서울특별시", 0), square("26", "부산광역시", 20), square("51", "강원특별자치도", 40)],
+  };
+  const map = { level: "시도" as const, rows: [{ label: "서울특별시", value: 5 }, { label: "강원도", value: 2 }] };
+  const mapped = { type: "bar" as const, view: "map" as const, title: "t", unit: "명", category: "지역", rows: map.rows, map };
+
+  it("지도 보기는 지역마다 칠한 지도로 그리고, 값이 없는 지역과 경계 출처를 밝힌다", () => {
+    const svg = chartSvg(mapped, { 시도: sido });
+    expect(svg.match(/<path /g)).toHaveLength(3);
+    expect(svg).toContain("강원특별자치도: 2 명"); // 예전 이름도 지금 지도의 자리에
+    expect(svg).toContain("자료 없음");
+    expect(svg).toContain("행정경계 출처");
+  });
+
+  it("지도 경계를 불러오지 못하면 지역별 막대로 그린다", () => {
+    const svg = chartSvg(mapped);
+    expect(svg).not.toContain("<path ");
+    expect(svg.match(/<rect /g)).toHaveLength(2);
+  });
+
+  it("지도로 그릴 그래프가 있을 때만 그 경계를 먼저 불러오게 한다", () => {
+    expect(mapLevels(report({ charts: [mapped, mapped] }))).toEqual(["시도"]);
+    expect(mapLevels(report({ charts: [{ ...mapped, view: "bar" }] }))).toEqual([]);
+  });
+
+  const shares = { type: "parts" as const, title: "구성비", unit: "%", category: "항목", count_unit: "가구", rows: [{ label: "1인", value: 60, count: 6 }, { label: "2인", value: 40, count: 4 }] };
+
+  it("원그래프로 본 구성비는 원그래프로, 막대로 본 구성비는 나눈 막대 하나로 그린다", () => {
+    const pie = chartSvg({ ...shares, view: "pie" });
+    expect(pie.match(/<circle /g)).toHaveLength(2);
+    expect(pie).toContain("60% · 6가구");
+    const bar = chartSvg(shares);
+    expect(bar).not.toContain("<circle ");
+    expect(bar.match(/height="44" fill/g)).toHaveLength(2);
+  });
+
+  it("항목이 많은 구성비를 원그래프로 보면 묶은 조각으로 그린다", () => {
+    const rows = Array.from({ length: 7 }, (_, i) => ({ label: `${i + 1}인`, value: 100 / 7 }));
+    const pie = [{ label: "1인", value: 60 }, { label: "그 밖 6개", value: 40 }];
+    const svg = chartSvg({ ...shares, type: "bar", view: "pie", rows, pie, note: "전체 7개 중 일부만 그렸습니다." });
+    expect(svg.match(/<circle /g)).toHaveLength(2);
+    expect(svg).toContain("그 밖 6개");
+    expect(svg).not.toContain("일부만");
+  });
+
+  it("한 조각이 100%인 원그래프도 그린다", () => {
+    const svg = chartSvg({ ...shares, view: "pie", rows: [{ label: "전체", value: 100 }] });
+    expect(svg.match(/<circle /g)).toHaveLength(1);
+    expect(svg).not.toContain("NaN");
+  });
+
+  it("꺾은선의 세로축은 값의 범위에 맞추고, 막대의 세로축은 0부터 둔다", () => {
+    expect(axisTicks([9_267_084, 9_857_426], false)[0]).toBeGreaterThan(9_000_000);
+    expect(axisTicks([9_267_084, 9_857_426], true)[0]).toBe(0);
+    expect(axisTicks([0.632, 0.836], false).every((t) => String(t).length <= 5)).toBe(true);
+    expect(axisTicks([3, 3], false).length).toBeGreaterThan(1);
+  });
+});
+
+describe("보고서의 전체 요약", () => {
+  it("제목 다음에 개요와 전체 요약을 두고, 비교 그래프를 결과별 내용 앞에 싣는다", () => {
+    const html = bundleBody(report({
+      scope: [{ name: "대상 지역", value: "서울 · 부산" }],
+      overview: [{ text: "첫 문장입니다." }, { text: "둘째 문장입니다." }],
+      charts: [{ type: "bar", title: "총인구 비교", unit: "명", category: "지역", rows: [{ label: "서울", value: 2 }, { label: "부산", value: 1 }] }],
+    }), new Date());
+    const order = ["서울 · 부산", "<h2>전체 요약</h2>", "첫 문장입니다. 둘째 문장입니다.", "<h2>핵심 수치</h2>", "<h2>주요 결과</h2>", "총인구 비교", "<h2>결과별 내용</h2>"].map((t) => html.indexOf(t));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+
+  it("전체 요약이 없는 예전 보고서도 그대로 열린다", () => {
+    const html = bundleBody(report(), new Date());
+    expect(html).not.toContain("전체 요약");
+    expect(html).toContain("<h2>요약</h2>");
+  });
+
+  it("지역이 아닌 칸끼리 견준 결과는 그 분류 이름으로 표를 만들고, 핵심 수치에 1위를 쓴다", () => {
+    const figure = { kind: "compare", label: "2025년 전국 1인 가구", unit: "가구", axis: "연령대", rows: [{ label: "20대", value: 3 }, { label: "70세 이상", value: 5 }] };
+    const html = bundleBody(report({ items: [{ id: "r1", turn_id: 1, question: "q", figure }] }), new Date());
+    expect(html).toContain("<th>연령대</th>");
+    expect(html).toContain("<dd>1위 70세 이상 5가구</dd>");
   });
 });
 
