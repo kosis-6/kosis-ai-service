@@ -2,17 +2,11 @@
 
 from datetime import date
 
-from app.services import (
-    analysis,
-    flow,
-    indicators,
-    lookup,
-    slots,
-    timeref,
-)
+from app.services import analysis, flow, indicators, lookup, timeref
 from app.services.josa import josa
 from app.services.qa import computing, wording
 from app.services.qa.patterns import LATEST_KINDS, MOVE_REASONS, _josa, _ro
+from app.services.retrieval import slots
 
 
 def _rank_by_change(q, hi):
