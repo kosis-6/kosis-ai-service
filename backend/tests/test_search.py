@@ -1,7 +1,7 @@
 import pytest
 
-from app.services import search as se
-from app.services import slots as sl
+from app.services.retrieval import search as se
+from app.services.retrieval import slots as sl
 
 
 def _t(tbl_id: str, name: str, start: int, end: int, family: str, **extra) -> dict:
@@ -361,7 +361,7 @@ def test_recency_bonus_only_for_timeless_questions(monkeypatch) -> None:
 def test_adapter_scores_match_reference() -> None:
     import numpy as np
 
-    from app.services import vector_search as vs
+    from app.services.retrieval import vector_search as vs
 
     rng = np.random.default_rng(0)
     base = rng.normal(size=(5, 8)).astype(np.float32)
@@ -385,7 +385,7 @@ def test_adapter_scores_match_reference() -> None:
 def test_llm_pick_review_switches_family_and_rejects(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     tables = se.prepare(
         [
@@ -437,7 +437,7 @@ def test_target_in_survey_path_passes_and_soft_penalty_is_small() -> None:
 def test_llm_pick_filter_mode_keeps_ranking(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     tables = se.prepare(
         [
@@ -487,7 +487,7 @@ def test_question_ending_does_not_fire_dictionary() -> None:
 def test_llm_resolve_mode_settles_clarify_but_keeps_decided_results(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     tables = se.prepare(
         [
@@ -514,7 +514,7 @@ def test_llm_resolve_mode_settles_clarify_but_keeps_decided_results(monkeypatch)
 def test_llm_pick_decided_mode_switches_only_when_not_asking(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     tables = se.prepare(
         [
@@ -548,7 +548,7 @@ def test_llm_pick_decided_mode_switches_only_when_not_asking(monkeypatch) -> Non
 def test_llm_pick_does_not_replace_the_region_question(monkeypatch, mode: str) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     tables = se.prepare(
         [
@@ -578,7 +578,7 @@ def test_llm_pick_does_not_replace_the_region_question(monkeypatch, mode: str) -
 
 
 def test_llm_pick_mode_follows_the_search_llm_unless_set(monkeypatch) -> None:
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     settings = lp.get_settings()
     monkeypatch.setattr(settings, "llm_pick_mode", None, raising=False)
@@ -593,9 +593,9 @@ def test_llm_pick_mode_follows_the_search_llm_unless_set(monkeypatch) -> None:
 def test_llm_pick_asks_each_llm_with_its_own_prompt_at_temperature_zero(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
     from app.services import search_llm
     from app.services.hcx_client import ChatResult, HcxClient
+    from app.services.retrieval import llm_pick as lp
 
     seen = []
 
@@ -630,8 +630,8 @@ def test_scope_by_llm_skips_threshold_rejection() -> None:
 def test_search_runs_end_to_end_with_stubs(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
-    from app.services import slots as sl
+    from app.services.retrieval import llm_pick as lp
+    from app.services.retrieval import slots as sl
 
     tables = se.prepare(
         [_t("A1", "인구 - 시도", 2015, 2025, "FA"), _t("B1", "혼인 - 시도", 2015, 2025, "FB")]
@@ -662,7 +662,7 @@ def test_search_runs_end_to_end_with_stubs(monkeypatch) -> None:
 def test_llm_match_none_rejects_and_partial_keeps(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     tables = se.prepare([_t("A1", "인구 - 시도", 2015, 2025, "FA")])
     base = se.find(tables, _slots("인구", "인구"), dense=[0.9])
@@ -684,7 +684,7 @@ def test_llm_match_none_rejects_and_partial_keeps(monkeypatch) -> None:
 def test_llm_resolve_ignores_member_not_mentioned(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     family = se.prepare(_naturalized())
     base = {
@@ -739,7 +739,7 @@ def test_survey_population_penalty_and_class_via_items() -> None:
 def test_off_domain_word_rejects_without_llm(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     tables = se.prepare(
         [_t("A1", "인구동태건수 및 동태율 추이(출생,사망,혼인,이혼)", 1970, 2025, "FA")]
@@ -779,7 +779,7 @@ def test_mentioned_targets_by_part() -> None:
 def test_embedding_failure_leaves_scope_to_llm(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     tables = se.prepare(
         [
@@ -860,7 +860,7 @@ def test_recency_counts_latest_census_as_current() -> None:
 
 
 def test_negation_lists_exclude_every_item() -> None:
-    from app.services import slots as sl
+    from app.services.retrieval import slots as sl
 
     assert sl.negated_words("서울이랑 부산 말고 시도별 인구") == ["서울", "부산"]
     assert sl.negated_words("서울, 부산, 대구 빼고 인구") == ["서울", "부산", "대구"]
@@ -878,8 +878,8 @@ def test_negation_lists_exclude_every_item() -> None:
 
 
 def test_negation_anin_excludes_word_but_keeps_negated_dictionary_entry() -> None:
-    from app.services import slots as sl
     from app.services import synonyms
+    from app.services.retrieval import slots as sl
 
     assert sl.negated_words("작년에 한국 귀화자가 아닌 외국인이 몇 명 있었어") == ["귀화자가"]
     assert sl.negated_words("외국인 중 유학생 외의 사람") == ["유학생"]
@@ -896,7 +896,7 @@ def test_negation_anin_excludes_word_but_keeps_negated_dictionary_entry() -> Non
 
 
 def test_city_suffix_sido_is_sido_level() -> None:
-    from app.services import slots as sl
+    from app.services.retrieval import slots as sl
 
     s = sl.empty_slots("세종시 2013년 나이별 성별 인구 알려줘")
     s["conditions"]["region"] = "세종시"
@@ -979,7 +979,7 @@ def test_class_alias_age_hits_single_year_age_axis() -> None:
 
 
 def test_llm_exclude_is_verified_against_question() -> None:
-    from app.services import slots as sl
+    from app.services.retrieval import slots as sl
 
     def run(q, llm):
         return sl.correct(q, sl.normalize(q, {"topic": "외국인", "exclude": llm}))
@@ -996,7 +996,7 @@ def test_llm_exclude_is_verified_against_question() -> None:
 
 
 def test_negation_shared_modifier_and_digits() -> None:
-    from app.services import slots as sl
+    from app.services.retrieval import slots as sl
 
     assert sl.negated_words("외국인 남편 말고 외국인 아내랑 결혼한 건수") == ["남편"]
     assert sl.negated_words("1인가구 말고 가구원 수별 가구 수") == ["1인가구"]
@@ -1266,9 +1266,9 @@ def test_husband_and_wife_items_count_as_sex_values() -> None:
 def test_llm_pick_uses_hcx_rules_when_gemma_is_down(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
     from app.services import search_llm
     from app.services.hcx_client import ChatResult, HcxClient, HcxError
+    from app.services.retrieval import llm_pick as lp
 
     tables = se.prepare(
         [
@@ -1434,7 +1434,7 @@ def test_dict_terms_skip_short_common_words() -> None:
 
 
 def test_trust_exact_drops_word_marks_only_when_the_review_says_exact() -> None:
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     def result(match: str, failed: list[str], **extra) -> dict:
         checks = {"item:20대": True, **{k: False for k in failed}}
@@ -1488,7 +1488,7 @@ def _divorce_tables() -> list[dict]:
 
 
 def test_siblings_are_same_survey_tables_whose_names_differ_by_a_word() -> None:
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     wife, husband, part, by_age, other_survey = _divorce_tables()
     near = lp.siblings(wife, [wife, husband, part, by_age, other_survey])
@@ -1507,7 +1507,7 @@ def _picked(tbl_id: str, llm: str | None = "gemma", status: str = "ok") -> dict:
 def test_with_together_adds_the_split_table_without_changing_the_pick(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     tables = _divorce_tables()
     asked: list[list[str]] = []
@@ -1527,7 +1527,7 @@ def test_with_together_adds_the_split_table_without_changing_the_pick(monkeypatc
 def test_with_together_skips_when_it_should_not_ask(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     tables = _divorce_tables()
 
@@ -1548,7 +1548,7 @@ def test_with_together_skips_when_it_should_not_ask(monkeypatch) -> None:
 def test_with_together_failure_keeps_the_answer(monkeypatch) -> None:
     import asyncio
 
-    from app.services import llm_pick as lp
+    from app.services.retrieval import llm_pick as lp
 
     async def broken(question, picked, others):
         raise RuntimeError("서버 없음")
