@@ -4,7 +4,11 @@ import copy
 import re
 from typing import Any
 
-from app.services import ask_followup, dynamic_indicator, indicators, qa, timeref
+from app.services import qa
+from app.services.ask import ask_followup
+from app.services.language import timeref
+from app.services.statistics import indicators
+from app.services.table_binding import dynamic_indicator
 
 TYPES = {"value", "trend", "compare", "rank", "composition"}
 

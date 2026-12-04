@@ -3,8 +3,9 @@
 
 import re
 
-from app.services import analysis, cross_indicator, indicators, lookup
+from app.services.calculation import analysis, cross_indicator
 from app.services.qa import grounding, measures, patterns
+from app.services.statistics import indicators, lookup
 
 NATION = {"label": "전국", "members": ["전국"]}
 TYPES = ("value", "compare", "trend", "composition", "rank")

@@ -7,9 +7,12 @@ import pytest
 os.environ.setdefault("API_DOCS", "true")
 
 from app.core import stats_db
-from app.services import ask_session, indicators, population_latest, qa, rephrase, search_llm
+from app.services import qa
+from app.services.ask import ask_session, rephrase
+from app.services.llm import search_llm
 from app.services.observability import admin_audit
 from app.services.retrieval import llm_pick
+from app.services.statistics import indicators, population_latest
 
 # 표 검토 '주제 없음'의 사유 분류(LLM) 원래 함수: 그 동작을 보는 테스트만 다시 쓴다
 REAL_CONDITION_ONLY = llm_pick._condition_only
@@ -101,7 +104,7 @@ def real_condition_only(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_cell_llm(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.services import cell_pick
+    from app.services.table_binding import cell_pick
 
     async def judge(question, understanding, tbl_nm, groups):
         return {"fits": "아니오", "picks": {}, "reason": "테스트"}, "test"
@@ -112,7 +115,7 @@ def no_cell_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def no_composite_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     """복합 판별(Gemma)은 테스트에서 늘 '단순' (네트워크 없이). 복합 경로는 test_composite 몫"""
-    from app.services import composite
+    from app.services.calculation import composite
 
     async def gate(question):
         return {"composite": False, "why": "테스트"}
@@ -124,7 +127,7 @@ def no_composite_gate(monkeypatch: pytest.MonkeyPatch) -> None:
 def no_talk_split_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     """대화 정리 말 나누기(LLM)는 테스트에서 부르지 않는다 (None → 예전 정규식 규칙). 나누기 경로는
     test_ask_session 의 talk_split 테스트가 직접 바꿔 본다"""
-    from app.services import ask_session
+    from app.services.ask import ask_session
 
     async def split(question, trace):
         return None
@@ -147,7 +150,7 @@ def real_rephrase(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def no_dict_meaning_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     """사전 지름길의 뜻 대조(Gemma)는 테스트에서 늘 '같음' (네트워크 없이)"""
-    from app.services import dict_binding
+    from app.services.table_binding import dict_binding
 
     async def same(question, understanding, spec):
         return {"same": True, "why": "테스트"}
@@ -157,7 +160,7 @@ def no_dict_meaning_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_recell_llm(monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.services import recell
+    from app.services.table_binding import recell
 
     async def judge(text):
         return {"picks": []}, "test"

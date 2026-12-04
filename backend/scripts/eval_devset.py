@@ -24,7 +24,7 @@ def load_golden(path: Path) -> list[dict[str, str]]:
 
 
 def _memory_sessions() -> None:
-    from app.services import ask_session
+    from app.services.ask import ask_session
 
     store: dict[str, Any] = {}
 
@@ -46,7 +46,7 @@ def _memory_sessions() -> None:
 
 
 async def _turn(session_id: str | None, question: str) -> dict[str, Any]:
-    from app.services import ask_session
+    from app.services.ask import ask_session
 
     try:
         return await ask_session.handle(session_id, question)
@@ -64,7 +64,7 @@ async def run_case(row: dict[str, str]) -> tuple[dict, dict | None, int]:
 
 
 def flow_columns(g: dg.Grade, first: dict, final: dict | None) -> dict[str, str]:
-    from app.services import flow
+    from app.services.observability import flow
 
     turns = [("첫 질문", first), ("되묻기 답", final)] if final else [("", first)]
     texts = []
@@ -97,7 +97,7 @@ STAGE_NAMES = {
 
 
 def llm_columns(first: dict, final: dict | None) -> dict[str, Any]:
-    from app.services import llm_calls
+    from app.services.llm import llm_calls
 
     turns = [t for t in (first, final) if t]
     if not any("llm_calls" in (t.get("trace") or {}) for t in turns):

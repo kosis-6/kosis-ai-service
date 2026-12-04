@@ -8,17 +8,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from app.core.stats_db import StatsTableMissing
-from app.services import (
-    agegroup,
-    ask_followup,
-    flow,
-    indicators,
-    load_queue,
-    lookup,
-    progress,
-    substitute,
-    table_cache,
-)
+from app.services.ask import ask_followup
+from app.services.language import agegroup
+from app.services.observability import flow, progress
 from app.services.qa import (
     computing,
     correction,
@@ -30,6 +22,8 @@ from app.services.qa import (
 )
 from app.services.qa.patterns import PERIOD_KINDS, SUPPRESSED_GUIDE, SUPPRESSED_WHY
 from app.services.retrieval import slots
+from app.services.review import substitute
+from app.services.statistics import indicators, load_queue, lookup, table_cache
 
 RECENT_WORDS = re.compile(r"최근|최신|현재|요즘|요새|지금|올해|금년")
 
@@ -162,7 +156,7 @@ def _suppressed(result: dict, flags: list | None) -> dict:
     (dynamic_indicator.suppressed_answer 와 같은 말). flags 는 lookup._empty_marks 가 값 없는 칸마다
     남긴 표시(없는 행 · 표시 없는 빈 칸은 None). 하나라도 X 가 아니거나 값이 있으면 그대로 둔다:
     X 칸과 그냥 빈 칸이 섞인 답을 통째로 비공개라 하지 않게 (11/30 #291 리뷰)"""
-    from app.services.dynamic_indicator import has_values
+    from app.services.table_binding.dynamic_indicator import has_values
 
     if not flags or any(f != "X" for f in flags) or result.get("status") != "ok":
         return result
@@ -225,7 +219,7 @@ async def answer(parsed, trace=None, question=""):
     if not parsed.get("dynamic_spec"):
         flow.add("사전 계산", result.get("status"), flow_result(result))
         from app.core.config import get_settings
-        from app.services.dynamic_indicator import has_values
+        from app.services.table_binding.dynamic_indicator import has_values
 
         months = parsed.get("months") or parsed.get("months_each")
         unpublished = result.get("status") == "out_of_range" and result.get("latest_month")
@@ -258,7 +252,7 @@ async def answer(parsed, trace=None, question=""):
             and (not changed or age_changed)
         )
         if (gate or settings.binding_dict_shadow) and result.get("status") == "ok" and question:
-            from app.services import dict_binding
+            from app.services.table_binding import dict_binding
 
             # 지표 여럿을 지표마다 계산한 답은 물은 대상마다 그 지표의 표에 견준다
             check = (

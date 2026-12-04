@@ -4,7 +4,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.schemas.ask import ChartViewName
-from app.services.conversations import TITLE_MAX
+from app.services.ask.conversations import TITLE_MAX
 
 
 class ConversationRead(BaseModel):

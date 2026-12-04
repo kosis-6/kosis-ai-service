@@ -20,8 +20,8 @@ from app.agent import report_tools as tools
 from app.agent.plan import NOT_POPULATION
 from app.agent.report_router import agent_state
 from app.prompts import report_agent as prompt
-from app.services import llm_calls, llm_json, search_llm
-from app.services.josa import josa
+from app.services.language.josa import josa
+from app.services.llm import llm_calls, llm_json, search_llm
 from app.services.reporting import reports
 
 logger = logging.getLogger(__name__)
@@ -523,7 +523,7 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     elif ctx.written and end.get("end") != "ask_user" and (ctx.report or {}).get("content"):
         # 이번 요청에서 만든 보고서는 그 글을 답으로 보인다 (코드가 만든 문장이라 숫자 검사에 걸리지
         # 않는다). 11/29: 만들어 놓고도 LLM 말의 숫자가 걸려 "처리했어요"만 보였다
-        from app.services.ask_session import report_text
+        from app.services.ask.ask_session import report_text
 
         lead = answer if answer in CODE_LEADS else WROTE
         answer = lead + "\n\n" + report_text(ctx.report["content"])

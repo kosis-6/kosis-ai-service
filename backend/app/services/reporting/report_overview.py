@@ -7,8 +7,8 @@
 import re
 from typing import Any
 
-from app.services import charts, figure
-from app.services.josa import josa, ro
+from app.services.language.josa import josa, ro
+from app.services.presentation import charts, figure
 from app.services.reporting import report_compare
 
 DEFAULT_TITLE = "통계 분석 보고서"  # 사용자가 제목을 정하지 않은 보고서

@@ -9,7 +9,7 @@
 
 import re
 
-from app.services import figure
+from app.services.presentation import figure
 from app.services.reporting import report_compare
 
 MIN_SAME = 3

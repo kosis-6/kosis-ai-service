@@ -10,8 +10,8 @@ import copy
 import re
 from typing import Any
 
-from app.services import agegroup
-from app.services import plan_exec as pe
+from app.services.calculation import plan_exec as pe
+from app.services.language import agegroup
 
 YEAR_EXPR = re.compile(r"^(?:(?:19|20)\d{2}|latest(?:-\d{1,2})?)$")
 # get.years 에만: 구간 "latest-4~latest" · "2016~2020" (그 사이 모든 해, aggregate over years 용)
@@ -194,7 +194,7 @@ STATED_HOW = {
 def stated_how(question: str) -> str | None:
     """질문이 직접 말한 두 값의 연산 (차이 · 비율 · 합). 말하지 않았거나 둘 이상이면 None.
     지표 이름 속의 말('합계출산율'의 합계, '고령인구 비율'의 비율)은 연산이 아니라 뺀다"""
-    from app.services import indicators
+    from app.services.statistics import indicators
 
     text = re.sub(r"\s+", "", question)  # find_in_text 의 위치는 공백을 뺀 문장 기준
     for start, end, _ in sorted(indicators.find_in_text(question) or [], reverse=True):

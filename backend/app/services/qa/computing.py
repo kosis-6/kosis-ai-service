@@ -6,8 +6,10 @@ from uuid import uuid4
 
 from app.core.config import get_settings
 from app.core.stats_db import StatsTableMissing
-from app.services import agegroup, cross_indicator, flow, indicators, lookup, substitute
-from app.services.josa import josa, ro
+from app.services.calculation import cross_indicator
+from app.services.language import agegroup
+from app.services.language.josa import josa, ro
+from app.services.observability import flow
 from app.services.qa import correction, figures, grouped, parsing, region_share, wording
 from app.services.qa.patterns import (
     AGE_DECADE_PART,
@@ -25,6 +27,8 @@ from app.services.qa.patterns import (
     _josa,
 )
 from app.services.retrieval import slots
+from app.services.review import substitute
+from app.services.statistics import indicators, lookup
 
 logger = logging.getLogger(__name__)
 

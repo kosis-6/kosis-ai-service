@@ -48,8 +48,8 @@ RETRY_WAITS = (30, 60, 120)  # HCX 호출 한도(429)에 걸리면 기다렸다 
 
 
 async def ask(sid: str | None, text_: str, user_id: int) -> dict:
-    from app.services import ask_session
-    from app.services.hcx_client import HcxError
+    from app.services.ask import ask_session
+    from app.services.llm.hcx_client import HcxError
 
     for wait in (*RETRY_WAITS, None):
         try:

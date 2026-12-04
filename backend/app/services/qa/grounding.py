@@ -2,7 +2,7 @@
 
 import re
 
-from app.services import agegroup, indicators, lookup
+from app.services.language import agegroup
 from app.services.qa import parsing, patterns
 from app.services.qa.patterns import (
     AGE_DECADE,
@@ -37,6 +37,7 @@ from app.services.qa.patterns import (
     SUM_WORDS,
 )
 from app.services.retrieval import slots
+from app.services.statistics import indicators, lookup
 
 
 def _districts_not_province(question, parsed, fix):

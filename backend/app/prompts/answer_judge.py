@@ -1,4 +1,4 @@
-"""답 판정 (ANSWER_JUDGE=true 일 때만 쓴다, app/services/answer_judge.py)
+"""답 판정 (ANSWER_JUDGE=true 일 때만 쓴다, app/services/review/answer_judge.py)
 
 답이 나간 뒤 Gemma 1회가 "이 답이 질문이 물은 것에 대한 답인가"를 본다. 숫자가 맞는지는 보지 않고
 계산도 하지 않는다. 시스템이 실제로 쓴 것(지표 · 통계표 · 계산 · 지역 · 기간 · 형태)의 요약을 받아

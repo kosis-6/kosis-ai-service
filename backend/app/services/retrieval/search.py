@@ -10,10 +10,13 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services import agegroup, band, indicators, search_llm, synonyms, timeref
+from app.services.language import agegroup, timeref
+from app.services.llm import search_llm
 from app.services.retrieval import slots as slot_parser
 from app.services.retrieval import slots as slots_mod
-from app.services.retrieval import vector_search
+from app.services.retrieval import synonyms, vector_search
+from app.services.statistics import indicators
+from app.services.table_binding import band
 
 logger = logging.getLogger(__name__)
 startup_log = logging.getLogger("uvicorn.error")
@@ -304,7 +307,7 @@ def mark_periods_stale() -> None:
 
 
 async def _check_reloaded() -> None:
-    from app.services import lookup
+    from app.services.statistics import lookup
 
     try:
         await asyncio.to_thread(lookup.refresh_if_reloaded)

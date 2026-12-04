@@ -230,9 +230,9 @@
 | 계획 | `app/agent/plan.py`, `app/prompts/plan.py` |
 | 검색, 조건 확인, 상태 판단 | `app/services/retrieval/search.py` |
 | 검토, 함께 볼 표 | `app/services/retrieval/llm_pick.py`, `app/prompts/llm_pick.py` |
-| 되묻기 답 처리 | `app/services/dialog.py` |
-| 답변 문장, 주석 안내 | `app/services/retrieval/search_answer.py`, `app/services/notices.py` |
-| LLM 고르기 (Gemma / HCX) | `app/services/search_llm.py` |
-| 수치 경로 앞단의 되묻기 | `app/services/question_clarify.py` |
-| 연도 · 지역 이름 보정 | `app/services/qa/correction.py`, `app/services/qa/grounding.py`, `app/services/timeref.py`, `app/services/agegroup.py` |
-| 일상어 사전 | `config/synonyms.json`, `app/services/synonyms.py` |
+| 되묻기 답 처리 | `app/services/ask/dialog.py` |
+| 답변 문장, 주석 안내 | `app/services/retrieval/search_answer.py`, `app/services/retrieval/notices.py` |
+| LLM 고르기 (Gemma / HCX) | `app/services/llm/search_llm.py` |
+| 수치 경로 앞단의 되묻기 | `app/services/ask/question_clarify.py` |
+| 연도 · 지역 이름 보정 | `app/services/qa/correction.py`, `app/services/qa/grounding.py`, `app/services/language/timeref.py`, `app/services/language/agegroup.py` |
+| 일상어 사전 | `config/synonyms.json`, `app/services/retrieval/synonyms.py` |

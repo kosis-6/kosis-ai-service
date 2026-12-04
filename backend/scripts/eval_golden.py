@@ -9,8 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from app.core.stats_db import rows as db_rows
-from app.services import ask_session, qa
-from app.services.hcx_client import RATE_LIMIT_CODE
+from app.services import qa
+from app.services.ask import ask_session
+from app.services.llm.hcx_client import RATE_LIMIT_CODE
 
 GOLDEN = Path("eval/golden.csv")
 OUT_DIR = Path("data/eval")

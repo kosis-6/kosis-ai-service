@@ -1,0 +1,362 @@
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import type { Applied, AskResponse, ChartView, Parsed, Recommendation, SearchResponse } from "../../api/types";
+import { Icon } from "../../components/Icon";
+import { safeUrl, splitLinks } from "./format";
+import { Reply, TopCard, type Send } from "./Reply";
+import { getReport, type Report } from "../reports/reports";
+
+const ChartCard = lazy(() => import("../charts/Chart"));
+
+export function splitAnswer(answer: string): { lead: string; detail: string } {
+  const [lead, ...rest] = answer.split("\n\n");
+  const detail = rest
+    .join("\n\n")
+    .split("\n")
+    .filter((line) => !line.startsWith("출처:") && !line.startsWith("통계표:"))
+    .join("\n")
+    .trim();
+  return { lead, detail };
+}
+
+/** 답 글에서 '※'로 시작하는 줄(기준 · 정의 · 자료 시점 안내)을 떼어 낸다. 본문과 같은 글자로
+ *  이어 붙이면 답과 안내가 섞여 읽혔다 */
+export function splitNotes(text: string): { body: string; notes: string[] } {
+  const body: string[] = [];
+  const notes: string[] = [];
+  for (const line of text.split("\n")) {
+    const note = /^\s*※\s*(.*)$/.exec(line);
+    if (note) {
+      if (note[1]) notes.push(note[1]);
+    } else body.push(line);
+  }
+  return { body: body.join("\n").trim(), notes };
+}
+
+function Linked({ text }: { text: string }) {
+  return (
+    <>
+      {splitLinks(text).map((part, i) =>
+        part.href ? (
+          <a key={i} href={part.href} target="_blank" rel="noopener">
+            {part.text}
+          </a>
+        ) : (
+          part.text
+        ),
+      )}
+    </>
+  );
+}
+
+/** 단위가 붙은 수치 ('14,446명' · '-3.02%' · '1.2%p'). 연도 · 나이 · 순위('2021년' · '65세' · '3위')는
+ *  조건이라 빼고, '1명당'처럼 기준을 말하는 수도 뺀다 */
+const VALUE = String.raw`[+-]?\d[\d,]*(?:\.\d+)?\s?(?:천명|만명|명|건|가구|세대|%p|%|배|개|쌍|호|원|㎢)(?!당)`;
+const HAS_VALUE = new RegExp(VALUE);
+const VALUE_PARTS = new RegExp(`(${VALUE})`, "g");
+// 문장 끝: '~다.' · '~요.' · '(증감률 -3.02%).' 뒤의 빈칸. 소수점('3.02')은 뒤에 빈칸이 없어 나뉘지 않는다
+const SENTENCE_END = /(?<=[다요)]\.)\s+/;
+const POINT = /^[-•·]\s+(.*)$/;
+
+/** 답 본문을 핵심 한 문장 · 나머지 문장(들여쓴 목록)으로 나눈다. 핵심은 수치가 처음 나오는
+ *  문장이고, 그 앞 문장('표에 33~38세 구간이 없어 …로 답합니다.')은 앞 안내로 둔다 */
+export function answerParts(text: string): { preface: string[]; lead: string; points: string[] } {
+  const items: { text: string; point: boolean }[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const point = POINT.exec(line);
+    if (point) items.push({ text: point[1], point: true });
+    else items.push(...line.split(SENTENCE_END).filter(Boolean).map((s) => ({ text: s, point: false })));
+  }
+  let at = items.findIndex((it) => !it.point && HAS_VALUE.test(it.text));
+  if (at < 0) at = items.findIndex((it) => !it.point);
+  if (at < 0) return { preface: [], lead: "", points: items.map((it) => it.text) };
+  return {
+    preface: items.slice(0, at).map((it) => it.text),
+    lead: items[at].text,
+    points: items.slice(at + 1).map((it) => it.text),
+  };
+}
+
+/** 수치에 형광펜. 주소가 든 줄은 링크로만 그린다 */
+function Marked({ text }: { text: string }) {
+  if (/https?:\/\//.test(text)) return <Linked text={text} />;
+  return (
+    <>
+      {text.split(VALUE_PARTS).map((part, i) =>
+        i % 2 ? (
+          <mark key={i} className="num">
+            {part}
+          </mark>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+/** 본문 아래에 ※ 안내를 구분선 · 작은 글자로 따로 둔다. structured: 답 말풍선의 본문을
+ *  핵심 문장 + 들여쓴 목록 + 수치 강조로 그린다 (답 글 자체는 그대로 · 보고서 · 판정도 같은 글을 쓴다) */
+function AnswerText({ text, structured = false }: { text: string; structured?: boolean }) {
+  const { body, notes } = splitNotes(text);
+  const parts = structured && body ? answerParts(body) : null;
+  return (
+    <>
+      {parts ? (
+        <>
+          {parts.preface.map((p, i) => (
+            <p key={i} className="answer-preface">
+              <Marked text={p} />
+            </p>
+          ))}
+          {parts.lead && (
+            <p className="answer-lead">
+              <Marked text={parts.lead} />
+            </p>
+          )}
+          {parts.points.length > 0 && (
+            <ul className="answer-points">
+              {parts.points.map((p, i) => (
+                <li key={i}>
+                  <Marked text={p} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      ) : (
+        body && <Linked text={body} />
+      )}
+      {notes.length > 0 && (
+        <ul className="answer-notes">
+          {notes.map((note, i) => (
+            <li key={i}>
+              <Linked text={note} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+const SOURCE_WORDS: Record<string, string> = { inherited: "이어받음", default: "기본값" };
+
+function Conditions({ applied }: { applied: Applied[] }) {
+  if (!applied.length) return null;
+  return (
+    <ul className="conditions" aria-label="적용한 조건">
+      {applied.map((c) => (
+        <li key={c.name} className={c.source === "user" ? undefined : "soft"}>
+          <span className="condition-name">{c.name}</span>
+          {c.value}
+          {SOURCE_WORDS[c.source] && <span className="condition-source">{SOURCE_WORDS[c.source]}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+type Props = {
+  data: AskResponse;
+  busy: boolean;
+  /** 대화창 [보고서] 시트를 연다 (로그인 · 저장된 대화일 때만 넘어온다) */
+  onReport?: () => void;
+  /** 보고서 에이전트가 만든 보고서를 앱 안에서 본다 */
+  onShowReport?: (report: Report) => void;
+  onChartViewChange?: (view: ChartView) => void;
+  onSend: Send;
+  onOthers: (recs: Recommendation[], parsed: Parsed) => void;
+  onAskAgain: () => void;
+};
+
+/** "지금까지 본 ○○ 통계로 보고서를 만들까요?" 칩. [만들기]는 말로 보내 보고서 에이전트가,
+ * [고르기]는 대화창 [보고서] 시트가 맡는다 */
+function ReportOffer({ data, busy, onReport, onSend }: { data: AskResponse; busy: boolean; onReport?: () => void; onSend: Send }) {
+  const [closed, setClosed] = useState(false);
+  const offer = data.report_offer;
+  if (!offer || !onReport || closed) return null;
+  return (
+    <div className="report-offer" role="group" aria-label="보고서 제안">
+      <p>
+        지금까지 본 <strong>{offer.topic}</strong> 통계 {offer.count}개로 보고서를 만들까요?
+      </p>
+      <div className="offer-actions">
+        <button type="button" className="btn primary" disabled={busy} onClick={() => { setClosed(true); onSend("보고서 만들어줘"); }}>
+          만들기
+        </button>
+        <button type="button" className="btn outline" onClick={onReport}>
+          고르기
+        </button>
+        <button type="button" className="text-btn" disabled={busy} onClick={() => { setClosed(true); onSend("괜찮아요"); }}>
+          괜찮아요
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ReportLink({ report, id, onShow }: { report?: Report; id?: number; onShow: (report: Report) => void }) {
+  const request = useRef<AbortController | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function open() {
+    if (report) {
+      onShow(report);
+      return;
+    }
+    if (id == null || loading) return;
+    const pending = new AbortController();
+    request.current = pending;
+    setLoading(true);
+    setError(false);
+    try {
+      const loaded = await getReport(id, pending.signal);
+      if (!pending.signal.aborted) {
+        if (loaded.status === "ready") onShow(loaded);
+        else setError(true);
+      }
+    } catch {
+      if (!pending.signal.aborted) setError(true);
+    } finally {
+      if (!pending.signal.aborted) setLoading(false);
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className="btn secondary card-link" disabled={loading} onClick={() => void open()}>
+        보고서 보기
+      </button>
+      {error && <p role="alert">보고서를 열지 못했어요. 다시 시도해 주세요.</p>}
+    </>
+  );
+}
+
+export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, onSend, onOthers, onAskAgain }: Props) {
+  const notice = data.notice && <p className="answer-notice">{data.notice}</p>;
+  const tables = data.tables;
+  const clarification = data.clarification;
+  const options = clarification?.options ?? [];
+  const report = data.report as Report | undefined;
+  const reportId = data.report_ref?.status === "ready" ? data.report_ref.id : undefined;
+  const reportButton = onShowReport && (report?.status === "ready" || reportId != null) && (
+    <ReportLink report={report?.status === "ready" ? report : undefined} id={reportId} onShow={onShowReport} />
+  );
+
+  if ((data.status === "tables" || data.result?.status === "tables") && tables) {
+    const search: SearchResponse = {
+      session_id: data.session_id ?? "",
+      status: tables.status ?? "ok",
+      answer: data.answer,
+      parsed: tables.parsed ?? {},
+      clarify: tables.clarify ?? null,
+      recommendations: tables.recommendations ?? [],
+      together: tables.together,
+      notice: tables.notice ?? null,
+    };
+    return (
+      <>
+        {notice}
+        <Reply
+          data={search}
+          fullAnswer={Boolean(data.talk_summary && search.clarify)}
+          busy={busy}
+          onSend={onSend}
+          onOthers={onOthers}
+          onAskAgain={onAskAgain}
+        />
+        {reportButton}
+      </>
+    );
+  }
+
+  if (data.status !== "ok") {
+    return (
+      <>
+        {notice}
+        <div className="bubble">
+          <AnswerText text={data.answer} />
+        </div>
+        {reportButton}
+        {clarification && options.length > 0 && (
+          <div className="option-list" role="group" aria-label="선택지">
+            {options.map((option) => (
+              <button
+                key={option}
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => onSend(option, {
+                  clarification_kind: clarification.kind,
+                  clarification_value: option,
+                })}
+              >
+                {option}
+              </button>
+            ))}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  const { lead, detail } = data.talk_summary ? { lead: data.answer, detail: "" } : splitAnswer(data.answer);
+  const cards = tables?.recommendations ?? [];
+  const carded = new Set(cards.map((c) => c.tbl_id));
+  const sources = data.sources.filter((s) => !s.tbl_id || !carded.has(s.tbl_id));
+  return (
+    <>
+      {notice}
+      <div className="bubble">
+        <AnswerText text={lead} structured />
+      </div>
+      <Conditions applied={data.applied ?? []} />
+      {reportButton}
+      <ReportOffer data={data} busy={busy} onReport={onReport} onSend={onSend} />
+      {data.chart && (
+        <Suspense fallback={<div className="chart-card chart-loading">차트를 그리고 있어요</div>}>
+          <ChartCard chart={data.chart} onViewChange={onChartViewChange} />
+        </Suspense>
+      )}
+      {detail && data.request_type !== "chart" && data.request_type !== "summary" && (
+        <details className="answer-detail" open={!data.chart || data.request_type === "detail"}>
+          <summary>수치와 계산식 보기</summary>
+          <div className="answer-detail-body">
+            <AnswerText text={detail} />
+          </div>
+        </details>
+      )}
+      {cards.length > 0 && <TopCard r={cards[0]} badge="이 수치의 통계표" />}
+      {cards.length > 1 && (
+        <button type="button" className="btn secondary card-link" onClick={() => onOthers(cards.slice(1), {})}>
+          {`함께 쓴 통계표 ${cards.length - 1}개 더 보기`}
+          <Icon name="chevronDown" />
+        </button>
+      )}
+      {sources.length > 0 && (
+        <ul className="sources">
+          {sources.map((s) => (
+            <li key={s.name}>
+              <span className="source-label">출처</span>
+              <span className="source-name">
+                {s.tbl_id ? s.name.replace(` (${s.tbl_id})`, "") : s.name}
+                {s.tbl_id && <code className="tbl-id">{s.tbl_id}</code>}
+              </span>
+              <span className="source-basis">{s.basis}</span>
+              {s.url && safeUrl(s.url) && (
+                <a className="source-link" href={safeUrl(s.url)} target="_blank" rel="noopener">
+                  KOSIS에서 보기
+                  <Icon name="external" />
+                </a>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}

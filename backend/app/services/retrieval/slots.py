@@ -6,16 +6,11 @@ from datetime import date
 from typing import Any
 
 from app.prompts.search import SLOT_SYSTEM, SLOT_SYSTEM_GEMMA
-from app.services import (
-    agegroup,
-    llm_calls,
-    prefetch,
-    search_llm,
-    synonyms,
-    timeref,
-    understand_merged,
-)
-from app.services.hcx_client import HcxError
+from app.services.language import agegroup, timeref
+from app.services.llm import llm_calls, prefetch, search_llm
+from app.services.llm.hcx_client import HcxError
+from app.services.qa import understand_merged
+from app.services.retrieval import synonyms
 
 MODEL = "HCX-007"
 QUERY_TYPES = {"find_table", "ambiguous", "not_statistics"}

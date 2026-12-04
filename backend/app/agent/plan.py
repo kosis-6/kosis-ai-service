@@ -4,7 +4,8 @@ from datetime import date
 from typing import Any
 
 from app.prompts.plan import SCHEMA, SYSTEM, SYSTEM_GEMMA
-from app.services import agegroup, llm_calls, search_llm, timeref
+from app.services.language import agegroup, timeref
+from app.services.llm import llm_calls, search_llm
 from app.services.retrieval import search
 from app.services.retrieval import slots as slot_parser
 
@@ -194,7 +195,7 @@ _AXIS_PREFIX = re.compile(r"^[가-힣]{2,6}별\s+")
 def dict_name(text: str | None) -> str | None:
     """search · span → 사전 지표 이름. 글자 그대로, 지역 단위 말을 뗀 것, 괄호 밖 · 안, 분류 축 말을
     뗀 것 순으로 맞춘다. 포함 매칭은 하지 않는다 ("다문화가정 출생아 수"가 출생아 수로 붙는 위험)"""
-    from app.services import indicators
+    from app.services.statistics import indicators
 
     if not text:
         return None

@@ -4,13 +4,7 @@ import re
 import unicodedata
 
 from app.core.stats_db import StatsTableMissing
-from app.services import (
-    agegroup,
-    indicators,
-    monthref,
-    timeref,
-)
-from app.services import band as unit_band
+from app.services.language import agegroup, monthref, timeref
 from app.services.qa import computing, grounding, parsing, patterns
 from app.services.qa.patterns import (
     AND_WORDS,
@@ -34,6 +28,8 @@ from app.services.qa.patterns import (
     UNSUPPORTED_MEASURE,
     YEAR,
 )
+from app.services.statistics import indicators
+from app.services.table_binding import band as unit_band
 
 
 def unsplit_condition(question):

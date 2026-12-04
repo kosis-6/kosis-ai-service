@@ -2,13 +2,10 @@
 
 import re
 
-from app.services import (
-    agegroup,
-    ask_followup,
-    indicators,
-    timeref,
-)
-from app.services.josa import josa, ro
+from app.services.ask import ask_followup
+from app.services.language import agegroup, timeref
+from app.services.language.josa import josa, ro
+from app.services.statistics import indicators
 
 GENDER_WORDS = {"여": re.compile(r"여성|여자"), "남": re.compile(r"남성|남자")}
 HOUSEHOLD_MEMBER_GENDER = re.compile(r"(?:여성|여자|남성|남자)\s*(?:이|가)\s*(?:있|없)는\s*가구")

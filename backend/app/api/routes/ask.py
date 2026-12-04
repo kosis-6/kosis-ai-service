@@ -8,8 +8,10 @@ from fastapi import APIRouter, HTTPException, Path
 from app.api.deps import OptionalUser
 from app.core.stats_db import StatsNotLoadedError
 from app.schemas.ask import AskProgress, AskRequest, AskResponse, ProgressId
-from app.services import ask_session, progress, qa
-from app.services.hcx_client import HcxError
+from app.services import qa
+from app.services.ask import ask_session
+from app.services.llm.hcx_client import HcxError
+from app.services.observability import progress
 
 router = APIRouter(tags=["질문 답변"])
 logger = logging.getLogger(__name__)

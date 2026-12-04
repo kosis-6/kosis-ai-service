@@ -15,8 +15,9 @@ import re
 from itertools import combinations
 from typing import Any
 
-from app.services import figure, qa
-from app.services.josa import josa
+from app.services import qa
+from app.services.language.josa import josa
+from app.services.presentation import figure
 
 SPACES = re.compile(r"\s+")
 COUNT_TAIL = re.compile(r"(수|건수)$")

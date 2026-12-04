@@ -19,8 +19,8 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from app.services import binding
-from app.services import dynamic_indicator as di
+from app.services.table_binding import binding
+from app.services.table_binding import dynamic_indicator as di
 
 # 칸 잇기가 '표에 그 구분 자체가 없다'고 본 조건: 칸을 다시 골라도 못 고친다
 NO_AXIS = ("구분이 없음", "시나리오를 말하지 않았는데")

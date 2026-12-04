@@ -23,7 +23,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.prompts.llm_pick import SYSTEM, SYSTEM_GEMMA, TOGETHER_SYSTEM
-from app.services import llm_calls, search_llm
+from app.services.llm import llm_calls, search_llm
 from app.services.retrieval import search
 
 logger = logging.getLogger(__name__)
@@ -311,7 +311,7 @@ async def _condition_only(question: str, parsed: dict[str, Any] | None) -> str |
     reason = str((parsed or {}).get("reason") or "").strip()
     if not reason:
         return None
-    from app.services import refusal
+    from app.services.review import refusal
 
     picked = await refusal.classify(question, reason)
     code = (picked or {}).get("code")
@@ -323,7 +323,7 @@ def drops_target(
 ) -> bool:
     """검색이 고른 표에는 질문에서 말한 대상이 있는데 검토가 고른 표에는 없는가
     ('기타 외국인' → 외국인 전체를 센 표). 목록의 분류 값은 일부뿐이라 표의 칸도 본다"""
-    from app.services import dynamic_indicator as di
+    from app.services.table_binding import dynamic_indicator as di
 
     target = search.norm(slots.get("target") or "")
     if not current or not target or target not in search.norm(slots.get("question") or ""):
@@ -421,7 +421,7 @@ async def _review(
     if not undecided and search.unasked_area(picked, slots):
         return {**result, "llm_pick": {**trace["llm_pick"], "ignored": "묻지 않은 지역의 표"}}
     if undecided:
-        from app.services import synonyms
+        from app.services.retrieval import synonyms
 
         said = se.norm(synonyms.keyword_text(f"{question} {slots.get('target') or ''}"))
         target = picked.get("target") or "전체"

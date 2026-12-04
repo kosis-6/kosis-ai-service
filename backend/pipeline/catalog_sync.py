@@ -85,7 +85,7 @@ async def _meta(client, limiter, kind: str, org_id: str, tbl_id: str) -> list[di
 
 async def list_tables(client, limiter) -> tuple[dict[str, Listed], int]:
     """KOSIS 인구 목록의 모든 표와, 받지 못한 목록의 수"""
-    from app.services.kosis_client import mask_key
+    from app.services.statistics.kosis_client import mask_key
 
     found: dict[str, Listed] = {}
     failed = 0
@@ -232,7 +232,7 @@ def make_record(
 async def read_records(
     client, limiter, targets: list[Listed], sources: dict[tuple[str, str], tuple]
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    from app.services.kosis_client import mask_key
+    from app.services.statistics.kosis_client import mask_key
 
     records, failed = [], []
     for i, info in enumerate(targets, start=1):
@@ -274,7 +274,7 @@ def has_values(pg: psycopg.Connection) -> bool:
 
 async def embed(limiter, records: list[dict[str, Any]]) -> tuple[list[str], np.ndarray, list[str]]:
     """검색 문서와 벡터. 만들지 못한 표는 records에서 빼고 그 표 ID를 준다"""
-    from app.services import embedding
+    from app.services.llm import embedding
     from app.services.retrieval.vector_search import CLOVA_MODEL
 
     docs, vectors, failed = [], [], []
@@ -316,7 +316,7 @@ def _save_together(*args) -> dict[str, int]:
 
 
 async def sync(dry_run: bool = False) -> dict[str, Any]:
-    from app.services.kosis_client import KosisClient
+    from app.services.statistics.kosis_client import KosisClient
     from scripts.collect_all import RateLimiter
 
     client = KosisClient(timeout=60.0)

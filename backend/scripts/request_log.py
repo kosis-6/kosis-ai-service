@@ -3,7 +3,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from app.services import flow
+from app.services.observability import flow
 from app.services.qa import REQUEST_LOG
 
 

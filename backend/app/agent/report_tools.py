@@ -14,8 +14,8 @@ from typing import Any
 from sqlalchemy import text
 
 from app.agent import report_router
-from app.services import figure
-from app.services.hcx_client import HcxError
+from app.services.llm.hcx_client import HcxError
+from app.services.presentation import figure
 from app.services.reporting import report_compare, reports
 from app.services.reporting.reports import ReportError
 
@@ -308,7 +308,7 @@ async def ask_stat(ctx: Ctx, question: str = "") -> dict:
     if not question.strip():
         return {"error": "question 이 비었습니다"}
     ctx.ask_stat_calls += 1
-    from app.services import ask_session
+    from app.services.ask import ask_session
 
     try:
         res = await ask_session.handle(None, question, ctx.user_id, listed=False)

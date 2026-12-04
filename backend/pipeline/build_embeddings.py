@@ -92,7 +92,7 @@ def embed(model: str, docs: list[str]) -> np.ndarray:
         )
     import asyncio
 
-    from app.services import embedding
+    from app.services.llm import embedding
 
     raw = np.array(asyncio.run(embedding.embed(docs, MODELS[model])), dtype=np.float32)
     return raw / np.linalg.norm(raw, axis=1, keepdims=True)

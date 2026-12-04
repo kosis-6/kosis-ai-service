@@ -15,10 +15,11 @@ from psycopg import OperationalError
 
 from app.core.stats_db import StatsNotLoadedError
 from app.prompts import report as prompt
-from app.services import figure as figure_mod
-from app.services import indicators, llm_calls, llm_json, search_llm
-from app.services.josa import josa, ro
+from app.services.language.josa import josa, ro
+from app.services.llm import llm_calls, llm_json, search_llm
+from app.services.presentation import figure as figure_mod
 from app.services.reporting import report_compare, report_overview
+from app.services.statistics import indicators
 
 logger = logging.getLogger(__name__)
 

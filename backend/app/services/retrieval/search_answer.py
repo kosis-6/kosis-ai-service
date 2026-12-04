@@ -1,7 +1,7 @@
 import re
 from typing import Any
 
-from app.services import notices
+from app.services.retrieval import notices
 
 CHECK_LABELS = {
     "year": "연도",

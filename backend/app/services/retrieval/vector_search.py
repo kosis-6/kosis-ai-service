@@ -61,7 +61,7 @@ async def embed_query(question: str) -> np.ndarray | None:
         if backend == "local":
             vector = await asyncio.to_thread(_local_encode, question)
         else:
-            from app.services import embedding
+            from app.services.llm import embedding
 
             vector = await embedding.embed_once(question, CLOVA_MODEL, QUERY_TIMEOUT)
     except Exception as e:

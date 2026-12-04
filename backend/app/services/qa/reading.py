@@ -2,12 +2,8 @@
 
 import re
 
-from app.services import (
-    agegroup,
-    ask_followup,
-    indicators,
-    timeref,
-)
+from app.services.ask import ask_followup
+from app.services.language import agegroup, timeref
 from app.services.qa import grounding, measures, parsing, patterns, which_year
 from app.services.qa.patterns import (
     BOTH_ENDS,
@@ -43,6 +39,7 @@ from app.services.qa.patterns import (
     YEAR,
     YEAR_EXTREME,
 )
+from app.services.statistics import indicators
 
 
 def _said_years(question, parsed):

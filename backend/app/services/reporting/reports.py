@@ -10,8 +10,8 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services import charts, figure
 from app.services.observability.log_redaction import mask
+from app.services.presentation import charts, figure
 from app.services.reporting.report_overview import DEFAULT_TITLE
 
 TITLE_MAX = 80

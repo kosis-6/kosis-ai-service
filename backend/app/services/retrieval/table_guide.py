@@ -5,10 +5,10 @@ from uuid import uuid4
 
 from app.agent import graph, multi
 from app.core.config import get_settings
-from app.services import flow, progress, search_llm, synonyms
-from app.services.josa import josa
-from app.services.observability import search_log
-from app.services.retrieval import search, search_answer
+from app.services.language.josa import josa
+from app.services.llm import search_llm
+from app.services.observability import flow, progress, search_log
+from app.services.retrieval import search, search_answer, synonyms
 from app.services.retrieval import slots as slot_parser
 
 logger = logging.getLogger(__name__)
@@ -215,8 +215,8 @@ GROUP_INSTEAD = {
 
 
 def out_of_scope_text(word: str, question: str) -> str:
-    from app.services import indicators
-    from app.services.josa import josa
+    from app.services.language.josa import josa
+    from app.services.statistics import indicators
 
     quoted = f"'{word}'"
     text = f"{josa(quoted, '은는')} 제공 범위(KOSIS 인구 분야 통계)에 없는 통계라 답할 수 없습니다."
@@ -233,8 +233,8 @@ def out_of_scope_text(word: str, question: str) -> str:
 
 
 async def off_domain_early(question: str) -> dict | None:
-    from app.services import indicators
     from app.services.retrieval.llm_pick import OFF_DOMAIN
+    from app.services.statistics import indicators
 
     words = [m.group(0) for rx in (OFF_DOMAIN, OFF_DOMAIN_EARLY) for m in rx.finditer(question)]
     if not words:
@@ -257,10 +257,10 @@ async def off_domain_early(question: str) -> dict | None:
             continue
         if population and word not in asked:
             continue
-        from app.services.josa import josa
+        from app.services.language.josa import josa
 
         if population:
-            from app.services import refusal
+            from app.services.review import refusal
 
             inside = list(dict.fromkeys(name for *_, name in indicators.find_in_text(question)))
             answer = refusal._outside_text([asked[word]], inside)

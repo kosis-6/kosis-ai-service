@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
-import { clampWidth, readSidebar, saveSidebar, SIDEBAR, type SidebarState } from "../chat/sidebar";
+import { clampWidth, readSidebar, saveSidebar, SIDEBAR, type SidebarState } from "../chat/history/sidebar";
 import { Icon } from "./Icon";
 
 /** 넓은 화면 왼쪽 사이드바의 너비 · 열림 (채팅 · 관리자 화면이 같은 값을 쓴다) */

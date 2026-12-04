@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 
-from app.services.kosis_client import KosisClient
+from app.services.statistics.kosis_client import KosisClient
 from scripts.collect_kosis import KosisError, call
 
 CATALOG_DIR = Path("data/catalog")

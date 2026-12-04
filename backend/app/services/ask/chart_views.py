@@ -2,7 +2,8 @@
 
 import re
 
-from app.services import charts, qa
+from app.services import qa
+from app.services.presentation import charts
 
 # 순서대로 본다: '막대그래프'는 bar, 모양을 말하지 않은 '그래프로'는 chart(직전 차트의 기본 모양).
 # '증감 막대 · 누적 막대'는 bar보다 먼저, '지도로 그려'는 chart보다 먼저 본다

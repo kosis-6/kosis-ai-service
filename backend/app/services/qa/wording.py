@@ -2,15 +2,12 @@
 
 import re
 
-from app.services import (
-    ask_followup,
-    indicators,
-    lookup,
-    substitute,
-)
-from app.services.josa import josa
+from app.services.ask import ask_followup
+from app.services.language.josa import josa
 from app.services.qa import figures, which_year
 from app.services.qa.patterns import NATIONAL_NAMES, _josa, _ro
+from app.services.review import substitute
+from app.services.statistics import indicators, lookup
 
 SEX_WORDS = {"남": "남성 ", "여": "여성 "}
 

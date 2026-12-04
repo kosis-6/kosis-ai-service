@@ -3,16 +3,9 @@
 import re
 from datetime import date
 
-from app.services import (
-    agegroup,
-    cross_indicator,
-    indicators,
-    lookup,
-    monthref,
-    substitute,
-    timeref,
-)
-from app.services.josa import josa
+from app.services.calculation import cross_indicator
+from app.services.language import agegroup, monthref, timeref
+from app.services.language.josa import josa
 from app.services.qa import computing, grounding, measures, parsing, patterns, reading, region_share
 from app.services.qa.patterns import (
     AGE_SEX,
@@ -77,6 +70,8 @@ from app.services.qa.patterns import (
     YEAR_ASKED,
 )
 from app.services.retrieval import slots
+from app.services.review import substitute
+from app.services.statistics import indicators, lookup
 
 
 def _code_of(name):

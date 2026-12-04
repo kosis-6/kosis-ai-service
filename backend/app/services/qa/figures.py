@@ -2,11 +2,14 @@
 
 from datetime import date
 
-from app.services import analysis, flow, indicators, lookup, timeref
-from app.services.josa import josa
+from app.services.calculation import analysis
+from app.services.language import timeref
+from app.services.language.josa import josa
+from app.services.observability import flow
 from app.services.qa import computing, wording
 from app.services.qa.patterns import LATEST_KINDS, MOVE_REASONS, _josa, _ro
 from app.services.retrieval import slots
+from app.services.statistics import indicators, lookup
 
 
 def _rank_by_change(q, hi):
@@ -358,7 +361,7 @@ MOVE_TABLE = "DT_1B26003_A01"
 def _movement_rank(q, kind, sex, ages):
     """전출지(또는 전입지) 하나를 정하고 다른 쪽 시도를 이동자 수로 줄 세운다.
     전출지 · 전입지별 이동자수 표에서 다른 쪽 시도마다 값을 읽는다 (자기 시도 안 이동은 뺀다)"""
-    from app.services import dynamic_indicator as di
+    from app.services.table_binding import dynamic_indicator as di
 
     origin, destination = q["movement_route"]
     fixed = origin or destination
