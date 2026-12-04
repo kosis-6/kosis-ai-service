@@ -22,7 +22,8 @@ import statistics
 import time
 from pathlib import Path
 
-from app.services import dynamic_indicator, plan_cache, table_guide
+from app.services import dynamic_indicator, plan_cache
+from app.services.retrieval import table_guide
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data" / "measure" / "plan_cache.json"
