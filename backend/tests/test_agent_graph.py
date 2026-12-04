@@ -10,10 +10,11 @@ from app.agent import plan as planner
 from app.api.deps import get_optional_user
 from app.main import app
 from app.services import dialog as dl
-from app.services import llm_pick, search_log, table_guide
-from app.services import search as se
-from app.services import slots as sl
 from app.services.hcx_client import HcxError
+from app.services.observability import search_log
+from app.services.retrieval import llm_pick, table_guide
+from app.services.retrieval import search as se
+from app.services.retrieval import slots as sl
 from tests.test_search import _naturalized, _t
 
 TARGET_Q = "한국국적을 취득한 자 통계표"
