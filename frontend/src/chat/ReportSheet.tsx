@@ -1,17 +1,35 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AskResponse } from "../api/types";
 import { Icon } from "../components/Icon";
-import { pdfName, reportDocument } from "./report";
+import { loadMap } from "./maps";
+import { mapLevels, pdfName, reportDocument } from "./report";
+import type { Maps } from "./reportChart";
 import { createReport, MAX_ITEMS, pickable, type Report } from "./reports";
 import { Sheet } from "./Sheet";
 
 type Props = { sessionId: string | null; answers: AskResponse[]; onClose: () => void };
 
+const NO_MAPS: Maps = {};
+
 /** 만든 보고서를 앱 안에서 먼저 보여 준다. [PDF로 저장]은 이 문서만 인쇄 창으로 보낸다 (대화 화면은 찍히지 않는다) */
 export function ReportPreview({ report, onBack }: { report: Report; onBack: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [at] = useState(() => new Date());
-  const doc = useMemo(() => reportDocument(report, at), [report, at]);
+  const levels = useMemo(() => mapLevels(report), [report]);
+  const [loaded, setLoaded] = useState<Maps | null>(null);
+  const maps = levels.length ? loaded : NO_MAPS;
+  const doc = useMemo(() => (maps ? reportDocument(report, at, undefined, maps) : undefined), [report, at, maps]);
+
+  useEffect(() => {
+    if (!levels.length) return;
+    let live = true;
+    // 지도를 불러오지 못하면 그 그래프는 막대로 그린다
+    void Promise.all(levels.map((level) => loadMap(level).then((shape) => [level, shape] as const, () => null)))
+      .then((found) => live && setLoaded(Object.fromEntries(found.filter((f) => f !== null))));
+    return () => {
+      live = false;
+    };
+  }, [levels]);
 
   function save() {
     const win = frame.current?.contentWindow;
@@ -35,7 +53,7 @@ export function ReportPreview({ report, onBack }: { report: Report; onBack: () =
           답 다시 고르기
         </button>
         <p className="sheet-text">인쇄 창의 대상에서 ‘PDF로 저장’을 고르면 PDF 파일로 받아요.</p>
-        <button type="button" className="btn primary" onClick={save}>
+        <button type="button" className="btn primary" disabled={!doc} onClick={save}>
           PDF로 저장
         </button>
       </div>
