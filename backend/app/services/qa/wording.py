@@ -93,6 +93,8 @@ def _value_text(r):
         # 물은 말로 이름 붙인 비율: 무엇을 나눴는지 값 바로 뒤에 (multi_indicator._two)
         value = f"{value}({inline})"
     text = f"{_when(r)} {r['region']}의 {_josa(name, '은는')} {value}입니다." + meaning
+    if stage := r.get("stage"):
+        text += f" {stage}."
     if times := indicators.times_text(r["indicator"], r["value"]):
         text += f" {times}"
     negative = NEGATIVE_MEANING.get(r["indicator"])
@@ -575,6 +577,13 @@ def _summary(r):
             text = _trend_text(r)
         elif "values" in r:
             text = _compare_text(r)
+            stages = [
+                f"{_josa(row['region'], '은는')} {_val(row['value'], r['unit'])}로 {row['stage']}."
+                for row in r["values"]
+                if row.get("stage")
+            ]
+            if stages:
+                text = " ".join([text, *stages])
         elif "ranking" in r:
             text = _rank_text(r)
         elif "parts" in r:
@@ -603,6 +612,11 @@ def _signed(v, unit):
     return f"{v:+,}{unit}"
 
 
+def _row_value(row, unit):
+    value = _num(row["value"], unit)
+    return f"{value} · {row['stage']}" if row.get("stage") else value
+
+
 def _body(r):
     unit = r.get("unit", "")
     name = r.get("indicator", "")
@@ -627,7 +641,7 @@ def _body(r):
         lines = [f"{r['region']} {name} ({r['sex']})"]
         prev_year = None
         for s in r["series"]:
-            line = f"- {_when(s)}: {_num(s['value'], unit)}"
+            line = f"- {_when(s)}: {_row_value(s, unit)}"
             if "diff_from_prev" in s:
                 ch = _signed(s["diff_from_prev"], r["change"]["diff_unit"])
                 if "rate_from_prev" in s:
@@ -661,13 +675,13 @@ def _body(r):
         return lines
     if r.get("listed") and r.get("ranking"):
         lines = [f"{_when(r)} {r['listed']['by']}의 {name} ({r['listed']['count']}곳)"]
-        lines += [f"- {x['region']}: {_num(x['value'], unit)}" for x in r["ranking"]]
+        lines += [f"- {x['region']}: {_row_value(x, unit)}" for x in r["ranking"]]
         return lines
     if r.get("filtered"):
         f = r["filtered"]
         head = f"{_when(r)} {name} {cond_before(f['cond'])} {r['level']}"
         lines = [f"{head} ({f['count']}곳, 전체 {f['total']}곳 중)"]
-        lines += [f"- {x['region']}: {_num(x['value'], unit)}" for x in r["ranking"]]
+        lines += [f"- {x['region']}: {_row_value(x, unit)}" for x in r["ranking"]]
         return lines
     if "ranking" in r:
         lines = [
@@ -683,7 +697,7 @@ def _body(r):
                 if "from" in x
             ]
             return lines
-        lines += [f"{x['rank']}. {x['region']}: {_num(x['value'], unit)}" for x in r["ranking"]]
+        lines += [f"{x['rank']}. {x['region']}: {_row_value(x, unit)}" for x in r["ranking"]]
         return lines
     if "parts" in r:
         unit = r.get("count_unit", "명")

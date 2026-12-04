@@ -422,6 +422,19 @@ def test_chart_view_and_summary() -> None:
     assert s.lead("핵심 문장입니다.\n\n- 2020년: 1\n출처: ...") == "핵심 문장입니다."
 
 
+def test_stage_request_survives_a_year_only_followup(talk: "Talk") -> None:
+    talk.parsed = {
+        **BASE, "type": "value", "indicator": "고령인구 비율", "year": 2024,
+        "start_year": None, "end_year": None, "asked": {"stage": True},
+    }  # fmt: skip
+    talk.say("2024년 부산 고령화 단계")
+    followup = talk.say("2023년은?")
+    assert followup["parsed"]["year"] == 2023
+    assert followup["parsed"]["asked"]["stage"] is True
+    changed, _ = ask_conditions.apply_changes(followup["parsed"], {"indicator": "출생아 수"})
+    assert not (changed.get("asked") or {}).get("stage")
+
+
 def test_parse_delta_falls_back_to_new() -> None:
     assert s.parse_delta("모르겠습니다")["request_type"] == "new"
     assert s.parse_delta('{"request_type": "change", "changes": {}}')["request_type"] == "new"

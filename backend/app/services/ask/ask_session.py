@@ -3086,6 +3086,8 @@ async def _turn(
             conditions, changed = ask_conditions.apply_changes(
                 state["conditions"], delta["changes"]
             )
+            if changed and qa.parsing.stage_asked(question):
+                conditions["asked"] = {**(conditions.get("asked") or {}), "stage": True}
             if recent:
                 conditions, changed = ask_conditions.with_recent(conditions, changed, recent)
             if changed:

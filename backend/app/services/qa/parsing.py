@@ -225,6 +225,15 @@ def _past_foreign_residents(question: str, today: date) -> bool:
     return bool(last) and max(years) > int(last)
 
 
+def stage_asked(question: str) -> bool:
+    text = indicators._norm(question)
+    for start, end, name in indicators.find_in_text(question):
+        terms = (indicators.spec(name) or {}).get("stage_terms") or []
+        if text[start:end] in {indicators._norm(term) for term in terms}:
+            return True
+    return False
+
+
 def _only_basis_terms(question: str, name: str) -> bool:
     """질문에서 그 지표를 가리킨 말이 모두 기준이 여럿인 말(basis_terms: '외국인 수' ·
     '외국인 몇 명')인가. 지표 이름 그대로('외국인주민 수')를 말했으면 False"""

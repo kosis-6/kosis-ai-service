@@ -267,6 +267,8 @@ def _read_question(question, parsed, fix):
         asked["ratio"] = True
     if WHICH_LARGER.search(question):
         asked["which_larger"] = True
+    if parsing.stage_asked(question):
+        asked["stage"] = True
     parsing._add_survey_conditions(question, parsed, asked)
     focus = [label for word, label in FOCUS_WORDS.items() if word in question]
     if focus:

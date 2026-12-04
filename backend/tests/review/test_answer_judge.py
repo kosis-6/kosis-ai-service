@@ -692,3 +692,15 @@ def test_describe_shows_both_values_and_tables_of_a_divided_answer() -> None:
     assert "이미 가져와 뺀 두 값: 혼인 건수 30건 (DT_A) − 이혼 건수 12건 (DT_B)" in text
     text = answer_judge.describe({**gap, "value": 42, "cross": {"form": "sum"}})
     assert "이미 가져와 더한 두 값: 혼인 건수 30건 (DT_A) + 이혼 건수 12건 (DT_B)" in text
+
+
+def test_describe_shows_the_stage_the_answer_states() -> None:
+    """단계를 물은 말에 값이 든 단계를 답 문장에 적었으면 요약에도 적는다 (없으면 판정이 '단계로
+    답해야 함'으로 건다)"""
+    result = {
+        "status": "ok", "indicator": "고령인구 비율", "value": 20.03, "unit": "%", "year": 2024,
+        "region": "전국", "stage": "초고령 사회(20% 이상)에 해당합니다",
+    }  # fmt: skip
+    text = answer_judge.describe(result)
+    assert "단계: 20.03%는 초고령 사회(20% 이상)에 해당합니다" in text
+    assert "단계:" not in answer_judge.describe({**result, "stage": None})

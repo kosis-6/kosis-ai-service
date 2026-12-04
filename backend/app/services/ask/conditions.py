@@ -92,7 +92,7 @@ def _clear_period_questions(conditions: dict) -> None:
     asked = {
         k: v
         for k, v in (conditions.get("asked") or {}).items()
-        if k in ("survey", "survey_missing", "registered_population")
+        if k in ("survey", "survey_missing", "registered_population", "stage")
     }
     if asked:
         conditions["asked"] = asked
@@ -216,6 +216,7 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
     if name := (changes.get("indicator") or "").strip():
         c["indicator"] = indicators.canonical_name(name) or name
         c["term"] = name
+        (c.get("asked") or {}).pop("stage", None)
         for key in (
             "ages",
             "age_group",

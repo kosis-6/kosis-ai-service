@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 MODEL = "HCX-007"  # GemmaClient 는 GEMMA_MODEL 로 바꿔 보낸다
 MAX_TOKENS = 200
 MAX_PARTS = 4  # 여러 값으로 나눠 답한 경우 요약에 넣는 수
+MAX_STAGE_ROWS = 20
 VERDICTS = ("ok", "retry", "refuse")
 SCHEMA = {
     "type": "object",
@@ -269,6 +270,12 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         one.append(f"계산: {formula}")
     if p.get("region"):
         one.append(f"지역: {p['region']}")
+    stages = p.get("values") or p.get("series") or p.get("ranking") or [p]
+    for row in stages[:MAX_STAGE_ROWS]:
+        if row.get("stage") and row.get("value") is not None:
+            scope = (row.get("region") or row.get("year")) if row is not p else None
+            place = f"{scope} " if scope is not None else ""
+            one.append(f"단계: {place}{row['value']}{p.get('unit') or ''}는 {row['stage']}")
     one += _shape(p, top)
     # 물은 기간이 연간 자료 끝 뒤로 넘는 추이 (qa._period_tail): 그 뒤 해를 무엇으로 채웠는지
     # 적는다. 없으면 '기간: …~(연간 끝)년'만 보여 판정이 "물은 기간보다 짧음"으로 막는다

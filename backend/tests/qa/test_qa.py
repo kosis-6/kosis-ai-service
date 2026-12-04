@@ -167,6 +167,22 @@ def test_summary_compare_two() -> None:
     )
 
 
+def test_stage_is_shown_for_each_compared_region() -> None:
+    from app.services.qa import computing
+    from app.services.statistics import indicators
+
+    result = {
+        "status": "ok", "indicator": "고령인구 비율", "unit": "%", "year": 2025,
+        "values": [{"region": "부산광역시", "value": 25}, {"region": "서울특별시", "value": 19}],
+        "gap": 6, "gap_unit": "%p",
+    }  # fmt: skip
+    computing._add_stages(result, indicators.spec("고령인구 비율"))
+    answer = qa.summary(result)
+    assert "부산광역시는 25%로 초고령 사회" in answer
+    assert "서울특별시는 19%로 고령 사회" in answer
+    assert len(result["notes"]) == 1
+
+
 def test_summary_rank_top_n() -> None:
     r = {
         "status": "ok",

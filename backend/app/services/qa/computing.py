@@ -70,6 +70,29 @@ def basis_note(sp, term):
     return sp.get("basis_note") if indicators._norm(term) in terms else None
 
 
+def stage_of(sp, value):
+    """지표 사전의 경계값에 따라 수치가 속한 단계를 반환한다."""
+    stages = sorted(sp.get("stages") or [], key=lambda stage: stage["at"])
+    if not stages or value is None:
+        return None
+    met = [stage for stage in stages if value >= stage["at"]]
+    stage = met[-1] if met else stages[0]
+    label = f"{stage['name']}({stage['at']:g}{sp.get('unit') or ''} 이상)"
+    return f"{label}에 해당합니다" if met else f"{label}에 못 미칩니다"
+
+
+def _add_stages(result: dict, spec: dict) -> None:
+    for leaf in figures._leaves(result):
+        if leaf.get("unit") != spec.get("unit") or leaf.get("change_from"):
+            continue
+        rows = leaf.get("values") or leaf.get("series") or leaf.get("ranking") or [leaf]
+        for row in rows:
+            if stage := stage_of(spec, row.get("value")):
+                row["stage"] = stage
+        if (rule := spec.get("stages_rule")) and any(row.get("stage") for row in rows):
+            leaf["notes"] = [rule, *(leaf.get("notes") or [])]
+
+
 def age_basis_note(group):
     basis = group["basis"].replace(" (", " · ").replace(")", "")
     return (
@@ -878,6 +901,8 @@ def _compute(q):
             for r in figures._leaves(result):
                 note = f"{josa(wording.repr_q(term), '을를')} {ro(sp['name'])} 보고 답했습니다"
                 r["notes"] = [note] + r.get("notes", [])
+    if result.get("status") == "ok" and (q.get("asked") or {}).get("stage") and sp.get("stages"):
+        _add_stages(result, sp)
     # 연령 칸이 없는 표라 연령 말을 빼고 계산했으면(ignore_ages) 연령 안내를 붙이지 않는다
     ages_ignored = bool((q.get("dynamic_spec") or {}).get("ignore_ages"))
     group = None if ages_ignored else q.get("age_group")
