@@ -182,6 +182,36 @@ def _unbound_reasons(b: "binding.Binding", parsed: dict, words: list[str]) -> li
     return out
 
 
+def other_cells(question: str, tbl_id: str, forced: dict[int, str], sp: dict) -> list[str]:
+    """질문이 사전이 정한 칸이 아니라 같은 분류의 다른 칸을 가리키면 그 칸 이름.
+    사전이 칸을 정한 분류는 질문의 말과 잇지 않으므로(binding.bind) 여기서 견준다
+    ('혼인 귀화자' → 귀화자 전체 칸, '기타 외국인' → 외국인주민 합계 칸).
+    칸 이름을 다 말하지 않았으면 지표 이름에 없는 말로 본다 ('혼인으로 귀화한 사람')"""
+    from app.services import dynamic_indicator as di
+    from app.services import lookup
+
+    dims, region_dim, _ = di.schema(tbl_id)
+    names = [_norm(w) for w in [sp.get("name"), *(sp.get("aliases") or [])] if w]
+    used = [lookup._table(tbl_id).get("tbl_nm"), *(d.codes.get(forced.get(d.no)) for d in dims)]
+    used = names + [_norm(w) for w in used if w]
+    said = di.table_words(question)
+    words = [_norm(di.JOSA_TAIL.sub("", t)) for t in question.split()]
+    words = [w for w in words if len(w) >= 2 and w not in di.GENERIC_WORDS and not w.isdigit()]
+    words = [w for w in words if not any(w in u for u in used)]
+    out: list[str] = []
+    for d in dims:
+        if d.no not in forced or d.no == region_dim or d.sex_codes() or d.is_age():
+            continue
+        hits = di._text_hits(question, [d], set()).get(d.no, [])
+        codes = [c for c in hits if di._norm(d.codes[c]) in said]
+        for w in words if not codes else []:
+            found = [c for c, n in d.codes.items() if any(w in part for part in n.split())]
+            codes += found if len(found) <= di.MAX_WORD_CELLS else []
+        if forced[d.no] not in codes:
+            out += [d.codes[c] for c in codes if not any(_norm(d.codes[c]) in n for n in names)]
+    return list(dict.fromkeys(out))
+
+
 _vocab: set[str] = set()
 _vocab_for: list | None = None
 
@@ -299,6 +329,8 @@ def judge(
     # 연령대로 나눈 구성이면 '연령별' · '구성비'는 답이 담은 말이다
     by_age = all(r.get("by") == "age" for r in qa._leaves(result))
     said = COMPOSITION_SAID.sub(" ", qa.patterns.BY_AGE.sub(" ", question)) if by_age else question
+    if others := other_cells(question, tbl_id, forced, sp):
+        reasons.append(f"질문의 '{', '.join(others)}' 칸이 아니라 다른 칸으로 낸 사전 값")
     if vocab and (missed := unreflected_words(said, tbl_id, words, vocab)):
         reasons.append(f"질문의 '{', '.join(missed)}'이 사전 지표 표의 칸에 없음")
     requested = None
@@ -324,6 +356,8 @@ def judge(
         grounded=parsed.get("grounded"),
         understanding={k: u.get(k) for k in ("topic", "target", "conditions")},
     )
+    if others:
+        out["other_cell"] = True
     if requested:
         out["requested_indicator"] = requested
     return out
@@ -407,6 +441,7 @@ async def shadow_each(question: str, parsed: dict, result: dict) -> dict[str, An
         "out_of_scope": [t["span"] for t in want if t["scope"] == "out"],
         "reasons": reasons,
         "decision": HAND_OFF if reasons else KEEP,
+        "other_cell": any(p.get("other_cell") for p in parts),
         "understanding": (parts[0].get("understanding") if parts else None) or {},
     }
 
