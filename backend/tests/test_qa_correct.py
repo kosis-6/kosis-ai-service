@@ -103,7 +103,7 @@ def test_composition_by_sex(question: str, by: str | None) -> None:
     ],
 )
 def test_sex_word_inside_other_class_names(text: str, sex: bool) -> None:
-    from app.services import slots
+    from app.services.retrieval import slots
 
     assert bool(qa.SEX_SPLIT.search(text)) is sex
     assert bool(qa.PEOPLE_INDICATOR.search(text)) is (sex or "인구" in text)
