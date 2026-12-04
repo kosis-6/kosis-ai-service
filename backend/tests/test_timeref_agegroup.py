@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 
 from app.services import agegroup, timeref
-from app.services import slots as sl
+from app.services.retrieval import slots as sl
 
 TODAY = date(2026, 11, 1)
 
@@ -75,7 +75,7 @@ def test_recent_n_years_is_open_period_not_two_digit_year() -> None:
 
 
 def test_open_period_wants_latest_table_and_drops_period_words() -> None:
-    from app.services import search as se
+    from app.services.retrieval import search as se
 
     q = "최근 10년 시군구별 인구"
     s = sl.correct(q, sl.empty_slots(q))
@@ -104,7 +104,7 @@ def test_latest_words() -> None:
 
 
 def test_open_period_latest_edition_of_family() -> None:
-    from app.services import search as se
+    from app.services.retrieval import search as se
 
     q = "최근 5년 인구"
     s = sl.correct(q, sl.empty_slots(q))
@@ -145,7 +145,7 @@ def test_age_groups() -> None:
 
 
 def test_age_coverage_and_long_years() -> None:
-    from app.services import search as se
+    from app.services.retrieval import search as se
 
     assert se.age_coverage(
         se.norm("주요 연령계층별 추계인구(생산연령인구, 고령인구 등)/시도"), ["인구종류별"], ""
@@ -157,7 +157,7 @@ def test_age_coverage_and_long_years() -> None:
 
 
 def test_age_span_and_item_check() -> None:
-    from app.services import search as se
+    from app.services.retrieval import search as se
 
     assert (agegroup.span("20대").lo, agegroup.span("20대").hi) == (20, 29)
     assert (agegroup.span("30대 이상").lo, agegroup.span("30대 이상").hi) == (30, None)
