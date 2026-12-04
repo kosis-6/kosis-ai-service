@@ -80,7 +80,7 @@ def load_adapter(ids: list[str], vectors: np.ndarray) -> bool:
     global _adapter
     from pathlib import Path
 
-    path = Path(__file__).resolve().parents[2] / ADAPTER_FILE
+    path = Path(__file__).resolve().parents[3] / ADAPTER_FILE
     if not path.exists():
         _adapter = None
         return False
