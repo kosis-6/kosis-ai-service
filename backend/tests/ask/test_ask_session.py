@@ -3393,11 +3393,11 @@ def test_verify_restate_falls_back_and_checks_indicator_and_period() -> None:
         "대구는?",
         "복원 못 읽음 → 새 말 그대로",
     )
-    # followup 인데 직전 지표가 없음 → 새 질문
+    # 지표를 새로 말하지 않았는데 복원 도중 직전 지표가 바뀌면 다시 묻는다.
     rel, q, note = s.verify_restate(
         {"relation": "followup", "question": "2024년 대구 혼인 건수는?"}, cond, "대구는?"
     )
-    assert rel == "new" and q == "2024년 대구 혼인 건수는?" and "직전 지표" in note
+    assert rel == "unclear" and q == "" and "직전 지표" in note
     # followup 에 연도가 빠짐 → 직전 기간을 앞에 붙임
     assert s.verify_restate(
         {"relation": "followup", "question": "대구 출생아 수는?"}, cond, "대구는?"
@@ -3417,7 +3417,7 @@ def test_verify_restate_replaces_llm_year_with_code_relative_year(monkeypatch) -
     ) == ("followup", "2025년 서울 혼인 건수는?", "상대 시점은 코드로 2025년")
     assert s.verify_restate(
         {"relation": "new", "question": "서울 인구는?"}, cond, "작년 인구는?"
-    ) == ("new", "2025년 서울 인구는?", "상대 시점은 코드로 2025년")
+    ) == ("new", "작년 인구는?", "")
 
 
 def test_verify_restate_keeps_recent_years_for_code(monkeypatch) -> None:
@@ -3454,6 +3454,54 @@ def test_restate_outcome_separates_broken_from_unfilled() -> None:
 @pytest.fixture
 def restate_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(s.get_settings(), "follow_restate", True)
+
+
+def test_gemma_routes_later_questions_before_legacy_inheritance(talk: Talk, monkeypatch) -> None:
+    settings = s.get_settings()
+    monkeypatch.setattr(settings, "follow_restate", True)
+    monkeypatch.setattr(settings, "follow_llm", "gemma")
+    monkeypatch.setattr(settings, "gemma_base_url", "https://gemma.example.invalid/v1")
+    calls = []
+
+    async def route(question, system):
+        calls.append(question)
+        if question == "서울은?":
+            return '{"relation":"followup","question":"2024년 서울 출생아 수"}'
+        return '{"relation":"new","question":"2024년 서울 사망자 수"}'
+
+    def no_inheritance(*args):
+        pytest.fail("재작성 결과에 이전 조건이 다시 적용됐습니다")
+
+    monkeypatch.setattr(s, "_follow_chat", route)
+    monkeypatch.setattr(s, "inherit", no_inheritance)
+    talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None}
+    talk.say("2024년 부산 출생아 수")
+    assert calls == []
+    talk.parsed = {**talk.parsed, "regions": ["서울"]}
+    followup = talk.say("서울은?")
+    assert followup["status"] == "ok" and followup["request_type"] == "change"
+    assert followup["question"] == "2024년 서울 출생아 수"
+    assert {row["name"]: row["source"] for row in followup["applied"]} == {
+        "지표": "inherited",
+        "지역": "user",
+        "기간": "inherited",
+        "성별": "default",
+    }
+    assert "기간 2024년" in followup["notice"]
+    talk.parsed = {**talk.parsed, "indicator": "사망자 수", "regions": [], "year": 2025}
+    independent = talk.say("사망자 수는?")
+    assert independent["request_type"] == "new" and independent["question"] == "사망자 수는?"
+    assert independent["parsed"]["regions"] == [] and independent["parsed"]["year"] == 2025
+    assert calls == ["서울은?", "사망자 수는?"]
+    assert talk.asked == ["2024년 부산 출생아 수", "2024년 서울 출생아 수", "사망자 수는?"]
+
+
+def test_verify_restate_rejects_changes_to_explicit_region_or_year() -> None:
+    prior = {**BASE, "regions": ["부산"]}
+    wrong_region = {"relation": "followup", "question": "2023년 부산 출생아 수"}
+    wrong_year = {"relation": "followup", "question": "2024년 서울 출생아 수"}
+    assert s.verify_restate(wrong_region, prior, "2023년 서울은?")[0] == "unclear"
+    assert s.verify_restate(wrong_year, prior, "2023년 서울은?")[0] == "unclear"
 
 
 def _has_step(res: dict, stage: str, result: str) -> bool:
@@ -4701,6 +4749,7 @@ def test_asked_shape_survives_a_judge_replacement(monkeypatch, ask_sessions) -> 
     """'부산 출생아 수 최근 5년 막대그래프로': 판정 고리가 답을 바꿔도 말한 모양(막대)으로.
     전에는 모양을 붙인 뒤에 답이 바뀌어 기본 모양(꺾은선)으로 돌아갔다"""
     _shape_turn(monkeypatch, s.NEW, None)
+    monkeypatch.setattr(s.answer_judge, "enabled", lambda: True)
     res = asyncio.run(s.handle(None, "부산 출생아 수 최근 5년 막대그래프로"))
     assert res["answer"].startswith("다시 한 답") and res["chart"]["view"] == "bar"
     assert s.CHART_READ not in res

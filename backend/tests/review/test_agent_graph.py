@@ -236,14 +236,22 @@ def test_several_indicators_each_get_their_own_tables(world) -> None:
     assert found["whole"]
 
 
-def test_one_indicator_runs_no_indicator_search(world) -> None:
+def test_one_indicator_ranks_tables_once(world, monkeypatch) -> None:
     world.plans["시도별 혼인"] = {
         "indicators": [{"span": "시도별 혼인", "search": "시도별 혼인", "scope": "in"}]
     }
+    rank, rank_calls = se.rank, []
+
+    def count_rank(tables, slots, dense):
+        rank_calls.append(slots["question"])
+        return rank(tables, slots, dense)
+
+    monkeypatch.setattr(se, "rank", count_rank)
     found = asyncio.run(multi.handle("시도별 혼인", "S"))["multi"]
     assert (found["mode"], found["indicators"]) == ("single", [])
     assert found["whole"][0]["tbl_id"] == "M1"
     assert all("checks" in c for c in found["whole"])
+    assert rank_calls == ["시도별 혼인"]
 
 
 def test_indicators_landing_on_the_same_table_are_one_indicator_only_to_compute(world) -> None:

@@ -167,11 +167,6 @@ async def handoff(s: State, config: RunnableConfig) -> dict[str, Any]:
         # 비율 · 차이의 분자 · 분모 두 쪽은 merge_same 이 합치지 않는다
         inds, merged = merge_same(inds, p.get("combine"))
     is_multi = len(inds) >= 2
-    whole: list[dict[str, Any]] = []
-    if s.get("slots"):
-        tables = await search.load_tables()
-        ranked = search.rank(tables, copy.deepcopy(s["slots"]), s.get("dense"))
-        whole = brief(search.fold(ranked))
     multi = {
         "mode": "multi" if is_multi else "single",
         "n_planned": n_planned,
@@ -195,7 +190,7 @@ async def handoff(s: State, config: RunnableConfig) -> dict[str, Any]:
             ],
         },
         "indicators": inds if is_multi else [],
-        "whole": whole,
+        "whole": brief(s.get("ranked_families", [])),
     }
     base.trace_of(config)["multi"] = {
         "mode": multi["mode"],

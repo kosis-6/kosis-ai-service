@@ -382,6 +382,27 @@ def test_adapter_scores_match_reference() -> None:
     assert vs.scores(base, base[1])[1] > 0.999
 
 
+def test_clear_first_table_skips_llm_review_without_answer_judge(monkeypatch) -> None:
+    import asyncio
+
+    from app.services.retrieval import llm_pick
+
+    tables = se.prepare([_t("A1", "출생아 수", 2020, 2025, "FA", survey_name="조사")])
+    result = {
+        "status": "ok",
+        "table": tables[0],
+        "candidates": [{"tbl_id": "A1", "score": 0.8, "checks": {"period": True}}],
+    }
+
+    async def unexpected_review(*args):
+        pytest.fail("확실한 검색 1위에 대해 LLM 표 검토를 실행했습니다")
+
+    monkeypatch.setattr(llm_pick.get_settings(), "llm_pick", True)
+    monkeypatch.setattr(llm_pick, "_ask", unexpected_review)
+    out = asyncio.run(llm_pick._review("출생아 수", result, tables, {}))
+    assert out["llm_pick"]["skipped"] == llm_pick.SURE_SKIP
+
+
 def test_llm_pick_review_switches_family_and_rejects(monkeypatch) -> None:
     import asyncio
 

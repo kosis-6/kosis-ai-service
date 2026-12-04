@@ -70,7 +70,7 @@ async def find_tables(
     """통계표 찾기 한 턴. 되묻기 중이면 이어서 처리한다.
     plan: 재계획(agent/replan.py)이 세운 계획. 있으면 계획 LLM 없이 그 계획으로 지표를 찾는다
 
-    /search(dialog.handle)와 같은 처리를 LangGraph 흐름(app/agent)으로 돌린다.
+    /search와 같은 검색 흐름(app/agent/graph.py)을 사용한다.
     새 질문이면 계획이 질문을 지표로 나누고, 지표가 여럿이면 지표마다 찾은 표를
     응답의 multi에 덧붙인다 (SEARCH_PLAN=false면 계획 없이 기존과 같은 결과만)"""
     progress.now(progress.FIND_TABLE)

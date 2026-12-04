@@ -22,7 +22,7 @@ from app.services.calculation import plan_exec
 from app.services.calculation.plan_exec import PlanError, Table
 from app.services.language import timeref
 from app.services.language.josa import josa
-from app.services.llm import llm_calls, prefetch, search_llm
+from app.services.llm import llm_calls, search_llm
 from app.services.llm.hcx_client import HcxError
 from app.services.observability import flow, progress
 from app.services.qa.patterns import KOREAN_NUMBER
@@ -101,9 +101,7 @@ async def is_composite(question: str, trace: dict | None = None) -> bool:
     """복합 질문인가 (Gemma 판별). 판별이 실패하면 아님.
     잘못 잡은 것은 계획 뒤 simple_plan 이 지금 경로로 돌려보낸다"""
     try:
-        out = await prefetch.take(prefetch.COMPOSITE_GATE, question)
-        if out is None:
-            out = await _gate(question)
+        out = await _gate(question)
     except Exception as e:
         if busy(e):
             raise
@@ -119,13 +117,6 @@ def busy(e: BaseException) -> bool:
     """HCX 호출 제한. 복합인지 · 어떻게 계산할지 모르는 채로 지금 경로의 답(복합이 아닌 다른 모양의
     답)을 내지 않고 그대로 올려 '잠시 후 다시'로 답한다 (api/routes/ask.py 가 429 로 바꾼다)"""
     return isinstance(e, HcxError) and e.is_rate_limit
-
-
-def begin(question: str) -> None:
-    """질문 이해(HCX)와 함께 복합 판별을 미리 시작한다 (prefetch). '상위 N개 지역의'처럼
-    판별 없이 복합으로 가는 질문은 부르지 않는다 (ask_session._composite)"""
-    if not RANKED_SCOPE.search(question) and not CUT.search(question):
-        prefetch.begin(prefetch.COMPOSITE_GATE, question, lambda: _gate(question))
 
 
 def simple_plan(steps: list[dict]) -> bool:

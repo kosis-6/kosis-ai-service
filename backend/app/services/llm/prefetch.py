@@ -1,24 +1,14 @@
-"""질문 문장만 쓰는 Gemma 호출을 질문 이해(HCX)와 함께 미리 시작해 두기.
-
-슬롯 추출(slots.extract)과 복합 판별(composite.is_composite)은 질문 문장 하나만 받아 HCX 질문
-이해의 결과를 쓰지 않는다. 새 질문이 들어오면 둘을 질문 이해와 함께 시작해 두고, 나중에
-같은 질문으로 부르는 곳이 그 결과를 받아 쓴다 (사전 문지기와 통계표 탐색이 같은 슬롯 추출을
-한 번만 쓴다).
-
-요청 하나(ask_session.handle 의 start) 안에서만 쓰고, 질문 문장이 글자까지 같을 때만 받는다.
-Gemma 를 쓸 수 없을 때(설정 없음 · HCX 로 대체 중)는 시작하지 않는다 (HCX 호출 한도는 팀 공유).
-미리 한 호출이 실패하면 받는 곳이 지금처럼 직접 부른다.
-"""
+"""검색 조건과 지표 분해를 질문 해석과 함께 시작해 한 요청 안에서 공유한다."""
 
 import asyncio
 import copy
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import Any
 
 SLOTS = "slots"
-COMPOSITE_GATE = "composite_gate"
 PLAN = "plan"  # 질문 분해 (services/qa/asked.py): 무엇을 몇 개 물었나
 
 _tasks: ContextVar[dict[tuple[str, str], asyncio.Task] | None] = ContextVar(
@@ -30,8 +20,19 @@ def _key(question: str) -> str:
     return re.sub(r"\s+", " ", question or "").strip()
 
 
-def start() -> None:
-    _tasks.set({})
+@asynccontextmanager
+async def request():
+    tasks: dict[tuple[str, str], asyncio.Task] = {}
+    token = _tasks.set(tasks)
+    try:
+        yield
+    finally:
+        pending = [task for task in tasks.values() if not task.done()]
+        for task in pending:
+            task.cancel()
+        _tasks.reset(token)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
 
 
 def usable() -> bool:

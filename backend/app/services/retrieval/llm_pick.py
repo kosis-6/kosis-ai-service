@@ -169,7 +169,7 @@ def trust_exact(out: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# 검토를 건너뛰는 1위 · 2위 점수 차 (ANSWER_JUDGE=true 일 때만): 검색 상태 ok + 1위 조건 모두 ✔
+# 검토를 건너뛰는 1위 · 2위 점수 차: 검색 상태 ok + 1위 조건 모두 ✔
 # + 차 0.15 이상이면 검토를 건너뛴다. 건너뛴 표는 검토가 '모두 충족'으로 본 것처럼 다룬다
 SURE_GAP = 0.15
 SURE_SKIP = "조건이 모두 맞고 2위와 점수 차가 커 검토를 건너뜀"
@@ -363,7 +363,7 @@ async def _review(
             "reason": f"'{m.group(0)}'은 인구 통계 범위 밖입니다",
             "llm_pick": trace["llm_pick"],
         }
-    if get_settings().answer_judge and sure_first(result, cands):
+    if sure_first(result, cands):
         trace["llm_pick"] = {"raw": {"match": "exact"}, "pick": cand_ids[0], "skipped": SURE_SKIP}
         return {**result, "llm_pick": trace["llm_pick"]}
     start = time.perf_counter()

@@ -157,6 +157,29 @@ def inherited_notice(conditions: dict, sources: dict[str, str]) -> str | None:
     return f"앞 질문의 조건을 이어받았습니다: {', '.join(parts)}" if parts else None
 
 
+def restate_sources(question: str, previous: dict, current: dict, sources: dict) -> dict[str, str]:
+    """재작성한 문장에 채운 조건의 출처를 복원한다. 계산 조건은 그대로 둔다."""
+    said = {
+        "indicator": bool(indicators.find_in_text(question)),
+        "regions": bool(
+            indicators.find_regions(question) or indicators.NATIONAL_WORDS.search(question)
+        ),
+        "period": has_period(question) or bool(timeref.find(question) or qa.months_asked(question)),
+        "sex": bool(SEX_WORDS.search(question)),
+    }
+    before = {row["name"]: row["value"] for row in applied(previous, {})}
+    after = {row["name"]: row["value"] for row in applied(current, {})}
+    inherited = {
+        key: "inherited"
+        for key, name in LABELS.items()
+        if not said[key]
+        and sources.get(key) == "user"
+        and name in before
+        and before[name] == after.get(name)
+    }
+    return {**sources, **inherited}
+
+
 def _names(value: Any) -> list[str]:
     values = value if isinstance(value, list) else [value]
     return [str(v).strip() for v in values if v and str(v).strip()]

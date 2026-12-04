@@ -1758,23 +1758,49 @@ def parse_restate(raw: str) -> dict:
     objects = qa._json_objects(raw)
     data = objects[0] if objects else {}
     relation = str(data.get("relation") or "").strip().lower()
+    restored = data.get("question")
     return {
         "relation": relation if relation in RESTATE_RELATIONS else "",
-        "question": " ".join(str(data.get("question") or "").split()),
+        "question": " ".join(restored.split()) if isinstance(restored, str) else "",
         "why": str(data.get("why") or "").strip(),
     }
 
 
 def verify_restate(r: dict, conditions: dict, question: str) -> tuple[str, str, str]:
-    """LLM 결정의 코드 확인 (뜻 판단은 하지 않는다) → (relation, 쓸 질문, 확인 메모).
-    · 읽지 못했거나 문장이 비면 새 말 그대로 새 질문
-    · followup 인데 복원 문장에 직전 지표(이름 · 별칭 · 말)가 없으면 새 질문으로
-    · followup 인데 연도가 빠졌고 직전에 연도가 있으면 직전 기간을 앞에 붙인다 (상대 시점 그대로)"""
+    """독립 질문에는 원문을 쓴다. 이어 묻기에서는 명시 조건과 복원한 기간을 확인한다."""
     relation, restored = r.get("relation") or "", r.get("question") or ""
     if relation == "unclear":
         return relation, "", ""
+    if relation == "new":
+        return relation, question, ""
     if not relation or not restored:
         return "new", question, "복원 못 읽음 → 새 말 그대로"
+    said_indicators = {name for _, _, name in indicators.find_in_text(question) or []}
+    restored_indicators = {name for _, _, name in indicators.find_in_text(restored) or []}
+    if said_indicators - restored_indicators:
+        return "unclear", "", "질문에 명시한 지표가 복원 문장에서 빠짐"
+    said_regions = indicators.find_regions(question)
+    if said_regions:
+        restored_regions = indicators.find_regions(restored)
+        if not all(
+            any(ask_conditions._same_region(region, other) for other in restored_regions)
+            for region in said_regions
+        ):
+            return "unclear", "", "질문에 명시한 지역이 복원 문장에서 빠짐"
+    if indicators.NATIONAL_WORDS.search(question) and not indicators.NATIONAL_WORDS.search(
+        restored
+    ):
+        return "unclear", "", "질문에 명시한 지역이 복원 문장에서 빠짐"
+    if set(periods.FULL_YEAR.findall(question)) - set(periods.FULL_YEAR.findall(restored)):
+        return "unclear", "", "질문에 명시한 연도가 복원 문장에서 빠짐"
+    prev = str(conditions.get("indicator") or conditions.get("term") or "")
+    if (
+        not said_indicators
+        and prev
+        and prev not in restored_indicators
+        and prev.replace(" ", "") not in restored.replace(" ", "")
+    ):
+        return "unclear", "", f"복원 문장에 직전 지표({prev})가 없음"
     if (n := periods.recent_years(question)) and not names_indicator(question, {}):
         # "최근 5년은?"의 기간도 코드가 센다: HCX가 "2023년부터 2020년까지"처럼 거꾸로 적기도 한다.
         # 숫자 연도를 지우고 '최근 N년'을 앞에 두면 새 질문 경로가 자료 마지막 해까지 N개 해로 푼다
@@ -1792,17 +1818,11 @@ def verify_restate(r: dict, conditions: dict, question: str) -> tuple[str, str, 
             bare = RELATIVE_WORD.sub("", restored).strip()
             restored = f"{year}년 {bare}"
         return relation, restored, f"상대 시점은 코드로 {year}년"
-    if relation == "followup":
-        prev = str(conditions.get("indicator") or conditions.get("term") or "")
-        names = {n for *_, n in indicators.find_in_text(restored) or []}
-        compact = restored.replace(" ", "")
-        if prev and prev not in names and prev.replace(" ", "") not in compact:
-            return "new", restored, f"복원 문장에 직전 지표({prev})가 없음 → 새 질문"
-        if not re.search(
-            r"\d{4}\s*년|작년|지난해|재작년|올해|금년|최근|년\s*전|년간|년\s*동안", restored
-        ):
-            if period := ask_conditions.period_text(conditions):
-                return relation, f"{period} {restored}", f"직전 기간 {period} 붙임"
+    if not re.search(
+        r"\d{4}\s*년|작년|지난해|재작년|올해|금년|최근|년\s*전|년간|년\s*동안", restored
+    ):
+        if period := ask_conditions.period_text(conditions):
+            return relation, f"{period} {restored}", f"직전 기간 {period} 붙임"
     return relation, restored, ""
 
 
@@ -1819,6 +1839,8 @@ def restate_outcome(r: dict, raw: str | None) -> str:
         return "failed"
     if r.get("relation") == REPORT:  # 지금까지의 답을 묶어 달라는 말: 문장이 없는 게 정상
         return REPORT
+    if r.get("relation") == "new":
+        return "ok"
     if r.get("relation") == "unclear" or not r.get("question"):
         return "unclear"
     return "ok" if r.get("relation") else "failed"
@@ -1882,15 +1904,27 @@ async def _restated(state: dict, question: str) -> tuple[dict, dict, str | None]
         return await _talk_summary(state, question)
     if outcome == "unclear":
         r = {**r, "relation": "unclear"}
-    relation, restored, note = verify_restate(r, state["conditions"], question)
+    previous = state["conditions"]
+    relation, restored, note = await asyncio.to_thread(verify_restate, r, previous, question)
+    if relation == "unclear" and note:
+        flow.add("이어 묻기 판단", "검증 실패", f"{note} → 기존 경로")
+        return None
     flow.add("이어 묻기 판단", relation, " · ".join(x for x in (restored, r.get("why"), note) if x))
     if relation == "unclear":
         res = _unclear(state, RESTATE_UNCLEAR)
         res["trace"] = {"restate": {**r, "note": note, **trace}}
         return res, state["sources"], None
-    res, sources, notice = await _new(restored, state if relation == "followup" else None)
+    res, sources, notice = await _new(restored, None)
     res["request_type"] = CHANGE if relation == "followup" else NEW
     res["question"] = restored
+    if relation == "followup":
+        res[READ_AS] = restored
+        applied = ask_conditions.effective(res.get("parsed") or {}, res.get("result") or {})
+        sources = await asyncio.to_thread(
+            ask_conditions.restate_sources, question, previous, applied, sources
+        )
+        inherited = ask_conditions.inherited_notice(applied, sources)
+        notice = " ".join(filter(None, (notice, inherited))) or None
     if isinstance(res.get("trace"), dict):
         res["trace"]["restate"] = {**r, "note": note, "asked": question, **trace}
     return res, sources, notice
@@ -2158,17 +2192,13 @@ async def _household_age_ratio(question: str) -> dict | None:
 
 
 def _prefetch(question: str) -> None:
-    """질문 문장만 쓰는 Gemma 호출(슬롯 추출 · 복합 판별)을 질문 이해(HCX)와 함께 시작해 둔다
-    (app/services/llm/prefetch.py). Gemma 를 못 쓰면 시작하지 않는다. 질문 이해를 Gemma 한 번으로
-    합칠 때(UNDERSTAND_MERGED=gemma)는 슬롯도 거기서 나와 슬롯은 미리 부르지 않는다"""
-    from app.services.calculation import composite
+    """검색 조건과 지표 분해를 질문 이해와 함께 준비한다."""
     from app.services.retrieval import slots as slot_parser
 
     if not prefetch.usable():
         return
     if get_settings().understand_merged != "gemma":
         slot_parser.begin(question)
-    composite.begin(question)
     asked_mod.begin(question)
 
 
@@ -2772,8 +2802,6 @@ async def _turn(
         )
         if answer:
             return _reuse(state, answer, last.get("chart"), DETAIL), state["sources"], None
-    if measures := await asyncio.to_thread(qa.separate_measures, question):
-        return await _separate_measures(question, measures, state, user_id)
     usable = bool(
         state and (state.get("conditions") or {}).get("type") not in ask_conditions.NO_CONDITIONS
     )
@@ -2782,6 +2810,29 @@ async def _turn(
         region_only = await asyncio.to_thread(region_only_changes, question, state["conditions"])
         region_only = region_only or sex_only_changes(question, state["conditions"])
         usable = region_only is not None
+    has_talk_request = not _talk_split_inner.get() and talk_summary_words(question)
+    settings = get_settings()
+    if (
+        usable
+        and settings.follow_restate
+        and (settings.follow_llm == "hcx" or settings.gemma_base_url.strip())
+        and not has_talk_request
+        and not (
+            chart_views.chart_request(question)
+            or summary_request(question)
+            or detail_request(question)
+            or source_request(question)
+            or why_request(question)
+            or table_question(question)
+        )
+    ):
+        rule = await _sure_rule(state, question) if settings.follow_sure_rules else None
+        if rule:
+            flow.add("이어 묻기 판단", "규칙", f"{rule} 규칙이 잡음 → LLM 복원 건너뜀")
+        elif (restated := await _restated(state, question)) is not None:
+            return restated
+    if measures := await asyncio.to_thread(qa.separate_measures, question):
+        return await _separate_measures(question, measures, state, user_id)
     if not usable and summary_request(question):
         if ((state or {}).get("last") or {}).get("answer"):
             last = state["last"]
@@ -2814,7 +2865,6 @@ async def _turn(
     if not usable:
         return await _new_as_read(question, state, user_id)
 
-    has_talk_request = not _talk_split_inner.get() and talk_summary_words(question)
     if not has_talk_request and await asyncio.to_thread(wants_other_statistics, question):
         flow.add("후속 질문", "새 질문으로", "볼 통계를 스스로 말함 → 앞 조건을 이어받지 않음")
         return await _new(question, None)
@@ -2897,16 +2947,6 @@ async def _turn(
         text = f"{NO_CAUSE}\n{answer_summary.text(state['last']['summary'])}"
         return _reuse(state, text, state["last"].get("chart"), SUMMARY), state["sources"], None
     read_followup = view is None and not (has_last and summary_request(question))
-    if read_followup and get_settings().follow_restate:
-        # 이어 묻기 LLM 복원: 아래 코드 규칙(비율 후속 · 구별로 · 지역만 · 구성비 · 사람 수)
-        # 과 변경 추출(FOLLOW_SYSTEM) 대신 LLM이 완전한 질문으로 복원하고 새 질문 경로로 간다.
-        # 복원을 쓸 수 없으면(None) 아래 기존 경로로 이어 간다.
-        # 3-a(FOLLOW_SURE_RULES): 오판이 없던 규칙이 잡는 말은 복원 없이 아래 규칙으로 간다
-        rule = await _sure_rule(state, question) if get_settings().follow_sure_rules else None
-        if rule:
-            flow.add("이어 묻기 판단", "규칙", f"{rule} 규칙이 잡음 → LLM 복원 건너뜀")
-        elif (restated := await _restated(state, question)) is not None:
-            return restated
     if view is None and (asked := await asyncio.to_thread(ratio_followup, question, state)):
         flow.add("비율 후속 질문", "새 질문으로", asked)
         res, sources, notice = await _new(
@@ -4872,6 +4912,11 @@ def _failure_missing(res: dict) -> str:
     return " · ".join(dict.fromkeys(skips))[:200]
 
 
+async def _finish_unreviewed_caches(res: dict) -> None:
+    qa.finish_understand_cache(res, None)
+    await dynamic_indicator.finish_plan_cache(res, None)
+
+
 async def _judged(res: dict, state: dict | None, question: str, user_id: int | None) -> None:
     """답 판정 (ANSWER_JUDGE=true): 이 답이 질문에 맞는지 Gemma 가 보고, 틀렸다고 보면 행동을 골라
     다시 계산한다 (값 없는 실패는 판정 없이 실패 이유로 행동을 고른다, AGENT_ON_FAILURE).
@@ -4886,8 +4931,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
     if not (judging and judgeable(res)):
         failure = failed_retryable(res) if get_settings().agent_on_failure else None
         if failure is None:
-            qa.finish_understand_cache(res, None)
-            await dynamic_indicator.finish_plan_cache(res, None)
+            await _finish_unreviewed_caches(res)
             return
     shown, asked = judge_question(res, state, question)
     original = res.get("question") or question  # 응답의 question 은 사용자 말 그대로
@@ -4895,8 +4939,7 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         progress.now(progress.CHECK)
         first = await answer_judge.verdict(shown, res.get("parsed"), res.get("result"))
         if first is None:
-            qa.finish_understand_cache(res, None)
-            await dynamic_indicator.finish_plan_cache(res, None)
+            await _finish_unreviewed_caches(res)
             return
         record: dict = {"first": first}
         flow.add("답 판정", first["verdict"], f"{first['reason']} · {first['missing']}")
@@ -5712,8 +5755,7 @@ async def handle(
     steps = flow.start()
     calls = llm_calls.start()
     understand_merged.start()
-    prefetch.start()
-    async with _lock(sid):
+    async with prefetch.request(), _lock(sid):
         state, expired = await _load(sid)
         moved = state is not None and not same_owner(state, user_id)
         if state is None and session_id:
@@ -5749,12 +5791,15 @@ async def handle(
         await refusal.finalize(res, meant)
         if res.get("status") == "no_joint_table" and (each := await _each_instead(res, meant)):
             res, sources = each, each.get("sources") or {}
-        if read_as:
-            res[READ_AS] = read_as  # 답을 통계표에서 다시 만들면 지워진다
-        res[INHERITED] = "inherited" in sources.values()
-        await _judged(res, state, asked, user_id)
+        if answer_judge.enabled() or get_settings().agent_on_failure:
+            if read_as:
+                res[READ_AS] = read_as  # 답을 통계표에서 다시 만들면 지워진다
+            res[INHERITED] = "inherited" in sources.values()
+            await _judged(res, state, asked, user_id)
+            res.pop(INHERITED, None)
+        else:
+            await _finish_unreviewed_caches(res)
         res.pop(READ_AS, None)
-        res.pop(INHERITED, None)
         if res.get("status") in UNCOMPUTED:
             computing = [c for c in calls if c.get("stage") not in AFTER_ANSWER_STAGES]
             if limited := llm_calls.last_rate_limit(computing):

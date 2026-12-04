@@ -1055,6 +1055,8 @@ def find(
     allow_clarify: bool = True,
     dense: list[float] | None = None,
     scope_by_llm: bool = False,
+    *,
+    ranked_family_limit: int = 0,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {"status": None, "reason": None, "slots": slots, "table": None}
     if slots["query_type"] == "not_statistics" and scope_by_llm:
@@ -1079,6 +1081,8 @@ def find(
 
     ranked = rank(tables, slots, dense)
     families = fold(ranked)
+    if ranked_family_limit:
+        result["ranked_families"] = families[:ranked_family_limit]
     if dense is None:
         gap = AMBIGUOUS_GAP
         in_scope = bool(families) and (scope_by_llm or families[0]["score"] >= MIN_SCORE)
@@ -1272,10 +1276,10 @@ def finish(
     return result
 
 
-async def search(
-    question: str, trace: dict[str, Any] | None = None, allow_clarify: bool = True
-) -> dict[str, Any]:
-    trace = {} if trace is None else trace
+async def prepare_query(
+    question: str, trace: dict[str, Any]
+) -> tuple[dict[str, Any], list[float] | None]:
+    """검색 조건과 원문·재작성 문장의 임베딩 점수를 함께 준비한다."""
     start = time.perf_counter()
 
     async def timed(coro: Any) -> tuple[Any, float]:
@@ -1293,7 +1297,19 @@ async def search(
         if dense2 is not None:
             dense = mean_scores(dense, dense2)
     ground_conditions(slots)
-    ready = max(parsed_at, embedded_at)
+    trace["timings"] = {
+        "slots_ms": round((parsed_at - start) * 1000),
+        "embed_ms": round((embedded_at - start) * 1000),
+    }
+    return slots, dense
+
+
+async def search(
+    question: str, trace: dict[str, Any] | None = None, allow_clarify: bool = True
+) -> dict[str, Any]:
+    trace = {} if trace is None else trace
+    slots, dense = await prepare_query(question, trace)
+    ready = time.perf_counter()
     tables = await load_tables()
     ground_target(slots, tables)
     result = find(
@@ -1303,12 +1319,10 @@ async def search(
     from app.services.retrieval import llm_pick
 
     result = await llm_pick.review(question, result, tables, trace)
-    trace["timings"] = {
-        "slots_ms": round((parsed_at - start) * 1000),
-        "embed_ms": round((embedded_at - start) * 1000),
-        "search_ms": round((searched - ready) * 1000),
-        "llm_pick_ms": round((time.perf_counter() - searched) * 1000),
-    }
+    trace["timings"].update(
+        search_ms=round((searched - ready) * 1000),
+        llm_pick_ms=round((time.perf_counter() - searched) * 1000),
+    )
     return result
 
 

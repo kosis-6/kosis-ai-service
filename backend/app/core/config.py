@@ -24,21 +24,11 @@ class Settings(BaseSettings):
     question_cache: bool = True
     plan_cache: bool = False
     understand_merged: Literal["off", "gemma"] = "off"
-    # 답이 나간 뒤 Gemma 1회가 그 답이 질문에 맞는지 판정하고, 틀렸다고 보면 한 번 다시 계산한다
-    # 판정은 app/services/review/answer_judge.py, 재계산은 ask_session._judged 에서 한다.
-    # 사전 지표로 답했으면 통계표 찾기로,
-    # 통계표에서 계산했으면 그 표를 빼고 다음 후보로. 다시 한 답이 판정을 통과할 때만 바꾼다.
-    # 함께 켜지는 것: 조건이 모두 맞고 2위와 점수 차가 큰 1위 표는 검토(llm_pick)를 건너뛴다.
-    # 기본은 켬 (ANSWER_JUDGE=false 로 끈다). GEMMA_BASE_URL 이 없으면 켜도 판정하지
-    # 않는다 (CI · Gemma 없는 서버는 그대로 꺼진 것과 같다)
-    answer_judge: bool = True
-    # 값 없는 실패도 행동 고리로 (docs/agent_redesign_2026-11-26.md 2-8 · 3-3): 표 경로가 값을 못
-    # 내고 통계표 안내(또는 표 경로에서 온 partial_match)로 끝난 새 질문을 Gemma 판정 없이 실패
-    # 이유 + 검사(table_check)로 행동(repick · retable · replan)을 골라 다시 계산한다.
-    # ANSWER_JUDGE 와 따로 켠다 (판정을 끈 채로도 돈다: 고친 값을 판정 없이 받는다).
-    # 기본은 켬 (AGENT_ON_FAILURE=false 로 끈다). 값이 비공개 · 결측뿐인 실패는 들이지 않는다
-    # (실패 종류 skip_kind 로 행동을 나눈다)
-    agent_on_failure: bool = True
+    # 기존 Gemma 답 판정·재계산 경로. 비교 평가에만 ANSWER_JUDGE=true 로 켠다.
+    # GEMMA_BASE_URL 이 없으면 판정하지 않는다.
+    answer_judge: bool = False
+    # 값이 없는 실패를 재시도하는 기존 경로. 비교 평가에만 AGENT_ON_FAILURE=true 로 켠다.
+    agent_on_failure: bool = False
     # 표 경로 지표 이름: 칸 이름을 이어 붙인 이름이 뜻이 어긋나기 쉬우면 HCX-DASH-002 가 다시
     # 짓는다 (app/services/table_binding/cell_name.py, 11/30 시험). 끄면 규칙 이름만
     cell_name_llm: bool = False
@@ -61,11 +51,9 @@ class Settings(BaseSettings):
     judge_table_scope: bool = True
     # 이어 묻는 말 판단을 LLM이 먼저: 직전 질문 · 조건 · 답을 주고
     # followup / new / unclear 와 혼자 서는 완전한 질문 한 문장을 받아 새 질문 경로에 넣는다.
-    # 켜지면 ratio_followup 부터 뒤의 코드 규칙(비율 후속 · 지역만 바꾸기 · 구별로 · 구성비로 ·
-    # 사람 수 묻기)과 변경 추출은 쓰지 않는다. 그보다 앞의 규칙(되묻기 답 · 인사 · 완전한 질문
-    # complete_question · 요약 · 출처 · 왜)은 그대로 먼저 돈다. 복원 호출이 실패하면 기존 경로로.
-    # 기본은 끔 (FOLLOW_RESTATE=true 로 켠다). 꺼지면 지금 구조(규칙 + FOLLOW_SYSTEM 변경 추출)
-    follow_restate: bool = False
+    # 되묻기 답과 차트·요약 같은 표시 요청은 코드가 처리한다. 복원 모델이 없거나 실패하면
+    # 기존 규칙과 변경 추출을 쓴다. FOLLOW_RESTATE=false 로 기존 경로와 비교할 수 있다.
+    follow_restate: bool = True
     # FOLLOW_RESTATE=true 와 함께 켤 때만: 확실한 코드 규칙
     # (비율 후속 · 지역만 바꾸기 · 구별로)이 잡는 말은 LLM 복원 없이 그 규칙으로 처리하고,
     # 나머지만 LLM 복원으로 보낸다. 직전 답이 정상(ok)일 때만 규칙을 쓴다 (거절된 조건을
@@ -73,8 +61,8 @@ class Settings(BaseSettings):
     follow_sure_rules: bool = False
     # 이어 묻기 복원(FOLLOW_RESTATE)에 쓸 LLM. gemma 는 GEMMA_BASE_URL 필요.
     # gemma 가 실패해도 HCX 로 넘기지 않는다 (비교 실험이 섞이지 않게): 복원은 기존 경로로
-    # 가고 흐름에 "실패"가 남는다. 기본은 hcx
-    follow_llm: Literal["hcx", "gemma"] = "hcx"
+    # 가고 흐름에 "실패"가 남는다. 기본은 gemma
+    follow_llm: Literal["hcx", "gemma"] = "gemma"
     # 조건 → 칸 잇기 1단계 (app/services/table_binding/binding.py).
     # 설계는 docs/cell_binding_design_2026-11-23.md 참고.
     # true: 바로 계산이 표 하나를 계산할 때 같은 표로 잇기를 돌려 처리 기록에만 남긴다
