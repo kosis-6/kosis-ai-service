@@ -337,12 +337,12 @@ def test_binding_that_leaves_only_cell_choices_asks_back(table: dict) -> None:
 
 def test_multi_indicator_and_composite_answers_are_blocked() -> None:
     split = _res(result={"status": "ok", "split_by": "indicator", "split": []})
-    assert ask_session.repick_blocked(split, VERDICT) == "여러 지표 · 복합 답"
+    assert ask_session.repick_blocked(split) == "여러 지표 · 복합 답"
     composite = _res(parsed={"indicator": "x", "composite": True})
-    assert ask_session.repick_blocked(composite, VERDICT)
+    assert ask_session.repick_blocked(composite)
     two = _res(parsed={"indicator": "x", "indicators": ["a", "b"]})
-    assert ask_session.repick_blocked(two, VERDICT)
-    assert ask_session.repick_blocked(_res(), VERDICT) is None
+    assert ask_session.repick_blocked(two)
+    assert ask_session.repick_blocked(_res()) is None
 
 
 BIRTH = [
