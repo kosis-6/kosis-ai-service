@@ -267,7 +267,7 @@ def test_write_fills_values(monkeypatch):
     assert (
         content["summary"][0]["text"]
         == "서울특별시 1인가구는 2020년(1,390,701가구)에서 2025년(1,500,000가구)으로 "
-        "증가했습니다 (증감 109,299가구(+7.9%))."
+        "증가했습니다. 증감은 109,299가구(+7.9%)입니다."
     )
     assert content["items"][0]["value_text"] == "1,390,701가구"
     assert content["derived"][0]["value_text"] == "109,299가구(+7.9%)"
@@ -311,7 +311,7 @@ def test_write_replaces_the_reproduced_reversed_sentence(monkeypatch):
     assert content["generated_by"] == "hcx" and content["warnings"] == []
     assert content["summary"][0]["text"] == (
         "부산 출생아 수는 2023년(12,866명)에서 2024년(13,063명)으로 "
-        "증가했습니다 (증감 197명(+1.5%))."
+        "증가했습니다. 증감은 197명(+1.5%)입니다."
     )
     assert content["summary"][0]["refs"] == ["c1", "r1", "r2"]
 
@@ -329,7 +329,7 @@ def test_write_falls_back_when_llm_down(monkeypatch):
     assert len(calls) == 1 and content["generated_by"] == "fallback"
     assert len(content["summary"]) == 2
     assert content["analysis"][0]["refs"] == ["c1", "r1", "r2"]
-    assert "증감 109,299가구(+7.9%)" in content["analysis"][0]["text"]
+    assert "증감은 109,299가구(+7.9%)" in content["analysis"][0]["text"]
 
 
 def test_write_without_items_raises(monkeypatch):
@@ -523,7 +523,7 @@ def test_time_comparison_is_replaced_with_a_complete_statement(text, refs):
     out = {"summary": [s(text, refs)], "analysis": [s("{c1.statement}", [])]}
     kept, problems, dropped = w.check(out, its, cmp, allowed)
     assert problems == [] and dropped == []
-    assert kept["summary"][0]["text"].endswith("증가했습니다 (증감 {c1.value}).")
+    assert kept["summary"][0]["text"].endswith("증가했습니다. 증감은 {c1.value}입니다.")
     assert kept["summary"][0]["refs"] == ["c1", "r1", "r2"]
     assert kept["analysis"] == []
 
@@ -589,7 +589,7 @@ def test_series_statement_names_every_period_and_the_change():
     (line,) = w._change_statements(its, cmp).values()
     assert filled(line, its, cmp) == (
         "서울특별시 인구는 2015년(300명)에서 2016년(200명)을 거쳐 2017년(100명)으로"
-        " 감소했습니다 (증감 -200명(-66.7%))."
+        " 감소했습니다. 증감은 -200명(-66.7%)입니다."
     )
     assert line["refs"] == ["c1", "r1"]
 
@@ -622,11 +622,11 @@ def test_sentences_about_a_series_become_the_code_statement(text, refs):
 
 def test_series_and_its_other_sentences_written_once(monkeypatch):
     f = fig(
-        "2015년~2017년 서울특별시 인구",
+        "2015~2017년 서울특별시 인구",
         100,
         "명",
         ind="인구",
-        period="2015년~2017년",
+        period="2015~2017년",
         kind="series",
         rows=rows(300, 200, 100),
     )
@@ -638,7 +638,7 @@ def test_series_and_its_other_sentences_written_once(monkeypatch):
     texts = [x["text"] for x in content["summary"] + content["analysis"]]
     assert texts == [
         "서울특별시 인구는 2015년(300명)에서 2016년(200명)을 거쳐 2017년(100명)으로"
-        " 감소했습니다 (증감 -200명(-66.7%))."
+        " 감소했습니다. 증감은 -200명(-66.7%)입니다."
     ]
     assert content["warnings"] == []
 
@@ -646,7 +646,7 @@ def test_series_and_its_other_sentences_written_once(monkeypatch):
 def test_series_sentence_with_a_gap_keeps_the_usual_checks():
     """추이 결과와 다른 지역 값의 차이(gap)를 함께 단 문장은 추이 문장으로 바꾸지 않는다"""
     a = fig(
-        "2015년~2017년 서울특별시 인구",
+        "2015~2017년 서울특별시 인구",
         100,
         "명",
         ind="인구",
@@ -828,15 +828,15 @@ def test_a_base_year_sentence_is_the_code_change_statement() -> None:
 
 
 def test_a_series_and_a_single_year_are_not_a_change_between_two_points() -> None:
-    """같은 지표 · 지역의 한 해 값과 추이(2021년~2025년)는 두 시점의 변화가 아니다
-    (추이의 마지막 값과 한 해 값을 견주면 '2024년에서 2021년~2025년으로 증가'가 된다)"""
+    """같은 지표 · 지역의 한 해 값과 추이(2021~2025년)는 두 시점의 변화가 아니다
+    (추이의 마지막 값과 한 해 값을 견주면 '2024년에서 2021~2025년으로 증가'가 된다)"""
     rows = [
         {"label": f"{y}년", "value": v} for y, v in ((2021, 14446), (2024, 13063), (2025, 14010))
     ]
     its = items(
         fig("2024년 부산 출생아 수", 13063, "명", ind="출생아 수", region="부산", period="2024년"),
         fig("부산 출생아 수 추이", 14010, "명", ind="출생아 수", region="부산",
-            period="2021년~2025년", kind="series", rows=rows),
+            period="2021~2025년", kind="series", rows=rows),
     )  # fmt: skip
     cmp = rc.compare(its)
     assert not [d for d in cmp["derived"] if d["kind"] == "change" and set(d["of"]) == {"r1", "r2"}]
