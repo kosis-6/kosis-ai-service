@@ -1,4 +1,5 @@
 import type { Chart, ChartRow, ChartView } from "../api/types";
+import type { MapShape } from "./maps";
 
 const full = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 3 });
 const compact = new Intl.NumberFormat("ko-KR", { notation: "compact", maximumFractionDigits: 1 });
@@ -129,6 +130,11 @@ export function chartViews(chart: Pick<Chart, "type" | "views" | "series" | "cro
   const crowded = chart.crowded ?? (chart.series?.length ?? 0) > MAX_OVERLAP;
   if (chart.type === "line") return crowded ? ["line", "table"] : ["line", "bar", "table"];
   return ["bar", "table"];
+}
+
+/** 막대에서 줄인 항목까지 모두 담는 보기인가 (지도 · 묶은 원그래프). '일부만 그렸습니다' 안내가 맞지 않는다 */
+export function showsAll(chart: Pick<Chart, "map" | "pie">, view: ChartView | null | undefined): boolean {
+  return (view === "map" && Boolean(chart.map)) || (view === "pie" && Boolean(chart.pie));
 }
 
 // 지도 · 증감 색 (dataviz 검증: 지도 단계는 한 색의 밝기 순서 · 표면 대비 2:1 이상, 증감 두 색은 3:1 이상)
@@ -264,4 +270,55 @@ const SIDO_SHORT: Record<string, string> = {
 export function shortRegion(label: string): string {
   const [head, ...rest] = label.split(" ");
   return rest.length ? rest.join(" ") : SIDO_SHORT[head] ?? head;
+}
+
+/** 경로에서 꼭짓점 범위 [왼쪽, 위, 오른쪽, 아래] */
+function bounds(paths: string[]): [number, number, number, number] {
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const d of paths) {
+    const nums = d.match(/-?\d+(?:\.\d+)?/g) ?? [];
+    for (let i = 0; i + 1 < nums.length; i += 2) {
+      const x = Number(nums[i]);
+      const y = Number(nums[i + 1]);
+      [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
+    }
+  }
+  return [x0, y0, x1, y1];
+}
+
+/** 지도에 그릴 지역 · 범위 · 색 (화면과 보고서가 함께 쓴다). 지도로 그릴 값이 없으면 null */
+export function mapLayout(chart: Pick<Chart, "map" | "unit">, shape: MapShape) {
+  if (!chart.map) return null;
+  const values = new Map(chart.map.rows.map((r) => [mapName(r.label), r.value]));
+  const scale = mapScale(chart.map.rows.map((r) => r.value).filter((v): v is number => v != null), chart.unit);
+  // 시군구가 모두 한 시도 안이면 그 시도만 그린다 ('서울 구별' 지도를 전국 지도로 그리면 보이지 않는다)
+  const sido = new Set([...values.keys()].map((n) => n.split(" ")[0]));
+  const regions =
+    shape.level === "시군구" && sido.size === 1
+      ? shape.regions.filter((r) => r.name.split(" ")[0] === [...sido][0])
+      : shape.regions;
+  let viewBox = shape.viewBox.split(" ").map(Number);
+  let stroke = 0.6;
+  if (regions.length !== shape.regions.length) {
+    const [x0, y0, x1, y1] = bounds(regions.map((r) => r.d));
+    const pad = Math.max(x1 - x0, y1 - y0) * 0.04;
+    viewBox = [x0 - pad, y0 - pad, x1 - x0 + 2 * pad, y1 - y0 + 2 * pad];
+    stroke = 0.6 * (viewBox[2] / 568);
+  }
+  return {
+    regions,
+    values,
+    viewBox: viewBox as [number, number, number, number],
+    stroke,
+    legend: scale.legend,
+    missing: regions.some((r) => !values.has(r.name)),
+    color: (r: { name: string }) => scale.color(values.get(r.name)),
+    // 이름을 적을 자리: 섬을 뺀 가장 큰 덩어리의 가운데
+    center: (r: { d: string }) => {
+      const size = (b: number[]) => (b[2] - b[0]) * (b[3] - b[1]);
+      const parts = r.d.split(/(?=M)/).filter((d) => d.trim()).map((d) => bounds([d]));
+      const [x0, y0, x1, y1] = parts.reduce((a, b) => (size(b) > size(a) ? b : a));
+      return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, area: (x1 - x0) * (y1 - y0) };
+    },
+  };
 }
