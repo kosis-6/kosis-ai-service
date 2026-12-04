@@ -31,7 +31,7 @@ from app.services.qa import (  # noqa: F401
     understanding,
     wording,
 )
-from app.services.retrieval import slots  # noqa: F401
+from app.services.retrieval import slots as slots
 
 # 바깥(app·tests·scripts)에서 qa.이름 으로 쓰는 이름과 그 이름이 정의된 하위 모듈
 _EXPORTS = {
@@ -154,14 +154,11 @@ _EXPORTS = {
         "_compute_population",
         "_difference",
         "_dynamic_fits",
-        "_group_vs",
         "_leaves",
         "_limit_result",
         "_lookup_span",
         "_lookup_trend",
         "_rank_by_change",
-        "_share_in",
-        "_share_of",
         "_sum_indicators",
         "_sum_pairs",
         "_sum_regions",
@@ -184,11 +181,13 @@ _EXPORTS = {
         "_times",
         "_trend_answer",
         "_trend_text",
+        "_year_text",
         "_turning_year",
         "_val",
         "_value_text",
         "_when",
         "cond_before",
+        "meaning_text",
         "render",
         "sources",
         "summary",
