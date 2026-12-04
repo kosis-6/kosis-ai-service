@@ -4726,3 +4726,168 @@ def test_naming_other_statistics_does_not_inherit_the_previous_question(
 )
 def test_changing_a_condition_is_not_naming_other_statistics(question: str) -> None:
     assert not s.wants_other_statistics(question)
+
+
+def test_dictionary_value_of_another_cell_does_not_beat_another_table() -> None:
+    """다른 표가 조건을 바꿔 낸 값이라도, 묻지 않은 칸의 사전 값보다는 낫다"""
+    changed = {"changed_condition": {"name": "연도", "from": "2022년", "to": "2015년"}}
+    computed = {"status": "ok", "result": {"status": "ok", **changed}}
+    res = {"status": "ok", "result": {"status": "ok", "value": 1}, "parsed": {}}
+    assert s._exact_over_alternative(res, computed) is True
+    assert s._exact_over_alternative({**res, "parsed": {"other_cell": True}}, computed) is False
+
+
+SURVEY_SPEC = {
+    "name": "이용 여부",
+    "parts_op": {"op": "list", "survey": True},
+    "sources": [{"table": "USE", "by_sex": {"계": {}, "남": {}, "여": {}}}],
+}
+
+
+def test_survey_answer_is_read_again_for_the_other_sex(monkeypatch) -> None:
+    seen = []
+
+    def parts_answer(parsed, spec, question):
+        seen.append((parsed["sex"], question))
+        return {"status": "ok", "answer": "값", "result": {"status": "ok"}}
+
+    monkeypatch.setattr(dynamic_indicator, "parts_answer", parts_answer)
+    conditions = {**BASE, "sex": "여", "dynamic_spec": SURVEY_SPEC}
+    res = asyncio.run(s._survey_by_sex(conditions, "여자는?", {"k": 1}))
+    assert res["answer"] == "값" and res["trace"] == {"k": 1}
+    assert seen == [("여", "여자는?")]
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        None,
+        {**SURVEY_SPEC, "parts_op": {"op": "list"}},
+        {**SURVEY_SPEC, "sources": [{"table": "USE"}]},  # 남녀 칸이 없는 표
+    ],
+)
+def test_only_a_survey_with_both_sexes_is_read_by_sex(spec) -> None:
+    conditions = {**BASE, "sex": "여", "dynamic_spec": spec}
+    assert asyncio.run(s._survey_by_sex(conditions, "여자는?", {})) is None
+
+
+def test_survey_answer_can_be_split_by_sex() -> None:
+    state = {"conditions": {**BASE, "dynamic_spec": SURVEY_SPEC}, "last": {}}
+    assert s.sex_view_changes("남녀로 나눠줘", state) == {"split_sex": True}
+
+
+def test_chosen_table_is_computed_after_understanding_the_first_question(monkeypatch) -> None:
+    """'… 통계 있어?'는 표만 찾아 질문 이해가 없다: 카드를 고르면 그때 원래 질문을 이해한다"""
+    asked = []
+
+    async def understand(question):
+        asked.append(question)
+        return {"type": "parse_error"} if question == "??" else {"type": "value"}
+
+    monkeypatch.setattr(s.qa.understanding, "understand", understand)
+    pending = {"missing": "table", "original_question": "국적 취득한 외국인 통계 있어?"}
+    filled = asyncio.run(s._with_understanding(pending))
+    assert filled["parsed"] == {"type": "value"} and "parsed" not in pending
+    assert asyncio.run(s._with_understanding(filled)) is filled  # 이미 이해한 질문은 그대로
+    failed = {**pending, "original_question": "??"}
+    assert asyncio.run(s._with_understanding(failed)) is failed
+    assert asyncio.run(s._with_understanding(None)) is None
+    assert asked == ["국적 취득한 외국인 통계 있어?", "??"]
+
+
+@pytest.mark.parametrize(
+    ("question", "other"),
+    [
+        ("2025년 통학 인구", True),
+        ("통학 인구는?", True),
+        ("2025년 통근 인구", False),  # 앞 답의 통계
+        ("서울은?", False),
+        ("2020년은?", False),
+        ("통학 인구도 같이", False),  # 앞 답에 더하는 말
+        ("아무말 대잔치", False),
+    ],
+)
+def test_question_naming_other_statistics_is_not_unclear(question, other) -> None:
+    conditions = {**BASE, "indicator": "통근 인구(12세 이상) 수", "term": "통근 인구"}
+    assert s.names_other_statistics(question, conditions) is other
+
+
+def _dictionary(monkeypatch) -> None:
+    known = {"총인구", "귀화자 수"}
+    monkeypatch.setattr(indicators, "spec", lambda n: {"name": n} if n in known else None)
+    monkeypatch.setattr(indicators, "find_regions", lambda text: ["전국"] * ("전국" in text))
+
+
+@pytest.mark.parametrize(
+    ("question", "parsed", "kept"),
+    [
+        ("통학 인구는?", {"indicator": "총인구", "grounded": False}, ("", "통학 인구")),
+        (
+            "2022년 전국 혼인 귀화자 수",
+            {"indicator": "귀화자 수", "grounded": False},
+            ("", "혼인 귀화자 수"),
+        ),
+        ("2025년 서울 인구", {"indicator": "총인구", "grounded": True}, ("총인구", None)),
+        ("통학 인구는?", {"indicator": "통학 인구", "grounded": False}, ("통학 인구", None)),
+    ],
+)
+def test_uncomputed_question_is_kept_by_the_name_it_said(
+    monkeypatch, question, parsed, kept
+) -> None:
+    _dictionary(monkeypatch)
+    got = s.asked_by_name(question, parsed)
+    assert (got["indicator"], got.get("term")) == kept
+
+
+@pytest.mark.parametrize("status", ["tables", "partial_match"])
+def test_follow_up_of_an_uncomputed_question_does_not_use_the_dictionary(
+    monkeypatch, status
+) -> None:
+    _dictionary(monkeypatch)
+    parsed = {**BASE, "type": "value", "indicator": "귀화자 수", "grounded": False}
+    res = {
+        "status": status,
+        "request_type": s.NEW,
+        "question": "2022년 전국 혼인 귀화자 수",
+        "parsed": {**parsed, "gate_reasons": ["다른 칸"], "year": 2022},
+        "answer": "표 안내",
+        "result": {"status": status},
+    }
+    conditions = s.next_state(None, res["question"], res, {})["conditions"]
+    assert conditions["term"] == "혼인 귀화자 수" and not conditions["indicator"]
+    assert conditions["year"] == 2022 and not conditions.get("gate_reasons")
+
+
+@pytest.mark.parametrize(
+    ("question", "sex"),
+    [
+        ("여자는?", "여"),
+        ("그럼 남성만 보여줘", "남"),
+        ("남녀 비교해줘", None),
+        ("여자 인구는?", None),
+    ],
+)
+def test_sex_only_reply(question, sex) -> None:
+    assert s.sex_only_changes(question, {"type": "value"}) == ({"sex": sex} if sex else None)
+    assert s.sex_only_changes(question, {}) is None
+
+
+def test_asking_one_of_two_joined_is_a_new_question(talk: Talk) -> None:
+    joined = "통근·통학 인구(12세 이상) 수"
+    talk.parsed = {**BASE, "type": "value", "indicator": joined, "term": joined}
+    talk.say("2025년 통근통학 인구")
+
+    def moved(question: str, region: str) -> str:
+        changes = {"regions": {"op": "set", "value": [region]}, "indicator": joined}
+        return talk.say(question, request_type="change", changes=changes)["request_type"]
+
+    assert moved("대전 통근 통학 인구", "대전") == "change"
+    assert moved("대구 통근하는 사람 수", "대구") == "new"
+
+
+def test_naming_other_statistics_is_asked_anew_even_if_unclear(talk: Talk) -> None:
+    talk.parsed = {**BASE, "type": "value", "indicator": "통근 인구 수", "term": "통근 인구"}
+    talk.say("2025년 통근 인구")
+    unclear = {"request_type": "unclear", "unclear": "지원 지표 목록에 없습니다"}
+    assert talk.say("2025년 통학 인구", **unclear)["request_type"] == "new"
+    assert talk.say("그거 좀", **unclear)["request_type"] == "unclear"
