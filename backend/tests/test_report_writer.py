@@ -5,8 +5,8 @@ import asyncio
 import pytest
 
 from app.core.config import get_settings
-from app.services import report_compare as rc
-from app.services import report_writer as w
+from app.services.reporting import report_compare as rc
+from app.services.reporting import report_writer as w
 
 
 def fig(
