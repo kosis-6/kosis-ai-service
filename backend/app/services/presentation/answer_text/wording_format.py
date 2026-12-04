@@ -2,7 +2,6 @@
 
 import re
 
-from app.services.presentation import wording
 from app.services.statistics import indicators
 
 
@@ -35,6 +34,7 @@ def _meaning(name, v):
     return f" {meaning.format(value=_val(v, ''))}이라는 뜻입니다."
 
 
+SEX_WORDS = {"남": "남성 ", "여": "여성 "}
 SEX_IN_NAME = re.compile(r"남편|아내|남자|여자|남성|여성")
 
 
@@ -42,7 +42,7 @@ def _subject(r):
     name = r.get("indicator", "")
     if SEX_IN_NAME.search(name):
         return name
-    return wording.SEX_WORDS.get(r.get("sex"), "") + name
+    return SEX_WORDS.get(r.get("sex"), "") + name
 
 
 NEGATIVE_MEANING = {

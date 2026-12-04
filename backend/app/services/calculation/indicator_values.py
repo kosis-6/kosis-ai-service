@@ -2,7 +2,8 @@
 
 from importlib import import_module
 
-from app.services.calculation import combined_values, computing, trend_values
+from app.services.calculation import computing
+from app.services.calculation.values import combined_values, trend_values
 from app.services.language.josa import josa
 from app.services.presentation import wording
 from app.services.qa.patterns import LATEST_KINDS, _josa, _ro
@@ -291,35 +292,35 @@ def _compute_lookup(q, sp, kind, regions, year, sex, ages):
 
 
 _MOVED = {
-    "MOVE_TABLE": "app.services.calculation.migration_values",
-    "SEX_LABEL": "app.services.calculation.combined_values",
-    "_add_extra_source": "app.services.calculation.trend_values",
-    "_add_trend_facts": "app.services.calculation.trend_values",
-    "_add_yearly_change": "app.services.calculation.trend_values",
-    "_age_bands": "app.services.calculation.combined_values",
-    "_cohort_trend": "app.services.calculation.trend_values",
-    "_combine": "app.services.calculation.combined_values",
-    "_common_year": "app.services.calculation.combined_values",
-    "_compute_movement": "app.services.calculation.migration_values",
-    "_larger_label": "app.services.calculation.combined_values",
-    "_leaves": "app.services.calculation.combined_values",
-    "_lookup_span": "app.services.calculation.trend_values",
-    "_lookup_trend": "app.services.calculation.trend_values",
-    "_movement_rank": "app.services.calculation.migration_values",
-    "_pair_question": "app.services.calculation.combined_values",
-    "_pairs_answered": "app.services.calculation.combined_values",
-    "_period_tail": "app.services.calculation.trend_values",
-    "_rank_by_change": "app.services.calculation.trend_values",
-    "_route_value": "app.services.calculation.migration_values",
-    "_routes_compared": "app.services.calculation.migration_values",
-    "_sum_indicators": "app.services.calculation.combined_values",
-    "_sum_pairs": "app.services.calculation.combined_values",
-    "_sum_region_periods": "app.services.calculation.combined_values",
-    "_sum_regions": "app.services.calculation.combined_values",
-    "_sum_years": "app.services.calculation.combined_values",
-    "_with_larger": "app.services.calculation.combined_values",
-    "_years_text": "app.services.calculation.trend_values",
-    "label_area": "app.services.calculation.combined_values",
+    "MOVE_TABLE": "app.services.calculation.values.migration_values",
+    "SEX_LABEL": "app.services.calculation.values.combined_values",
+    "_add_extra_source": "app.services.calculation.values.trend_values",
+    "_add_trend_facts": "app.services.calculation.values.trend_values",
+    "_add_yearly_change": "app.services.calculation.values.trend_values",
+    "_age_bands": "app.services.calculation.values.combined_values",
+    "_cohort_trend": "app.services.calculation.values.trend_values",
+    "_combine": "app.services.calculation.values.combined_values",
+    "_common_year": "app.services.calculation.values.combined_values",
+    "_compute_movement": "app.services.calculation.values.migration_values",
+    "_larger_label": "app.services.calculation.values.combined_values",
+    "_leaves": "app.services.calculation.values.combined_values",
+    "_lookup_span": "app.services.calculation.values.trend_values",
+    "_lookup_trend": "app.services.calculation.values.trend_values",
+    "_movement_rank": "app.services.calculation.values.migration_values",
+    "_pair_question": "app.services.calculation.values.combined_values",
+    "_pairs_answered": "app.services.calculation.values.combined_values",
+    "_period_tail": "app.services.calculation.values.trend_values",
+    "_rank_by_change": "app.services.calculation.values.trend_values",
+    "_route_value": "app.services.calculation.values.migration_values",
+    "_routes_compared": "app.services.calculation.values.migration_values",
+    "_sum_indicators": "app.services.calculation.values.combined_values",
+    "_sum_pairs": "app.services.calculation.values.combined_values",
+    "_sum_region_periods": "app.services.calculation.values.combined_values",
+    "_sum_regions": "app.services.calculation.values.combined_values",
+    "_sum_years": "app.services.calculation.values.combined_values",
+    "_with_larger": "app.services.calculation.values.combined_values",
+    "_years_text": "app.services.calculation.values.trend_values",
+    "label_area": "app.services.calculation.values.combined_values",
 }
 
 

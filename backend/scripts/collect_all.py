@@ -3,10 +3,10 @@ import asyncio
 import csv
 import json
 import os
-import re
 import shutil
 import time
 from datetime import datetime
+from importlib import import_module
 from itertools import product
 from math import prod
 from pathlib import Path
@@ -14,77 +14,29 @@ from typing import Any
 
 import httpx
 
-from scripts.collect_kosis import MAX_CELLS, KosisError, call, fetch_meta, to_rows
+from scripts.collect_kosis import MAX_CELLS as MAX_CELLS
+from scripts.collect_kosis import KosisError, call, fetch_meta
+from scripts.collection import collection_csv, collection_requests
 
 CATALOG = Path("data/catalog/population_table_catalog_with_meta.jsonl")
+
+
 DATA_PATH = "/Param/statisticsParameterData.do"
+
+
 WORK_DIR = "_work"
+
+
 MAX_WORKERS = 8
+
+
 MAX_PER_TABLE = 4
+
+
 PER_MINUTE = 150
+
+
 FORCE_CODES: int | None = None
-MAX_CODES = 100
-
-PERIOD_CODES = {
-    "년": "Y",
-    "반년": "H",
-    "분기": "Q",
-    "월": "M",
-    "일": "D",
-    "부정기": "IR",
-    "IR": "IR",
-}
-MULTI_YEAR = re.compile(r"^\d+\s*년$")
-PER_YEAR = {"Y": 1, "H": 2, "Q": 4, "M": 12, "D": 366, "F": 1, "IR": 1}
-SUB_YEAR = {"H": ("01", "02"), "Q": ("01", "04"), "M": ("01", "12")}
-FRACTION = re.compile(r"^\s*(\d{4})\D+(\d{1,2})\s*/\s*\d+\s*$")
-
-BASE_COLUMNS = ["tbl_id", "org_id", "period", "prd_se", "item_id", "item_nm"]
-VALUE_COLUMNS = ["value", "value_flag", "unit", "last_changed"]
-
-
-def period_code(label: str) -> str | None:
-    label = str(label).strip()
-    if label in PERIOD_CODES:
-        return PERIOD_CODES[label]
-    if label in PER_YEAR:
-        return label
-    if MULTI_YEAR.match(label):
-        return "F"
-    return None
-
-
-def columns(n_classes: int) -> list[str]:
-    cols = list(BASE_COLUMNS)
-    for i in range(1, n_classes + 1):
-        cols += [f"c{i}_id", f"c{i}_nm", f"c{i}_level", f"c{i}_path"]
-    return cols + VALUE_COLUMNS
-
-
-def year_ranges(start: str, end: str, prd_se: str, size: int) -> list[tuple[str, str]]:
-    y0, y1 = int(start[:4]), int(end[:4])
-    first, last = SUB_YEAR.get(prd_se, ("", ""))
-    ranges = []
-    for a in range(y0, y1 + 1, size):
-        b = min(a + size - 1, y1)
-        ranges.append((start if a == y0 else f"{a}{first}", end if b == y1 else f"{b}{last}"))
-    return ranges
-
-
-def chunk(values: list[str], size: int) -> list[str]:
-    return ["+".join(values[i : i + size]) for i in range(0, len(values), size)]
-
-
-def split_size(cells: float, n: int) -> tuple[int, float]:
-    per_value = cells / n
-    size = max(1, int(MAX_CELLS // per_value)) if per_value <= MAX_CELLS else 1
-    size = min(size, n)
-    return size, per_value * size
-
-
-def every_years(label: str) -> int:
-    m = MULTI_YEAR.match(str(label).strip())
-    return int(re.match(r"\d+", m.group()).group()) if m else 1
 
 
 def plan_requests(
@@ -100,38 +52,42 @@ def plan_requests(
         cells = base * 2 * n_windows
         size = n_windows
         if cells > MAX_CELLS:
-            size, cells = split_size(cells, n_windows)
+            size, cells = collection_requests.split_size(cells, n_windows)
         year_size = size * every
     else:
-        cells = base * years * PER_YEAR.get(prd_se, 1)
+        cells = base * years * collection_requests.PER_YEAR.get(prd_se, 1)
         year_size = years
         if cells > MAX_CELLS:
             if prd_se == "D" and years > 1:
                 raise KosisError("일 단위 표는 기간 나누기를 지원하지 않습니다")
-            year_size, cells = split_size(cells, years)
+            year_size, cells = collection_requests.split_size(cells, years)
 
     item_size = len(items)
     if cells > MAX_CELLS:
-        item_size, cells = split_size(cells, len(items))
-    item_size = min(item_size, MAX_CODES)
+        item_size, cells = collection_requests.split_size(cells, len(items))
+    item_size = min(item_size, collection_requests.MAX_CODES)
 
     class_parts: list[list[str]] = [["ALL"] for _ in classes]
     for k in sorted(range(len(classes)), key=lambda i: -len(classes[i])):
         if cells <= MAX_CELLS:
             break
-        size, cells = split_size(cells, len(classes[k]))
-        class_parts[k] = chunk(classes[k], min(size, MAX_CODES))
+        size, cells = collection_requests.split_size(cells, len(classes[k]))
+        class_parts[k] = collection_requests.chunk(
+            classes[k], min(size, collection_requests.MAX_CODES)
+        )
     if cells > MAX_CELLS:
         raise KosisError(f"모든 축을 나눠도 요청 하나가 {int(cells)}셀로 제한을 넘습니다")
     if FORCE_CODES:
         for k, values in enumerate(classes):
             if class_parts[k] == ["ALL"] and len(values) > FORCE_CODES:
-                class_parts[k] = chunk(values, FORCE_CODES)
+                class_parts[k] = collection_requests.chunk(values, FORCE_CODES)
 
     sns = [int(c.get("sn") or i) for i, c in enumerate(meta["classes"], start=1)]
     requests = []
     for (s, e), ids, *objs in product(
-        year_ranges(start, end, prd_se, year_size), chunk(items, item_size), *class_parts
+        collection_requests.year_ranges(start, end, prd_se, year_size),
+        collection_requests.chunk(items, item_size),
+        *class_parts,
     ):
         params = {"startPrdDe": s, "endPrdDe": e, "itmId": ids}
         params |= {f"objL{sn}": v for sn, v in zip(sns, objs, strict=True)}
@@ -139,73 +95,17 @@ def plan_requests(
     return requests
 
 
-def estimate_cells(record: dict[str, Any]) -> int:
-    sizes = [c.get("value_count") or 1 for c in record.get("classifications") or []]
-    base = len(record.get("items") or []) * prod(sizes)
-    total = 0
-    for p in record.get("catalog_periods") or []:
-        code = period_code(p.get("frequency_label", "")) or "Y"
-        try:
-            years = int(str(p["end"])[:4]) - int(str(p["start"])[:4]) + 1
-        except (KeyError, ValueError):
-            years = 1
-        total += base * years * PER_YEAR.get(code, 1)
-    return total
-
-
 def load_targets(catalog: Path) -> list[dict[str, Any]]:
     records = [json.loads(line) for line in catalog.open(encoding="utf-8") if line.strip()]
     targets = [
-        {"org_id": r["org_id"], "tbl_id": r["tbl_id"], "estimate": estimate_cells(r)}
+        {
+            "org_id": r["org_id"],
+            "tbl_id": r["tbl_id"],
+            "estimate": collection_requests.estimate_cells(r),
+        }
         for r in records
     ]
     return sorted(targets, key=lambda t: (t["estimate"], t["tbl_id"]))
-
-
-def append_csv(path: Path, row: dict[str, Any]) -> None:
-    new = not path.exists()
-    with path.open("a", newline="", encoding="utf-8-sig" if new else "utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(row))
-        if new:
-            writer.writeheader()
-        writer.writerow(row)
-
-
-def write_part(path: Path, rows: list[dict[str, Any]], cols: list[str]) -> None:
-    tmp = path.with_suffix(".tmp")
-    with tmp.open("w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(rows)
-    tmp.replace(path)
-
-
-def count_rows(path: Path) -> int:
-    with path.open(encoding="utf-8-sig") as f:
-        return sum(1 for _ in f) - 1
-
-
-def request_period(period: Any, prd_se: str) -> str:
-    if prd_se in ("Q", "H") and (m := FRACTION.match(str(period))):
-        return f"{m[1]}{int(m[2]):02d}"
-    return digits(period)
-
-
-def digits(period: Any) -> str:
-    return re.sub(r"\D", "", str(period))
-
-
-def to_rows_by_sn(records: list[dict[str, Any]], meta: dict[str, Any]) -> list[dict[str, Any]]:
-    sns = [int(c.get("sn") or i) for i, c in enumerate(meta["classes"], start=1)]
-    if sns == list(range(1, len(sns) + 1)):
-        return to_rows(records, meta)
-    moved = []
-    for r in records:
-        r2 = {k: v for k, v in r.items() if not re.fullmatch(r"C\d+(_NM)?", k)}
-        for i, sn in enumerate(sns, start=1):
-            r2[f"C{i}"], r2[f"C{i}_NM"] = r.get(f"C{sn}"), r.get(f"C{sn}_NM")
-        moved.append(r2)
-    return to_rows(moved, meta)
 
 
 class RateLimiter:
@@ -226,41 +126,25 @@ class RateLimiter:
 LIMITER = RateLimiter(PER_MINUTE)
 
 
-def done_path(out: Path, tbl_id: str) -> Path:
-    return out / f"{tbl_id}.meta.json"
-
-
-def merge_parts(tdir: Path, target: Path) -> int:
-    parts = sorted(tdir.glob("*.csv"))
-    tmp = target.with_suffix(".tmp")
-    rows = 0
-    with tmp.open("w", newline="", encoding="utf-8-sig") as dst:
-        for k, part in enumerate(parts):
-            with part.open(encoding="utf-8-sig") as src:
-                header = src.readline()
-                if k == 0:
-                    dst.write(header)
-                for line in src:
-                    dst.write(line)
-                    rows += 1
-    tmp.replace(target)
-    return rows
-
-
 def plan_table(meta: dict[str, Any]) -> list[dict[str, Any]]:
     jobs = []
     for p in meta["periods"]:
-        code = period_code(p["PRD_SE"])
+        code = collection_requests.period_code(p["PRD_SE"])
         if code is None:
             raise KosisError(f"모르는 수록주기: {p['PRD_SE']}")
-        start, end = request_period(p["STRT_PRD_DE"], code), request_period(p["END_PRD_DE"], code)
+        start, end = (
+            collection_csv.request_period(p["STRT_PRD_DE"], code),
+            collection_csv.request_period(p["END_PRD_DE"], code),
+        )
         jobs.append(
             {
                 "label": p["PRD_SE"],
                 "prd_se": code,
                 "start": start,
                 "end": end,
-                "requests": plan_requests(meta, code, start, end, every_years(p["PRD_SE"])),
+                "requests": plan_requests(
+                    meta, code, start, end, collection_requests.every_years(p["PRD_SE"])
+                ),
             }
         )
     return jobs
@@ -299,7 +183,7 @@ async def collect_table(
         tdir.mkdir(parents=True)
     plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
 
-    cols = columns(len(meta["classes"]))
+    cols = collection_requests.columns(len(meta["classes"]))
     todo = []
     for j, job in enumerate(jobs, start=1):
         for n, params in enumerate(job["requests"], start=1):
@@ -325,7 +209,7 @@ async def collect_table(
             try:
                 await (limiter or LIMITER).wait()
                 data = await call(client, DATA_PATH, query, **pace)
-                write_part(part, to_rows_by_sn(data, meta), cols)
+                collection_csv.write_part(part, collection_csv.to_rows_by_sn(data, meta), cols)
             except Exception as e:  # noqa: BLE001 - 다른 줄도 멈추고 표를 실패로 남긴다
                 state["error"] = state["error"] or e
                 return
@@ -339,7 +223,7 @@ async def collect_table(
         raise state["error"]
     sent = state["sent"]
 
-    rows = merge_parts(tdir, out / f"{tbl_id}.csv")
+    rows = collection_csv.merge_parts(tdir, out / f"{tbl_id}.csv")
     info = {
         "org_id": org_id,
         "tbl_id": tbl_id,
@@ -353,7 +237,7 @@ async def collect_table(
     }
     tmp = out / f"{tbl_id}.meta.tmp"
     tmp.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(done_path(out, tbl_id))
+    tmp.replace(collection_csv.done_path(out, tbl_id))
     shutil.rmtree(tdir)
     print(f"  저장: {tbl_id}.csv ({rows:,}행)", flush=True)
     return {"requests": n_requests, "rows": rows, "sent": sent}
@@ -387,7 +271,7 @@ async def collect_all(
         while not queue.empty():
             i, t = queue.get_nowait()
             tbl_id = t["tbl_id"]
-            if not dry_run and done_path(out, tbl_id).exists():
+            if not dry_run and collection_csv.done_path(out, tbl_id).exists():
                 counts["skipped"] += 1
                 continue
             print(f"[{i}/{len(targets)}] ", end="")
@@ -404,7 +288,7 @@ async def collect_all(
                 print(f"{tbl_id} 실패: {reason}", flush=True)
                 row["status"] = "failed"
                 counts["failed"] += 1
-                append_csv(
+                collection_csv.append_csv(
                     log_dir / "failures.csv",
                     {
                         "tbl_id": tbl_id,
@@ -417,7 +301,7 @@ async def collect_all(
                 "seconds": round(time.monotonic() - began, 1),
                 "at": datetime.now().isoformat(timespec="seconds"),
             }
-            append_csv(log_dir / ("plan.csv" if dry_run else "progress.csv"), row)
+            collection_csv.append_csv(log_dir / ("plan.csv" if dry_run else "progress.csv"), row)
 
     await asyncio.gather(*(worker() for _ in range(workers)))
     print(
@@ -502,12 +386,30 @@ def main() -> None:
         wanted = failed_ids(args.out)
         targets = [t for t in targets if t["tbl_id"] in wanted]
     if args.limit:
-        targets = [t for t in targets if not done_path(args.out, t["tbl_id"]).exists()]
+        targets = [
+            t for t in targets if not collection_csv.done_path(args.out, t["tbl_id"]).exists()
+        ]
         targets = targets[: args.limit]
     print(f"대상 {len(targets)}개 표 → {args.out}")
     asyncio.run(
         collect_all(targets, args.out, args.dry_run, workers=args.workers, per_table=args.per_table)
     )
+
+
+_MOVED = {
+    "MAX_CODES": "scripts.collection.collection_requests",
+    "every_years": "scripts.collection.collection_requests",
+    "period_code": "scripts.collection.collection_requests",
+    "request_period": "scripts.collection.collection_csv",
+    "to_rows_by_sn": "scripts.collection.collection_csv",
+    "year_ranges": "scripts.collection.collection_requests",
+}
+
+
+def __getattr__(name):
+    if path := _MOVED.get(name):
+        return getattr(import_module(path), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":

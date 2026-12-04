@@ -2,6 +2,7 @@ import pytest
 
 from app.core.stats_db import StatsNotLoadedError
 from app.services.statistics import lookup
+from app.services.statistics.queries import lookup_metadata
 
 
 @pytest.fixture(autouse=True)
@@ -61,7 +62,7 @@ def test_db_unavailable_is_ignored(monkeypatch, fresh) -> None:
 def test_every_table_cache_is_listed() -> None:
     import inspect
 
-    source = inspect.getsource(lookup)
+    source = inspect.getsource(lookup_metadata)
     cached = {
         line.split("def ")[1].split("(")[0]
         for line in source.split("@lru_cache\n")[1:]

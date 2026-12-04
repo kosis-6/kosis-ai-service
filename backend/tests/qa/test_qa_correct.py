@@ -4,7 +4,7 @@ from datetime import date
 import pytest
 
 from app.services import qa
-from app.services.calculation import trend_values
+from app.services.calculation.values import trend_values
 from app.services.qa import correction
 from app.services.statistics import indicators
 

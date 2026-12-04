@@ -6,12 +6,8 @@ from importlib import import_module
 from uuid import uuid4
 
 from app.core.config import get_settings
-from app.services.calculation import (
-    grouped,
-    indicator_calculation,
-    indicator_values,
-    monthly_values,
-)
+from app.services.calculation import grouped, indicator_values
+from app.services.calculation.values import indicator_calculation, monthly_values
 from app.services.language import agegroup
 from app.services.language.josa import josa, ro
 from app.services.observability import flow
@@ -432,15 +428,15 @@ def _compute(q):
 
 
 _MOVED = {
-    "MONTH_END": "app.services.calculation.monthly_values",
-    "MONTH_POINT": "app.services.calculation.monthly_values",
-    "_annual_note": "app.services.calculation.monthly_values",
-    "_annual_only": "app.services.calculation.monthly_values",
-    "_month_ends": "app.services.calculation.monthly_values",
-    "_month_label": "app.services.calculation.monthly_values",
-    "_month_points_ok": "app.services.calculation.monthly_values",
-    "_with_months": "app.services.calculation.monthly_values",
-    "months_asked": "app.services.calculation.monthly_values",
+    "MONTH_END": "app.services.calculation.values.monthly_values",
+    "MONTH_POINT": "app.services.calculation.values.monthly_values",
+    "_annual_note": "app.services.calculation.values.monthly_values",
+    "_annual_only": "app.services.calculation.values.monthly_values",
+    "_month_ends": "app.services.calculation.values.monthly_values",
+    "_month_label": "app.services.calculation.values.monthly_values",
+    "_month_points_ok": "app.services.calculation.values.monthly_values",
+    "_with_months": "app.services.calculation.values.monthly_values",
+    "months_asked": "app.services.calculation.values.monthly_values",
 }
 
 

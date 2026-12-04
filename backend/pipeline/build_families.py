@@ -55,23 +55,43 @@ import argparse
 import re
 import sys
 from collections import Counter, defaultdict
+from importlib import import_module
 from typing import Any
 
+from pipeline.families import family_members, family_timelines
+
 EDITION_YEAR = re.compile(r"\s*\(\s*~?\s*\d{4}\s*년?\s*(?:~\s*(?:\d{4}\s*년?)?)?\s*\)")
+
+
 EDITION_REVISION = re.compile(r"\((?:신|구)\)")
+
+
 SEX_MEMBER = re.compile(r"\((계|남|여)\)")
+
+
 SUCCESSOR_ID = re.compile(r"(.+)_A")
+
+
 # 인구총조사 표본 표: 2025년 표는 2020년 표와 글자·끝 두 자리 번호가 같다 (DT_1PA2003 → DT_1PA2503)
 CENSUS_2025_ID = re.compile(r"(DT_1P[A-Z])25(\d\d)")
+
+
 AGE_BASE = re.compile(r"\d+\s*(?:~\s*\d+\s*)?세(?:\s*이상)?")
+
+
 TOTAL_TARGET = "전체"
+
+
 REGION_LEVEL_SUFFIX = re.compile(r"^\s*(시도|시군구|읍면동)\s*$")
+
+
 SIDO = re.compile(
     "서울특별시|부산광역시|대구광역시|인천광역시|광주광역시|대전광역시|울산광역시|세종특별자치시|"
     "경기도|강원특별자치도|강원도|충청북도|충청남도|전북특별자치도|전라북도|전라남도|경상북도|"
     "경상남도|제주특별자치도|제주도|서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|"
     "전북|전남|경북|경남|제주"
 )
+
 
 DDL = """
 CREATE SCHEMA IF NOT EXISTS catalog;
@@ -105,309 +125,6 @@ FROM options
 GROUP BY family_id, axis
 HAVING count(*) > 1;
 """
-
-
-def edition_name(table_name: str) -> str:
-    name = EDITION_REVISION.sub("", EDITION_YEAR.sub("", table_name))
-    return re.sub(r"\s+", " ", name).strip()
-
-
-def name_key(name: str) -> str:
-    return re.sub(r"[^0-9A-Za-z가-힣]|및|의|별", "", name)
-
-
-def member_of(name: str) -> tuple[str, str | None, str | None]:
-    sex = SEX_MEMBER.search(name)
-    if not sex:
-        return name, None, None
-    base = SEX_MEMBER.sub("", name).strip()
-    family, _, target = base.rpartition("-")
-    if not family:
-        return base, TOTAL_TARGET, sex.group(1)
-    return family.strip(), target.strip(), sex.group(1)
-
-
-def without_sex(name: str) -> str:
-    return re.sub(r"\s+", " ", SEX_MEMBER.sub("", name)).strip()
-
-
-def strip_region(name: str) -> str:
-    n = SIDO.sub("", name)
-    n = re.sub(r"\(\s*[,\s-]*", "(", n)
-    n = re.sub(r"[,\s]*\)", ")", n)
-    n = re.sub(r"\(\s*\)", "", n)
-    return re.sub(r"\s+", " ", n).strip()
-
-
-def region_label(name: str) -> str:
-    return "·".join(dict.fromkeys(m.group(0) for m in SIDO.finditer(name)))
-
-
-def _names(items: list[dict[str, Any]] | None) -> tuple[str, ...]:
-    return tuple(sorted(i["name"] for i in items or []))
-
-
-def split_members(
-    tables: list[dict[str, Any]], member_name: Any
-) -> dict[tuple[str, str], tuple[str, str]]:
-    out: dict[tuple[str, str], tuple[str, str]] = {}
-
-    by_prefix: dict[tuple[Any, ...], set[str]] = defaultdict(set)
-    for t in tables:
-        name = without_sex(member_name(t))
-        prefix, sep, suffix = name.rpartition("-")
-        if sep and prefix.strip() and not REGION_LEVEL_SUFFIX.match(suffix):
-            key = (t["survey_name"], name_key(prefix), _names(t.get("classifications")))
-            by_prefix[key].add(name)
-    for (survey, _, _), names in by_prefix.items():
-        if len({name_key(n) for n in names}) < 2:
-            continue
-        for n in names:
-            prefix, _, suffix = n.rpartition("-")
-            out[(survey, name_key(n))] = (prefix.strip(), suffix.strip())
-
-    by_shape: dict[tuple[Any, ...], set[str]] = defaultdict(set)
-    for t in tables:
-        folder = ((t.get("path_texts") or [""])[0]).rsplit(" > ", 1)[0]
-        key = (t["survey_name"], folder, t["start_year"], t["end_year"],
-               _names(t.get("classifications")), _names(t.get("items")))  # fmt: skip
-        by_shape[key].add(without_sex(member_name(t)))
-    for (survey, *_), names in by_shape.items():
-        if len({name_key(n) for n in names}) < 2 or not all(SIDO.search(n) for n in names):
-            continue
-        if len({name_key(strip_region(n)) for n in names}) != 1:
-            continue
-        for n in names:
-            out.setdefault((survey, name_key(n)), (strip_region(n), region_label(n)))
-    return unify_region_labels(out)
-
-
-NEW_SIDO = {"세종"}
-
-
-def unify_region_labels(
-    splits: dict[tuple[str, str], tuple[str, str]],
-) -> dict[tuple[str, str], tuple[str, str]]:
-    by_family: dict[tuple[str, str, frozenset[str]], set[str]] = defaultdict(set)
-    for (survey, _), (family, label) in splits.items():
-        parts = frozenset(label.split("·"))
-        by_family[(survey, name_key(family), parts - NEW_SIDO)].add(label)
-    out = {}
-    for (survey, key), (family, label) in splits.items():
-        parts = frozenset(label.split("·"))
-        labels = by_family[(survey, name_key(family), parts - NEW_SIDO)]
-        out[(survey, key)] = (family, max(labels, key=lambda v: (len(v.split("·")), v)))
-    return out
-
-
-def separate_same_period(
-    grouped: dict[tuple[str, str], list[dict[str, Any]]],
-) -> dict[tuple[str, str, int], list[dict[str, Any]]]:
-    out: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
-    for (survey, key), ts in grouped.items():
-        periods = Counter((t["start_year"], t["end_year"]) for t in ts)
-        shapes: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
-        for t in ts:
-            shapes[_names(t.get("classifications"))].append(t)
-        if max(periods.values()) == 1 or len(shapes) == 1:
-            out[(survey, key, 0)] = ts
-            continue
-        for i, shape in enumerate(sorted(shapes)):
-            out[(survey, key, i)] = shapes[shape]
-    return out
-
-
-def edition_label(start_year: int, end_year: int) -> str:
-    return str(start_year) if start_year == end_year else f"{start_year}~{end_year}"
-
-
-def class_ids(t: dict[str, Any]) -> list[str]:
-    return sorted(c.get("id") or c["name"] for c in t.get("classifications") or [])
-
-
-def age_base(name: str) -> set[str]:
-    """표명 괄호 안의 집계 나이 ('(15세이상,내국인)' → {'15세이상'})"""
-    inside = " ".join(re.findall(r"\(([^()]*)\)", name))
-    return {re.sub(r"\s", "", a) for a in AGE_BASE.findall(inside)}
-
-
-def census_2020_id(t: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> str | None:
-    """2025년 표본 표의 2020년판. 나누는 축의 수나 집계 나이가 바뀐 표는 다른 표로 둔다"""
-    m = CENSUS_2025_ID.fullmatch(t["tbl_id"])
-    old = by_id.get(f"{m[1]}20{m[2]}") if m else None
-    if (
-        old is None
-        or old["survey_name"] != t["survey_name"]
-        or len(old.get("classifications") or []) != len(t.get("classifications") or [])
-        or age_base(old["table_name"]) != age_base(t["table_name"])
-    ):
-        return None
-    return old["tbl_id"]
-
-
-def successors(tables: list[dict[str, Any]]) -> tuple[dict[str, str], list[tuple[str, str]]]:
-    by_id = {t["tbl_id"]: t for t in tables}
-    linked, unsure = {}, []
-    for t in tables:
-        if old_id := census_2020_id(t, by_id):
-            linked[t["tbl_id"]] = old_id
-            continue
-        m = SUCCESSOR_ID.fullmatch(t["tbl_id"])
-        old = by_id.get(m.group(1)) if m else None
-        if old is None or old["survey_name"] != t["survey_name"]:
-            continue
-        if class_ids(old) == class_ids(t):
-            linked[t["tbl_id"]] = old["tbl_id"]
-        else:
-            unsure.append((old["tbl_id"], t["tbl_id"]))
-    return linked, unsure
-
-
-TIMELINE_ALIASES = {"목적지": "통근통학지"}
-
-
-def timeline_key(t: dict[str, Any]) -> tuple | None:
-    m = re.match(r"^(.*)별\s*([^/별]+)$", t["table_name"])
-    if not m:
-        return None
-    axes_part, measure = m.groups()
-    measure = re.sub(r"\(.*?\)|-.*$|–.*$|[\s·]", "", measure)
-    axes = set()
-    for a in re.split(r"/|,| 및 ", axes_part):
-        a = re.sub(r"(별|의)$", "", re.sub(r"[\s·]", "", a))
-        if a:
-            axes.add(TIMELINE_ALIASES.get(a, a))
-    return (t["survey_name"], measure, frozenset(axes))
-
-
-def link_timelines(rows: list[dict[str, Any]], by_id: dict[str, dict[str, Any]]) -> int:
-    fam_years: dict[str, set[int]] = defaultdict(set)
-    fam_end: dict[str, int] = defaultdict(int)
-    fam_name: dict[str, str] = {}
-    key_fams: dict[tuple, set[str]] = defaultdict(set)
-    for r in rows:
-        t, fid = by_id[r["tbl_id"]], r["family_id"]
-        if t["start_year"] and t["end_year"]:
-            fam_years[fid].update(range(t["start_year"], t["end_year"] + 1))
-            fam_end[fid] = max(fam_end[fid], t["end_year"])
-        fam_name.setdefault(fid, r["family_name"])
-        k = timeline_key(t)
-        if k:
-            key_fams[k].add(fid)
-
-    def overlaps(fams: list[str]) -> bool:
-        return any(fam_years[a] & fam_years[b] for i, a in enumerate(fams) for b in fams[i + 1 :])
-
-    parent: dict[str, str] = {}
-
-    def find(x: str) -> str:
-        while parent.get(x, x) != x:
-            x = parent[x]
-        return x
-
-    for fams in key_fams.values():
-        fams = sorted(fams)
-        if len(fams) >= 2 and not overlaps(fams):
-            for f in fams[1:]:
-                parent[find(f)] = find(fams[0])
-
-    groups: dict[str, list[str]] = defaultdict(list)
-    for f in fam_years:
-        groups[find(f)].append(f)
-
-    remap: dict[str, str] = {}
-    for fams in groups.values():
-        if len(fams) < 2 or overlaps(fams):
-            continue
-        keep = max(fams, key=lambda f: (fam_end[f], f))
-        for f in fams:
-            remap[f] = keep
-
-    for r in rows:
-        if r["family_id"] in remap:
-            keep = remap[r["family_id"]]
-            r["family_id"], r["family_name"] = keep, fam_name[keep]
-    merged = len({f for f, k in remap.items() if f != k})
-    print(f"시계열 연결: 패밀리 {merged}개를 다른 패밀리에 합침")
-    return merged
-
-
-def build(tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    linked, _ = successors(tables)
-    by_id = {t["tbl_id"]: t for t in tables}
-    renamed = {
-        new: old
-        for new, old in linked.items()
-        if edition_name(by_id[new]["table_name"]) != edition_name(by_id[old]["table_name"])
-    }
-
-    def anchor_name(t: dict[str, Any]) -> str:
-        return edition_name(by_id[linked.get(t["tbl_id"], t["tbl_id"])]["table_name"])
-
-    grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for t in tables:
-        grouped[(t["survey_name"], name_key(anchor_name(t)))].append(t)
-    members = separate_same_period(grouped)
-    splits = split_members(tables, anchor_name)
-
-    rows = []
-    for (survey, _, variant), editions in members.items():
-        editions.sort(key=lambda t: (-t["end_year"], t["start_year"], t["tbl_id"]))
-        name = anchor_name(editions[0])
-        family_name, _, sex = member_of(name)
-        target = member_of(edition_name(editions[0]["table_name"]))[1] or member_of(name)[1]
-        split = splits.get((survey, name_key(without_sex(name))))
-        if target is None and split:
-            family_name, target = split
-        for order, t in enumerate(editions, start=1):
-            rows.append(
-                {
-                    "tbl_id": t["tbl_id"],
-                    "survey_name": survey,
-                    "family_name": family_name,
-                    "target": target,
-                    "sex": sex,
-                    "edition_order": order,
-                    "edition": edition_label(t["start_year"], t["end_year"]),
-                    "renamed_from": renamed.get(t["tbl_id"]),
-                    "_variant": variant,
-                }
-            )
-
-    def family_key(r: dict[str, Any]) -> tuple[str, str, int]:
-        return r["survey_name"], name_key(r["family_name"]), r["_variant"]
-
-    spellings: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
-    for r in rows:
-        spellings[family_key(r)][r["family_name"]] += 1
-    keys = sorted(spellings, key=lambda k: (k[0], spellings[k].most_common(1)[0][0], k[2]))
-    ids = {k: f"FAM_{i:04d}" for i, k in enumerate(keys, start=1)}
-    for r in rows:
-        k = family_key(r)
-        r["family_id"], r["family_name"] = ids[k], spellings[k].most_common(1)[0][0]
-    for r in rows:
-        del r["_variant"]
-    link_timelines(rows, by_id)
-    same_member: dict[tuple[str, Any, Any], list[dict[str, Any]]] = defaultdict(list)
-    for r in rows:
-        same_member[(r["family_id"], r["target"], r["sex"])].append(r)
-    for group in same_member.values():
-        group.sort(
-            key=lambda r: (
-                -by_id[r["tbl_id"]]["end_year"],
-                by_id[r["tbl_id"]]["start_year"],
-                r["tbl_id"],
-            )
-        )
-        for order, r in enumerate(group, start=1):
-            r["edition_order"] = order
-    split_families = {r["family_id"] for r in rows if r["target"] is not None}
-    for r in rows:
-        if r["target"] is None and r["family_id"] in split_families:
-            r["target"] = TOTAL_TARGET
-    return sorted(
-        rows, key=lambda r: (r["family_id"], r["target"] or "", r["sex"] or "", r["edition_order"])
-    )
 
 
 def report(rows: list[dict[str, Any]], unsure: list[tuple[str, str]] | None = None) -> str:
@@ -530,8 +247,8 @@ def main() -> int:
 
     if args.dry_run:
         tables = read_catalog()
-        rows = build(tables)
-        print(report(rows, successors(tables)[1]))
+        rows = family_timelines.build(tables)
+        print(report(rows, family_members.successors(tables)[1]))
         print("\n--dry-run: DB에는 넣지 않음")
         return 0
     url = database_url()
@@ -539,11 +256,29 @@ def main() -> int:
     if not tables:
         print("table_meta가 비어 있음. pipeline.load_catalog를 먼저 실행", file=sys.stderr)
         return 1
-    rows = build(tables)
-    print(report(rows, successors(tables)[1]))
+    rows = family_timelines.build(tables)
+    print(report(rows, family_members.successors(tables)[1]))
     axes = load(rows, url)
     print(f"\ntable_families 적재 완료: {len(rows)}행 · family_axes {axes}행")
     return 0
+
+
+_MOVED = {
+    "age_base": "pipeline.families.family_members",
+    "build": "pipeline.families.family_timelines",
+    "edition_name": "pipeline.families.family_members",
+    "member_of": "pipeline.families.family_members",
+    "name_key": "pipeline.families.family_members",
+    "region_label": "pipeline.families.family_members",
+    "strip_region": "pipeline.families.family_members",
+    "successors": "pipeline.families.family_members",
+}
+
+
+def __getattr__(name):
+    if path := _MOVED.get(name):
+        return getattr(import_module(path), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":

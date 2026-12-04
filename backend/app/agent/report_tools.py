@@ -7,29 +7,34 @@
   - ask_stat 은 한 요청에 MAX_ASK_STAT 번까지
 """
 
+from __future__ import annotations
+
 import math
 import re
-from typing import Any
+from importlib import import_module
 
-from sqlalchemy import text
-
-from app.agent import report_router
+from app.agent.report import report_tool_context, report_tool_edits
 from app.services.llm.hcx_client import HcxError
-from app.services.presentation import figure
-from app.services.reporting import report_compare, reports
-from app.services.reporting.reports import ReportError
 
 MAX_ASK_STAT = 3
+
+
 # 사용자 말에 이런 요청이 있어야 그 도구가 움직인다
 # (LLM이 시키지 않은 일을 하지 않게)
 ASKS_WRITE = re.compile(r"만들|써|쓰|작성|정리|생성|뽑|(?:보고서|리포트|레포트|pdf)로", re.I)
+
+
 DEFERS_WRITE = re.compile(
     r"(?:보고서|리포트|레포트)\s*(?:(?:작성|생성|만들기)\s*)?(?:는|은|를|을)?\s*"
     r"(?:나중(?:에)?|다음에|됐|필요\s*없|잠깐\s*보류|보류)"
     r"|(?:만들|쓰|작성하?|정리하?|생성하?)\s*지\s*(?:마|말|않)"
     r"|(?<![가-힣])안\s*(?:만들|쓰|작성|생성)"
 )
+
+
 ADD_ONLY = re.compile(r"(?:담|넣)(?:기\s*(?:까지)?|아|어)\s*만|(?:추가|포함)만")
+
+
 CANCEL_CONFIRMATION = re.compile(
     r"\s*(?:아니(?:요)?|괜찮(?:아(?:요)?|습니다)|됐(?:어(?:요)?|습니다)|그만(?:두기|둘래요?)?|취소(?:해\s*줘)?)"
     r"[\s.!?…]*"
@@ -50,13 +55,23 @@ ASKS_REVISE = re.compile(
     # "결론부터 나오게 해줘"는 담은 결과의 순서가 아니라 문장 고치기
     r"|(?:결론|요점|핵심)(?:을|이|만)?\s*(?:부터|먼저|앞)"
 )
+
+
 ASKS_SHORTER = re.compile(
     r"(?:짧게|간단히|간단하게|간결하게|간략히|축약|줄여)(?!\s*(?:말고|하지\s*마))"
 )
+
+
 # 만든 보고서에 담을 때 묻는 두 선택지 (11/29 세진 '다': 기존 보고서에 더할지 새 보고서로 만들지)
 WHERE_EXISTING, WHERE_NEW = "기존 보고서에 더하기", "새 보고서로 만들기"
+
+
 WHERE_OPTIONS = [WHERE_EXISTING, WHERE_NEW]
+
+
 PICKS_EXISTING = re.compile(r"기존|그\s*보고서|거기|원래|더해|더하|추가")
+
+
 PICKS_NEW = re.compile(r"새\s*보고서|새로|따로|새\s*거|별도")
 
 
@@ -73,15 +88,29 @@ def where_choice(question: str) -> str | None:
 
 # "아니 서울 거" · "부산 말고 서울"은 바꿔 담으라는 말
 ASKS_ADD = re.compile(r"담|넣|추가|포함|만들|써|작성|정리|보고서로|^\s*아니|말고")
+
+
 # "그거 · 이거"는 바로 앞 답 하나. "다 · 모두 · 전부"가 있으면 여럿
 ONE_POINTED = re.compile(r"(그거|이거|그것|이것|저거)(?!들)")
+
+
 # 바로 앞에 담은 것을 고치는 말: 새로 담으면 앞에서 담은 것은 뺀다 (바꿔 담기)
 CORRECTION = re.compile(r"^\s*아니|말고")
+
+
 ASKS_REMOVE = re.compile(r"빼(?!고)|지워|삭제|제거")
+
+
 # '서울이랑 부산만 남겨줘': 남길 대상 ('서울', '부산')
 KEEP_ONLY = re.compile(r"(?P<keep>.+?)만\s*(?:남겨|남기|놔둬|놔두)")
+
+
 KEEP_SEP = re.compile(r"(?:이랑|랑|하고|과|와|및|,|·|\s)+")
+
+
 MANY = re.compile(r"다\s|다$|모두|전부|둘|두\s*개|세\s*개")
+
+
 STOP = {
     "보고서",
     "보고서에",
@@ -98,7 +127,11 @@ STOP = {
     "좀",
     "그",
 }
+
+
 WORD = re.compile(r"[가-힣A-Za-z0-9]{2,}")
+
+
 REFUSE_WHY = {
     "out_of_scope": "제공 범위(KOSIS 인구 통계) 밖이라 보고서에 넣을 수 없어요.",
     "unverified": "검증된 수치로 답한 결과만 보고서에 담을 수 있어요.",
@@ -109,196 +142,7 @@ REFUSE_WHY = {
 }
 
 
-class Ctx:
-    """한 요청 동안 도구들이 함께 쓰는 상태"""
-
-    def __init__(
-        self, sid: str, user_id: int, question: str, saved: dict, turn_no: int | None = None
-    ):
-        self.sid = sid
-        self.user_id = user_id
-        self.question = question
-        self.saved = saved  # 앞 요청에서 넘어온 report_agent 상태
-        self.confirmable: set[int] = set(saved.get("candidates") or [])
-        self.session_ids: set[int] = set()
-        self.new_candidates: list[int] = []  # 이번 요청에서 처음 본, 확인이 필요한 답
-        self.ask_stat_calls = 0
-        self.report: dict | None = None
-        self.declined = False
-        self.turn_no = turn_no
-        self.ask_where: dict | None = None  # 만든 보고서에 담기 전 물을 것 (turn_ids · 보고서)
-        self.written = False  # 이번 요청에서 보고서를 만들었나 (답을 보고서 글로 보인다)
-        self.added_now: list[int] = []
-        # 코드가 LLM 대신 정하거나 흐름을 바꾼 곳 (report_agent._rule). trace 의 code_rules
-        self.code_rules: list[dict] = []
-        # 담기 전에 부른 write_report 의 제목 · 목적. None 이면 부르지 않았다
-        # (끝나기 전 만들기 report_agent._write_before_finish 가 쓴다)
-        self.write_args: dict | None = None
-        pending = saved.get("pending") or {}
-        original = pending.get("request") or ""
-        offered = bool(
-            saved.get("offer_topic")
-            and turn_no is not None
-            and saved.get("offer_turn") == turn_no
-            and report_router.YES.search(question)
-            and not report_router.NO.search(question)
-        )
-        cancelled = bool(CANCEL_CONFIRMATION.fullmatch(question))
-        writes_now = bool(ASKS_WRITE.search(question))
-        # 보고서를 만들어 달라는 요청인가. 되물은 뒤의 답("응 넣어" · "다 넣어")에는 만들라는 말이
-        # 없으므로 되묻기 전 요청의 뜻을 이어 받는다.
-        # 마지막 답이 미루거나("보고서는 나중에") 담기만 하라고 하면 이어받지 않는다
-        carried = carried_write(saved, question)
-        self.wants_write = (
-            not cancelled
-            and not DEFERS_WRITE.search(question)
-            and (writes_now or ((carried or offered) and not ADD_ONLY.search(question)))
-        )
-        self.wants_add = not cancelled and bool(
-            ASKS_ADD.search(question) or ASKS_ADD.search(original) or self.confirmable or offered
-        )
-        self.corrects_add = not cancelled and bool(
-            CORRECTION.search(question) or CORRECTION.search(original)
-        )
-        self.previous_items = list(saved.get("last_added") or []) if self.corrects_add else []
-
-
-def _label(response: dict) -> str | None:
-    """지표 여럿을 함께 물은 답은 지표 이름을 ' · '로 잇는다"""
-    names = [f.get("label") for f in figure.figures(response) if f.get("label")]
-    return " · ".join(names) or None
-
-
-def _value(response: dict) -> str | None:
-    shown = [
-        report_compare.value_text({"figure": f})
-        for f in figure.figures(response)
-        if f.get("value") is not None
-    ]
-    return " · ".join(shown) or None
-
-
-# 값 목록에 적을 줄 수 상한 (17개 시도 순위 · 긴 추이도 문맥을 많이 쓰지 않게)
-MAX_VALUE_ROWS = 20
-
-
-def _values(response: dict) -> str | None:
-    """여러 해 · 여러 지역 답의 값 전부를 코드가 쓴 글로 ("2023년 9,386,034명 · 2024년 …").
-    value 는 대표 값 하나(추이면 마지막 해)라, 이것이 없으면 에이전트가 중간 해의 값이 없다고 보고
-    다시 조회한다. 줄이 하나뿐이면 value 로 충분해 None"""
-    shown = []
-    for fig in figure.figures(response):
-        rows = [r for r in fig.get("rows") or [] if r.get("value") is not None]
-        if len(rows) < 2:
-            continue
-        unit = "%" if fig.get("kind") == "parts" else str(fig.get("unit") or "")
-        shown += [f"{r.get('label')} {report_compare._fmt(r['value'], unit)}" for r in rows]
-    if not shown:
-        return None
-    if len(shown) > MAX_VALUE_ROWS:
-        shown = shown[:MAX_VALUE_ROWS] + [f"외 {len(shown) - MAX_VALUE_ROWS}개"]
-    return " · ".join(shown)
-
-
-def _turn_row(r: dict) -> dict:
-    resp = r["response"] or {}
-    row = {
-        "turn_id": r["id"],
-        "question": r["question"],
-        "label": _label(resp),
-        "value": _value(resp),
-        "reportable": bool(resp.get("reportable")),
-    }
-    if values := _values(resp):
-        row["values"] = values
-    return row
-
-
-async def session_turns(ctx: Ctx, limit: int = 20) -> list[dict]:
-    """이 대화의 답들 (최근 limit 개). 에이전트에게 보여 줄 목록"""
-    from app.core.db import engine
-
-    async with engine.begin() as conn:
-        rows = await conn.execute(
-            text(
-                "select id, message as question, response from app.chat_turns"
-                " where session_id = :sid and user_id = :uid"
-                " and coalesce(request_type, '') <> 'report'"
-                " order by turn_no desc, id desc limit :limit"
-            ),
-            {"sid": ctx.sid, "uid": ctx.user_id, "limit": limit},
-        )
-        out = [_turn_row(dict(r)) for r in rows.mappings().all()][::-1]
-    ctx.session_ids = {t["turn_id"] for t in out}
-    return out
-
-
-async def describe(ctx: Ctx, turn_ids: list[int]) -> list[dict]:
-    """확인을 기다리는 답들의 이름 · 값 (에이전트가 무엇을 담을지 알도록)"""
-    if not turn_ids:
-        return []
-    from app.core.db import engine
-
-    async with engine.begin() as conn:
-        rows = await conn.execute(
-            text(
-                "select id, message as question, response from app.chat_turns"
-                " where user_id = :uid and id = any(:ids)"
-            ),
-            {"uid": ctx.user_id, "ids": list(turn_ids)},
-        )
-        return [_turn_row(dict(r)) for r in rows.mappings().all()]
-
-
-async def current_report(ctx: Ctx) -> dict | None:
-    if ctx.report is not None:
-        return ctx.report
-    ctx.report = await reports.latest_for_conversation(ctx.user_id, ctx.sid)
-    return ctx.report
-
-
-def report_view(report: dict | None) -> dict | None:
-    """에이전트에게 보여 줄 보고서 요약 (snapshot 전체는 주지 않는다)"""
-    if not report:
-        return None
-    return {
-        "id": report["id"],
-        "title": report["title"],
-        "status": report["status"],
-        "items": [
-            {
-                "turn_id": i["turn_id"],
-                "label": _label(i["snapshot"]) or i["snapshot"].get("question"),
-                "value": _value(i["snapshot"]),
-            }
-            for i in report["items"]
-        ],
-    }
-
-
-# ---- 도구 ---------------------------------------------------------------------------
-
-
-async def find_turns(ctx: Ctx, text_: str = "", **args: Any) -> dict:
-    """이 대화의 답에서 찾기. 보고서는 한 대화의 답으로만 만든다: 다른 대화는 찾지 않는다"""
-    # 프롬프트는 {"text": ...}로 보내라고 한다 (text 는 이 모듈의 SQL 함수 이름이라 text_ 로 받는다)
-    text_ = str(args.get("text") or text_ or "")
-    words = [w for w in WORD.findall(text_) if w not in STOP]
-    turns = await session_turns(ctx)
-    hits = [
-        t
-        for t in turns
-        if not words or any(w in (t["label"] or t["question"] or "") for w in words)
-    ]
-    out: dict[str, Any] = {"candidates": hits[-5:]}
-    if not hits:
-        out["note"] = (
-            "이 대화에서 찾지 못했습니다. 다른 대화의 답은 담을 수 없습니다 (refuse other_talk)"
-        )
-    return out
-
-
-async def ask_stat(ctx: Ctx, question: str = "") -> dict:
+async def ask_stat(ctx: report_tool_context.Ctx, question: str = "") -> dict:
     if ctx.ask_stat_calls >= MAX_ASK_STAT:
         return {
             "error": f"ask_stat 은 한 요청에 {MAX_ASK_STAT}번까지입니다."
@@ -325,16 +169,16 @@ async def ask_stat(ctx: Ctx, question: str = "") -> dict:
         }
     tid = res.get("turn_id")
     if tid:
-        await _join_talk(ctx, tid)
+        await report_tool_edits._join_talk(ctx, tid)
     out = {
         "turn_id": tid,
         "status": res.get("status"),
-        "label": _label(res),
-        "value": _value(res),
+        "label": report_tool_context._label(res),
+        "value": report_tool_context._value(res),
         "reportable": bool(res.get("reportable")),
         "answer": (res.get("answer") or "").split("\n")[0][:200],
     }
-    if values := _values(res):
+    if values := report_tool_context._values(res):
         out["values"] = values
     if tid and out["reportable"]:
         ctx.new_candidates.append(tid)
@@ -342,227 +186,39 @@ async def ask_stat(ctx: Ctx, question: str = "") -> dict:
     return out
 
 
-async def _join_talk(ctx: Ctx, turn_id: int) -> None:
-    """따로 조회한 답을 이 대화의 답으로 옮긴다. 보고서는 한 대화의 답만 담으므로
-    옮기지 않으면 담을 수 없다. 대화를 다시 열면 이 질문 · 답도 대화 안에 보인다"""
-    from app.core.db import engine
-
-    async with engine.begin() as conn:
-        await conn.execute(
-            text(
-                "update app.chat_turns set session_id = :sid, turn_no = :no"
-                " where id = :tid and user_id = :uid"
-            ),
-            {"sid": ctx.sid, "no": ctx.turn_no or 0, "tid": turn_id, "uid": ctx.user_id},
-        )
-
-
-async def add_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
-    if not ctx.wants_add or ctx.declined:
-        return {"error": "사용자가 담아 달라고 하지 않았습니다. 요청한 일만 하고 finish 하세요"}
-    turns = await session_turns(ctx)
-    problems = []
-    turn_ids = list(dict.fromkeys(turn_ids or []))
-    pointed = (
-        not ctx.corrects_add and ONE_POINTED.search(ctx.question) and not MANY.search(ctx.question)
-    )
-    if not turn_ids:
-        # 빈 add_item 이 {"added": []}로 끝나면 LLM 은 담을 답이 없다고 읽고 새로 조회한다.
-        # "그거 · 이거"면 바로 앞 답이고, 아니면 고르라고 알린다
-        if pointed and turns:
-            turn_ids = [turns[-1]["turn_id"]]
-        else:
-            return {"error": "turn_ids 가 비었습니다. turns 에서 담을 turn_id 를 골라 넣으세요"}
-    if pointed and turns:
-        last = turns[-1]["turn_id"]
-        if len(turn_ids) > 1 or (turn_ids and turn_ids[0] != last and not ctx.confirmable):
-            problems.append(f"'그거 · 이거'는 바로 앞 답({last}) 하나입니다")
-            turn_ids = [last] if last in turn_ids else []
-    valid = []
-    for tid in turn_ids:
-        if tid in ctx.previous_items:
-            continue
-        if tid in ctx.new_candidates or (tid not in ctx.session_ids and tid not in ctx.confirmable):
-            problems.append(
-                f"{tid}: 사용자 확인 전에는 담을 수 없습니다 (ask_user 로 먼저 물으세요)"
-            )
-            continue
-        valid.append(tid)
-    if ctx.previous_items:
-        if problems or not valid:
-            return {"error": problems or "바꿔 담을 새 결과를 먼저 골라 주세요"}
-        report = await current_report(ctx)
-        if report and any(item["turn_id"] in ctx.previous_items for item in report["items"]):
-            try:
-                ctx.report, replaced = await reports.replace_items(
-                    ctx.user_id, report["id"], ctx.previous_items, valid
-                )
-            except ReportError as e:
-                return {"error": e.message}
-            ctx.added_now.extend(valid)
-            return {
-                "added": valid,
-                "report": report_view(ctx.report),
-                "removed_as_correction": replaced,
-            }
-    current = await current_report(ctx) if valid else None
-    if current is not None and current["status"] == "ready":
-        # 이미 만든 보고서: 더하면 그 보고서가 초안으로 돌아간다. 기존에 더할지 새 보고서로 만들지
-        # 사용자에게 묻는다 (11/29 세진 '다'). 묻기 · 고른 뒤 담기 · 만들기는 코드가 한다
-        ctx.ask_where = {
-            "turn_ids": valid,
-            "report_id": current["id"],
-            "title": current["title"],
-            "count": len(current["items"]),
-        }
-        return {"waiting": "이미 만든 보고서가 있어 코드가 사용자에게 물었습니다. finish 하세요"}
-    done = []
-    for tid in valid:
-        try:
-            # 이 대화에 보고서가 있으면 그 보고서에 담는다 (만든 보고서도). 빼기 · 순서 · 제목처럼
-            # current_report 를 쓴다: 새 초안을 따로 만들면 다음 '다시 만들어줘'가 새 항목만 담는다
-            current = await current_report(ctx)
-            if current is not None:
-                ctx.report = await reports.add_item(ctx.user_id, current["id"], tid)
-            else:
-                ctx.report = await reports.add_to_draft(ctx.user_id, tid, ctx.sid)
-            done.append(tid)
-            ctx.added_now.append(tid)
-        except ReportError as e:
-            problems.append(f"{tid}: {e.message}")
-    out: dict[str, Any] = {"added": done, "report": report_view(ctx.report)}
-    if problems:
-        out["error"] = problems
-    return out
-
-
-def kept_words(question: str) -> list[str]:
-    """'~만 남겨'로 남기라고 한 대상 낱말 (두 글자 이상)"""
-    said = KEEP_ONLY.search(question)
-    return [w for w in KEEP_SEP.split(said["keep"]) if len(w) >= 2] if said else []
-
-
-async def remove_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
-    if ctx.previous_items and not ASKS_REMOVE.search(ctx.question):
-        return {"error": "바꿔 담을 새 결과를 add_item으로 먼저 골라 주세요"}
-    report = await current_report(ctx)
-    if not report:
-        return {"error": "보고서가 없습니다"}
-    if keep := kept_words(ctx.question):
-        # 남기라고 한 대상이 든 결과는 지우지 않는다. 결과 하나에 여러 지역이 함께 들어 있으면
-        # 일부만 남길 수 없다 (결과를 통째로 지우면 남기라던 것까지 사라진다)
-        labels = {i["turn_id"]: _label(i["snapshot"]) or "" for i in report.get("items") or []}
-        held = [t for t in turn_ids or [] if any(w in labels.get(t, "") for w in keep)]
-        if held:
-            return {
-                "error": f"지우려는 결과에 남길 대상({' · '.join(keep)})이 함께 들어 있어 지울 수 "
-                "없습니다. 결과 하나 안의 일부만 남길 수는 없으니, ask_user 로 남길 대상만 다시 "
-                "조회할지 물으세요"
-            }
-    for tid in turn_ids or []:
-        report = await reports.remove_item(ctx.user_id, report["id"], tid)
-    ctx.report = report
-    return {"report": report_view(report)}
-
-
-async def reorder(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
-    report = await current_report(ctx)
-    if not report:
-        return {"error": "보고서가 없습니다"}
-    try:
-        ctx.report = await reports.update(ctx.user_id, report["id"], order=list(turn_ids or []))
-    except ReportError as e:
-        return {"error": e.message}
-    return {"report": report_view(ctx.report)}
-
-
-async def set_title(ctx: Ctx, title: str | None = None, purpose: str | None = None) -> dict:
-    report = await current_report(ctx)
-    if not report:
-        return {"error": "보고서가 없습니다"}
-    ctx.report = await reports.update(ctx.user_id, report["id"], title=title, purpose=purpose)
-    return {"report": report_view(ctx.report)}
-
-
-async def check_compare(ctx: Ctx) -> dict:
-    report = await current_report(ctx)
-    if not report or not report["items"]:
-        return {"error": "담긴 결과가 없습니다"}
-    items = report_compare.items_of(report["items"])
-    cmp = report_compare.compare(items)
-    ids = {it["id"]: it["turn_id"] for it in items}
-    return {
-        "not_comparable": [
-            {"turn_ids": [ids[p] for p in x["pair"]], "why": x["why"]}
-            for x in cmp["not_comparable"]
-        ],
-        "trend_ok": cmp["trend_ok"],
-    }
-
-
-async def write_report(
-    ctx: Ctx, title: str | None = None, purpose: str | None = None, style: str | None = None
-) -> dict:
-    if not ctx.wants_write or ctx.declined:
-        return {
-            "error": "사용자가 보고서를 만들어 달라고 하지 않았습니다."
-            " 요청한 일만 하고 finish 하세요"
-        }
-    report = await current_report(ctx)
-    if not report or not report["items"]:
-        return {"error": "담긴 결과가 없습니다. 먼저 add_item 으로 담으세요", "needs_items": True}
-    if title or purpose:
-        report = await reports.update(ctx.user_id, report["id"], title=title, purpose=purpose)
-    return await _generate(ctx, report["id"], style)
-
-
-async def _generate(ctx: Ctx, report_id: int, style: str | None, *, shorten: bool = False) -> dict:
-    try:
-        options = {"shorten": True} if shorten else {}
-        ctx.report = await reports.generate(ctx.user_id, report_id, style, **options)
-    except ReportError as e:
-        if e.code == reports.NOT_SHORTER:
-            return {"unchanged": e.message}
-        return {"error": e.message}
-    content = ctx.report.get("content") or {}
-    if ctx.report["status"] != "ready":
-        return {"error": content.get("error") or "보고서 문장을 만들지 못했습니다."}
-    ctx.written = True
-    return {
-        "status": ctx.report["status"],
-        "summary": [s["text"] for s in content.get("summary") or []][:3],
-        "limits": content.get("limits") or [],
-        **({"shortened": True} if shorten else {}),
-    }
-
-
-async def revise_text(ctx: Ctx, style: str = "") -> dict:
-    if not ASKS_REVISE.search(ctx.question):
-        return {"error": "사용자가 보고서 문장 수정을 요청하지 않았습니다."}
-    report = await current_report(ctx)
-    if not report or report["status"] != "ready":
-        return {"error": "아직 만든 보고서가 없습니다. write_report 를 먼저 부르세요"}
-    return await _generate(
-        ctx, report["id"], style or ctx.question, shorten=bool(ASKS_SHORTER.search(ctx.question))
-    )
-
-
-async def decline_offer(ctx: Ctx) -> dict:
-    ctx.declined = True
-    return {"ok": True}
-
-
 TOOLS = {
-    "find_turns": find_turns,
+    "find_turns": report_tool_context.find_turns,
     "ask_stat": ask_stat,
-    "add_item": add_item,
-    "remove_item": remove_item,
-    "reorder": reorder,
-    "set_title": set_title,
-    "check_compare": check_compare,
-    "write_report": write_report,
-    "revise_text": revise_text,
-    "decline_offer": decline_offer,
+    "add_item": report_tool_edits.add_item,
+    "remove_item": report_tool_edits.remove_item,
+    "reorder": report_tool_edits.reorder,
+    "set_title": report_tool_edits.set_title,
+    "check_compare": report_tool_edits.check_compare,
+    "write_report": report_tool_edits.write_report,
+    "revise_text": report_tool_edits.revise_text,
+    "decline_offer": report_tool_edits.decline_offer,
 }
+
+
 # 이 행동을 고르면 이번 요청이 끝난다 (사용자에게 말을 돌려준다)
 ENDINGS = {"finish", "ask_user", "refuse"}
+
+_MOVED = {
+    "MAX_VALUE_ROWS": "app.agent.report.report_tool_context",
+    "_values": "app.agent.report.report_tool_context",
+    "Ctx": "app.agent.report.report_tool_context",
+    "_generate": "app.agent.report.report_tool_edits",
+    "_label": "app.agent.report.report_tool_context",
+    "current_report": "app.agent.report.report_tool_context",
+    "describe": "app.agent.report.report_tool_context",
+    "kept_words": "app.agent.report.report_tool_edits",
+    "report_view": "app.agent.report.report_tool_context",
+    "session_turns": "app.agent.report.report_tool_context",
+    "write_report": "app.agent.report.report_tool_edits",
+}
+
+
+def __getattr__(name):
+    if path := _MOVED.get(name):
+        return getattr(import_module(path), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

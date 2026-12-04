@@ -2,6 +2,7 @@ import pytest
 
 from app.core.stats_db import StatsTableMissing
 from app.services import qa
+from app.services.calculation.values import trend_values
 from app.services.statistics import indicators, lookup
 from pipeline import catalog
 
@@ -141,7 +142,7 @@ def test_compute_still_reports_missing_schema_as_error(monkeypatch) -> None:
 def test_one_region_two_years_compare_is_trend(monkeypatch) -> None:
     seen = []
     monkeypatch.setattr(
-        qa.figures, "_lookup_trend", lambda *a: seen.append("trend") or {"status": "ok"}
+        trend_values, "_lookup_trend", lambda *a: seen.append("trend") or {"status": "ok"}
     )
     monkeypatch.setattr(qa.lookup, "value", lambda *a: seen.append("value") or {"status": "ok"})
     sp = indicators.specs()["미혼 비율"]

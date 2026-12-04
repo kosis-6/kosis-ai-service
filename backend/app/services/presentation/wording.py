@@ -5,9 +5,10 @@ from importlib import import_module
 from app.services.ask import ask_followup
 from app.services.calculation import indicator_values
 from app.services.language.josa import josa
-from app.services.presentation import trend_wording
-from app.services.presentation.wording_format import (
+from app.services.presentation.answer_text import trend_wording
+from app.services.presentation.answer_text.wording_format import (
     NEGATIVE_MEANING,
+    SEX_WORDS,
     _meaning,
     _subject,
     _val,
@@ -16,9 +17,6 @@ from app.services.presentation.wording_format import (
 from app.services.qa.patterns import NATIONAL_NAMES, _josa, _ro
 from app.services.review import substitute
 from app.services.statistics import indicators, lookup
-
-SEX_WORDS = {"남": "남성 ", "여": "여성 "}
-
 
 GAP_TEXT = {
     "not_implemented": "수집한 통계표({tables})에 관련 자료가 있지만 아직 답하는 기능이 없습니다. ",
@@ -420,27 +418,27 @@ def sources(result):
 
 
 _MOVED = {
-    "NEGATIVE_MEANING": "app.services.presentation.wording_format",
-    "SEX_IN_NAME": "app.services.presentation.wording_format",
-    "_body": "app.services.presentation.answer_body",
-    "_extreme_text": "app.services.presentation.trend_wording",
-    "_meaning": "app.services.presentation.wording_format",
-    "_num": "app.services.presentation.wording_format",
-    "_region_trend_end": "app.services.presentation.trend_wording",
-    "_row_value": "app.services.presentation.wording_format",
-    "_signed": "app.services.presentation.wording_format",
-    "_subject": "app.services.presentation.wording_format",
-    "_tail": "app.services.presentation.wording_format",
-    "_tail_lines": "app.services.presentation.answer_body",
-    "_trend_answer": "app.services.presentation.trend_wording",
-    "_trend_text": "app.services.presentation.trend_wording",
-    "_turning_year": "app.services.presentation.trend_wording",
-    "_val": "app.services.presentation.wording_format",
-    "_when": "app.services.presentation.wording_format",
-    "_year_text": "app.services.presentation.trend_wording",
-    "meaning_text": "app.services.presentation.trend_wording",
-    "render": "app.services.presentation.answer_body",
-    "repr_q": "app.services.presentation.wording_format",
+    "NEGATIVE_MEANING": "app.services.presentation.answer_text.wording_format",
+    "SEX_IN_NAME": "app.services.presentation.answer_text.wording_format",
+    "_body": "app.services.presentation.answer_text.answer_body",
+    "_extreme_text": "app.services.presentation.answer_text.trend_wording",
+    "_meaning": "app.services.presentation.answer_text.wording_format",
+    "_num": "app.services.presentation.answer_text.wording_format",
+    "_region_trend_end": "app.services.presentation.answer_text.trend_wording",
+    "_row_value": "app.services.presentation.answer_text.wording_format",
+    "_signed": "app.services.presentation.answer_text.wording_format",
+    "_subject": "app.services.presentation.answer_text.wording_format",
+    "_tail": "app.services.presentation.answer_text.wording_format",
+    "_tail_lines": "app.services.presentation.answer_text.answer_body",
+    "_trend_answer": "app.services.presentation.answer_text.trend_wording",
+    "_trend_text": "app.services.presentation.answer_text.trend_wording",
+    "_turning_year": "app.services.presentation.answer_text.trend_wording",
+    "_val": "app.services.presentation.answer_text.wording_format",
+    "_when": "app.services.presentation.answer_text.wording_format",
+    "_year_text": "app.services.presentation.answer_text.trend_wording",
+    "meaning_text": "app.services.presentation.answer_text.trend_wording",
+    "render": "app.services.presentation.answer_text.answer_body",
+    "repr_q": "app.services.presentation.answer_text.wording_format",
 }
 
 

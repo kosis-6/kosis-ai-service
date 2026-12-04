@@ -4,7 +4,7 @@ import pytest
 
 from app.services import qa
 from app.services.ask import ask_followup
-from app.services.calculation import trend_values
+from app.services.calculation.values import trend_values
 from app.services.retrieval import slots as sl
 
 TODAY = date(2026, 11, 22)

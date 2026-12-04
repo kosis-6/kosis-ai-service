@@ -2,7 +2,8 @@
 
 from datetime import date
 
-from app.services.calculation import analysis, combined_values, computing, indicator_values
+from app.services.calculation import analysis, computing, indicator_values
+from app.services.calculation.values import combined_values
 from app.services.language import timeref
 from app.services.language.josa import josa
 from app.services.observability import flow
