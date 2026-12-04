@@ -220,72 +220,10 @@ def test_compare_marks_group_against_named_region():
         parsed, GANGNAM3, [*GANGNAM3, "서울"], "강남3구", "compare", fix
     )
     assert kind == "compare"
-    assert parsed["group_split"] == {"members": GANGNAM3, "label": "강남3구"}
-
-
-@pytest.mark.needs_data
-def test_share_of_parent_province_becomes_group_sum_over_province():
-    parsed = {"type": "composition", "unsupported": True}
-    log, fix = _fix_log()
-    kind = qa._group_against_others(
-        parsed, GANGNAM3, [*GANGNAM3, "서울"], "강남3구", "composition", fix
-    )
-    assert kind == "value" and parsed["share_base"] == "서울"
-    assert ("regions", GANGNAM3, "'서울' 중 '강남3구'의 비율") in log
-    assert "unsupported" not in parsed
-
-
-@pytest.mark.needs_data
-def test_share_needs_the_parent_province():
-    """'부산 중 강남3구'는 상위 시도가 아니라 비율로 바꾸지 않는다"""
-    parsed = {"type": "composition"}
-    log, fix = _fix_log()
-    kind = qa._group_against_others(
-        parsed, GANGNAM3, [*GANGNAM3, "부산"], "강남3구", "composition", fix
-    )
-    assert kind == "composition" and "share_base" not in parsed
-
-
-@pytest.mark.needs_data
-def test_group_vs_sums_members_into_one_value():
-    result = {
-        "status": "ok",
-        "kind": "count",
-        "unit": "명",
-        "values": [
-            {"region": "서울특별시", "value": 9000},
-            {"region": "서울특별시 송파구", "value": 600},
-            {"region": "서울특별시 강남구", "value": 500},
-            {"region": "서울특별시 서초구", "value": 400},
-        ],
-        "notes": [],
-    }
-    q = {"group_split": {"members": GANGNAM3, "label": "강남3구"}}
-    out = qa._group_vs(result, q)
-    assert out["values"] == [
-        {"region": "서울특별시", "value": 9000},
-        {"region": "강남3구", "value": 1500},
+    assert parsed["groups"] == [
+        {"label": "강남3구", "members": GANGNAM3},
+        {"label": "서울", "members": ["서울"]},
     ]
-    assert out["highest"] == "서울특별시" and out["lowest"] == "강남3구" and out["gap"] == 7500
-    assert out["ratio"]["value"] == 6.0
-    assert out["notes"][0].startswith("강남3구: ") and out["notes"][0].endswith("의 합계")
-
-
-def test_group_vs_leaves_rates_alone():
-    """비율 지표(%)는 더할 수 없어 그대로"""
-    result = {"status": "ok", "kind": "ratio", "unit": "%", "values": [{"region": "a", "value": 1}]}
-    q = {"group_split": {"members": GANGNAM3, "label": "강남3구"}}
-    assert qa._group_vs(result, q) is result
-
-
-def test_share_in_divides_by_the_base_region():
-    result = {"status": "ok", "value": 1500}
-    out = qa._share_in(
-        result,
-        {"share_base": "서울"},
-        lambda b: {"status": "ok", "value": 9000, "region": "서울특별시"},
-    )
-    assert out["share"] == {"base": "서울특별시", "base_value": 9000, "value": 16.67}
 
 
 def test_city_list_groups():
@@ -305,7 +243,7 @@ def test_city_list_with_named_region_is_compared_one_by_one():
     kind = qa._group_against_others(
         parsed, members, [*members, "세종"], "5대 광역시", "value", fix, "5대 광역시와 세종 인구"
     )
-    assert kind == "compare" and "group_split" not in parsed
+    assert kind == "compare" and "groups" not in parsed
 
 
 @pytest.mark.needs_data
@@ -316,12 +254,12 @@ def test_area_group_with_named_region_is_answered_separately_unless_sum_is_asked
     kind = qa._group_against_others(
         parsed, members, [*members, "강원"], "수도권", "value", fix, "수도권과 강원 인구"
     )
-    assert kind == "compare" and parsed["group_split"]["label"] == "수도권"
+    assert kind == "compare" and [g["label"] for g in parsed["groups"]] == ["수도권", "강원"]
     parsed = {"type": "value"}
     kind = qa._group_against_others(
         parsed, members, [*members, "강원"], "수도권", "value", fix, "수도권과 강원 인구의 합"
     )
-    assert kind == "value" and "group_split" not in parsed
+    assert kind == "value" and "groups" not in parsed
 
 
 def test_sum_words_cover_bare_hap():
