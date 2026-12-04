@@ -642,15 +642,19 @@ def _part_of_whole(c: Cross, num: dict, den: dict) -> str | None:
     if num.get("unit") and den.get("unit") and num.get("unit") != den.get("unit"):
         return f"단위가 달라({num.get('unit')}, {den.get('unit')}) 한쪽이 다른 쪽의 일부가 아닙니다"
 
-    def values(r: dict) -> list:
+    def values(r: dict) -> dict:
         if "value" in r:
-            return [r.get("value")]
-        rows = r.get("series") or r.get("values") or r.get("ranking") or []
-        return [row.get("value") for row in rows]
+            return {None: r["value"]}
+        if "series" in r:
+            return {row["year"]: row.get("value") for row in r["series"]}
+        return {
+            row["region"]: row.get("value") for row in (r.get("values") or r.get("ranking") or [])
+        }
 
+    whole = values(den)
     if any(
-        a is not None and b is not None and a > b
-        for a, b in zip(values(num), values(den), strict=False)
+        part is not None and (total := whole.get(key)) is not None and part > total
+        for key, part in values(num).items()
     ):
         return f"{c.num_label}이(가) {c.den}보다 커서 그 일부가 아닙니다"
     return None

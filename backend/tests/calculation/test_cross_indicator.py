@@ -559,6 +559,15 @@ def test_within_ratio_needs_part_of_whole() -> None:
     assert part["status"] == "ok" and part["value"] == 10.0
 
 
+def test_within_ratio_checks_part_and_total_for_the_same_region() -> None:
+    cross = x.Cross("대상 인구", "총인구", 100, "within")
+    base = {"unit": "명", "year": 2025, "sex": "계"}
+    whole = {**base, "values": [{"region": "부산", "value": 100}, {"region": "서울", "value": 2}]}
+    part = {**base, "values": [{"region": "서울", "value": 90}, {"region": "부산", "value": 1}]}
+    result = x.combine_parts(cross, [part], whole, {"type": "compare", "sex": "계"})
+    assert result["status"] == "missing_data" and "일부가 아닙니다" in result["reason"]
+
+
 def test_numerator_right_before_denominator_versus() -> None:
     c = x.detect("작년에 이사한 사람 인구 대비 몇 퍼센트야?")
     assert (c.num, c.den, c.scale, c.form) == ("이동자 수", "총인구", 100, "versus")
@@ -772,3 +781,55 @@ def test_counted_phrase_before_base_is_numerator(no_db) -> None:
     assert c is not None
     got = (c.num, c.den, c.scale, c.form, c.dynamic)
     assert got == ("이사 다닌 사람", "총인구", 100, "per", "num")
+
+
+def test_cross_dynamic_known_side_drops_the_other_sides_age(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """'○○ 인구 중 80세 넘은 사람 비율': 연령은 분자의 조건이다. 사전 쪽(분모 총인구)에 연령을
+    넘기면 분모가 80세 이상 인구가 됐다. 통계표에서 구한 쪽의 해로 맞출 때는 '최신 자료' 표시도
+    지운다 (두면 사전 쪽이 그 해 대신 최신 달 값을 내 연간 ↔ 최신 달로 어긋난다)"""
+    import asyncio
+
+    from app.services.ask import ask_session
+    from app.services.retrieval import table_guide
+    from app.services.table_binding import dynamic_indicator
+
+    async def cached(question, parsed, trace):
+        return None
+
+    async def find(question, sid, selections, user_id):
+        return {"status": "ok"}
+
+    async def handoff(question, parsed, found, trace):
+        result = {"status": "ok", "indicator": "80세 넘은 사람", "unit": "명", "value": 175383,
+                  "region": "경상북도", "year": 2025, "sex": "계", "source": "연앙인구 표",
+                  "basis": "주민등록연앙인구", "tbl_id": "DT_1B040M5_1"}  # fmt: skip
+        return {"status": "ok", "result": result}
+
+    seen = []
+
+    def compute(q):
+        seen.append(q)
+        return {"status": "ok", "indicator": "총인구", "unit": "명", "value": 2506526,
+                "region": "경상북도", "year": 2025, "sex": "계", "source": "주민등록",
+                "basis": "주민등록", "tbl_id": "DT_1B04006"}  # fmt: skip
+
+    async def cards(res, asked):
+        return None
+
+    monkeypatch.setattr(dynamic_indicator, "cached_answer", cached)
+    monkeypatch.setattr(table_guide, "find_tables", find)
+    monkeypatch.setattr(dynamic_indicator, "compute_from_handoff", handoff)
+    monkeypatch.setattr(qa.computing, "compute", compute)
+    monkeypatch.setattr(ask_session, "_attach_cards", cards)
+    parsed = {"type": "value", "regions": ["경북"], "sex": "계", "ages": [[80, None]],
+              "asked": {"latest": True},
+              "cross": {"num": "80세 넘은 사람", "den": "총인구", "scale": 100, "form": "within",
+                        "dynamic": "num"}}  # fmt: skip
+    res = {"status": qa.CROSS_DYNAMIC, "parsed": parsed, "request_type": "new"}
+    assert asyncio.run(ask_session._cross_dynamic(res, None, "질문", None)) is True
+    den = seen[0]
+    assert den["indicator"] == "총인구" and not den.get("ages") and den["year"] == 2025
+    assert "latest" not in (den.get("asked") or {})
+    assert res["status"] == "ok" and res["result"]["value"] == 7.0

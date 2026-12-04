@@ -3822,10 +3822,17 @@ async def _cross_dynamic(res: dict, state: dict | None, asked: str, user_id: int
             return False
         if kind == "value" and not q.get("year") and got[side].get("year"):
             q["year"] = got[side]["year"]
+            if not got[side].get("as_of"):
+                # 연간 표와 맞출 때 사전 쪽을 최신 월로 다시 돌리지 않는다.
+                q["asked"] = {k: v for k, v in (q.get("asked") or {}).items() if k != "latest"}
     for side in ("num", "den"):
         if side in got:
             continue
-        known = {**q, "indicator": sides[side], "term": sides[side]}
+        known = {
+            **multi_indicator.without_unsaid_age(q, sides[side]),
+            "indicator": sides[side],
+            "term": sides[side],
+        }
         if kind == "rank":
             known["top"] = None
         try:
