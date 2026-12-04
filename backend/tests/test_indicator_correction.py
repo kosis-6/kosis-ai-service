@@ -5,6 +5,7 @@ import pytest
 
 from app.services import ask_session, indicators, lookup, qa
 from app.services import cross_indicator as x
+from app.services.ask import conditions as ask_conditions
 
 
 @pytest.fixture
@@ -207,7 +208,7 @@ def test_birth_sex_ratio_reverse_followup(birth_counts, monkeypatch: pytest.Monk
     changed, sources, _ = asyncio.run(ask_session._turn(state, "그럼 1,000명 기준으로는?"))
     assert changed["result"]["value"] == 940.73
     assert {"name": "지표", "value": "남아 1,000명당 여아 수", "source": "user"} in (
-        ask_session.applied(changed["parsed"], sources)
+        ask_conditions.applied(changed["parsed"], sources)
     )
 
 
