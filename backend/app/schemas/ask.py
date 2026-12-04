@@ -101,6 +101,11 @@ class Chart(BaseModel):
     map: ChartMap | None = Field(
         default=None, description="지도 보기용 지역별 값 (시도 · 시군구 막대일 때만)"
     )
+    pie: list[ChartRow] | None = Field(
+        default=None,
+        description="원그래프 보기용 조각"
+        " (항목이 많은 구성비 막대일 때만. 작은 항목은 '그 밖'으로 묶음)",
+    )
     crowded: bool = Field(
         default=False,
         description="꺾은선이 많아(6개 넘음) 겹쳐 그리지 않는다: 지역별 작은 꺾은선으로 그리고 "
