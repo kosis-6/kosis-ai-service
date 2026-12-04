@@ -2,7 +2,8 @@ import asyncio
 
 import pytest
 
-from app.services import ask_session, qa, search, table_guide
+from app.services import ask_session, qa
+from app.services.retrieval import search, table_guide
 
 
 def _table(name: str) -> dict:
