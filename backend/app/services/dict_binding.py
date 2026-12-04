@@ -118,13 +118,11 @@ def _split_dims(tbl_id: str, result: dict, source: dict) -> dict[int, set[str]]:
 
 
 def _indicator_words(sp: dict, parsed: dict) -> list[str]:
-    words = [
-        sp.get("name"),
-        *(sp.get("aliases") or []),
-        parsed.get("indicator"),
-        parsed.get("term"),
-    ]
-    return [_norm(w) for w in words if w and len(_norm(w)) >= 2]
+    names = [sp.get("name"), *(sp.get("aliases") or [])]
+    names = [_norm(w) for w in names if w and len(_norm(w)) >= 2]
+    read = [_norm(w) for w in (parsed.get("indicator"), parsed.get("term")) if w]
+    # 지표 이름에 다른 말이 붙은 이름('쌍태아 이상 출생아 수')의 그 말은 지표 이름이 아니라 조건이다
+    return names + [w for w in read if len(w) >= 2 and not any(n in w and n != w for n in names)]
 
 
 def _in_indicator(value: str, words: list[str]) -> bool:
@@ -169,9 +167,19 @@ def _ignored(
     return out
 
 
-def _unbound_reasons(b: "binding.Binding", parsed: dict, words: list[str]) -> list[str]:
+def _unbound_reasons(
+    b: "binding.Binding",
+    parsed: dict,
+    words: list[str],
+    split: dict[int, set[str]] | None = None,
+    decided: dict[int, set[str]] | None = None,
+) -> list[str]:
     out = []
     for u in b.unbound:
+        if u.dim is not None and u.dim in (split or {}):
+            continue  # 구성 답이 그 분류를 나눠 보였다
+        if not u.value and u.dim in (decided or {}):
+            continue  # 합계 칸은 없지만 사전이 더할 칸들을 정했다 ('외국인과의 혼인 건수')
         if u.cond in PERIOD_CONDS:
             continue
         if u.cond == "topic" and parsed.get("grounded") is not False:
@@ -216,7 +224,7 @@ _vocab: set[str] = set()
 _vocab_for: list | None = None
 
 
-async def _vocabulary() -> set[str] | None:
+async def vocabulary() -> set[str] | None:
     """통계표 칸 낱말 (없으면 None: 칸에 없는 말 검사만 건너뛴다)"""
     from app.services.retrieval import search
 
@@ -244,6 +252,22 @@ def _cell_vocabulary(tables: list[dict[str, Any]]) -> set[str]:
     return _vocab
 
 
+NATION_PEOPLE = re.compile(r"([가-힣]{2,})인")  # '중국인' → 국적 칸 '중국'
+NAME_JOSA = re.compile(r"(?:이랑|랑|하고|도|은|는|이|가|을|를|의|과|와|만)(?=[\s?.!,]|$)")
+
+
+def _without_names(text: str) -> str:
+    """지표 이름과 그 조사를 뺀 글 ('출생아 수도 같이'에서 '수도'가 남지 않게)"""
+    where = [i for i, char in enumerate(text) if not char.isspace()]
+    chars = list(text)
+    for start, end, _ in indicators.find_in_text(text) or []:
+        last = where[end - 1] + 1
+        if josa := NAME_JOSA.match(text, last):
+            last = josa.end()
+        chars[where[start] : last] = " " * (last - where[start])
+    return "".join(chars)
+
+
 def unreflected_words(question: str, tbl_id: str, words: list[str], vocab: set[str]) -> list[str]:
     """질문 낱말 중 어느 통계표에서 분류 값으로 쓰이는데(조건이 될 말) 답한 표의 칸에는 없는 말.
     조건 뽑기가 그 말을 놓쳐도 사전 답이 그 조건을 버렸는지 안다
@@ -262,6 +286,7 @@ def unreflected_words(question: str, tbl_id: str, words: list[str], vocab: set[s
     # (12/01) 전국을 가리키는 말 · 더하라는 말은 조건이 아니다: 질문 이해가 지역 · 계산으로
     # 이미 읽었다 ('한국 인구 중' · '전부 몇'). 다른 표에 '한국'(국적) · '전부' 칸이 있어 걸리던 것
     asked = qa.SUM_WORDS.sub(" ", qa.NATIONWIDE.sub(" ", question))
+    asked = re.sub(r"[()\[\]]", " ", _without_names(asked))
     for token in asked.split():
         if indicators.find_regions(token) or agegroup.span(token) or re.search(r"\d", token):
             continue
@@ -271,7 +296,10 @@ def unreflected_words(question: str, tbl_id: str, words: list[str], vocab: set[s
             # (12/01) 두 값의 관계를 묻는 말('차이' · '비교' · '몇 배')은 계산이고, 권역 이름
             # ('수도권')은 지역이다. '연령차이' 같은 칸 이름의 낱말로 걸려 맞는 사전 답을 넘기던 것
             continue
-        for said in search.variants(search.norm(token)):
+        forms = search.variants(search.norm(token))
+        if nation := NATION_PEOPLE.fullmatch(di.JOSA_TAIL.sub("", search.norm(token))):
+            forms = [*forms, nation[1]]
+        for said in forms:
             v = di.SAME_WORDS.get(said, said)  # 일상어 → 표의 말 ('강아지' → '개')
             generic = v in di.TOTAL_NAMES or v in di.GENERIC_WORDS or v in sexes
             if (len(v) < 2 and v == said) or generic or _in_indicator(v, named):
@@ -296,6 +324,21 @@ COMPOSITION_SAID = re.compile(
 )
 
 
+# 나눈 항목 가운데 1등을 묻는 말 ('가장 많은 연령대는')
+TOP_OF = re.compile(
+    r"(?:가장|제일)\s*(?:많|적|높|낮|큰|크|작)[가-힣]*\s+([가-힣]{2,}?)(?:은|는|이|가)?(?=[\s?.!]|$)"
+)
+
+
+def _is_region(item: str) -> bool:
+    from app.services import qa
+
+    if item in qa.REGION_GROUPS:
+        return True
+    found = indicators.find_regions(item)
+    return "".join(found) == _norm(item) and found != ["전체"]
+
+
 def judge(
     question: str, parsed: dict, result: dict, u: dict, vocab: set[str] | None = None
 ) -> dict[str, Any] | None:
@@ -306,6 +349,8 @@ def judge(
         return None
     cond = dict(u.get("conditions") or {})
     cond["classes"] = [c for c in cond.get("classes") or [] if not SEX_CLASS.match(c)]
+    # 지역은 질문 이해가 지역 칸으로 본다: 항목으로 나뉜 지역 이름을 표의 항목 칸에서 찾지 않는다
+    cond["items"] = [i for i in cond.get("items") or [] if not _is_region(i)]
     age_changed = (result.get("changed_condition") or {}).get("name") == "연령"
     if age_changed:
         parsed = substitute.applied_conditions(parsed, result)
@@ -326,10 +371,20 @@ def judge(
     }
     b = binding.bind(tbl_id, question, {**parsed, "sex": None}, slots, forced)
     words = _indicator_words(sp, parsed)
-    reasons = _unbound_reasons(b, parsed, words) + _ignored(b, tbl_id, decided, words, split)
-    # 연령대로 나눈 구성이면 '연령별' · '구성비'는 답이 담은 말이다
-    by_age = all(r.get("by") == "age" for r in qa._leaves(result))
-    said = COMPOSITION_SAID.sub(" ", qa.patterns.BY_AGE.sub(" ", question)) if by_age else question
+    reasons = _unbound_reasons(b, parsed, words, split, decided) + _ignored(
+        b, tbl_id, decided, words, split
+    )
+    # 나눠 보인 구성이면 '연령별' · '구성비'는 답이 담은 말이다
+    leaves = qa._leaves(result)
+    said = question
+    if all(r.get("by") == "age" for r in leaves):
+        said = qa.patterns.BY_AGE.sub(" ", said)
+    if all(r.get("parts") for r in leaves):
+        said = COMPOSITION_SAID.sub(" ", said)
+    if (which := TOP_OF.search(question)) and not any(
+        r.get(k) for r in leaves for k in ("ranking", "parts", "series", "values")
+    ):
+        reasons.append(f"어느 {which[1]}인지 물었는데 사전 값 하나")
     if others := other_cells(question, tbl_id, forced, sp):
         reasons.append(f"질문의 '{', '.join(others)}' 칸이 아니라 다른 칸으로 낸 사전 값")
     if vocab and (missed := unreflected_words(said, tbl_id, words, vocab)):
@@ -452,7 +507,7 @@ async def shadow(question: str, parsed: dict, result: dict) -> dict[str, Any] | 
         return None
     try:
         u = await _conditions(question)
-        return await run_in_threadpool(judge, question, parsed, result, u, await _vocabulary())
+        return await run_in_threadpool(judge, question, parsed, result, u, await vocabulary())
     except Exception as e:
         logger.exception("지표 사전 잇기 기록 실패")
         return {"error": f"{type(e).__name__}: {e}"}
