@@ -4,8 +4,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.log_redaction import mask as mask
-from app.services.log_redaction import redact
+from app.services.observability.log_redaction import mask as mask
+from app.services.observability.log_redaction import redact
 
 TZ = "Asia/Seoul"
 
