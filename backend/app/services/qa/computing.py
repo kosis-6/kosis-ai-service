@@ -8,7 +8,7 @@ from app.core.config import get_settings
 from app.core.stats_db import StatsTableMissing
 from app.services import agegroup, cross_indicator, flow, indicators, lookup, substitute
 from app.services.josa import josa, ro
-from app.services.qa import correction, figures, parsing, wording
+from app.services.qa import correction, figures, grouped, parsing, region_share, wording
 from app.services.qa.patterns import (
     AGE_DECADE_PART,
     AGE_SEX,
@@ -86,7 +86,7 @@ def decade_part_note(question):
     return f"{', '.join(said)} (초반 0~3세 · 중반 4~6세 · 후반 7~9세)"
 
 
-NO_SEX_SPLIT = frozenset({"성비", "세대당 인구", "인구밀도"})
+NO_SEX_SPLIT = frozenset({"성비", "여자 인구 비율", "남자 인구 비율", "세대당 인구", "인구밀도"})
 SEX_TOTAL_CELL = re.compile(r"(성별) 계(?=[,)])")
 SEX_SPLIT_KINDS = ("value", "trend", "compare", "rank")
 
@@ -481,6 +481,24 @@ def _calc_error(e: Exception) -> dict:
     return {"status": "error", "reason": CALC_ERROR_TEXT, "error_id": error_id}
 
 
+def _together(q, sp, kind, regions, ages, calc, trend) -> dict | None:
+    """묶어 부른 지역을 한 덩어리로 계산한 결과. 묶음이 없거나, 건수 하나의 합계(지역마다의 값을
+    함께 보이는 figures._sum_regions)면 None"""
+    units = grouped.units(q, kind, regions)
+    if not units or any(q.get(k) for k in ("months", "months_each", "dated_months")):
+        return None
+    if sp["method"] == "lookup":
+        counted, diff_unit = lookup.kind_of(sp) == "count", lookup.diff_unit(sp)
+    else:
+        ind = indicators._get_indicator(sp["name"], ages)[1]
+        if ind is None:
+            return None
+        counted, diff_unit = ind["kind"] == "count", indicators._diff_unit(ind)
+    if len(units) == 1 and kind == "value" and counted:
+        return None
+    return grouped.compute(units, q, kind, calc, trend, diff_unit)
+
+
 def _compute(q):
     lookup.refresh_if_reloaded()
     kind = q.get("type")
@@ -564,7 +582,7 @@ def _compute(q):
                 return parts[0]
         whole = len(ok) == len(parts)
         if q.get("aggregate") == "sum" and kind == "value" and whole:
-            if total := figures._sum_indicators(ok, q):
+            if total := figures._sum_indicators(ok):
                 return total
         result = figures._with_larger(figures._combine(ok, by="indicator"), q)
         if (q.get("asked") or {}).get("birth_pair"):
@@ -615,6 +633,9 @@ def _compute(q):
         return figures._rank_by_change(q, hi)
     if kind == "rank" and q.get("region_mean"):
         return correction._mean_of_regions(q)
+    if q.get("region_share") and not q.get("unsupported_condition"):
+        if (shared := region_share.compute(q, compute)) is not None:
+            return shared
     if q.get("cross"):
         if cond := q.get("unsupported_condition"):
             return _unsplit(ind, cond)
@@ -800,7 +821,10 @@ def _compute(q):
         return again
 
     try:
-        if kind == "trend" and len(regions) > 1 and q.get("aggregate") != "sum":
+        together = _together(q, sp, kind, regions, ages, calc, calc_since)
+        if together and together.get("status") == "ok":
+            result = together
+        elif kind == "trend" and len(regions) > 1 and q.get("aggregate") != "sum":
             result = figures._combine(
                 [calc_since(r) for r in regions[:MAX_TREND_REGIONS]], by="region"
             )
@@ -821,6 +845,13 @@ def _compute(q):
     except Exception as e:
         return _calc_error(e)
 
+    if together and together.get("status") == "not_additive" and result.get("status") == "ok":
+        for r in figures._leaves(result):
+            r["apart"] = together["reason"]
+            note = (
+                f"{together['reason']} {ro(q.get('group') or '묶음')} 묶지 않고 지역마다 답했습니다"
+            )
+            r["notes"] = [note, *(r.get("notes") or [])]
     if dyn:
         result["method"] = "dynamic"
         if area := dyn.get("area"):
@@ -859,7 +890,7 @@ def _compute(q):
         (group := q.get("group"))
         and result.get("status") == "ok"
         and "values" in result
-        and "group_members" not in result  # 묶음 합계 vs 지역 (_group_vs) 은 합계 줄이 따로 있다
+        and "group_members" not in result  # 묶음을 한 덩어리로 견준 값은 만든 지역을 따로 밝힌다
     ):
         names = ", ".join(v["region"] for v in result["values"])
         scope = f"{_josa(group, '은는')} {names} 기준입니다."
