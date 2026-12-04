@@ -16,7 +16,6 @@ from app.services import (
     load_queue,
     lookup,
     progress,
-    slots,
     substitute,
     table_cache,
 )
@@ -30,6 +29,7 @@ from app.services.qa import (
     wording,
 )
 from app.services.qa.patterns import PERIOD_KINDS, SUPPRESSED_GUIDE, SUPPRESSED_WHY
+from app.services.retrieval import slots
 
 RECENT_WORDS = re.compile(r"최근|최신|현재|요즘|요새|지금|올해|금년")
 
