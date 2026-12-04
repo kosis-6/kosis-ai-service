@@ -4,8 +4,9 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from app.core.stats_db import StatsNotLoadedError, StatsTableMissing
-from app.services import agegroup, band, lookup, search
+from app.services import agegroup, band, lookup
 from app.services import dynamic_indicator as di
+from app.services.retrieval import search
 
 logger = logging.getLogger(__name__)
 
