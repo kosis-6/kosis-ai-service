@@ -7,7 +7,8 @@ from app.agent import multi
 from app.agent import plan as planner
 from app.core.db import get_session
 from app.main import app
-from app.services import indicators, qa, search, search_llm, synonyms
+from app.services import indicators, qa, search_llm, synonyms
+from app.services.retrieval import search
 from tests.test_qa import _region_trend
 
 TODAY = date(2026, 11, 13)
