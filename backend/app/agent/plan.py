@@ -4,8 +4,9 @@ from datetime import date
 from typing import Any
 
 from app.prompts.plan import SCHEMA, SYSTEM, SYSTEM_GEMMA
-from app.services import agegroup, llm_calls, search, search_llm, timeref
-from app.services import slots as slot_parser
+from app.services import agegroup, llm_calls, search_llm, timeref
+from app.services.retrieval import search
+from app.services.retrieval import slots as slot_parser
 
 MODEL = "HCX-007"
 MAX_TOKENS = 512
