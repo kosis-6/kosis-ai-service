@@ -1,5 +1,5 @@
 from app.services import notices as nt
-from app.services import slots as sl
+from app.services.retrieval import slots as sl
 
 LINES = [
     "주1) 혼인귀화자 : 내국인과 혼인을 목적으로 입국하여 국적을 취득한 자",
