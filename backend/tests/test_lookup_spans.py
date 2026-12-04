@@ -20,7 +20,7 @@ def db(monkeypatch: pytest.MonkeyPatch) -> list:
             raise AssertionError("years가 있는 출처는 DB에서 기간을 읽지 않는다")
         return 2022, 2025
 
-    def fetch(src, codes, y0, y1, age_codes=None):
+    def fetch(src, codes, y0, y1, age_codes=None, parts=None):
         reads.append((src["table"], y0, y1, age_codes))
         return {(y, codes[0]): v for y, v in values[src["table"]].items() if y0 <= y <= y1}
 
@@ -51,7 +51,7 @@ def test_spans_split_range_by_source(db) -> None:
 def test_trend_series_joins_sources(db) -> None:
     reg = {"region_code": "00", "display": "전국", "kind": "전국"}
     src, label, notes, vals, earlier = lookup._trend_series(
-        SPEC, reg, 1980, 2025, "계", None, {"status": "out_of_range"}
+        SPEC, [reg], 1980, 2025, "계", None, {"status": "out_of_range"}
     )
     assert src["table"] == "T_NEW"
     assert sorted(y for y, _ in vals) == [1980, 2022, 2023, 2024, 2025]
@@ -64,7 +64,7 @@ def test_trend_series_joins_sources(db) -> None:
 def test_trend_series_needs_two_sources(db) -> None:
     reg = {"region_code": "11", "display": "서울", "kind": "시도"}
     err = {"status": "out_of_range", "reason": "2022~2025년만 있습니다."}
-    out = lookup._trend_series(SPEC, reg, 1980, 2025, "계", None, err)
+    out = lookup._trend_series(SPEC, [reg], 1980, 2025, "계", None, err)
     assert out == {**err, "region": "서울"}
 
 
@@ -109,7 +109,7 @@ def test_same_note_of_many_census_tables_is_one_line(db) -> None:
     spec = {**SPEC, "sources": [NEW, *olds]}
     reg = {"region_code": "00", "display": "전국", "kind": "전국"}
     *_, notes, _vals, earlier = lookup._trend_series(
-        spec, reg, 1970, 2025, "계", None, {"status": "out_of_range"}
+        spec, [reg], 1970, 2025, "계", None, {"status": "out_of_range"}
     )
     assert notes == ["1970~1980년: 옛 조사 기준"] and len(earlier) == 3
 
