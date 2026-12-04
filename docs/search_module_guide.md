@@ -226,12 +226,12 @@
 | 내용 | 파일 |
 | --- | --- |
 | 흐름 (노드와 순서) | `app/agent/graph.py`, `app/agent/multi.py` |
-| 조건 추출과 보정 | `app/services/slots.py`, `app/prompts/search.py` |
+| 조건 추출과 보정 | `app/services/retrieval/slots.py`, `app/prompts/search.py` |
 | 계획 | `app/agent/plan.py`, `app/prompts/plan.py` |
-| 검색, 조건 확인, 상태 판단 | `app/services/search.py` |
-| 검토, 함께 볼 표 | `app/services/llm_pick.py`, `app/prompts/llm_pick.py` |
+| 검색, 조건 확인, 상태 판단 | `app/services/retrieval/search.py` |
+| 검토, 함께 볼 표 | `app/services/retrieval/llm_pick.py`, `app/prompts/llm_pick.py` |
 | 되묻기 답 처리 | `app/services/dialog.py` |
-| 답변 문장, 주석 안내 | `app/services/search_answer.py`, `app/services/notices.py` |
+| 답변 문장, 주석 안내 | `app/services/retrieval/search_answer.py`, `app/services/notices.py` |
 | LLM 고르기 (Gemma / HCX) | `app/services/search_llm.py` |
 | 수치 경로 앞단의 되묻기 | `app/services/question_clarify.py` |
 | 연도 · 지역 이름 보정 | `app/services/qa/correction.py`, `app/services/qa/grounding.py`, `app/services/timeref.py`, `app/services/agegroup.py` |
