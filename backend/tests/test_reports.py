@@ -17,8 +17,8 @@ from app.api.deps import get_current_user
 from app.core.db import get_session
 from app.main import app
 from app.services import ask_session, conversations
-from app.services import reports as r
-from app.services.reports import ReportError
+from app.services.reporting import reports as r
+from app.services.reporting.reports import ReportError
 
 FIG = {"label": "2020년 서울 1인가구", "value": 1, "unit": "가구", "kind": "value"}
 ASK_STORAGE = {
@@ -525,7 +525,7 @@ def test_api_login_required_and_inputs_checked(client):
 
 
 def test_generate_saves_content_and_status(db, monkeypatch):
-    from app.services import report_writer
+    from app.services.reporting import report_writer
 
     seen = []
 
@@ -553,7 +553,7 @@ def test_generate_empty_and_others_report(db):
 
 
 def test_shorten_only_saves_a_strictly_shorter_body(db, monkeypatch):
-    from app.services import report_writer
+    from app.services.reporting import report_writer
 
     texts = iter(["처음 요약", "조금 더 길어진 보고서 요약", "처음 요약", "요약"])
     calls = []
@@ -580,7 +580,7 @@ def test_shorten_only_saves_a_strictly_shorter_body(db, monkeypatch):
 
 
 def test_generate_discards_when_items_changed_meanwhile(db, monkeypatch):
-    from app.services import report_writer
+    from app.services.reporting import report_writer
 
     rep = run(r.create(db.a, None, None, [db.t["ok1"]]))
 
@@ -613,7 +613,7 @@ def test_api_generate_timeout_and_errors(client, monkeypatch):
 
 def test_generate_discards_when_title_changed_meanwhile(db, monkeypatch):
     """만드는 동안 제목 · 목적을 바꾸면 이전 내용으로 만든 보고서를 ready 로 저장하지 않는다"""
-    from app.services import report_writer
+    from app.services.reporting import report_writer
 
     rep = run(r.create(db.a, "처음 제목", None, [db.t["ok1"]]))
 
