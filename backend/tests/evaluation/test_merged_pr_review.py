@@ -4,6 +4,7 @@ import pytest
 
 from app.services import qa
 from app.services.ask import ask_session
+from app.services.calculation import trend_values
 from app.services.statistics import indicators, lookup
 
 
@@ -16,7 +17,7 @@ def no_stats_db(monkeypatch):
     monkeypatch.setattr(indicators, "latest_year", lambda *a: 2025)
     monkeypatch.setattr(indicators, "kosis_url", lambda *a: None)
     monkeypatch.setattr(lookup, "refresh_if_reloaded", lambda: None)
-    monkeypatch.setattr(qa.figures, "_lookup_span", lambda *a: (2000, 2025))
+    monkeypatch.setattr(trend_values, "_lookup_span", lambda *a: (2000, 2025))
 
 
 def correct(question, indicator, kind="value", regions=None):

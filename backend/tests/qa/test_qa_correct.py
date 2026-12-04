@@ -4,6 +4,7 @@ from datetime import date
 import pytest
 
 from app.services import qa
+from app.services.calculation import trend_values
 from app.services.qa import correction
 from app.services.statistics import indicators
 
@@ -1572,7 +1573,7 @@ def test_blank_values_are_cleaned(given: dict, want: dict) -> None:
 
 
 def test_trend_end_note_only_when_end_asked(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa.figures, "_lookup_span", lambda sp, region, sex: (2015, 2024))
+    monkeypatch.setattr(trend_values, "_lookup_span", lambda sp, region, sex: (2015, 2024))
     monkeypatch.setattr(qa.lookup, "trend", lambda *a: {"status": "ok", "notes": []})
     sp = {"name": "외국인주민 수", "sources": []}
     q = {"type": "trend", "indicator": "외국인주민 수", "regions": ["서울"]}

@@ -5,6 +5,7 @@ import pytest
 
 from app.core import stats_db
 from app.services import qa
+from app.services.calculation import trend_values
 from app.services.presentation import charts
 
 
@@ -653,7 +654,7 @@ def test_sigungu_future_year_is_prediction_with_sido_projection(monkeypatch) -> 
 
 
 def test_lookup_trend_entirely_before_coverage_is_out_of_range(monkeypatch) -> None:
-    monkeypatch.setattr(qa.figures, "_lookup_span", lambda sp, region, sex: (1990, 2025))
+    monkeypatch.setattr(trend_values, "_lookup_span", lambda sp, region, sex: (1990, 2025))
     sp = {"name": "이혼 건수"}
     q = {"type": "trend", "start_year": 1970, "end_year": 1980}
     r = qa._lookup_trend(q, sp, "서울", None, "계", None)

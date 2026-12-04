@@ -1,21 +1,30 @@
 """계산 결과를 답 문장·본문·출처로 만드는 단계."""
 
-import re
+from importlib import import_module
 
 from app.services.ask import ask_followup
 from app.services.calculation import indicator_values
 from app.services.language.josa import josa
-from app.services.qa import which_year
+from app.services.presentation import trend_wording
+from app.services.presentation.wording_format import (
+    NEGATIVE_MEANING,
+    _meaning,
+    _subject,
+    _val,
+    _when,
+)
 from app.services.qa.patterns import NATIONAL_NAMES, _josa, _ro
 from app.services.review import substitute
 from app.services.statistics import indicators, lookup
 
 SEX_WORDS = {"남": "남성 ", "여": "여성 "}
 
+
 GAP_TEXT = {
     "not_implemented": "수집한 통계표({tables})에 관련 자료가 있지만 아직 답하는 기능이 없습니다. ",
     "not_collected": "아직 수집하지 않은 통계입니다. ",
 }
+
 
 REFUSAL_GUIDE = {
     "parse_error": "",
@@ -33,55 +42,6 @@ REFUSAL_GUIDE = {
     ),
     "error": "",
 }
-
-
-def repr_q(word):
-    return f"'{word}'"
-
-
-def _val(v, unit, full=False):
-    if v is None:
-        return "자료 없음"
-    if isinstance(v, float) and v.is_integer():
-        v = int(v)
-    if " " not in unit:
-        return f"{v:,}{unit}"
-    if full and "당 " in unit:
-        base, tail = unit.rsplit("당 ", 1)
-        base = re.sub(r"\d{4,}", lambda m: f"{int(m[0]):,}", base)
-        return f"{base}당 {v:,}{tail}"
-    return f"{v:,}"
-
-
-def _tail(unit):
-    return unit.rsplit("당 ", 1)[1] if " " in unit and "당 " in unit else unit
-
-
-def _meaning(name, v):
-    meaning = indicators.INDICATORS.get(name, {}).get("meaning")
-    if not meaning or v is None:
-        return ""
-    return f" {meaning.format(value=_val(v, ''))}이라는 뜻입니다."
-
-
-SEX_IN_NAME = re.compile(r"남편|아내|남자|여자|남성|여성")
-
-
-def _subject(r):
-    name = r.get("indicator", "")
-    if SEX_IN_NAME.search(name):
-        return name
-    return SEX_WORDS.get(r.get("sex"), "") + name
-
-
-NEGATIVE_MEANING = {
-    "자연증가 건수": "사망자가 출생아보다 {value}명 더 많았습니다.",
-    "순이동": "전출이 전입보다 {value}명 더 많은 순유출입니다.",
-}
-
-
-def _when(r):
-    return r.get("period_label") or r.get("as_of") or f"{r['year']}년"
 
 
 def _value_text(r):
@@ -115,162 +75,6 @@ def _projection_text(r):
         f"{r['year']}년 {r['region']}의 {r['indicator']} 장래인구추계({r['scenario']}) 값은 "
         f"{_val(r['value'], r.get('unit', ''))}입니다. 실제 통계가 아닌 추계값입니다."
     )
-
-
-def _trend_text(r):
-    name, unit, c = _subject(r), r.get("unit", ""), r["change"]
-    first, last = r["series"][0], r["series"][-1]
-    if not c:
-        return (
-            f"{_when(first)} {r['region']}의 {_josa(name, '은는')} "
-            f"{_val(first['value'], unit, full=True)}입니다. "
-            "비교할 시점이 하나뿐이라 증감을 계산할 수 없습니다."
-        )
-    text = (
-        f"{r['region']}의 {_josa(name, '은는')} {_when(first)} "
-        f"{_val(first['value'], unit, full=True)}, {_when(last)} "
-        f"{_val(last['value'], _tail(unit))}입니다. "
-    )
-    if c["diff"] == 0:
-        return text + f"{c['from_year']}년과 같습니다."
-    direction = "증가" if c["diff"] > 0 else "감소"
-    text += f"{c['from_year']}년 대비 {_val(abs(c['diff']), c['diff_unit'])} {direction}했습니다"
-    if "rate" in c:
-        text += f"(증감률 {c['rate']:+}{c['rate_unit']})"
-    text += "."
-    steps = [
-        (
-            s["year"],
-            "증가" if s["diff_from_prev"] > 0 else "감소" if s["diff_from_prev"] < 0 else "같음",
-        )
-        for s in r["series"]
-        if "diff_from_prev" in s
-    ]
-    if len(r["series"]) > 2:
-        if {d for _, d in steps} == {direction}:
-            text += f" 이 기간 동안 {_josa(name, '은는')} 매년 {direction}했습니다."
-        elif turn := _turning_year(steps):
-            year, before, after = turn
-            text += f" {_josa(name, '은는')} {year}년까지 {before}하다가 이후 {after}했습니다."
-    if lead := _year_text(r):
-        return f"{lead} {text}{_trend_answer(r)}"
-    return text + _trend_answer(r)
-
-
-def meaning_text(r):
-    """지표의 뜻을 물은 말의 답: 사전의 정의 한 문장"""
-    if not (r.get("asked") or {}).get("meaning"):
-        return ""
-    definition = (indicators.spec(r.get("indicator") or "") or {}).get("definition")
-    return f"{definition.rstrip('.')}." if definition else ""
-
-
-def _year_text(r):
-    """어느 해인지 묻는 말의 답: 찾은 해를 첫 문장으로"""
-    if (r.get("asked") or {}).get("extreme"):
-        return _extreme_text(r)
-    f = which_year.found(r)
-    if not f:
-        return ""
-    unit, (y0, y1), first = r.get("unit", ""), f["span"], f.get("first")
-    whose, name = f"{r['region']}의", _subject(r)
-    about = f"{whose} {_josa(name, '이가')}"
-    if f["kind"] == "pass":
-        line = f"{f['label']} 아래로 내려간" if f["below"] else f"{_josa(f['label'], '을를')} 넘은"
-        if not first:
-            return f"{y0}~{y1}년 중 {about} {line} 해는 없습니다."
-        value = _val(first["value"], _tail(unit))
-        text = f"{about} 처음 {line} 해는 {first['year']}년({value})입니다."
-        if f["from_start"]:
-            side = "보다 낮습니다" if f["below"] else "보다 높습니다"
-            text = f"{about} 자료 첫해인 {y0}년에 이미 {f['label']}{side}({value})."
-        kept = (
-            f"{f['label']} 아래입니다" if f["below"] else f"{_josa(f['label'], '을를')} 넘었습니다"
-        )
-    else:
-        word = "감소" if f["down"] else "증가"
-        if not first:
-            return f"{y0}~{y1}년 중 {about} 전년보다 {word}한 해는 없습니다."
-        diff = f"{_val(abs(first['diff_from_prev']), r['change']['diff_unit'])} {word}"
-        if "rate_from_prev" in first:
-            diff += f", {first['rate_from_prev']:+}%"
-        when = f"{first['year']}년({diff})"
-        if f["kind"] == "change" and f["rate"]:
-            return f"{y0}~{y1}년 중 {whose} {name} {word}율이 가장 높았던 해는 {when}입니다."
-        if f["kind"] == "change":
-            return f"{y0}~{y1}년 중 {about} 전년보다 가장 많이 {word}한 해는 {when}입니다."
-        text = f"{y0}~{y1}년 중 {about} 전년보다 처음 {word}한 해는 {when}입니다."
-        kept = f"{word}했습니다"
-    if f.get("still") and first["year"] != y1:
-        text += f" 그 뒤 {y1}년까지 계속 {kept}."
-    elif again := f.get("again"):
-        text += f" 가장 최근에는 {again['year']}년부터 {y1}년까지 계속 {kept}."
-    return text
-
-
-def _extreme_text(r):
-    """값이 가장 컸던(작았던) 해"""
-    asked, unit, name = r["asked"], r.get("unit", ""), _subject(r)
-    low = asked["extreme"] == "min"
-    rows = (r.get("lowest_years" if low else "highest_years") or [])[: asked.get("top") or 1]
-    if not rows:
-        return ""
-    word = "낮았던" if low else "높았던"
-    if r.get("kind") == "count":
-        word = "적었던" if low else "많았던"
-    listed = ", ".join(f"{x['year']}년({_val(x['value'], _tail(unit))})" for x in rows)
-    span = f"{r['series'][0]['year']}~{r['series'][-1]['year']}년 중"
-    return f"{span} {r['region']}의 {_josa(name, '이가')} 가장 {word} 해는 {listed}입니다."
-
-
-def _turning_year(steps):
-    dirs = [d for _, d in steps]
-    if "같음" in dirs:
-        return None
-    changes = [i for i in range(1, len(dirs)) if dirs[i] != dirs[i - 1]]
-    if len(changes) != 1:
-        return None
-    i = changes[0]
-    return steps[i - 1][0], dirs[0], dirs[i]
-
-
-def _trend_answer(r):
-    asked, unit = r.get("asked") or {}, r.get("unit", "")
-    out = []
-    if sign := asked.get("streak"):
-        words = {"positive": "순유입", "negative": "순유출"}
-        if r.get("indicator") not in ("순이동",):
-            words = {"positive": "양수", "negative": "음수"}
-        run = (r.get("runs") or {}).get(sign)
-        last = r["series"][-1]
-        if run is None:
-            out.append(f"이 기간에 {words[sign]}인 해가 없습니다.")
-        else:
-            out.append(
-                f"{run['since']}년부터 {run['until']}년까지 "
-                f"{run['years']}년 연속 {words[sign]}입니다."
-            )
-            if run["until"] != last["year"]:
-                value = _ro(_val(last["value"], unit))
-                out.append(f"{last['year']}년은 {value} 이어지지 않았습니다.")
-    if asked.get("rebound"):
-        if r.get("rebound_year"):
-            out.append(
-                f"감소하다가 다시 오르기 시작한 가장 최근 해는 {r['rebound_year']}년입니다"
-                "(전년보다 증가한 첫해 기준)."
-            )
-        else:
-            out.append("이 기간에 감소하다가 다시 오른 해는 없습니다.")
-    if asked.get("per_year") and "per_year" in r["change"]:
-        per = r["change"]["per_year"]
-        word = "늘었습니다" if per > 0 else "줄었습니다"
-        if unit == "세":
-            word = "늦어졌습니다" if per > 0 else "빨라졌습니다"
-        out.append(
-            f"해마다 평균 {_val(round(abs(per), 2), r['change']['diff_unit'])}씩 {word}"
-            "((마지막 값 − 처음 값) ÷ 햇수)."
-        )
-    return (" " + " ".join(out)) if out else ""
 
 
 def _times(high, low, key="region"):
@@ -465,35 +269,6 @@ def _refusal_text(r):
     return " ".join(p for p in parts if p)
 
 
-def _region_trend_end(r):
-    ends = [(p.get("region"), p["series"][-1]) for p in r["split"] if p.get("series")]
-    if len(ends) < 2 or len({s["year"] for _, s in ends}) != 1:
-        return ""
-    vals = [(region, s["value"]) for region, s in ends if s["value"] is not None]
-    if len(vals) < 2:
-        return ""
-    first = r["split"][0]
-    unit = first.get("unit", "")
-    year = ends[0][1]["year"]
-    hi, lo = max(vals, key=lambda x: x[1]), min(vals, key=lambda x: x[1])
-    if hi[1] == lo[1]:
-        return f" {year}년에는 {len(vals)}곳이 모두 같습니다."
-    many = first.get("kind") == "count"
-    if len(vals) == 2:
-        gap = round(hi[1] - lo[1], 3)
-        diff_unit = lookup.diff_unit({"unit": unit, "kind": first.get("kind")})
-        word = "많습니다" if many else "높습니다"
-        return (
-            f" {year}년에는 {_josa(hi[0], '이가')} {lo[0]}보다 "
-            f"{_val(gap, diff_unit, full=True)} {word}."
-        )
-    top, bottom = ("가장 많고", "가장 적습니다") if many else ("가장 높고", "가장 낮습니다")
-    return (
-        f" {year}년에는 {_josa(f'{hi[0]}({_val(hi[1], unit)})', '이가')} {top}, "
-        f"{_josa(f'{lo[0]}({_val(lo[1], unit)})', '이가')} {bottom}."
-    )
-
-
 def _age_sexes(r):
     """연령대별 남녀 인구(indicators.age_sex)의 (남, 여) 구성 결과. 아니면 None"""
     parts = r.get("split") or []
@@ -534,7 +309,7 @@ def _split_tail(r, parts):
     """나눈 값들 뒤에 붙는 말: 지역별 추이의 끝 · 두 값의 차이"""
     text = ""
     if r.get("split_by") == "region":
-        return text + _region_trend_end(r)
+        return text + trend_wording._region_trend_end(r)
     vals = [p.get("value") for p in parts]
     if r.get("split_by") == "indicator":
         return text
@@ -575,7 +350,7 @@ def _summary(r):
         if "scenario" in r:
             text = _projection_text(r)
         elif "series" in r:
-            text = _trend_text(r)
+            text = trend_wording._trend_text(r)
         elif "values" in r:
             text = _compare_text(r)
             stages = [
@@ -593,149 +368,12 @@ def _summary(r):
             text = _value_text(r)
         if r.get("answer_note"):
             text += " " + r["answer_note"]
-        return f"{meaning} {text}" if (meaning := meaning_text(r)) else text
+        return f"{meaning} {text}" if (meaning := trend_wording.meaning_text(r)) else text
     if status in ("out_of_range", "prediction_question") and (
         r.get("suggestion", {}).get("status") == "ok"
     ):
         return f"{_projection_text(r['suggestion'])} {r['reason']}"
     return _refusal_text(r)
-
-
-def _num(v, unit):
-    if v is None:
-        return "자료 없음"
-    if isinstance(v, float) and v.is_integer():
-        v = int(v)
-    return f"{v:,}{unit}" if len(unit) <= 2 else f"{v:,} ({unit})"
-
-
-def _signed(v, unit):
-    return f"{v:+,}{unit}"
-
-
-def _row_value(row, unit):
-    value = _num(row["value"], unit)
-    return f"{value} · {row['stage']}" if row.get("stage") else value
-
-
-def _body(r):
-    unit = r.get("unit", "")
-    name = r.get("indicator", "")
-    if pair := _age_sexes(r):
-        men, women = pair
-        return [
-            f"{men['region']} {_when(men)} 연령대별 남녀 인구",
-            *(
-                f"- {m['label']}: 남자 {m['count']:,}명 · 여자 {w['count']:,}명"
-                for m, w in zip(men["parts"], women["parts"], strict=True)
-            ),
-        ]
-    if "split" in r:
-        return [line for p in r["split"] for line in _body(p)]
-    if "members" in r:
-        subject = _subject(r) if r.get("months") else name
-        lines = [f"{r['region']} {subject} ({_when(r)})"]
-        lines += [f"- {m['region']}: {_num(m['value'], unit)}" for m in r["members"]]
-        lines.append(f"- 합계: {_num(r['value'], unit)}")
-        return lines
-    if "series" in r:
-        lines = [f"{r['region']} {name} ({r['sex']})"]
-        prev_year = None
-        for s in r["series"]:
-            line = f"- {_when(s)}: {_row_value(s, unit)}"
-            if "diff_from_prev" in s:
-                ch = _signed(s["diff_from_prev"], r["change"]["diff_unit"])
-                if "rate_from_prev" in s:
-                    ch += f", {_signed(s['rate_from_prev'], '%')}"
-                base = "전년" if prev_year in (None, s["year"] - 1) else f"{prev_year}년"
-                line += f" ({base} 대비 {ch})"
-            lines.append(line)
-            prev_year = s["year"]
-        lines += _tail_lines(r, unit)
-        c = r["change"]
-        if not c:
-            return lines
-        total = _signed(c["diff"], c["diff_unit"])
-        if "rate" in c:
-            total += f", {_signed(c['rate'], c['rate_unit'])}"
-        if (cagr := c.get("cagr")) is not None:
-            total += f", 연평균 {_signed(cagr, '%')}"
-        if (rel := c.get("relative_rate")) is not None:
-            total += f" (비율 자체는 {abs(rel):g}% {'커짐' if rel >= 0 else '작아짐'})"
-        lines.append(f"- {c['from_year']}년 → {c['to_year']}년 전체 변화: {total}")
-        return lines
-    if "values" in r:
-        most, least = ("많은", "적은") if _is_count(r) else ("높은", "낮은")
-        lines = [f"{_when(r)} {name} ({r['sex']}, {most} 순)"]
-        lines += [f"- {v['region']}: {_num(v['value'], unit)}" for v in r["values"]]
-        if r.get("gap") is not None:
-            lines.append(
-                f"- 가장 {most} {_josa(r['highest'], '과와')} 가장 {least} {r['lowest']}의 차이: "
-                f"{_num(r['gap'], r['gap_unit'])}"
-            )
-        return lines
-    if r.get("listed") and r.get("ranking"):
-        lines = [f"{_when(r)} {r['listed']['by']}의 {name} ({r['listed']['count']}곳)"]
-        lines += [f"- {x['region']}: {_row_value(x, unit)}" for x in r["ranking"]]
-        return lines
-    if r.get("filtered"):
-        f = r["filtered"]
-        head = f"{_when(r)} {name} {cond_before(f['cond'])} {r['level']}"
-        lines = [f"{head} ({f['count']}곳, 전체 {f['total']}곳 중)"]
-        lines += [f"- {x['region']}: {_row_value(x, unit)}" for x in r["ranking"]]
-        return lines
-    if "ranking" in r:
-        lines = [
-            f"{_when(r)} {_subject(r)} {r['level']} 순위 "
-            f"({r['order']}, 전체 {r['total_regions']}곳 중)"
-        ]
-        if r.get("change_from") and r.get("rank_by"):
-            y0, y1, before = r["change_from"], r["year"], r.get("value_unit", unit)
-            lines += [
-                f"{x['rank']}. {x['region']}: {y0}년 {_num(x['from'], before)} → "
-                f"{y1}년 {_num(x['to'], before)} ({_signed(x['value'], unit)})"
-                for x in r["ranking"]
-                if "from" in x
-            ]
-            return lines
-        lines += [f"{x['rank']}. {x['region']}: {_row_value(x, unit)}" for x in r["ranking"]]
-        return lines
-    if "parts" in r:
-        unit = r.get("count_unit", "명")
-        bands = name == indicators.AGE_BANDS
-        title = name if bands else f"{r.get('subject') or '인구'} 구성"
-        when = _when(r) if bands else f"{r['year']}년"
-        lines = [f"{r['region']} {when} {title} ({r['sex']}, 전체 {r['total']:,}{unit})"]
-        lines += [f"- {p['label']}: {p['count']:,}{unit} ({p['share']}%)" for p in r["parts"]]
-        return lines
-    if (ops := r.get("operands")) and all(o.get("value") is not None for o in ops):
-        a, b = ops
-        scale = r.get("scale") or (100 if r.get("kind") == "ratio" else 1)
-        times = f" × {scale:,}" if scale != 1 else ""
-        op = r.get("op") or "÷"
-        return [
-            f"- 계산: {a['label']} {a['value']:,}{a['unit']} {op} "
-            f"{b['label']} {b['value']:,}{b['unit']}{times} = {_num(r['value'], unit)}"
-        ]
-    return []
-
-
-def _tail_lines(r, unit):
-    """연간 실적 뒤에 따로 적는 올해 월별 합 · 장래추계 줄 (_period_tail). 연간 실적 줄과 섞지
-    않아 전년 대비 · 전체 변화는 실적만으로 남는다"""
-    lines = []
-    if ytd := r.get("this_year"):
-        line = f"- {ytd['label']}: {_num(ytd['value'], unit)}"
-        if "diff" in ytd:
-            line += (
-                f" ({ytd['year'] - 1}년 같은 기간 대비 {_signed(ytd['diff'], unit)}, "
-                f"{_signed(ytd['rate'], '%')}, 월별 자료)"
-            )
-        lines.append(line)
-    if proj := r.get("projection"):
-        tag = f"장래인구추계 {proj['scenario']}, 실적 아님"
-        lines += [f"- {p['year']}년: 약 {_num(p['value'], unit)} ({tag})" for p in proj["series"]]
-    return lines
 
 
 def _source_result(result):
@@ -766,34 +404,6 @@ def _source_result(result):
     return result
 
 
-def render(result):
-    status = result.get("status")
-    src = _source_result(result)
-    lines = []
-    if status == "ok":
-        lines = _body(result)
-    elif status == "ambiguous_region":
-        lines = [f"- {c}" for c in result.get("candidates", [])]
-    elif status in ("unknown_indicator", "not_supported_question"):
-        lines = ["지원 지표: " + ", ".join(result.get("supported", []))]
-
-    notes = list(src.get("notes") or [])
-    notes = [n for n in notes if not any(n != m and n in m for m in notes)]
-    defs = {sp.get("definition") for sp in indicators.specs().values()}
-    notes.sort(key=lambda n: not any(d and d in n for d in defs))
-    if src.get("formula"):
-        notes.insert(0, f"계산식: {src['formula']}")
-    lines += [f"※ {n}" for n in notes]
-    if src.get("source"):
-        lines.append(f"출처: {src['source']} ({src['basis']})")
-    if src.get("url"):
-        lines.append(f"통계표: {src['url']}")
-    for extra in src.get("extra_sources") or []:
-        lines.append(f"출처: {extra['source']} ({extra['basis']})")
-        lines.append(f"통계표: {extra['url']}")
-    return "\n".join(lines)
-
-
 def sources(result):
     src = _source_result(result)
     if not src.get("source"):
@@ -807,3 +417,34 @@ def sources(result):
         }
         for s in [src, *(src.get("extra_sources") or [])]
     ]
+
+
+_MOVED = {
+    "NEGATIVE_MEANING": "app.services.presentation.wording_format",
+    "SEX_IN_NAME": "app.services.presentation.wording_format",
+    "_body": "app.services.presentation.answer_body",
+    "_extreme_text": "app.services.presentation.trend_wording",
+    "_meaning": "app.services.presentation.wording_format",
+    "_num": "app.services.presentation.wording_format",
+    "_region_trend_end": "app.services.presentation.trend_wording",
+    "_row_value": "app.services.presentation.wording_format",
+    "_signed": "app.services.presentation.wording_format",
+    "_subject": "app.services.presentation.wording_format",
+    "_tail": "app.services.presentation.wording_format",
+    "_tail_lines": "app.services.presentation.answer_body",
+    "_trend_answer": "app.services.presentation.trend_wording",
+    "_trend_text": "app.services.presentation.trend_wording",
+    "_turning_year": "app.services.presentation.trend_wording",
+    "_val": "app.services.presentation.wording_format",
+    "_when": "app.services.presentation.wording_format",
+    "_year_text": "app.services.presentation.trend_wording",
+    "meaning_text": "app.services.presentation.trend_wording",
+    "render": "app.services.presentation.answer_body",
+    "repr_q": "app.services.presentation.wording_format",
+}
+
+
+def __getattr__(name):
+    if path := _MOVED.get(name):
+        return getattr(import_module(path), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

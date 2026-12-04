@@ -4,6 +4,7 @@ import pytest
 
 from app.services import qa
 from app.services.ask import ask_followup
+from app.services.calculation import trend_values
 from app.services.retrieval import slots as sl
 
 TODAY = date(2026, 11, 22)
@@ -250,7 +251,7 @@ def test_value_before_birth_does_not_fall_back_to_total_population(monkeypatch):
 
 def test_cohort_lookup_trend_uses_each_years_age(monkeypatch):
     calls = []
-    monkeypatch.setattr(qa.figures, "_lookup_span", lambda *a: (2020, 2025))
+    monkeypatch.setattr(trend_values, "_lookup_span", lambda *a: (2020, 2025))
 
     def value(spec, region, year, sex, ages):
         calls.append((year, ages))

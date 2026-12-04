@@ -7,6 +7,7 @@ from datetime import date
 import pytest
 
 from app.services import qa
+from app.services.calculation import trend_values
 from app.services.statistics import indicators, lookup
 
 
@@ -39,7 +40,7 @@ def _trend(last_year: int) -> dict:
 
 @pytest.fixture(autouse=True)
 def _fixed_today(monkeypatch):
-    monkeypatch.setattr(qa.figures, "date", _Today)
+    monkeypatch.setattr(trend_values, "date", _Today)
 
 
 def _ytd(monkeypatch, value=90):

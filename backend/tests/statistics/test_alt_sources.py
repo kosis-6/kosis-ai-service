@@ -3,6 +3,7 @@ import pytest
 from app.services import qa
 from app.services.ask import ask_session
 from app.services.ask import conditions as ask_conditions
+from app.services.calculation import trend_values
 from app.services.statistics import indicators
 
 
@@ -13,7 +14,7 @@ def no_statistics_db(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(indicators, "find_regions", lambda *a: [])
     monkeypatch.setattr(indicators, "_data_years", lambda: (1990, 2025))
     monkeypatch.setattr(qa.lookup, "refresh_if_reloaded", lambda: None)
-    monkeypatch.setattr(qa.figures, "_lookup_span", lambda *a: (1990, 2025))
+    monkeypatch.setattr(trend_values, "_lookup_span", lambda *a: (1990, 2025))
     monkeypatch.setattr(
         indicators,
         "_survey_of",
