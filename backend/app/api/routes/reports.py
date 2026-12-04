@@ -6,8 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from app.api.deps import CurrentUser
 from app.core.config import get_settings
 from app.schemas.reports import ReportCreate, ReportRead
-from app.services import reports
-from app.services.reports import ReportError
+from app.services.reporting import reports
+from app.services.reporting.reports import ReportError
 
 
 def no_store(response: Response) -> None:
