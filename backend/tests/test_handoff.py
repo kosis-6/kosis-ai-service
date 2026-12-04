@@ -2,8 +2,9 @@ import asyncio
 
 import pytest
 
-from app.services import search_log, table_guide
-from app.services import slots as sl
+from app.services.observability import search_log
+from app.services.retrieval import slots as sl
+from app.services.retrieval import table_guide
 from tests.test_agent_graph import TARGET_Q, TWO, TWO_PLAN, world  # noqa: F401 (fixture)
 
 
