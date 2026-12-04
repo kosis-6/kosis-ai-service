@@ -4,6 +4,7 @@ import pytest
 
 from app.services import ask_session, dynamic_indicator, figure, qa
 from app.services import substitute as sb
+from app.services.ask import conditions as ask_conditions
 
 LABELS = [
     ("11", "서울특별시"),
@@ -177,11 +178,12 @@ def test_dictionary_alternative_reports_and_inherits_the_calculated_age(monkeypa
     assert asked["ages"] == [[33, 38]]
     assert res["result"]["changed_condition"]["from"] == "33~38세"
     assert figure.figure_of(res["result"], res["parsed"])["conditions"]["ages"] == "35~39세"
-    assert ask_session.effective(res["parsed"], res["result"])["ages"] == [[35, 39]]
+    assert ask_conditions.effective(res["parsed"], res["result"])["ages"] == [[35, 39]]
 
 
 def test_rejected_dictionary_alternative_hands_off_the_original_age(monkeypatch):
-    from app.services import dict_binding, table_guide
+    from app.services import dict_binding
+    from app.services.retrieval import table_guide
 
     async def compute(parsed, trace):
         return {
