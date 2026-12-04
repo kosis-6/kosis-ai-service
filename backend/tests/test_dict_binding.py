@@ -39,7 +39,7 @@ def _run(monkeypatch, question, parsed, result, dims, understanding, vocab=None)
         return vocab
 
     monkeypatch.setattr(dict_binding, "_conditions", cond)
-    monkeypatch.setattr(dict_binding, "_vocabulary", vocabulary)
+    monkeypatch.setattr(dict_binding, "vocabulary", vocabulary)
     return asyncio.run(dict_binding.shadow(question, parsed, result))
 
 
@@ -377,3 +377,68 @@ def test_answer_from_another_cell_is_handed_off(monkeypatch) -> None:
     rec = judged("2024년 기타 외국인 수")
     assert rec["decision"] == dict_binding.HAND_OFF and rec["other_cell"] is True
     assert "other_cell" not in judged("2024년 외국인주민 수")
+
+
+@pytest.mark.parametrize(
+    ("question", "missed"),
+    [("한국에 사는 중국인 수", ["중국"]), ("중국인은 몇 명?", ["중국"]), ("장애인 수", [])],
+)
+def test_people_of_a_nation_are_a_nationality_cell(monkeypatch, question, missed) -> None:
+    _plain_words(monkeypatch)
+    words = ["외국인주민수"]
+    assert dict_binding.unreflected_words(question, "DT_X", words, {"중국", "일본"}) == missed
+
+
+def test_josa_after_an_indicator_name_is_not_a_word(monkeypatch) -> None:
+    """'출생아 수도 같이'의 '수도'를 다른 통계표의 칸 '수도'로 보지 않는다"""
+    _plain_words(monkeypatch)
+    text = "출생아 수도 같이 보여줘"
+    monkeypatch.setattr(
+        dict_binding.indicators,
+        "find_in_text",
+        lambda t: [(0, 4, "출생아 수")] if t == text else [],
+    )
+    assert dict_binding.unreflected_words(text, "DT_X", ["출생아수"], {"수도", "쌍태아"}) == []
+
+
+def test_condition_in_the_read_name_is_not_part_of_the_indicator(monkeypatch) -> None:
+    _plain_words(monkeypatch)
+    sp = {"name": "출생아 수", "aliases": []}
+    words = dict_binding._indicator_words(sp, {"term": "쌍태아 이상 출생아 수"})
+    question = "쌍태아 이상 출생아 수는?"
+    assert dict_binding.unreflected_words(question, "DT_X", words, {"쌍태아"}) == ["쌍태아"]
+
+
+def _plain_words(monkeypatch) -> None:
+    monkeypatch.setattr(dict_binding.indicators, "find_in_text", lambda text: [])
+    monkeypatch.setattr(dict_binding.indicators, "find_regions", lambda text: [])
+    monkeypatch.setattr(
+        d, "schema", lambda tbl_id: ([Dim(0, "항목", {"T1": "합계"})], None, "시도")
+    )
+
+
+def test_cells_the_dictionary_adds_up_need_no_total_cell(monkeypatch) -> None:
+    """'외국인과의 혼인 건수'는 합계 칸이 없는 표에서 정해 둔 두 칸을 더한 값이다"""
+    items = Dim(0, "항목", {"T02": "외국인 아내", "T04": "외국인 남편"})
+    for item_id, kept in ((["T02", "T04"], True), (None, False)):
+        _pop_spec(monkeypatch, {"table": "DT_X", "item_id": item_id})
+        u = {"topic": "국제결혼 건수", "conditions": {"items": [], "classes": []}}
+        rec = _run(monkeypatch, "국제결혼 건수", {"indicator": "총인구"}, RESULT, [items], u)
+        assert (rec["decision"] == dict_binding.KEEP) is kept
+
+
+@pytest.mark.parametrize(
+    ("question", "result", "kept"),
+    [
+        ("인구가 가장 많은 연령대는?", {"value": 100}, False),
+        ("인구가 가장 많은 연령대는?", {"ranking": [{"name": "30대"}]}, True),
+        ("인구 알려줘", {"value": 100}, True),
+    ],
+)
+def test_one_value_does_not_say_which_part_is_the_largest(
+    monkeypatch, question, result, kept
+) -> None:
+    _pop_spec(monkeypatch)
+    u = {"topic": "인구", "conditions": {"items": [], "classes": []}}
+    rec = _run(monkeypatch, question, {"indicator": "총인구"}, {**RESULT, **result}, [POP_ITEMS], u)
+    assert (rec["decision"] == dict_binding.KEEP) is kept
