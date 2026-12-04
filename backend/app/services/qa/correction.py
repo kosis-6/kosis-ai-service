@@ -73,6 +73,21 @@ from app.services.retrieval import slots
 from app.services.review import substitute
 from app.services.statistics import indicators, lookup
 
+SPAN_KINDS = ("recent", "span", "span_from", "span_until", "until_now", "vs_now")
+RANGE_YEARS = re.compile(r"(?:19|20)\d{2}\s*년?\s*[~∼–-]\s*(?:19|20)\d{2}\s*년")
+
+
+def _over_period(question: str, parsed: dict) -> bool:
+    start, end = parsed.get("start_year"), parsed.get("end_year")
+    refs = parsed.get("time_refs") or []
+    if not start:
+        return False
+    if any(ref.get("kind") in SPAN_KINDS for ref in refs):
+        return True
+    if SINCE.search(question):
+        return end is None or end > start
+    return bool(end and end > start and RANGE_YEARS.search(question))
+
 
 def _code_of(name):
     try:
@@ -629,6 +644,8 @@ def correct(question, parsed, today=None):
             and not parsed.get("group")
         ):
             fix("type", "value", "여러 지역의 합계를 물음")
+        elif parsed.get("type") == "compare" and _over_period(question, parsed):
+            fix("type", "trend", "기간 동안 여러 지역을 견줌")
 
     names = measures.asked_indicators(question)
     if (
@@ -696,7 +713,7 @@ def correct(question, parsed, today=None):
         _hard_ungrounded(parsed, "순위 축이 지역이 아님")
     if housing := patterns.housing_population_condition(question):
         parsed["housing_condition"] = housing
-    _one_region_years(parsed, fix)
+    _one_region_years(question, parsed, fix)
     measures._scope_pairs(question, parsed, fix)
     if (
         (routes := _movement_routes(question))
@@ -852,11 +869,11 @@ def _movement_one_end(question):
     return None
 
 
-def _one_region_years(parsed, fix):
+def _one_region_years(question, parsed, fix):
     """두 연도 비교를 추이로 해석해 화면에도 기간을 표시한다. 지역이 여럿이면 지역별 추이로
     (끝 해 하나만 견주면 물은 시작 해가 말없이 빠진다)"""
     y0, y1 = parsed.get("start_year"), parsed.get("end_year")
-    if (
+    if not (
         parsed.get("type") == "compare"
         and len(parsed.get("regions") or []) >= 1
         and y0
@@ -866,10 +883,13 @@ def _one_region_years(parsed, fix):
         and not parsed.get("indicators")
         and not parsed.get("group")
     ):
+        return
+    years = {int(year) for year in patterns.YEAR_NUMBER.findall(question)}
+    years |= slots.short_years(question)
+    years.update(ref["year"] for ref in parsed.get("time_refs") or [] if ref.get("year"))
+    if {y0, y1} <= years:
         one = len(parsed["regions"]) == 1
         fix("type", "trend", f"{'한 지역' if one else '지역마다'}의 두 연도 비교는 그 기간의 추이")
-        # 판정 요약(answer_judge.describe)이 두 시점을 물어 추이로 답했다고 적는다: 없으면
-        # "두 시점을 물었는데 16개 연도로 답함"(기간이 다름)으로 막았다 (11/30 S-50 · S-21)
         parsed["two_points"] = [y0, y1]
 
 

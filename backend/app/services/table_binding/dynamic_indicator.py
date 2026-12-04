@@ -5391,7 +5391,9 @@ def _spouse_side(question: str, dim_name: str) -> dict | None:
 MAX_YEARS_BACK = 3
 
 
-def _latest_filled_year(spec: dict, op: dict, region: str, sex: str, last: int) -> int:
+def _latest_filled_year(
+    spec: dict, op: dict, region: str | indicators.RegionSet, sex: str, last: int
+) -> int:
     """연도를 말하지 않은 칸 비교 · 합: 표의 마지막 해에 고른 칸 값이 아직 없으면(같은 표의 다른
     항목만 먼저 공표됨) 고른 칸 모두에 값이 있는 가장 최근 해. 없으면 마지막 해 그대로"""
     for y in range(last, last - MAX_YEARS_BACK - 1, -1):
@@ -5453,13 +5455,88 @@ def _survey_sexes(parsed: dict, spec: dict) -> dict:
 
 
 def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
+    regions = parsed.get("regions") or []
+    if len(regions) < 2 or spec["parts_op"]["op"] not in ("sum", "compare"):
+        return _parts_answer_one(parsed, spec, question)
+    if parsed.get("type") == "trend" or parsed.get("pairs"):
+        why = "연도와 지역을 함께 나눈 항목 합계·비교는 이 표에서 바로 계산할 수 없습니다."
+        return {"status": "unsupported", "answer": why, "result": {"status": "unsupported"}}
+    if parsed.get("aggregate") == "sum":
+        name = parsed.get("group") or " + ".join(regions)
+        return _parts_answer_one(parsed, spec, question, indicators.RegionSet(name, tuple(regions)))
+    results = [
+        (region, _parts_answer_one({**parsed, "regions": [region]}, spec, question))
+        for region in regions
+    ]
+    return _parts_by_region(results, parsed, spec)
+
+
+def _parts_by_region(results: list, parsed: dict, spec: dict) -> dict:
+    done = [(region, answer) for region, answer in results if answer["status"] == "ok"]
+    if not done:
+        return results[0][1]
+    first = done[0][1]["result"]
+    parts = [answer["result"] for _, answer in done]
+    unit = first.get("unit") or ""
+    name = first.get("indicator") or spec["name"]
+    summed = spec["parts_op"]["op"] == "sum"
+    labels = (first.get("parts_op") or {}).get("labels") or []
+    if summed and not spec["parts_op"].get("word") and len(labels) > 1:
+        name = f"{'·'.join(labels)} {name}"
+    periods = {
+        tuple((part.get("parts_op") or {}).get("years") or [part.get("year")]) for part in parts
+    }
+    period = next(iter(periods)) if len(periods) == 1 else ()
+    when = (
+        f"{period[0]}~{period[-1]}년 " if len(period) > 1 else f"{period[0]}년 " if period else ""
+    )
+    pairs = [
+        (part.get("region") or region, part.get("value"))
+        for (region, _), part in zip(done, parts, strict=True)
+    ]
+    if summed and period and all(value is not None for _, value in pairs):
+        listed = ", ".join(f"{region} {qa._val(value, unit)}" for region, value in pairs)
+        lead = f"{when}지역별 {name}: {listed}입니다."
+        if len(pairs) == 2:
+            (high, highest), (low, lowest) = sorted(pairs, key=lambda item: -item[1])
+            if highest == lowest:
+                lead += " 두 지역의 값이 같습니다."
+            else:
+                gap = round(highest - lowest, max(_decimals(highest), _decimals(lowest)))
+                times = f" ({round(highest / lowest, 2)}배)" if lowest > 0 else ""
+                lead += f" {qa._josa(high, '이가')} {low}보다 {qa._val(gap, unit)} 많습니다{times}."
+    else:
+        lead = f"{when}지역별 {name} 결과입니다."
+    if missing := [region for region, answer in results if answer["status"] != "ok"]:
+        lead += f" {qa._josa(', '.join(missing), '은는')} 요청한 값을 계산하지 못했습니다."
+    blocks, footers = [], []
+    for region, answer in done:
+        lines = answer["answer"].splitlines()
+        footers.extend(line for line in lines if line.startswith(("출처:", "통계표:")))
+        body = [line for line in lines if line and not line.startswith(("출처:", "통계표:"))]
+        blocks.append("\n".join([f"[{region}]", *body]))
+    result = qa._combine(parts, by="region")
+    result.update(indicator=first.get("indicator"), unit=unit, method="dynamic")
+    return {
+        "status": "ok",
+        "answer": "\n\n".join([lead, *blocks, "\n".join(dict.fromkeys(footers))]).strip(),
+        "parsed": {**done[0][1]["parsed"], "regions": parsed["regions"]},
+        "result": result,
+        "sources": qa.sources(result),
+        "trace": {},
+    }
+
+
+def _parts_answer_one(
+    parsed: dict, spec: dict, question: str, region: str | indicators.RegionSet | None = None
+) -> dict:
     op = spec["parts_op"]
     if op["op"] == "share":
         return _share_answer(parsed, spec, question)
     both = parsed.get("split_sex") or qa.slots.BOTH_SEX.search(question)
     if both and survey_by_sex(spec):
         return _survey_sexes({**parsed, "split_sex": True}, spec)
-    region = (parsed.get("regions") or ["전국"])[0]
+    region = region or (parsed.get("regions") or ["전국"])[0]
     year = parsed.get("year") or lookup._years(spec["sources"][0])[1]
     sex = parsed.get("sex") or "계"
     y0, y1 = parsed.get("start_year"), parsed.get("end_year")

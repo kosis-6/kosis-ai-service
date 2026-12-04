@@ -1226,6 +1226,7 @@ def test_two_years_of_several_regions_is_a_trend_each() -> None:
         TODAY,
     )
     assert p["type"] == "trend" and (p["start_year"], p["end_year"]) == (2009, 2019)
+    assert p["two_points"] == [2009, 2019]
 
 
 def test_causal_reading_without_causal_words_is_undone() -> None:
@@ -2632,3 +2633,36 @@ def test_stage_of_a_value_follows_the_dictionary_thresholds() -> None:
     assert computing.stage_of(sp, 6.9) == "고령화 사회(7% 이상)에 못 미칩니다"
     assert computing.stage_of(sp, None) is None
     assert computing.stage_of(indicators.spec("총인구"), 100) is None
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["최근 3년 광주와 대전 출생아 수 비교", "2015년부터 2024년까지 세종과 충북 인구 비교"],
+)
+def test_period_with_many_regions_is_trend_not_one_year_compare(question) -> None:
+    # 12/05: 기간 + '비교'면 유형이 compare 로 남아 기간을 버리고 마지막 해만 견줬다
+    p = parsed(
+        type="compare",
+        indicator="출생아 수" if "출생" in question else "총인구",
+        regions=["광주광역시", "대전광역시"],
+        start_year=2015,
+        end_year=2024 if "2024" in question else None,
+    )
+    out = qa.correct(question, p, today=TODAY)
+    assert out["type"] == "trend"
+
+
+def test_one_year_compare_of_regions_stays_compare() -> None:
+    p = parsed(
+        type="compare", indicator="출생아 수", regions=["광주광역시", "대전광역시"], year=2024
+    )
+    assert qa.correct("2024년 광주와 대전 출생아 수 비교", p, today=TODAY)["type"] == "compare"
+
+
+def test_region_comparison_without_a_period_does_not_use_an_invented_range() -> None:
+    p = parsed(
+        type="compare", indicator="총인구", regions=["서울", "부산"],
+        start_year=2020, end_year=2024,
+    )  # fmt: skip
+    result = qa.correct("서울과 부산 인구 비교", p, today=TODAY)
+    assert result["type"] == "compare"

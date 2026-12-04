@@ -4772,3 +4772,50 @@ def test_unit_left_blank_follows_the_name_of_the_value() -> None:
     dims = [d.Dim(0, "항목", {"T1": "기대수명(출생시 기대여명)", "T2": "평균연령", "T3": "성비"})]
     units = [d._name_unit(d.Plan(pick={0: code}), dims, "") for code in ("T1", "T2", "T3")]
     assert units == ["년", "세", ""]
+
+
+@pytest.mark.usefixtures("commute")
+def test_sum_for_two_regions_answers_each_region(monkeypatch) -> None:
+    # 12/05: '충남과 충북 …'의 칸 합을 첫 지역만 계산하고 나머지 지역을 말없이 버렸다
+    def value(spec, region, year, sex="계", ages=None):
+        code = spec["sources"][0]["item_id"]
+        times = 2 if region == "부산광역시" else 1
+        base = {"status": "ok", "unit": "명", "region": region, "source": "출처", "basis": "기준"}
+        return {**base, "value": VALUES[code] * times, "tbl_id": "DT_1PL1502", "url": "u"}
+
+    monkeypatch.setattr(lookup, "value", value)
+    res = answer_for(
+        "2010년 걸어서나 자전거로 출퇴근 통학한 사람은 몇 명이야?",
+        regions=["서울특별시", "부산광역시"],
+    )
+    first = res["answer"].split("\n")[0]
+    assert first.startswith(
+        "2010년 지역별 걸어서·자전거 통근 통학 인구: 서울특별시 8명, 부산광역시 16명입니다."
+    )
+    assert "부산광역시가 서울특별시보다 8명 많습니다 (2.0배)." in first
+    assert "[서울특별시]" in res["answer"] and "[부산광역시]" in res["answer"]
+    assert res["answer"].count("출처:") == 1
+    assert [p["region"] for p in res["result"]["split"]] == ["서울특별시", "부산광역시"]
+
+
+@pytest.mark.usefixtures("commute")
+def test_sum_for_a_group_uses_the_total_of_its_regions(monkeypatch) -> None:
+    regions = ["서울특별시", "부산광역시"]
+    label = "서울특별시 + 부산광역시"
+
+    def value(spec, region, year, sex="계", ages=None):
+        assert region == indicators.RegionSet(label, tuple(regions))
+        code = spec["sources"][0]["item_id"]
+        return {
+            "status": "ok", "unit": "명", "region": label, "source": "출처", "basis": "기준",
+            "value": VALUES[code] * 3, "tbl_id": "DT_1PL1502", "url": "u",
+        }  # fmt: skip
+
+    monkeypatch.setattr(lookup, "value", value)
+    res = answer_for(
+        "2010년 서울과 부산을 합쳐 걸어서나 자전거로 출퇴근 통학한 사람은 몇 명이야?",
+        regions=regions,
+        aggregate="sum",
+    )
+    assert res["result"]["region"] == label
+    assert res["result"]["value"] == 24
