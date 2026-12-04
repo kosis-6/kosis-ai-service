@@ -2771,6 +2771,7 @@ def nation(computed, fake_table, monkeypatch):
 SAME_TABLE_KEYS = {"phrase", "same_table", "status", "leftover", "cells", "why", "unit", "options"}
 
 
+@pytest.mark.needs_data
 @pytest.mark.parametrize("phrase", ["베트남 사람", "태국 국적자", "중국인", "베트남 출신"])
 def test_same_table_counts_when_every_word_is_a_cell(nation, phrase) -> None:
     got, rec = nation(phrase)
@@ -2798,6 +2799,7 @@ def test_same_table_blocks_target_alone(nation) -> None:
     assert got is None and rec["status"] in ("uncovered", "no_cell") and rec["leftover"]
 
 
+@pytest.mark.needs_data
 def test_same_table_judges_only_given_phrase(nation) -> None:
     got, rec = nation("베트남", table="NAT")
     assert got and rec["status"] == "ok"
@@ -2812,6 +2814,7 @@ def test_leftover_words_drop_fillers_only() -> None:
     assert ask_session._leftover_words("고등학교 다니는 학생") == ["고등학교", "다니는", "학생"]
 
 
+@pytest.mark.needs_data
 def test_same_table_unit_not_count_is_its_own_status(nation, monkeypatch) -> None:
     async def percent(q, trace, question):
         result = {"status": "ok", "value": 12.5, "unit": "%", "year": 2024}
@@ -2861,6 +2864,7 @@ def test_ratio_spec_is_named_as_ratio() -> None:
     assert "수" not in spec["name"].split()
 
 
+@pytest.mark.needs_data
 def test_handoff_keeps_priority_for_a_count_with_a_survey_age(computed, fake_table) -> None:
     fake_table["tables"]["DT_1PL1502"] = (
         [d.Dim(0, "항목", {"T00": "통근 인구"}), ONE_PERSON[1]],
@@ -2945,6 +2949,7 @@ def test_cached_plan_on_age_limited_table_checks_question_scope(
         assert "65세 이상만 집계" in trace["dynamic"][0]["skip"]
 
 
+@pytest.mark.needs_data
 @pytest.mark.parametrize("flag", ["X", "-"])
 def test_cached_answer_keeps_suppression_for_matching_table(monkeypatch, flag: str) -> None:
     primary, fallback = "DT_1PL1502", "DT_FALLBACK"
@@ -4314,6 +4319,7 @@ def test_item_that_is_not_a_person_takes_the_table_subject_as_its_name(
     assert spec["name"] == "한국국적을 취득한 자 수"
 
 
+@pytest.mark.needs_data
 @pytest.mark.parametrize("table_sex", ["여", None])
 def test_value_of_a_one_sex_table_is_marked_with_that_sex(monkeypatch, table_sex) -> None:
     spec = {
@@ -4391,6 +4397,7 @@ def test_table_scope_gives_the_sex_only_when_it_is_the_asked_one(sex: str) -> No
     assert d.table_scope(entry, {"sex": None}) == {"table_target": "유학생"}
 
 
+@pytest.mark.needs_data
 def test_chosen_table_answers_with_its_total_when_no_word_names_a_cell(
     fake_table, monkeypatch
 ) -> None:
@@ -4618,6 +4625,7 @@ def test_sex_tables_without_the_same_cell_are_not_paired(monkeypatch) -> None:
     assert asyncio.run(d.with_sex_tables(spec, "M")) is spec
 
 
+@pytest.mark.needs_data
 def test_words_of_the_table_group_do_not_pick_a_cell(fake_table, monkeypatch) -> None:
     cells = [*NATURALIZED[:2], d.Dim(2, "국적별", {"T": "합계", "CN": "중국", "ET": "기타"})]
     fake_table["tables"]["OTH"] = (cells, 1, "시군구")
@@ -4640,6 +4648,7 @@ GROUP_CELLS = [
 ]
 
 
+@pytest.mark.needs_data
 @pytest.mark.parametrize(
     ("title", "group", "name"),
     [
@@ -4738,3 +4747,24 @@ def test_cell_the_question_did_not_ask_for_goes_back_to_the_total(
     dropped = d.drop_unasked_picks(question, picked, groups, "이용 교통수단별 인구(12세 이상)")
     assert picked.forced == {0: kept, 2: "2"}
     assert dropped == ([] if kept == item else ["복합수단"])
+
+
+@pytest.mark.parametrize(
+    ("question", "items", "asked"),
+    [
+        ("다문화가구 수", ["다문화가구_계", "한국인배우자"], True),
+        ("다문화가구원 몇 명", ["다문화가구_계"], False),  # 사람 수를 물었다
+        ("평균 가구원 수 알려줘", ["일반가구", "평균 가구원 수"], True),
+        ("1인 가구 수", ["일반가구", "평균 가구원 수"], False),
+    ],
+)
+def test_statistic_asked_by_the_name_of_an_item(monkeypatch, question, items, asked) -> None:
+    dims = [d.Dim(0, "항목", {f"T{i}": name for i, name in enumerate(items)})]
+    monkeypatch.setattr(d, "schema", lambda tbl_id: (dims, None, "시도"))
+    assert d._asked_in_items("DT_X", question) is asked
+
+
+def test_unit_left_blank_follows_the_name_of_the_value() -> None:
+    dims = [d.Dim(0, "항목", {"T1": "기대수명(출생시 기대여명)", "T2": "평균연령", "T3": "성비"})]
+    units = [d._name_unit(d.Plan(pick={0: code}), dims, "") for code in ("T1", "T2", "T3")]
+    assert units == ["년", "세", ""]
