@@ -4,13 +4,7 @@ import logging
 import re
 from datetime import date
 
-from app.services import (
-    agegroup,
-    indicators,
-    lookup,
-    slots,
-    timeref,
-)
+from app.services import agegroup, indicators, lookup, timeref
 from app.services.qa.patterns import (
     AGE_DECADE,
     AGE_DECADE_OVER,
@@ -44,6 +38,7 @@ from app.services.qa.patterns import (
     YEAR_NUMBER,
     YEAR_VS_NOW,
 )
+from app.services.retrieval import slots
 
 logger = logging.getLogger(__name__)
 
