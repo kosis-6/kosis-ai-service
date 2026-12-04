@@ -212,6 +212,8 @@ def _json_objects(text):
 def _indicator_list():
     out = []
     for name, sp in indicators.specs().items():
+        if name in indicators.SET_BY_CODE:
+            continue
         desc = sp.get("desc")
         out.append(f"{name}({sp['unit']}{': ' + desc if desc else ''})")
     return "; ".join(out)
