@@ -113,7 +113,14 @@ def apply(res: dict, question: str) -> bool:
     result = res.get("result") or {}
     if not want or res.get("status") != "ok" or result.get("status") != "ok":
         return False
-    leaves = qa._leaves(result)
+    leaves = []
+    for r in qa._leaves(result):
+        # 여러 지역 비교 · 순위는 지역별 값이 values 에 있다: 지역마다 하나씩 본다
+        many = r.get("values") or []
+        if many and all(isinstance(v, dict) for v in many):
+            leaves += [{**r, **v, "operands": v.get("operands")} for v in many]
+        else:
+            leaves.append(r)
     lines = []
     if "decimals" in want:
         lines += _decimal_lines(leaves, want["decimals"])

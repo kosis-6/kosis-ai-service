@@ -61,3 +61,21 @@ def test_scale_for_counts_and_untouched_without_request() -> None:
     other = _res({"indicator": "총인구", "unit": "명", "value": 1})
     assert not display.apply(other, "서울 인구")
     assert other["answer"] == "원래 답"
+
+
+def test_region_compare_values_are_each_shown() -> None:
+    res = _res(
+        {
+            "indicator": "1인 가구 수",
+            "year": 2025,
+            "unit": "가구",
+            "values": [
+                {"region": "경상남도", "value": 515_676},
+                {"region": "경상북도", "value": 466_174},
+            ],
+        }
+    )
+    assert display.apply(res, "만 가구 단위로 보여줘")
+    first = res["answer"].split("\n")[0]
+    assert "2025년 경상남도 1인 가구 수 약 51.6만 가구" in first
+    assert "2025년 경상북도 1인 가구 수 약 46.6만 가구" in first
