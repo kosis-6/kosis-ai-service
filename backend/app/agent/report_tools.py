@@ -14,9 +14,10 @@ from typing import Any
 from sqlalchemy import text
 
 from app.agent import report_router
-from app.services import figure, report_compare, reports
+from app.services import figure
 from app.services.hcx_client import HcxError
-from app.services.reports import ReportError
+from app.services.reporting import report_compare, reports
+from app.services.reporting.reports import ReportError
 
 MAX_ASK_STAT = 3
 # 사용자 말에 이런 요청이 있어야 그 도구가 움직인다
