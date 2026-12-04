@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import text
 
 from app.services import charts, figure
-from app.services.log_redaction import mask
+from app.services.observability.log_redaction import mask
 
 TITLE_MAX = 80
 PURPOSE_MAX = 300
@@ -421,7 +421,7 @@ async def generate(
 ) -> dict:
     """담긴 결과로 보고서 문장을 만들어 content에 저장한다. 생성 중 항목이 바뀌면 저장하지 않는다"""
     from app.core.db import engine
-    from app.services import report_writer
+    from app.services.reporting import report_writer
 
     async with engine.begin() as conn:
         report = await _full(conn, user_id, report_id)
