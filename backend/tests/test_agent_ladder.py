@@ -10,10 +10,11 @@ import asyncio
 import pytest
 
 from app.core.config import get_settings
-from app.services import agent_action, answer_judge, ask_session, binding, flow, table_check
+from app.services import agent_action, answer_judge, ask_session, binding, flow
 from app.services import dynamic_indicator as di
 from app.services.binding import Binding, Bound, Unbound
 from app.services.dynamic_indicator import Dim
+from app.services.retrieval import table_check
 
 DIMS = [
     Dim(0, "항목", {"T1": "출생아수(명)", "T2": "출생성비(명)"}),
