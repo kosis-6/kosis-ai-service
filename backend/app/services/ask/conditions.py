@@ -9,9 +9,6 @@ from app.services import ask_followup, dynamic_indicator, indicators, qa, timere
 TYPES = {"value", "trend", "compare", "rank", "composition"}
 
 
-TYPES = {"value", "trend", "compare", "rank", "composition"}
-
-
 NO_CONDITIONS = {"other", "parse_error", None}
 
 
@@ -53,6 +50,8 @@ def period_text(c: dict) -> str | None:
         return f"{start}년 {months[0]}월~{end}년 {months[1]}월"
     if c.get("type") == "trend" and start and end:
         return f"{start}~{end}년" if start != end else f"{start}년"
+    if c.get("type") == "trend" and start and not c.get("year"):
+        return f"{start}년부터"
     if c.get("type") == "rank" and c.get("change_from") and c.get("year"):
         return f"{c['change_from']}년 → {c['year']}년"
     if len(pairs := c.get("pairs") or []) > 1:
@@ -108,6 +107,11 @@ def effective(parsed: dict, result: dict) -> dict:
     if result.get("status") == "ok" and series:
         c["start_year"], c["end_year"] = series[0]["year"], series[-1]["year"]
         c["year"] = c["end_year"]
+        # 끝 해를 말하지 않은 추이('최근 10년' · '2020년부터')인가: 다른 지표를 이어 물으면 끝은
+        # 그 지표의 마지막 해다
+        kept = c.pop("open_end", False) and parsed.get("end_year") == c["end_year"]
+        if kept or not parsed.get("end_year"):
+            c["open_end"] = True
         _clear_period_questions(c)
     elif result.get("status") == "ok" and result.get("year"):
         c["year"] = result["year"]
@@ -122,9 +126,15 @@ def effective(parsed: dict, result: dict) -> dict:
     return c
 
 
+SIDE_IN_NAME = {"남": re.compile(r"남편|남자|남성"), "여": re.compile(r"아내|여자|여성")}
+
+
 def sex_not_split(parsed: dict, result: dict) -> bool:
     leaves = qa._leaves(result) if result.get("status") == "ok" else []
     spec = parsed.get("dynamic_spec") or {}
+    named = SIDE_IN_NAME.get(parsed.get("sex") or "")
+    if named and leaves and all(named.search(r.get("indicator") or "") for r in leaves):
+        return False  # 남편 · 아내를 따로 공표하는 지표: 지표 이름이 이미 그 성별의 값이다
     if spec.get("kind") == "ratio" and (spec.get("fixed") or {}).get("sex") == parsed.get("sex"):
         return False
     return (
@@ -208,9 +218,7 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
             "age_note",
             "housing_condition",
             "unsupported",
-            "share_of",
             "aggregate",
-            "group",
             "by",
             "indicators",
             "measure_conditions",
@@ -242,8 +250,12 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
             current = names
         c["regions"] = current
         pairs = c.get("pairs") or []
-        for key in ("group", "aggregate", "sub_area", "ungrounded_region", "pairs"):
+        for key in ("group", "groups", "aggregate", "sub_area", "ungrounded_region", "pairs"):
             c.pop(key, None)
+        if share := c.get("region_share"):
+            # 차지하는 비중을 물은 뒤 '부산은?': 전체 지역은 그대로, 비중을 볼 지역만 바꾼다
+            parts = [{"label": name, "members": [name]} for name in current]
+            c["region_share"] = {**share, "parts": parts}
         if pairs and op in ("add", "remove"):
             _keep_pairs(c, pairs, current)
         changed.add("regions")
@@ -320,6 +332,9 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
 
     if changes.get("type") in TYPES:
         c["type"] = changes["type"]
+        if c["type"] == "trend" and c.get("aggregate") == "sum" and c.get("group"):
+            # 한 덩어리로 답한 묶음('수도권 인구')의 추이도 한 덩어리로
+            c["groups"] = [{"label": c["group"], "members": list(c.get("regions") or [])}]
         if changes.get("by") or c.get("by") == qa.patterns.AGE_SEX:
             c["by"] = changes.get("by")
         if c.get("by") != qa.patterns.AGE_SEX:
@@ -415,12 +430,9 @@ def with_recent(conditions: dict, changed: set[str], n: int) -> tuple[dict, set[
     return c, changed | {"period"}
 
 
-def replace_region(conditions: dict, asked: str | None, picked: str) -> dict:
+def replace_region(conditions: dict, asked: str | None, picked: list[str]) -> dict:
     c = copy.deepcopy(conditions)
     regions = list(c.get("regions") or [])
-    if asked in regions:
-        regions[regions.index(asked)] = picked
-    else:
-        regions = [picked]
-    c["regions"] = regions
+    at = regions.index(asked) if asked in regions else None
+    c["regions"] = picked if at is None else [*regions[:at], *picked, *regions[at + 1 :]]
     return c
