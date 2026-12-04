@@ -8,7 +8,7 @@ from app.api.deps import get_current_user
 from app.core.db import get_session
 from app.main import app
 from app.models.app import AdminAudit
-from app.services import admin_audit, user_logs
+from app.services.observability import admin_audit, user_logs
 
 AT = datetime(2026, 11, 16, 3, 0, tzinfo=UTC)
 TURN = {
