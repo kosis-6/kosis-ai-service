@@ -301,6 +301,24 @@ def _parts(result: dict) -> dict | None:
     }
 
 
+def _survey(result: dict) -> dict | None:
+    """조사 문항의 응답 비율: 한 집단은 구성비, 남녀를 나란히 물었으면 묶음 막대"""
+    cells = result["categories"]
+    if not (names := result["parts_op"].get("sexes")):
+        return _parts({**result, "parts": [{**c, "share": c["value"]} for c in cells]})
+    rows = [c for c in cells if all(_number(v) for v in c["values"])]
+    if len(rows) < 2:
+        return None
+    return {
+        "type": "group",
+        "title": _title(_when(result), result.get("indicator"), f"({'·'.join(names)})"),
+        "category": "응답",
+        "rows": rows,
+        "series": names,
+        "unit": result.get("unit") or "",
+    }
+
+
 def _pairs(result: dict) -> dict | None:
     """묶음마다 지역 · 연도가 다른 값 ('2020년 서울' · '2025년 부산')을 막대로. 막대 이름의 시점은
     그 값의 기준 시점이다 ('2026년 10월 말 부산': 연간 값과 섞여 보이지 않게)"""
@@ -561,6 +579,8 @@ def build(result: dict | None) -> dict | None:
     elif result.get("parts"):
         bands = result.get("indicator") == indicators.AGE_BANDS
         chart = _age_bands(result) if bands else _parts(result)
+    elif (result.get("parts_op") or {}).get("survey"):
+        chart = _survey(result)
     else:
         chart = None
     if chart is None:
