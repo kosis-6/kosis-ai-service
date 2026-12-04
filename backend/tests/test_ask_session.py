@@ -258,7 +258,7 @@ def test_pick_region_reply() -> None:
     assert s.pick_region("2번", options) == "경기도 광주시"
     assert s.pick_region("광주", options) is None
     assert s.pick_region("서울 인구 알려줘", options) is None
-    c = ask_conditions.replace_region({**BASE, "regions": ["서울", "광주"]}, "광주", "광주광역시")
+    c = ask_conditions.replace_region({**BASE, "regions": ["서울", "광주"]}, "광주", ["광주광역시"])
     assert c["regions"] == ["서울", "광주광역시"]
 
 
@@ -365,7 +365,7 @@ def test_crowded_line_chart_is_not_said_to_be_bars() -> None:
             "bar",
             "pie",
             "bar",
-            "원그래프는 전체를 나눈 구성비(항목 6개까지)에만 씁니다. 막대그래프로 보여 드립니다.",
+            "원그래프는 전체를 나눈 구성비에만 씁니다. 막대그래프로 보여 드립니다.",
         ),
         (
             "bar",
@@ -4007,7 +4007,7 @@ def test_named_scope_is_a_summary_only_when_the_talk_has_that_answer() -> None:
 def _report_spy(monkeypatch: pytest.MonkeyPatch) -> list:
     called: list = []
 
-    async def talk_summary(state, question, user_id):
+    async def talk_summary(state, question):
         called.append(question)
         res = s._reuse(state, "요약", None, s.SUMMARY)
         return res, state["sources"], None
