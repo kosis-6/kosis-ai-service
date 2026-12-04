@@ -3,8 +3,8 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services.log_redaction import mask, redact
-from app.services.log_retention import KEEP_DAYS
+from app.services.observability.log_redaction import mask, redact
+from app.services.observability.log_retention import KEEP_DAYS
 
 DDL = """
 CREATE TABLE IF NOT EXISTS app.search_logs (
