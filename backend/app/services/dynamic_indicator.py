@@ -28,14 +28,13 @@ from app.services import (
     plan_cache,
     progress,
     qa,
-    search,
-    search_answer,
     substitute,
     table_cache,
 )
 from app.services.memory_cache import MISSING, MemoryCache
 from app.services.qa import measures as qa_measures
 from app.services.qa.patterns import CHANGE_ASK, SUPPRESSED_GUIDE, SUPPRESSED_WHY
+from app.services.retrieval import search, search_answer
 
 logger = logging.getLogger(__name__)
 HIDDEN_TEXT = "비공개(X)"  # 값이 'X'(비밀보호)인 칸을 답에 적는 말 ('자료 없음'과 나눈다)
