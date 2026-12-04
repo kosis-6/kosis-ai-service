@@ -14,7 +14,7 @@ from app.core.config import get_settings
 from app.core.db import get_session
 from app.main import app
 from app.schemas.auth import nickname_problem, password_problem
-from app.services import auth_sessions, email_verify, mailer, users
+from app.services.accounts import auth_sessions, email_verify, mailer, users
 
 SECRET = "test-secret-key-that-is-long-enough-0123456789"
 
