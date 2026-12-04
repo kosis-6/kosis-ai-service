@@ -17,6 +17,7 @@ MIN_SCATTER_POINTS = 4  # 두 지표의 관계를 점으로 볼 만한 지역 �
 VIEWS = ("line", "bar", "table", "pie", "change", "scatter", "map", "stack", "pyramid")
 NATION = "전국"
 SEXES = {"남": "남자", "여": "여자"}
+ORDERED_LABEL = re.compile(r"\s*\d")  # 차례가 있는 칸: 나이 · 구간 ('25~29세' · '3인')
 SEX_IN_NAME = re.compile(r"(.+)\(([가-힣]+)\)")
 SIDO_NAMES = frozenset(
     {
@@ -39,7 +40,8 @@ def crowded(chart: dict) -> bool:
 
 def views(chart: dict) -> list[str]:
     """이 차트를 그릴 수 있는 보기. 첫 번째가 기본 보기다. 화면의 보기 버튼도 이 목록을 따른다.
-    구성비는 나뉜 막대(bar)나 원그래프로, 꺾은선은 해마다 늘고 준 값(change)으로도 그린다.
+    구성비는 나뉜 막대(bar)나 원그래프(pie)로, 꺾은선은 해마다 늘고 준 값(change)으로도 그린다.
+    항목이 많은 구성비의 원그래프는 작은 항목을 묶은 조각(chart의 pie)으로 그린다.
     지역별 꺾은선이 많으면 막대 보기가 없다. 지도는 시도 · 시군구 값이 있는 막대만 (map).
     남녀 묶음 막대는 남녀를 더한 수(행의 value)가 있을 때만 쌓는다. 비율은 더하면 뜻이 없다"""
     kind = chart.get("type")
@@ -54,6 +56,8 @@ def views(chart: dict) -> list[str]:
         return ["bar", "pie", "table"]
     if kind == "line":
         return ["line", "change", "table"] if crowded(chart) else ["line", "bar", "change", "table"]
+    if chart.get("pie"):
+        return ["bar", "pie", "table"]
     return ["bar", "map", "table"] if chart.get("map") else ["bar", "table"]
 
 
@@ -284,7 +288,9 @@ def _parts(result: dict) -> dict | None:
             f"항목 비율의 합이 {round(total, 1):g}%로 100%가 아니어서"
             " 나뉜 막대 대신 막대로 그렸습니다."
         )
+    pie = None
     if len(rows) > MAX_PARTS or not whole:
+        pie = _slices(rows) if whole else None
         # 항목이 많으면 비율이 큰 순서의 막대. 지역 막대처럼 MAX_BARS개까지만 그린다
         rows = sorted(rows, key=lambda r: -r["value"])
         if len(rows) > MAX_BARS:
@@ -298,7 +304,23 @@ def _parts(result: dict) -> dict | None:
         "unit": "%",
         "count_unit": result.get("count_unit") or "명",
         "note": " ".join(notes) or None,
+        "pie": pie,
     }
+
+
+def _slices(rows: list[dict]) -> list[dict]:
+    """항목이 많은 구성비의 원그래프 조각: 큰 항목만 두고 나머지는 '그 밖'으로 묶는다"""
+    shown = sorted(rows, key=lambda r: -r["value"])[: MAX_PARTS - 1]
+    rest = [r for r in rows if r not in shown]
+    counts = [r.get("count") for r in rest]
+    return [
+        *[r for r in rows if r in shown],
+        {
+            "label": f"그 밖 {len(rest)}개",
+            "value": round(sum(r["value"] for r in rest), 2),
+            "count": sum(counts) if all(_number(c) for c in counts) else None,
+        },
+    ]
 
 
 def _survey(result: dict) -> dict | None:
@@ -316,6 +338,36 @@ def _survey(result: dict) -> dict | None:
         "rows": rows,
         "series": names,
         "unit": result.get("unit") or "",
+    }
+
+
+def _categories(result: dict) -> dict | None:
+    """한 분류의 칸끼리 견준 값(연령대 · 국적 순위, 남녀 비교, 칸 목록)의 막대.
+    나이처럼 차례가 있는 칸은 표 순서대로, 그 밖의 순위는 값이 큰(작은) 순서로 그린다"""
+    op = result.get("parts_op") or {}
+    if op.get("op") not in ("rank", "compare", "list"):
+        return None
+    kept = set(op["ranked"]) if op.get("ranked") else None
+    rows = [
+        {"label": c["label"], "value": c["value"]}
+        for c in result["categories"]
+        if _number(c.get("value")) and (kept is None or c["label"] in kept)
+    ]
+    if len(rows) < 2:
+        return None
+    note = None
+    ordered = len(rows) <= MAX_BARS and all(ORDERED_LABEL.match(r["label"]) for r in rows)
+    if op["op"] == "rank" and not ordered:
+        rows.sort(key=lambda r: r["value"] if op.get("low") else -r["value"])
+    if len(rows) > MAX_BARS:
+        note = f"전체 {len(rows)}개 항목 중 앞의 {MAX_BARS}개만 그렸습니다."
+        rows = rows[:MAX_BARS]
+    return {
+        "type": "bar",
+        "title": _title(_when(result), result.get("region"), result.get("indicator")),
+        "category": "항목",
+        "rows": rows,
+        "note": note,
     }
 
 
@@ -581,11 +633,14 @@ def build(result: dict | None) -> dict | None:
         chart = _age_bands(result) if bands else _parts(result)
     elif (result.get("parts_op") or {}).get("survey"):
         chart = _survey(result)
+    elif result.get("categories"):
+        chart = _categories(result)
     else:
         chart = None
     if chart is None:
         return None
     chart = {"unit": result.get("unit") or "", "note": None, "count_unit": None, **chart}
-    if not chart.get("map"):
-        chart.pop("map", None)
+    for extra in ("map", "pie"):
+        if not chart.get(extra):
+            chart.pop(extra, None)
     return {**chart, "views": views(chart)}
