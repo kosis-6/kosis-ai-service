@@ -5,17 +5,11 @@ from uuid import uuid4
 
 from app.agent import graph, multi
 from app.core.config import get_settings
-from app.services import (
-    flow,
-    progress,
-    search,
-    search_answer,
-    search_llm,
-    search_log,
-    synonyms,
-)
-from app.services import slots as slot_parser
+from app.services import flow, progress, search_llm, synonyms
 from app.services.josa import josa
+from app.services.observability import search_log
+from app.services.retrieval import search, search_answer
+from app.services.retrieval import slots as slot_parser
 
 logger = logging.getLogger(__name__)
 
@@ -239,7 +233,7 @@ def out_of_scope_text(word: str, question: str) -> str:
 
 async def off_domain_early(question: str) -> dict | None:
     from app.services import indicators
-    from app.services.llm_pick import OFF_DOMAIN
+    from app.services.retrieval.llm_pick import OFF_DOMAIN
 
     words = [m.group(0) for rx in (OFF_DOMAIN, OFF_DOMAIN_EARLY) for m in rx.finditer(question)]
     if not words:
