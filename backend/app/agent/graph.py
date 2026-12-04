@@ -6,8 +6,9 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from app.core.config import get_settings
-from app.services import dialog, llm_pick, search
-from app.services import slots as slot_parser
+from app.services import dialog
+from app.services.retrieval import llm_pick, search
+from app.services.retrieval import slots as slot_parser
 
 
 class State(TypedDict, total=False):
