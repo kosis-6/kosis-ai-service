@@ -1,4 +1,8 @@
+from app.services import dynamic_indicator as di
 from app.services import llm_pick
+from app.services import search as se
+from app.services import slots as sl
+from tests.test_search import _t
 
 
 def test_class_values_text_shows_child_values() -> None:
@@ -38,3 +42,22 @@ def test_items_sharing_more_words_with_the_question_come_first(monkeypatch) -> N
 def test_two_letter_overlap_inside_a_word_is_not_enough() -> None:
     assert llm_pick.said_score("통근·통학차량", "통학인구") == 0
     assert llm_pick.said_score("대학교-졸업", "대학교졸업인구") == 5
+
+
+def _foreign(tbl_id: str, name: str, target: str | None) -> dict:
+    return _t(tbl_id, name, 2015, 2024, tbl_id, target=target)
+
+
+def test_review_does_not_move_to_a_table_without_the_asked_target(monkeypatch) -> None:
+    here, other = se.prepare(
+        [_foreign("A", "외국인-기타 외국인", "기타 외국인"), _foreign("B", "외국인주민 현황", None)]
+    )
+    cells = {"B": ["합계", "유학생"]}
+    dims = [di.Dim(1, "구분", dict(enumerate(cells["B"])))]
+    monkeypatch.setattr(di, "schema", lambda tbl_id: (dims, None, "시도"))
+    slots = {**sl.empty_slots("2024년 기타 외국인 수"), "topic": "외국인", "target": "기타 외국인"}
+    assert llm_pick.drops_target(slots, here, other)
+    assert not llm_pick.drops_target(slots, None, other)
+    assert not llm_pick.drops_target({**slots, "target": None}, here, other)
+    dims[0] = di.Dim(1, "구분", {"1": "기타 외국인"})  # 검토가 고른 표의 칸에 그 대상이 있다
+    assert not llm_pick.drops_target(slots, here, other)
