@@ -87,12 +87,11 @@ async def understand(s: State, config: RunnableConfig) -> dict[str, Any]:
 async def retrieve(s: State, config: RunnableConfig) -> dict[str, Any]:
     start = time.perf_counter()
     tables = await search.load_tables()
-    result = search.find(
-        tables, s["slots"], True, s.get("dense"), scope_by_llm=get_settings().llm_pick
-    )
+    slots = search.ground_target(s["slots"], tables)
+    result = search.find(tables, slots, True, s.get("dense"), scope_by_llm=get_settings().llm_pick)
     timings = trace_of(config).setdefault("timings", {})
     timings["search_ms"] = round((time.perf_counter() - start) * 1000)
-    return {"result": result}
+    return {"result": result, "slots": slots}
 
 
 async def review(s: State, config: RunnableConfig) -> dict[str, Any]:
