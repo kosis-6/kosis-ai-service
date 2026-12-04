@@ -104,7 +104,7 @@ def forbidden(
 
 
 async def latest_items(user_id: int) -> list[int]:
-    from app.services import reports
+    from app.services.reporting import reports
 
     found = await reports.listing(user_id, limit=1)
     if not found["reports"]:
