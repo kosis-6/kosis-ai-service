@@ -1,191 +1,8 @@
-import type { Applied, Chart, Source } from "../api/types";
-import { DOWN, LINE_COLORS, UP, changeRows, changeUnit, chartViews, pairRows, shortRegion } from "./chartFormat";
+import type { Applied, Source } from "../api/types";
 import { safeUrl } from "./format";
+import { chartSvg, escape, number, value, type Maps } from "./reportChart";
 import type { Figure, Report, ReportLine, ReportResult } from "./reports";
 import reportCssUrl from "./report.css?url&no-inline";
-
-const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (c) => (
-  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!
-));
-const number = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-const value = (v: unknown) => v == null || (typeof v === "number" && !Number.isFinite(v))
-  ? "자료 없음" : typeof v === "number" ? v.toLocaleString("ko-KR", { maximumFractionDigits: 20 }) : String(v);
-
-// 화면 차트(Chart.tsx)와 같은 색: 선 · 막대 하나는 SERIES, 여러 선 · 구성비 조각은 LINE_COLORS
-const SERIES = "#245941";
-const colors = LINE_COLORS;
-
-function gridSvg(chart: Chart): string {
-  const cells = (chart.series ?? []).map((name, j) => {
-    const pts = chart.rows
-      .map((r, i) => ({ i, v: r.values?.[j] }))
-      .filter((p): p is { i: number; v: number } => number(p.v));
-    if (!pts.length) return "";
-    const lo = Math.min(...pts.map((p) => p.v)), hi = Math.max(...pts.map((p) => p.v)), span = hi - lo || 1;
-    const x = (i: number) => 8 + (i / Math.max(1, chart.rows.length - 1)) * 204;
-    const y = (v: number) => 70 - ((v - lo) / span) * 56;
-    const line = pts.map((p) => `${x(p.i)},${y(p.v)}`).join(" ");
-    const lastPt = pts[pts.length - 1];
-    return `<div class="report-cell"><h4>${escape(name)}</h4><p>${escape(`${chart.rows[lastPt.i].label}년 ${value(lastPt.v)} ${chart.unit}`)}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 78" role="img" aria-label="${escape(name)}"><polyline points="${line}" fill="none" stroke="#245941" stroke-width="2"/></svg></div>`;
-  }).join("");
-  return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)} · 지역이 많아 지역마다 따로 그렸습니다. 세로축은 지역마다 다릅니다</p><div class="report-grid">${cells}</div></figure>`;
-}
-
-function scatterSvg(chart: Chart): string {
-  const [xName, yName] = chart.series ?? ["", ""];
-  const [xUnit, yUnit] = chart.units ?? ["", ""];
-  const pts = chart.rows.flatMap((r) => {
-    const [x, y] = r.values ?? [];
-    return number(x) && number(y) ? [{ label: r.label, x, y }] : [];
-  });
-  if (!pts.length) return "";
-  const span = (vs: number[]) => {
-    const lo = Math.min(...vs), hi = Math.max(...vs), pad = (hi - lo || Math.abs(hi) || 1) * 0.08;
-    return [lo - pad, hi + pad];
-  };
-  const [x0, x1] = span(pts.map((p) => p.x));
-  const [y0, y1] = span(pts.map((p) => p.y));
-  const x = (v: number) => 90 + (v - x0) / (x1 - x0) * 620;
-  const y = (v: number) => 300 - (v - y0) / (y1 - y0) * 260;
-  let marks = `<line x1="90" y1="300" x2="710" y2="300" stroke="#c2c2c2"/><line x1="90" y1="40" x2="90" y2="300" stroke="#c2c2c2"/>`;
-  marks += `<text x="90" y="318" text-anchor="middle">${escape(value(Number(x0.toPrecision(3))))}</text><text x="710" y="318" text-anchor="middle">${escape(value(Number(x1.toPrecision(3))))}</text>`;
-  marks += `<text x="84" y="304" text-anchor="end">${escape(value(Number(y0.toPrecision(3))))}</text><text x="84" y="44" text-anchor="end">${escape(value(Number(y1.toPrecision(3))))}</text>`;
-  pts.forEach((p) => {
-    const title = escape(`${p.label}: ${xName} ${value(p.x)}${xUnit} · ${yName} ${value(p.y)}${yUnit}`);
-    marks += `<circle cx="${x(p.x)}" cy="${y(p.y)}" r="4" fill="${SERIES}"><title>${title}</title></circle>`;
-    if (pts.length <= 20) marks += `<text x="${x(p.x) + 7}" y="${y(p.y) + 4}">${escape(shortRegion(p.label))}</text>`;
-  });
-  marks += `<text x="400" y="345" text-anchor="middle">${escape(`${xName}${xUnit ? ` (${xUnit})` : ""}`)} →</text><text x="20" y="30">↑ ${escape(`${yName}${yUnit ? ` (${yUnit})` : ""}`)}</text>`;
-  return `<figure><h3>${escape(chart.title)}</h3><p>점 하나가 지역 하나 · 가로: ${escape(xName)} · 세로: ${escape(yName)}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 360" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
-}
-
-function changeSvg(chart: Chart): string {
-  const rows = changeRows(chart);
-  const unit = changeUnit(chart.unit);
-  const all = rows.map((r) => r.value).filter(number);
-  if (!all.length) return "";
-  const width = 780, left = 150, right = 730;
-  const height = Math.max(140, rows.length * 32 + 65);
-  const lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
-  const x = (n: number) => left + (n - lo) / span * (right - left - 80);
-  let marks = `<line x1="${x(0)}" y1="15" x2="${x(0)}" y2="${height - 35}" stroke="#777"/>`;
-  rows.forEach((r, i) => {
-    const n = r.value, y = 25 + i * 32;
-    marks += `<text x="140" y="${y + 15}" text-anchor="end">${escape(chart.series?.length ? r.label : `${r.label}년`)}</text>`;
-    if (number(n)) marks += `<rect x="${Math.min(x(0), x(n))}" y="${y}" width="${Math.abs(x(n) - x(0))}" height="20" fill="${n < 0 ? DOWN : UP}"/><text x="${Math.max(x(n), x(0)) + 8}" y="${y + 15}">${escape(`${n > 0 ? "+" : ""}${value(n)}`)}</text>`;
-  });
-  const basis = chart.series?.length ? "처음 대비 마지막 해" : "앞 해 대비";
-  return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(unit)} · ${basis} 증감 · 늘어남은 빨강, 줄어듦은 파랑</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg></figure>`;
-}
-
-/** 남녀 막대: 나란히(묶음) · 쌓아서(누적) · 마주 놓아(인구 피라미드) */
-function pairSvg(chart: Chart): string {
-  const view = chart.view ?? chartViews(chart)[0];
-  const pyramid = view === "pyramid", stacked = view === "stack";
-  const names = chart.series ?? [];
-  const rows = pyramid ? pairRows(chart).reverse() : pairRows(chart);
-  const all = rows.flatMap((r) => [r.s0, r.s1]).filter(number);
-  if (!all.length) return "";
-  const left = 150, right = 640;
-  const pitch = pyramid ? 20 : stacked ? 28 : 40;
-  const height = rows.length * pitch + 55;
-  const most = Math.max(0, ...(stacked ? rows.map((r) => r.total ?? 0) : all));
-  const zero = pyramid ? (left + 85 + right) / 2 : left;
-  const width = (n: number) => Math.abs(n) / (most || 1) * (pyramid ? (right - left - 85) / 2 : right - left);
-  const rect = (x: number, y: number, n: number, h: number, i: number, label: string) =>
-    `<rect x="${x}" y="${y}" width="${width(n)}" height="${h}" fill="${colors[i]}"><title>${escape(`${label} ${names[i] ?? ""}: ${value(n)} ${chart.unit}`)}</title></rect>`;
-  const text = (x: number, y: number, n: number, end = false) => `<text x="${x}" y="${y}"${end ? ' text-anchor="end"' : ""}>${escape(value(n))}</text>`;
-  let marks = names.map((name, i) => `<rect x="${left + i * 90}" y="8" width="10" height="10" fill="${colors[i]}"/><text x="${left + 15 + i * 90}" y="17">${escape(name)}</text>`).join("");
-  rows.forEach((r, i) => {
-    const y = 34 + i * pitch;
-    marks += `<text x="140" y="${y + pitch / 2 + 1}" text-anchor="end">${escape(r.label)}</text>`;
-    const pair = [r.s0, r.s1];
-    if (pyramid) {
-      if (number(r.s0)) marks += rect(zero - 1 - width(r.s0), y, r.s0, 16, 0, r.label) + text(zero - 7 - width(r.s0), y + 12, r.s0, true);
-      if (number(r.s1)) marks += rect(zero + 1, y, r.s1, 16, 1, r.label) + text(zero + 7 + width(r.s1), y + 12, r.s1);
-    } else if (stacked) {
-      let x = zero;
-      pair.forEach((n, j) => {
-        if (!number(n)) return;
-        marks += rect(x, y, n, 20, j, r.label);
-        x += width(n) + 2;
-      });
-      if (number(r.total)) marks += text(x + 6, y + 15, r.total);
-    } else {
-      pair.forEach((n, j) => {
-        if (number(n)) marks += rect(zero, y + j * 17, n, 15, j, r.label) + text(zero + width(n) + 8, y + 12 + j * 17, n);
-      });
-    }
-  });
-  const basis = stacked ? ` · 막대 끝의 수는 ${names.join("와 ")}를 더한 수` : "";
-  return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)}${escape(basis)}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
-}
-
-export function chartSvg(chart: Chart): string {
-  const rows = chart.rows;
-  if (!rows.length || chart.view === "table") return "";
-  if (chart.type === "scatter") return scatterSvg(chart);
-  if (chart.type === "group" || chart.type === "pyramid") return pairSvg(chart);
-  if (chart.view === "change") return changeSvg(chart);
-  if (chart.type === "line" && (chart.crowded ?? (chart.series?.length ?? 0) > colors.length)) return gridSvg(chart);
-  const width = 780, left = 150, right = 730;
-  let marks = "";
-  let height = 300;
-  if (chart.type === "line") {
-    const series = chart.series?.length ? chart.series : [chart.title];
-    const get = (i: number, j: number) => chart.series?.length ? rows[i].values?.[j] : rows[i].value;
-    const all = rows.flatMap((_, i) => series.map((_, j) => get(i, j))).filter(number);
-    if (!all.length) return "";
-    const lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
-    const years = rows.map((r) => Number(r.label));
-    const numeric = years.every(Number.isFinite) && Math.max(...years) > Math.min(...years);
-    const x = (i: number) => numeric
-      ? left + (years[i] - Math.min(...years)) / (Math.max(...years) - Math.min(...years)) * (right - left)
-      : left + i / Math.max(1, rows.length - 1) * (right - left);
-    const y = (n: number) => 220 - (n - lo) / span * 170;
-    const bar = chart.view === "bar";
-    const spacing = Math.min(...rows.slice(1).map((_, i) => Math.abs(x(i + 1) - x(i))).filter(n => n > 0), 60);
-    const barWidth = spacing * .8 / series.length;
-    marks += `<text x="10" y="45">${escape(value(hi))}</text><text x="10" y="225">${escape(value(lo))}</text>`;
-    const tone = (j: number) => chart.series?.length ? colors[j % colors.length] : SERIES;
-    series.forEach((name, j) => {
-      let segment: string[] = [];
-      const flush = () => { if (segment.length) marks += `<polyline points="${segment.join(" ")}" fill="none" stroke="${tone(j)}" stroke-width="2"/>`; segment = []; };
-      rows.forEach((r, i) => {
-        const n = get(i, j);
-        if (!number(n)) { flush(); return; }
-        const title = escape(`${name} ${r.label}: ${value(n)} ${chart.unit}`);
-        if (bar) {
-          const bx = x(i) + (j - series.length / 2) * barWidth;
-          marks += `<rect x="${bx}" y="${Math.min(y(0), y(n))}" width="${barWidth}" height="${Math.abs(y(0) - y(n))}" fill="${tone(j)}"><title>${title}</title></rect>`;
-          return;
-        }
-        segment.push(`${x(i)},${y(n)}`);
-        marks += `<circle cx="${x(i)}" cy="${y(n)}" r="3" fill="${tone(j)}"><title>${title}</title></circle>`;
-      });
-      flush();
-      marks += `<text x="${left + (j % 3) * 190}" y="${265 + Math.floor(j / 3) * 20}" fill="${tone(j)}">${escape(name)}</text>`;
-    });
-    rows.forEach((r, i) => {
-      if (i === 0 || i === rows.length - 1 || rows.length <= 10) marks += `<text x="${x(i)}" y="242" text-anchor="middle">${escape(r.label)}</text>`;
-    });
-  } else {
-    height = Math.max(140, rows.length * 32 + 65);
-    const all = rows.map((r) => r.value).filter(number);
-    // 화면과 같이: 부호가 섞인 막대는 늘어남 빨강 · 줄어듦 파랑
-    const signed = all.some((n) => n < 0);
-    const lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
-    const x = (n: number) => left + (n - lo) / span * (right - left - 80);
-    marks += `<line x1="${x(0)}" y1="15" x2="${x(0)}" y2="${height - 35}" stroke="#777"/>`;
-    rows.forEach((r, i) => {
-      const n = r.value, y = 25 + i * 32;
-      marks += `<text x="140" y="${y + 15}" text-anchor="end">${escape(r.label)}</text>`;
-      if (number(n)) marks += `<rect x="${Math.min(x(0), x(n))}" y="${y}" width="${Math.abs(x(n) - x(0))}" height="20" fill="${chart.type === "parts" ? colors[i % colors.length] : signed ? (n < 0 ? DOWN : UP) : SERIES}"/><text x="${Math.max(x(n), x(0)) + 8}" y="${y + 15}">${escape(value(n))}</text>`;
-    });
-  }
-  const shown = chart.type === "parts" ? " · 보고서에서는 항목별 막대로 표시" : chart.view === "map" ? " · 보고서에서는 지도 대신 지역별 막대로 표시" : "";
-  return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)}${shown}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
-}
 
 function sourceList(sources: Source[]): string {
   return sources.map((s) => {
@@ -199,7 +16,7 @@ const MASTHEAD = `<header class="masthead"><p><strong>LIKE SNAKE</strong>인구 
 
 const withUnit = (v: number | null | undefined, unit = "") => number(v) ? `${value(v)}${unit}` : "자료 없음";
 
-/** 핵심 수치 줄에 쓸 한 값: 값이 하나면 그 값, 추이는 마지막 해, 순위는 1위, 구성비는 가장 큰 조각 */
+/** 핵심 수치 줄에 쓸 한 값: 값이 하나면 그 값, 추이는 마지막 해, 순위 · 비교는 1위, 구성비는 가장 큰 조각 */
 function headline(fig: Figure | null | undefined, valueText: string | null | undefined): string {
   const rows = fig?.rows ?? [];
   const unit = fig?.unit ?? "";
@@ -212,7 +29,8 @@ function headline(fig: Figure | null | undefined, valueText: string | null | und
     const top = rows.reduce((a, b) => ((b.value ?? -Infinity) > (a.value ?? -Infinity) ? b : a));
     return `${top.label} ${withUnit(top.value, "%")}`;
   }
-  return `${rows.length}개 지역`;
+  const top = rows.reduce((a, b) => ((b.value ?? -Infinity) > (a.value ?? -Infinity) ? b : a));
+  return `1위 ${top.label} ${withUnit(top.value, unit)}`;
 }
 
 /** 결과 하나의 수치 표: 추이 · 비교 · 순위 · 구성비는 전체 행, 비율은 분자 · 분모, 값 하나는 그 값 */
@@ -220,17 +38,18 @@ function figureTable(fig: Figure | null | undefined, valueText: string | null | 
   if (!fig) return "";
   const unit = fig.unit ? ` (${fig.unit})` : "";
   const rows = fig.rows ?? [];
+  const axis = fig.axis ?? "지역";
   let head: string[];
   let body: unknown[][];
   if (rows.length && fig.kind === "series") [head, body] = [["연도", `값${unit}`], rows.map((r) => [r.label, r.value])];
-  else if (rows.length && fig.kind === "ranking") [head, body] = [["순위", "지역", `값${unit}`], rows.map((r) => [r.rank, r.label, r.value])];
+  else if (rows.length && fig.kind === "ranking") [head, body] = [["순위", axis, `값${unit}`], rows.map((r) => [r.rank, r.label, r.value])];
   else if (rows.length && fig.kind === "parts") [head, body] = [["항목", "비중 (%)", "원래 값"], rows.map((r) => [r.label, r.value, r.count])];
-  else if (rows.length) [head, body] = [["지역", `값${unit}`], rows.map((r) => [r.label, r.value])];
+  else if (rows.length) [head, body] = [[axis, `값${unit}`], rows.map((r) => [r.label, r.value])];
   else if (fig.operands?.length) {
     head = ["항목", "값"];
     body = [...fig.operands.map((o) => [o.label, withUnit(o.value, o.unit)]), [fig.label ?? "결과", valueText ?? withUnit(fig.value, fig.unit)]];
   } else [head, body] = [["항목", "값"], [[fig.label ?? "", valueText ?? withUnit(fig.value, fig.unit)]]];
-  // 숫자 열은 오른쪽 정렬: 첫 열(연도 · 지역 · 항목 · 순위)과 순위표의 지역 열만 글자
+  // 숫자 열은 오른쪽 정렬: 첫 열(연도 · 지역 · 항목 · 순위)과 순위표의 이름 열만 글자
   const numeric = (i: number) => i > 0 && (fig.kind !== "ranking" || i === head.length - 1);
   const td = (v: unknown, i: number) => `<td${numeric(i) ? ' class="num"' : ""}>${escape(value(v))}</td>`;
   const th = head.map((h, i) => `<th${numeric(i) ? ' class="num"' : ""}>${escape(h)}</th>`).join("");
@@ -245,13 +64,33 @@ function conditionList(applied: Applied[]): string {
   return items ? `<ul class="conditions" aria-label="적용한 조건">${items}</ul>` : "";
 }
 
+const PARAGRAPH = 4; // 전체 요약 한 문단의 문장 수
+
+/** 전체 요약: 담긴 결과를 함께 놓고 쓴 문장들을 문단으로 */
+function overviewText(lines: ReportLine[] = []): string {
+  const paragraphs: string[] = [];
+  for (let i = 0; i < lines.length; i += PARAGRAPH) {
+    paragraphs.push(`<p>${lines.slice(i, i + PARAGRAPH).map((l) => escape(l.text)).join(" ")}</p>`);
+  }
+  return paragraphs.length ? `<h2>전체 요약</h2><div class="overview">${paragraphs.join("")}</div>` : "";
+}
+
+/** 보고서의 그래프를 지도로 그릴 때 필요한 경계 (미리보기가 먼저 불러온다) */
+export function mapLevels(report: Report): ("시도" | "시군구")[] {
+  const charts = [...(report.content?.charts ?? []), ...(report.content?.items ?? []).map((i) => i.chart)];
+  return [...new Set(charts.flatMap((c) => (c?.view === "map" && c.map ? [c.map.level] : [])))];
+}
+
 /** 대화창 [보고서]: 이 대화에서 고른 답들로 서버가 만든 보고서.
- *  머리글 → 제목 → 핵심 수치 → 요약 → 분석(있을 때) → 결과별 내용(조건 · 표 · 차트 · 출처) → 유의할 점 */
-export function bundleBody(report: Report, at: Date): string {
+ *  머리글 → 제목 → 개요 → 전체 요약 → 핵심 수치 → 주요 결과 → 비교 · 분석 · 비교 그래프(있을 때)
+ *  → 결과별 내용(조건 · 차트 · 표 · 출처) → 유의할 점. 전에 만든 보고서에는 개요 · 전체 요약이 없다 */
+export function bundleBody(report: Report, at: Date, maps: Maps = {}): string {
   const c = report.content ?? {};
   const items = c.items ?? [];
   const snaps = new Map(report.items.map((i) => [i.turn_id, i.snapshot ?? {}]));
-  const lines = (xs: ReportLine[] = []) => xs.map((l) => `<li>${escape(l.text)}</li>`).join("");
+  const section = (title: string, xs: ReportLine[] = []) => xs.length
+    ? `<h2>${title}</h2><ul class="lines">${xs.map((l) => `<li>${escape(l.text)}</li>`).join("")}</ul>` : "";
+  const scope = (c.scope ?? []).map((s) => `<div><dt>${escape(s.name)}</dt><dd>${escape(s.value)}</dd></div>`).join("");
   const figures = items.map((it) => {
     const fig = it.figure ?? snaps.get(it.turn_id)?.figure;
     return `<div><dt>${escape(fig?.label || it.label || it.question || "")}</dt><dd>${escape(headline(fig, it.value_text))}</dd></div>`;
@@ -270,11 +109,29 @@ export function bundleBody(report: Report, at: Date): string {
       const caption = group.length > 1 ? `<h4>${escape(fig?.label || g.label || "")}</h4>` : "";
       return caption + figureTable(fig, g.value_text);
     }).join("");
-    return `<section class="result"><h3>${escape(it.question || it.label || "")}</h3>${conditionList(snaps.get(it.turn_id)?.applied ?? [])}${tables}${it.chart ? chartSvg(it.chart) : ""}${it.sources?.length ? `<ul class="sources">${sourceList(it.sources)}</ul>` : ""}</section>`;
+    // '부산은?'처럼 짧은 질문은 보고서만 읽는 사람에게 뜻이 없다: 결과의 이름을 제목으로, 물은 말은 그 아래에
+    const name = group.length === 1 ? (it.figure ?? snaps.get(it.turn_id)?.figure)?.label : "";
+    const asked = name && it.question ? `<p class="asked">질문: ${escape(it.question)}</p>` : "";
+    return `<section class="result"><h3>${escape(name || it.question || it.label || "")}</h3>${asked}${conditionList(snaps.get(it.turn_id)?.applied ?? [])}${it.chart ? chartSvg(it.chart, maps) : ""}${tables}${it.sources?.length ? `<ul class="sources">${sourceList(it.sources)}</ul>` : ""}</section>`;
   }).join("");
+  const compared = (c.charts ?? []).map((chart) => chartSvg(chart, maps)).join("");
   const notes = [...(c.limits ?? []), ...(c.warnings ?? [])].map((n) => `<li>${escape(n)}</li>`).join("");
   const when = at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "long", timeStyle: "short" });
-  return `${MASTHEAD}<h1>${escape(report.title)}</h1><p class="meta">결과 ${items.length}개 · ${escape(when)} 작성 (한국 시간)</p>${report.purpose ? `<p class="purpose">${escape(report.purpose)}</p>` : ""}${figures ? `<dl class="figures">${figures}</dl>` : ""}<h2>요약</h2><ul class="lines">${lines(c.summary)}</ul>${c.analysis?.length ? `<h2>분석</h2><ul class="lines">${lines(c.analysis)}</ul>` : ""}<h2>결과별 내용</h2>${results}${notes ? `<h2>유의할 점</h2><ul class="notes">${notes}</ul>` : ""}<footer>대화에서 고른 답의 계산 결과로 작성했습니다. 문장 속 숫자는 계산 결과를 그대로 넣었고, 보고서를 만들며 자료를 다시 조회하거나 새로운 숫자를 생성하지 않았습니다.</footer>`;
+  return [
+    MASTHEAD,
+    `<h1>${escape(report.title)}</h1>`,
+    `<p class="meta">결과 ${items.length}개 · ${escape(when)} 작성 (한국 시간)</p>`,
+    report.purpose ? `<p class="purpose">${escape(report.purpose)}</p>` : "",
+    scope ? `<dl class="scope">${scope}</dl>` : "",
+    overviewText(c.overview),
+    figures ? `<h2>핵심 수치</h2><dl class="figures">${figures}</dl>` : "",
+    section(c.overview?.length ? "주요 결과" : "요약", c.summary),
+    section("비교 · 분석", c.analysis),
+    compared ? `<h2>비교 그래프</h2>${compared}` : "",
+    `<h2>결과별 내용</h2>${results}`,
+    notes ? `<h2>유의할 점</h2><ul class="notes">${notes}</ul>` : "",
+    "<footer>대화에서 고른 답의 계산 결과로 작성했습니다. 문장 속 숫자는 계산 결과를 그대로 넣었고, 보고서를 만들며 자료를 다시 조회하거나 새로운 숫자를 생성하지 않았습니다.</footer>",
+  ].join("");
 }
 
 // 보고서 글꼴: 서비스와 같은 Noto Sans KR (제목 굵기 700까지)
@@ -288,7 +145,7 @@ export function pdfName(report: Report, at = new Date()): string {
 /** 앱 안 미리보기(iframe srcdoc)이자 인쇄 · PDF로 저장하는 문서.
  *  페이지 보안 정책(CSP)이 문서 안 스타일 · 스크립트를 막아 스타일은 파일로 불러오고, 스크립트는 두지 않는다.
  *  출처 링크는 미리보기 안이 아니라 새 탭에서 연다 */
-export function reportDocument(report: Report, at = new Date(), cssUrl: string = reportCssUrl): string {
+export function reportDocument(report: Report, at = new Date(), cssUrl: string = reportCssUrl, maps: Maps = {}): string {
   const head = `<base target="_blank"><link rel="stylesheet" href="${escape(FONTS)}"><link rel="stylesheet" href="${escape(cssUrl)}">`;
-  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(pdfName(report, at))}</title>${head}</head><body>${bundleBody(report, at)}</body></html>`;
+  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(pdfName(report, at))}</title>${head}</head><body>${bundleBody(report, at, maps)}</body></html>`;
 }
