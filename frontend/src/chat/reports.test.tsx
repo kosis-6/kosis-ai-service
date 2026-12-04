@@ -76,7 +76,7 @@ describe("대화창 [보고서]: 고른 답으로 만든 보고서", () => {
     expect(html).toContain("13,063명이었습니다");
     expect(html).toContain("<h2>결과별 내용</h2>");
     expect(html).toContain("<h2>유의할 점</h2>");
-    expect(html).not.toContain("<h2>분석</h2>");
+    expect(html).not.toContain("<h2>비교 · 분석</h2>");
     expect(html).not.toContain("<b>부산</b>"); // 질문 글은 HTML로 실행하지 않는다
   });
 
@@ -85,7 +85,7 @@ describe("대화창 [보고서]: 고른 답으로 만든 보고서", () => {
       { ...report, content: { ...report.content, analysis: [{ text: "서울이 부산보다 많습니다." }] } },
       new Date(),
     );
-    expect(html).toContain('<h2>분석</h2><ul class="lines"><li>서울이 부산보다 많습니다.</li></ul>');
+    expect(html).toContain('<h2>비교 · 분석</h2><ul class="lines"><li>서울이 부산보다 많습니다.</li></ul>');
   });
 
   it("결과마다 적용 조건 · 수치 표를 싣고, 핵심 수치는 추이면 마지막 해 · 순위면 1위", () => {
