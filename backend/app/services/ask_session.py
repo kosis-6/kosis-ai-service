@@ -40,6 +40,7 @@ from app.services import (
     qa,
     question_clarify,
     refusal,
+    rephrase,
     search_llm,
     substitute,
     timeref,
@@ -52,8 +53,8 @@ from app.services.hcx_client import RATE_LIMIT_CODE, HcxClient, HcxError
 from app.services.josa import josa
 from app.services.memory_cache import MISSING, MemoryCache
 from app.services.observability.log_redaction import mask, redact
+from app.services.qa.patterns import CAUSE, SEX_SPLIT, SEX_TOTAL
 from app.services.qa.patterns import LATEST as LATEST_WORD
-from app.services.qa.patterns import SEX_SPLIT, SEX_TOTAL
 from app.services.reporting import reports
 from app.services.retrieval import search, table_check, table_guide
 
@@ -333,6 +334,20 @@ def complete_question(question: str) -> bool:
     )
 
 
+def _inherit_group(p: dict, prev: dict, kind: str | None) -> None:
+    """묶어 부른 지역을 이어받으면 묶음도 함께: 이름이 빠지면 한 덩어리가 아니라 지역마다 답한다"""
+    if not (name := prev.get("group")):
+        return
+    p["group"] = name
+    groups = copy.deepcopy(prev.get("groups"))
+    if kind in ("compare", "trend"):
+        p["groups"] = groups or [{"label": name, "members": list(prev["regions"])}]
+    elif groups and len(groups) > 1:
+        p["type"], p["groups"] = "compare", groups
+    else:
+        p["aggregate"] = "sum"
+
+
 def region_list_question(question: str) -> bool:
     """지표와 지역 단위 목록('구별' · '시도별' · '25개 구 중')을 함께 말한 질문은 연도가 없어도
     새 질문이다. 질문이 답의 모양(목록)을 스스로 정해 앞 질문의 모양을 이어받을 것이 없다.
@@ -407,6 +422,9 @@ def inherit(
     ):
         for key in KEEP_VIEW:
             p[key] = copy.deepcopy(prev.get(key))
+        if prev.get("open_end"):
+            # 앞 지표의 마지막 해(월별 자료가 있는 올해)를 그대로 쓰면 없는 해를 물은 것이 된다
+            p["year"] = p["end_year"] = None
         kind = p.get("type")
         if prev_sources.get("period") in ("user", "inherited"):
             s["period"] = "inherited"
@@ -427,6 +445,7 @@ def inherit(
     if s.get("regions") == "default" and kind != "rank" and prev.get("regions"):
         p["regions"] = list(prev["regions"])
         s["regions"] = "inherited"
+        _inherit_group(p, prev, kind)
     if kind == "rank" and question and p.get("level") == "시군구" and not said_region(question):
         p["sido"] = prev.get("sido") or sido_of(prev.get("regions") or [])
         if p["sido"]:
@@ -453,6 +472,8 @@ def inherit(
         elif kind == prev.get("type"):
             for key in ("year", "start_year", "end_year"):
                 p[key] = prev.get(key)
+            if prev.get("open_end"):
+                p["year"] = p["end_year"] = None
             s["period"] = "inherited"
     if question:
         survey_question = question
@@ -647,6 +668,63 @@ def pick_region(reply: str, options: list[str]) -> str | None:
         if len(found) == 1:
             return found[0]
     return None
+
+
+# 되물은 지역을 모두 고른 말: 나머지에는 보는 방식(비교 · 합계)과 요청 말만 남는다
+ALL_OF_THEM = re.compile(
+    r"(?<![가-힣])(?:둘|두\s*(?:곳|지역|군데|개)|양쪽|모두|전부|전체|각각|다)"
+    r"(?:\s*다)?(?:요|를|을|의|은|는|로|으로)?(?![가-힣])"
+)
+SHOW_WORDS = re.compile(
+    r"비교|차이|합계|합쳐서?|합친|합산|더해서?|더한|나란히|따로|같이|함께|그래프|차트|막대|표"
+    r"|인구\s*수?|값|수치|(?:보여|알려|말해|해)\s*(?:줘|주세요|줄래|서)?|해서|하고|해|로|으로|요|줘"
+    r"|의|를|을|은|는|좀"
+)
+
+
+def picks_all(reply: str) -> bool:
+    """되물은 지역 후보를 모두 고른 답인가 ('둘 다 비교해서' · '합계로' · '각각')"""
+    rest = ALL_OF_THEM.sub(" ", reply.strip())
+    chosen = rest != reply.strip() or qa.patterns.SUM_WORDS.search(reply) or "비교" in reply
+    return bool(chosen) and not re.sub(r"[\s.,!?]", "", SHOW_WORDS.sub(" ", rest))
+
+
+# 묶어 답한 지역을 한 곳씩 보려는 말
+APART = re.compile(
+    r"(?<![가-힣])(?:각각|각자|각\s*지역(?:별로?)?|따로(?:\s*따로)?|하나씩|한\s*곳씩"
+    r"|(?:지역|시도|시군구|구)\s*별로?|나눠서?|풀어서?)"
+)
+
+
+def members_apart(question: str, conditions: dict) -> dict | None:
+    """'수도권 인구' 뒤의 '각각 보여줘': 묶음을 풀어 지역마다 답할 조건. 그런 말이 아니면 None"""
+    regions = conditions.get("regions") or []
+    if not conditions.get("group") or len(regions) < 2 or conditions.get("region_share"):
+        return None
+    rest = APART.sub(" ", question)
+    if rest == question or re.sub(r"[\s.,!?]", "", SHOW_WORDS.sub(" ", rest)):
+        return None
+    c = {k: v for k, v in conditions.items() if k not in ("group", "groups", "aggregate")}
+    return {**c, "type": "trend" if c.get("type") == "trend" else "compare"}
+
+
+def members_together(question: str, conditions: dict) -> dict | None:
+    """나란히 견준 지역 뒤의 '합계로' · '합쳐서 보여줘': 지역들을 한 덩어리로 답할 조건"""
+    regions = conditions.get("regions") or []
+    if conditions.get("type") not in ("compare", "trend") or len(regions) < 2:
+        return None
+    if conditions.get("groups") or conditions.get("region_share"):
+        return None
+    if not qa.patterns.SUM_WORDS.search(question):
+        return None
+    rest = ALL_OF_THEM.sub(" ", SHOW_WORDS.sub(" ", question))
+    if re.sub(r"[\s.,!?]", "", qa.patterns.SUM_WORDS.sub(" ", rest)):
+        return None
+    named = (n for n, m in qa.REGION_GROUPS.items() if set(m) == set(regions))
+    name = next(named, None) or " + ".join(regions)
+    if conditions["type"] == "trend":
+        return {**conditions, "group": name, "groups": [{"label": name, "members": regions}]}
+    return {**conditions, "type": "value", "group": name, "aggregate": "sum"}
 
 
 COMPOSITION_REQUEST = re.compile(r"구성비|구성\s*으로|비중\s*으로")
@@ -920,6 +998,28 @@ def compare_region_changes(question: str, conditions: dict, changes: dict) -> di
     return {**changes, "regions": {"op": "add", "value": said}}
 
 
+# '송파구랑 비교하면 어디가 많아?'에서 지역을 뺀 말
+VERSUS_WORD = re.compile(
+    r"(?:비교|견주|견줘|차이|어디|어느|쪽|곳|누가|더|많|적|높|낮|크|커|작|큰|하면|아|어|나|지|보다"
+    rf"|{rephrase.ENDING})*"
+)
+VERSUS = re.compile(r"비교|견[주줘]|차이|보다|어디|어느|누가")
+
+
+def versus_changes(question: str, conditions: dict) -> dict | None:
+    """앞 답의 지역을 말한 지역과 견주는 말이면 지역을 더한 비교로. 다른 조건이 있으면 None"""
+    if conditions.get("type") not in ("value", "compare", "trend") or not VERSUS.search(question):
+        return None
+    if timeref.find(question) or periods.FULL_YEAR.search(question) or qa.extract_ages(question):
+        return None
+    if conditions.get("region_share") or re.search(r"남자|여자|남성|여성|남녀", question):
+        return None
+    rest, named = rephrase._leftover(question)
+    if named or not all(VERSUS_WORD.fullmatch(word) for word in rest):
+        return None
+    return compare_region_changes(question, conditions, {"type": "compare"})
+
+
 def out_of_range_period(changes: dict, state: dict) -> dict:
     """범위 밖이라 답하지 못한 연도 뒤 '있는 데까지만': 변경 추출은 끝 연도(자료 마지막 해)만
     준다. 앞 연도(2060)를 시작으로 이어받으면 2025~2060 기간이 되니, 끝 연도 한 해로 본다"""
@@ -1086,6 +1186,8 @@ GROUP_NOUN_BEFORE_RATIO = (
 GENERIC_GROUP_RATIO = re.compile(rf"^(?:남성|여성|남자|여자)?\s*{GROUP_NOUN_BEFORE_RATIO}")
 # 질문이 분모를 스스로 말하는 것 ("전체 가구 중", "서울 인구 중"): 직전 대상 안의 비율이 아니다
 OWN_BASE = re.compile(r"[가-힣]\s*(?:중에?서?|가운데)\s")
+# 나눈 분류와 세는 것을 함께 말한 비율 ('가구원수별 가구 비율'): 앞 대상의 비율이 아니다
+OWN_SHARE = re.compile(r"[가-힣]별\s*[가-힣]{2,}\s*(?:비율|비중|구성비)")
 
 
 def _with_demographics(term: str, conditions: dict) -> str:
@@ -1114,7 +1216,7 @@ def ratio_followup(question: str, state: dict) -> str | None:
     if c.get("type") not in ("value", "compare", "trend"):
         return None
     rest = AMONG.sub("", q).strip()
-    if OWN_BASE.search(rest):
+    if OWN_BASE.search(rest) or OWN_SHARE.search(rest):
         # "전체 가구 중 혼자 사는 집 비율은?": 분모를 질문이 말하므로 직전 대상(인구)을 붙이면
         # "총인구 중 전체 가구 중 … 비율"이 되어 분모를 잘못 읽는다. 변경 추출(HCX)에 맡긴다
         return None
@@ -1406,7 +1508,7 @@ async def split_talk(question: str, trace: dict) -> list[dict] | None:
     return reqs
 
 
-async def _talk_summary(state: dict, question: str, user_id: int | None):
+async def _talk_summary(state: dict, question: str):
     """대화 정리: 차트 없는 대화 전체 요약 글. 보고서(차트를 담은 PDF)는 '보고서'라고 했을 때
     보고서 에이전트가 만든다 (handle 의 report_router.wants → _agent_turn. 11/30 기능 정의)"""
     if not state.get("last"):
@@ -1526,7 +1628,7 @@ def source_text(last: dict) -> str | None:
     return "\n".join(["직전 답은 아래 통계표의 수치로 만들었습니다.", *dict.fromkeys(lines)])
 
 
-WHY_REQUEST = re.compile(r"(^|\s)왜(\s|[?.!~]|$|그래|그런|이래|죠|지\b)|이유|원인|때문|어째서")
+WHY_REQUEST = re.compile(rf"(^|\s)왜(\s|[?.!~]|$|그래|그런|이래|죠|지\b)|이유|{CAUSE}|때문|어째서")
 NO_CAUSE = "원인이나 정책 효과는 통계 수치만으로 판단할 수 없어 수치 변화만 보여드립니다."
 
 
@@ -1547,6 +1649,20 @@ def table_question(question: str) -> bool:
         and not indicators.find_in_text(question)
         and not source_request(question)
     )
+
+
+TABLES_WANTED = re.compile(
+    r"통계\s*표(?:들|목록)?\s*(?:를|을|가|는|은|도|만|로|좀)?\s*"
+    r"(?:좀\s*)?(?:찾|있|알려|보여|추천|목록|뭐|무엇|어떤|몇|주소|링크|[?.!]*$)"
+    r"|(?:어느|무슨|어떤)\s*통계\s*표"
+    r"|(?:통계|자료|데이터)\s*(?:는|은|를|을|표는)?\s*어디(?:서|에서|에|로)?\s*"
+    r"(?:가면\s*)?(?:볼|보|찾|확인|나와|나오|있)"
+)
+
+
+def wants_table_list(question: str) -> bool:
+    """값이 아니라 통계표 자체를 찾아 달라는 말인가 ('인구총조사 통계표 찾아줘')"""
+    return bool(TABLES_WANTED.search(question)) and not source_request(question)
 
 
 def summary_text(last: dict, question: str) -> str:
@@ -1725,9 +1841,7 @@ async def _sure_rule(state: dict, question: str) -> str | None:
     return None
 
 
-async def _restated(
-    state: dict, question: str, user_id: int | None
-) -> tuple[dict, dict, str | None] | None:
+async def _restated(state: dict, question: str) -> tuple[dict, dict, str | None] | None:
     """FOLLOW_RESTATE: LLM 복원 → 코드 확인 → 복원 문장을 새 질문 경로로.
     복원을 쓸 수 없으면 None: 호출한 _turn 이 기존 경로(코드 규칙 + 변경 추출)로 이어 간다.
     새 말만 새 질문으로 보내면 직전 대화를 잃는다 ("2020년은?")"""
@@ -1751,7 +1865,7 @@ async def _restated(
         return None
     if outcome == REPORT:
         flow.add("이어 묻기 판단", REPORT, r.get("why") or "지금까지의 답을 묶어 달라는 말")
-        return await _talk_summary(state, question, user_id)
+        return await _talk_summary(state, question)
     if outcome == "unclear":
         r = {**r, "relation": "unclear"}
     relation, restored, note = verify_restate(r, state["conditions"], question)
@@ -2073,9 +2187,7 @@ async def _new(
                 parsed["type"] = "value"
         return parsed
 
-    if refused := await table_guide.off_domain_early(question):
-        flow.add("범위 검사", refused.get("status"), "인구 통계에 없는 주제 (질문 이해 전에 거절)")
-        refused["request_type"], refused["question"] = NEW, question
+    if refused := await _off_domain(question):
         return refused, {}, None
     _prefetch(question)
     res = await qa.ask(question, adjust=adjust)
@@ -2149,6 +2261,12 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     parsed = res.get("parsed") or {}
     if res.get("clarification") or res.get("status") in table_guide.REFUSED:
         return None
+    if (
+        res.get("status") == "ok"
+        and {"year_of", "extreme"} & set(parsed.get("asked") or {})
+        and all(qa._year_text(r) for r in qa._leaves(res.get("result") or {}))
+    ):
+        return None  # 어느 해인지는 추이 답이 이미 찾았다
     trace = res.get("trace") or {}
     ranked_scope = composite.RANKED_SCOPE.search(question)
     # 값의 조건을 만족하는 지역을 묻는 말('…보다 많은 시도는')은 판별 LLM 없이 복합으로 본다:
@@ -2159,7 +2277,10 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
         # 지표의 정의에 든 말일 수 있다 ('전입이 전출보다 많은' = 순이동). 글자만으로 복합이라
         # 정하지 않고 아래 판별(LLM)에 맡긴다. 맞는 사전 순위 답을 버리고 같은 칸끼리 빼 0 을 냈다
         filter_scope = None
-    gated = ranked_scope or filter_scope
+    fixed = (
+        None if ranked_scope else await asyncio.to_thread(composite.fixed_plan, question, parsed)
+    )
+    gated = ranked_scope or filter_scope or fixed
     if not gated and not await composite.is_composite(question, trace):
         return None
     why = "값의 조건을 만족하는 지역을 물음" if filter_scope and not ranked_scope else ""
@@ -2167,8 +2288,11 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     flow.add("복합 판별", "복합", why[:120])
     sid = (state or {}).get("search_session") or table_guide.new_search_session()
     try:
-        found = _keep(await table_guide.find_tables(question, sid, None, None))
-        alt = await composite.answer(question, parsed, found, trace)
+        if fixed:
+            found = composite.dictionary_handoff(parsed["indicator"])
+        else:
+            found = _keep(await table_guide.find_tables(question, sid, None, None))
+        alt = await composite.answer(question, parsed, found, trace, fixed)
     except Exception as e:
         if composite.busy(e):
             raise
@@ -2383,6 +2507,112 @@ async def _movement(question: str, scope: str, user_id: int | None, told: str | 
     return await _movement_tables(question_clarify.merge_scope(question, scope), user_id, told)
 
 
+# 풀어 쓴 질문을 응답에 담아 두는 자리 (표 찾기 · 거절 이유 · 판정이 이 질문으로 본다)
+READ_AS = "read_as"
+INHERITED = "inherited"  # 앞 질문의 조건을 이어받아 답했나 (판정에 앞 질문을 함께 보인다)
+
+
+def talk_text(state: dict | None) -> str:
+    """앞 대화를 질문 풀어 쓰기에 보일 글 (바로 앞 질문 · 조건 · 답). 앞 답이 없으면 빈 글"""
+    last = (state or {}).get("last") or {}
+    if not state or not last.get("answer"):
+        return ""
+    recent = state.get("recent") or []
+    lines = [f"질문: {last.get('question') or (recent[-1] if recent else '')}"]
+    if (conditions := state.get("conditions") or {}).get("type"):
+        rows = state_text(conditions, state.get("sources") or {})
+        lines.append("조건: " + " · ".join(rows.splitlines()))
+    lines.append(f"답: {last_text(last)}")
+    return "\n".join(lines)
+
+
+# 앞 답에 더하거나 빼는 말: 앞 조건이 그대로 있어야 해서 변경 추출이 읽는다
+ADD_OR_DROP = re.compile(r"같이|함께|추가|더해|빼|제외|지워")
+
+
+def needs_reading(question: str, state: dict) -> bool:
+    """이어 묻는 말을 풀어 써야 하나. 바꿀 조건만 말했거나('2020년은?') 코드가 뜻을 정한 말이면
+    앞 조건을 고쳐 계산하고, 통계 이름과 조건을 분명히 말했으면 새 질문으로 읽는다"""
+    conditions = state["conditions"]
+    said = chart_views.condition_part(question) if chart_views.chart_shape(question) else question
+    if rephrase.bare_rate(question):
+        return True
+    if (
+        not said
+        or ADD_OR_DROP.search(question)
+        or rephrase.only_conditions(said)
+        or rephrase.plain(question)
+        or composition_request(question)
+        or ratio_followup(question, state)
+        or periods.month_reply(question)
+        or period_length_reply(question)
+        or periods.years_before_changes(question, conditions)
+        or versus_changes(question, conditions)
+    ):
+        return False
+    if qa.BIRTH_RATIO_OPPOSITE.get(conditions.get("indicator")) and (
+        BIRTH_RATIO_REVERSE_REPLY.fullmatch(question) or BIRTH_RATIO_COUNT_REPLY.fullmatch(question)
+    ):
+        return False
+    return not (
+        latest_changes(question, conditions)
+        or recent_trend_reply(question, conditions)
+        or order_changes(question, conditions)
+        or rank_scope_changes(question, conditions)
+        or age_only_changes(question, conditions)
+        or region_split_changes(question, conditions)
+        or region_only_changes(question, conditions)
+    )
+
+
+async def _as_read(
+    reading: rephrase.Reading, state: dict | None, user_id: int | None
+) -> tuple[dict, dict, str | None]:
+    """풀어 쓴 질문으로 답한다. 이어 묻는 말이면 말하지 않은 조건을 앞 대화에서 이어받는다"""
+    asked = reading.question
+    usable = bool(
+        state
+        and (state.get("last") or {}).get("status") == "ok"
+        and (state.get("conditions") or {}).get("type") not in (None, *ask_conditions.NO_CONDITIONS)
+    )
+    before = state if reading.followup and usable else None
+    if measures := await asyncio.to_thread(qa.separate_measures, asked):
+        res, sources, notice = await _separate_measures(asked, measures, before, user_id)
+    else:
+        res, sources, notice = await _new(asked, before)
+    res["request_type"] = CHANGE if reading.followup else NEW
+    res["question"] = res[READ_AS] = asked
+    return res, sources, notice
+
+
+async def _new_as_read(
+    question: str, state: dict | None, user_id: int | None
+) -> tuple[dict, dict, str | None]:
+    """앞 조건을 이어받지 않는 질문. 일상 말이거나 앞 답에 기대는 말이면 먼저 풀어 쓴다"""
+    if wants_table_list(question):
+        return await _find_tables(question, state, user_id)
+    if not await asyncio.to_thread(_says_statistics, question):
+        if refused := await _off_domain(question):
+            return refused, {}, None
+        if reading := await rephrase.read(question, talk_text(state)):
+            return await _as_read(reading, state, user_id)
+    return await _new(question, None)
+
+
+async def _off_domain(question: str) -> dict | None:
+    """인구 통계에 없는 주제면 표를 찾지 않고 바로 답한 거절"""
+    if refused := await table_guide.off_domain_early(question):
+        why = "인구 통계에 없는 주제 (질문 이해 전에 거절)"
+        flow.add("범위 검사", refused.get("status"), why)
+        refused["request_type"], refused["question"] = NEW, question
+    return refused
+
+
+def _says_statistics(question: str) -> bool:
+    """볼 통계를 스스로 분명히 말했나"""
+    return rephrase.plain(question) or wants_other_statistics(question)
+
+
 async def _find_tables(question: str, state: dict | None, user_id: int | None):
     sid = (state or {}).get("search_session") or table_guide.new_search_session()
     found = await table_guide.find_tables(question, sid, None, user_id)
@@ -2532,8 +2762,21 @@ async def _turn(
     if pending and pending.get("missing") == "region":
         if picked := pick_region(question, pending.get("options") or []):
             conditions = ask_conditions.replace_region(
-                state["conditions"], pending.get("region"), picked
+                state["conditions"], pending.get("region"), [picked]
             )
+            res = await _answer(conditions)
+            res["request_type"] = REPLY
+            return res, {**state["sources"], "regions": "user"}, None
+        options = pending.get("options") or []
+        if len(options) > 1 and picks_all(question):
+            conditions = ask_conditions.replace_region(
+                state["conditions"], pending.get("region"), options
+            )
+            if qa.patterns.SUM_WORDS.search(question):
+                conditions["aggregate"] = "sum"
+            elif conditions.get("type") == "value" and conditions.get("aggregate") != "sum":
+                conditions["type"] = "compare"
+            flow.add("되묻기 답", "모두", ", ".join(options))
             res = await _answer(conditions)
             res["request_type"] = REPLY
             return res, {**state["sources"], "regions": "user"}, None
@@ -2586,7 +2829,7 @@ async def _turn(
         flow.add("지역만 말함", "되묻기", "이어 갈 조건이 없어 볼 통계를 묻는다")
         return _ask_indicator(*only), {}, None
     if not usable:
-        return await _new(question, None)
+        return await _new_as_read(question, state, user_id)
 
     has_talk_request = not _talk_split_inner.get() and talk_summary_words(question)
     if not has_talk_request and await asyncio.to_thread(wants_other_statistics, question):
@@ -2608,6 +2851,15 @@ async def _turn(
         res = await _answer(aged)
         res["request_type"] = CHANGE
         return res, state["sources"], None
+
+    if (state.get("last") or {}).get("status") == "ok":
+        apart = members_apart(question, state["conditions"])
+        if regrouped := apart or members_together(question, state["conditions"]):
+            did = "묶음 풀기" if apart else "한 덩어리로"
+            flow.add("후속 질문", did, ", ".join(regrouped["regions"]))
+            res = await _answer(regrouped)
+            res["request_type"] = CHANGE
+            return res, state["sources"], None
 
     if switched := await asyncio.to_thread(survey_switch, question, state["conditions"]):
         res = await _answer(switched)
@@ -2644,7 +2896,7 @@ async def _turn(
             # 말)도 대화 정리로 읽는다. LLM 은 정리 + 질문을 나누는 데만 쓴다
             wants, asks = whole, []
         if wants and not asks:
-            res, sources, notice = await _talk_summary(state, question, user_id)
+            res, sources, notice = await _talk_summary(state, question)
             res.setdefault("trace", {}).update(split_trace)
             return res, sources, notice
         if wants and asks:
@@ -2661,11 +2913,8 @@ async def _turn(
     if asked_why and state["last"].get("summary"):
         text = f"{NO_CAUSE}\n{answer_summary.text(state['last']['summary'])}"
         return _reuse(state, text, state["last"].get("chart"), SUMMARY), state["sources"], None
-    if (
-        view is None
-        and get_settings().follow_restate
-        and not (has_last and summary_request(question))
-    ):
+    read_followup = view is None and not (has_last and summary_request(question))
+    if read_followup and get_settings().follow_restate:
         # 이어 묻기 LLM 복원: 아래 코드 규칙(비율 후속 · 구별로 · 지역만 · 구성비 · 사람 수)
         # 과 변경 추출(FOLLOW_SYSTEM) 대신 LLM이 완전한 질문으로 복원하고 새 질문 경로로 간다.
         # 복원을 쓸 수 없으면(None) 아래 기존 경로로 이어 간다.
@@ -2673,8 +2922,23 @@ async def _turn(
         rule = await _sure_rule(state, question) if get_settings().follow_sure_rules else None
         if rule:
             flow.add("이어 묻기 판단", "규칙", f"{rule} 규칙이 잡음 → LLM 복원 건너뜀")
-        elif (restated := await _restated(state, question, user_id)) is not None:
+        elif (restated := await _restated(state, question)) is not None:
             return restated
+    if (
+        read_followup
+        and not by_sex
+        and not region_only
+        and await asyncio.to_thread(needs_reading, question, state)
+        and (
+            reading := await rephrase.read(
+                question,
+                talk_text(state),
+                str(state["conditions"].get("indicator") or ""),
+                state["conditions"].get("end_year") or state["conditions"].get("year"),
+            )
+        )
+    ):
+        return await _as_read(reading, state, user_id)
     if view is None and (asked := await asyncio.to_thread(ratio_followup, question, state)):
         flow.add("비율 후속 질문", "새 질문으로", asked)
         res, sources, notice = await _new(
@@ -2682,7 +2946,7 @@ async def _turn(
         )
         res["request_type"], res["question"] = CHANGE, asked
         return res, sources, notice
-    if view is None and not (has_last and summary_request(question)):
+    if read_followup:
         trace: dict = {}
         reverse_birth_ratio = qa.BIRTH_RATIO_OPPOSITE.get(state["conditions"].get("indicator"))
         if reverse_birth_ratio and BIRTH_RATIO_REVERSE_REPLY.fullmatch(question):
@@ -2696,8 +2960,14 @@ async def _turn(
             delta = _change({"year": int(year_reply[1])})
             flow.add("후속 질문", "연도 변경", f"{year_reply[1]}년")
         elif latest := latest_changes(question, state["conditions"]):
-            delta = {"request_type": CHANGE, "changes": latest, "chart": None, "unclear": None}
+            delta = _change(latest)
             flow.add("후속 질문", "최신 자료로", "자료 마지막 해")
+        elif before := periods.years_before_changes(question, state["conditions"]):
+            delta = _change(before)
+            flow.add("후속 질문", "N년 전과 비교", f"{before['start_year']}년부터")
+        elif versus := await asyncio.to_thread(versus_changes, question, state["conditions"]):
+            delta = _change(versus)
+            flow.add("후속 질문", "비교 지역 더함", ", ".join(versus["regions"]["value"]))
         elif months := periods.month_reply(question):
             delta = _change(months)
             flow.add("후속 질문", "달 변경", str(months))
@@ -2716,7 +2986,7 @@ async def _turn(
             label = ", ".join(indicators.age_label(band) for band in ages["ages"])
             flow.add("후속 질문", "연령 변경", label)
         elif composition_request(question):
-            delta = parse_delta('{"request_type": "change", "changes": {"type": "composition"}}')
+            delta = _change({"type": "composition"})
         elif split := await asyncio.to_thread(region_split_changes, question, state["conditions"]):
             delta = _change(split)
         elif region_only := region_only or await asyncio.to_thread(
@@ -2740,7 +3010,7 @@ async def _turn(
                 delta["request_type"] = NEW
             if delta["request_type"] == REPORT and has_last:
                 flow.add("후속 질문", REPORT, "지금까지의 답을 묶어 달라는 말")
-                return await _talk_summary(state, question, user_id)
+                return await _talk_summary(state, question)
             if (
                 delta["request_type"] == CHANGE
                 and "indicator" not in delta["changes"]
@@ -2811,6 +3081,7 @@ async def _turn(
                     delta["changes"] = period
                     flow.add("후속 질문", "범위 밖 뒤 기간", f"{period['year']}년 한 해")
         recent = None
+        read_months = delta["request_type"] == CHANGE
         if delta["request_type"] != NEW and not names_indicator(question, {}):
             anchor = next((r for r in timeref.find(question) if r["kind"] == "span_until"), None)
             recent = periods.recent_years(question) if not anchor else None
@@ -2833,11 +3104,9 @@ async def _turn(
                 elif year:
                     changes["year"] = year
                 delta.update(request_type=CHANGE, unclear=None, changes=changes)
-            if not (anchor or recent) and (months := qa.months_asked(question)):
-                # 변경 추출 칸에는 달이 없다: 새 질문처럼 코드가 읽은 달을 바꾼다 ('부산 12월은?')
-                delta["changes"] = {**(delta.get("changes") or {}), "months_each": months}
-        elif delta["request_type"] == CHANGE and (months := qa.months_asked(question)):
-            # 지표와 달을 함께 말한 이어 묻기 ('출생아 수 3월은?'): 지표는 변경 추출이, 달은 코드가
+            read_months = not (anchor or recent)
+        if read_months and (months := qa.months_asked(question)):
+            # 변경 추출에 없는 월 조건은 질문에서 읽어 넣는다.
             delta["changes"] = {**(delta.get("changes") or {}), "months_each": months}
         if delta["unclear"]:
             return _unclear(state, delta["unclear"]), state["sources"], None
@@ -2969,7 +3238,9 @@ def other_subject_question(question: str, conditions: dict) -> str | None:
 def report_text(content: dict) -> str:
     """보고서 content(report_writer.write)를 답 글로"""
     lines = [content.get("title") or reports.DEFAULT_TITLE]
-    for name, key in (("요약", "summary"), ("분석", "analysis")):
+    if overall := " ".join(s["text"] for s in content.get("overview") or [] if s.get("text")):
+        lines += ["", "전체 요약", overall]
+    for name, key in (("주요 결과", "summary"), ("비교 · 분석", "analysis")):
         if said := [s["text"] for s in content.get(key) or [] if s.get("text")]:
             lines += ["", name, *[f"- {t}" for t in said]]
     if limits := [x for x in content.get("limits") or [] if x]:
@@ -2994,7 +3265,7 @@ async def _talk_and_ask(
     said = question
     for part in asks:
         said = said.replace(part, " ")
-    summary_res, _, _ = await _talk_summary(state, " ".join(said.split()), user_id)
+    summary_res, _, _ = await _talk_summary(state, " ".join(said.split()))
     asked = " ".join(asks)
     flow.add("후속 질문", "정리 + 질문", asked)
     token = _talk_split_inner.set(True)
@@ -3062,6 +3333,7 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
             parsed = asked_by_name(res.get("question") or question, parsed)
         found = res.get("tables")
         last = {
+            "question": res.get("question") or question,
             "status": res.get("status"),
             "answer": res.get("answer") or "",
             "sources": [],
@@ -3098,6 +3370,7 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
         if conditions.get("sido") == unconfirmed:
             conditions.pop("sido")
     last = {
+        "question": asked,
         "status": res.get("status"),
         "answer": res.get("answer") or "",
         "sources": res.get("sources") or [],
@@ -3149,6 +3422,10 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
         if await _cross_dynamic(res, state, asked, user_id):
             return
         res["status"] = "unknown_indicator"
+    if (res.get("status") in table_guide.SEARCH_INSTEAD or ungrounded(res)) and (
+        await _share_from_tables(res, asked, user_id)
+    ):
+        return
     if res.get("status") in table_guide.SEARCH_INSTEAD:
         sid = (state or {}).get("search_session") or table_guide.new_search_session()
         kind, trace, parsed = res.get("request_type"), res.get("trace") or {}, res.get("parsed")
@@ -3201,6 +3478,44 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
     if searchable_after(res) and await _search_after(res, state, asked, user_id, searched):
         return
     await _attach_cards(res, asked)
+
+
+async def _share_from_tables(res: dict, asked: str, user_id: int | None) -> bool:
+    """사전에 없는 대상이 한 지역에서 차지하는 비중: 통계표에서 지역마다 수를 내어 나눈다.
+    내지 못하면 False (하던 대로 표를 찾는다)"""
+    parsed = res.get("parsed") or {}
+    plain = await asyncio.to_thread(qa.region_share.as_count, asked, parsed)
+    if plain is None:
+        return False
+    question, counted, share = plain
+    trace: dict = {}
+    try:
+        sid = table_guide.new_search_session()
+        found = _keep(await table_guide.find_tables(question, sid, None, user_id))
+        computed = await dynamic_indicator.compute_from_handoff(question, counted, found, trace)
+        result = (computed or {}).get("result") or {}
+        leaves = qa._leaves(result)
+        of = [await asyncio.to_thread(qa.region_share.of_values, x, share) for x in leaves]
+        shared = next(filter(None, of), None)
+    except Exception:
+        logger.exception("통계표 값으로 지역 비중 계산 실패")
+        return False
+    if shared is None:
+        flow.add("지역 비중", "못 함", question)
+        return False
+    flow.add("지역 비중", "ok", f"{question} → {shared['indicator']}")
+    answer = f"{qa.summary(shared)}\n\n{qa.render(shared)}".strip()
+    shown = dict(computed.get("parsed") or counted)
+    if len(names := shown.get("indicators") or []) > (at := of.index(shared)):
+        # 같은 수를 지역마다 따로 낸 계획이다: 이어 묻기에는 쓴 수 하나의 조건만 남긴다
+        shown = dict((shown.get("measure_conditions") or {}).get(names[at]) or shown)
+        shown["indicators"] = None
+    shown["region_share"] = share
+    shown["type"] = "compare" if len(share["parts"]) > 1 else "value"
+    shown["regions"] = [m for p in share["parts"] for m in p["members"]]
+    new = {**computed, "answer": answer, "result": shared, "parsed": shown, "trace": trace}
+    await _replace_answer(res, {**new, "sources": qa.sources(shared)}, asked, sid=sid)
+    return True
 
 
 def _tables_first(res: dict) -> bool:
@@ -3804,6 +4119,37 @@ def _disclosed_left_out(res: dict, verdict: dict) -> bool:
     return any(indicators._norm(s) and indicators._norm(s) in said for s in spans)
 
 
+TOP_ASKED = re.compile(r"(?:가장|제일|최고|최다|최저|최소)|1\s*위|꼴찌")
+
+
+def _told_top(res: dict, shown: str, verdict: dict) -> bool:
+    """가장 높은(낮은) 곳을 물었고 첫 문장이 그곳을 말했는데, 나머지 순위를 함께 보였다고 걸었나"""
+    ranking = (res.get("result") or {}).get("ranking") or []
+    if verdict.get("reason") != "형태가 다름" or len(ranking) < 2 or not TOP_ASKED.search(shown):
+        return False
+    first = (res.get("answer") or "").split("입니다", 1)[0]
+    return str(ranking[0].get("region") or "") in first
+
+
+def _told_latest(res: dict, shown: str, verdict: dict) -> bool:
+    """시점을 말하지 않은 질문에 최신 자료로 답했는데 기간이 다르다고 걸었나"""
+    if verdict.get("reason") != "기간이 다름" or qa.patterns._says_year(shown):
+        return False
+    spans = (qa.patterns.SPAN, qa.patterns.SINCE, qa.patterns.RECENT, VIEW_ASK)
+    if any(p.search(shown) for p in spans) or timeref.find(shown):
+        return False
+    years = [p.get("year") for p in answer_judge.leaves(res.get("result") or {})]
+    return bool(years) and all(y and y >= timeref.data_end() for y in years)
+
+
+def _told_apart(res: dict, verdict: dict) -> bool:
+    """합칠 수 없는 지표를 묶음('영남 합계출산율')으로 물어 지역마다 답했는데, 묶음 하나의 값이
+    없다고 걸었나"""
+    if verdict.get("reason") not in ("계산이 빠짐", "형태가 다름"):
+        return False
+    return any(p.get("apart") for p in answer_judge.leaves(res.get("result") or {}))
+
+
 def _disclosed_missed(res: dict, verdict: dict) -> bool:
     """판정 '다시'가 짚은 빠진 것이 계산하지 못했다고 답 끝에 밝힌 지표인가"""
     spans = (res.get("result") or {}).get("missed") or []
@@ -3852,6 +4198,17 @@ def changed_for_judge(before: dict, after: dict, changed: set[str], said: dict) 
     return sorted(set(changed) | form)
 
 
+def asked_before(state: dict) -> str:
+    """판정에 보일 앞 질문. 그것도 이어 물은 짧은 말('합계출산율은?')이면 이어받은 조건을 붙인다:
+    말만 보이면 지역 · 기간이 어디서 왔는지 몰라 '묻지 않은 기간으로 답함'으로 건다"""
+    last, c = state["recent"][-1], state.get("conditions") or {}
+    if "inherited" not in (state.get("sources") or {}).values():
+        return last
+    view = {"trend": " 추이", "rank": " 순위", "composition": " 구성비"}.get(c.get("type"), "")
+    read = inherited_question(c)
+    return f"{last} (= {read}{view})" if read else last
+
+
 def judge_question(res: dict, state: dict | None, question: str) -> tuple[str, str]:
     """판정에 보여 줄 질문 · 다시 계산에서 찾을 질문.
     새 질문은 둘 다 그 질문. 되묻기에서 통계표를 골랐으면 판정에 고른 것도 보인다.
@@ -3860,13 +4217,24 @@ def judge_question(res: dict, state: dict | None, question: str) -> tuple[str, s
     조건으로 만든 질문(search_question).
     짧은 말('부산은?')로 찾으면 앞 조건을 잃는다"""
     asked = res.get("question") or question
-    recent = (state or {}).get("recent") or []
+    recent = [asked_before(state)] if (state or {}).get("recent") else []
+    if read := res.get(READ_AS):
+        before = f"{recent[-1]} → 이어서: " if recent and res.get("request_type") == CHANGE else ""
+        return f"{before}{question} (풀어 쓴 질문: {read})", read
+    if res.get(INHERITED) and recent and asked == question:
+        # 통계 이름만 말한 질문('합계출산율은?')에 앞 질문의 지역 · 기간을 이어받아 계산했다
+        searched = res.get("search_question") or inherited_question(res.get("parsed") or {})
+        return f"{recent[-1]} → 이어서: {question}", searched or question
     if restated := res.get("follow_restated"):
         # 다른 지표 이어 묻기('이혼은?'): 앞 대화의 지역 · 기간을 붙여 계산했다. 말만 보이면 판정이
         # "단순히 건수를 물었는데 기간 변화로 답함"으로 막는다
         return (f"{recent[-1]} → 이어서: {question}" if recent else restated), restated
     if chosen := res.get(TABLE_CHOICE):
         return f"{asked} → 이어서: {chosen}", asked
+    if res.get("request_type") == REPLY and recent and asked == question:
+        # 되묻기에 고른 말('광역시')만 있으면 무엇을 물었는지 모른다
+        searched = inherited_question(res.get("parsed") or {})
+        return f"{recent[-1]} → 되물어 고른 조건: {question}", searched or question
     if res.get("request_type") != CHANGE or asked != question:
         return asked, asked
     shown = f"{recent[-1]} → 이어서: {question}" if recent else question
@@ -4050,10 +4418,8 @@ def _fix_cells(res: dict, tbl_id: str, missing: str) -> list[str]:
     return out
 
 
-def repick_blocked(res: dict, verdict: dict) -> str | None:
-    """repick 을 아예 하지 않을 답 → 이유. 여러 지표 · 복합 답은 표 하나로 다시 계산하면 나머지
-    지표가 사라진다. 계산이 필요한 지적은 칸만 바꿔서 고칠 수 없다 (칸 이름에 그 말이 있으면 예외는
-    repick_cells 가 본다)"""
+def repick_blocked(res: dict) -> str | None:
+    """여러 지표 · 복합 답은 표 하나로 다시 계산하면 나머지 지표가 사라진다."""
     parsed = res.get("parsed") or {}
     if (
         (res.get("result") or {}).get("split_by") == "indicator"
@@ -4093,7 +4459,7 @@ async def repick_cells(
       fits    값 종류 · 주제가 맞음 ('대상이 다름'일 때 repick 조건). 판정 지적이 그 표의 칸에
               닿으면 주제는 맞다고 본다
       blocked 여러 지표 · 복합 답, 또는 계산이 필요한 판정 지적 → repick 안 함"""
-    if why_not := repick_blocked(res, verdict):
+    if why_not := repick_blocked(res):
         return {"cells": False, "fits": True, "blocked": why_not, "by": why_not}
     picked = repick_target(res, found)
     if picked is None:
@@ -4484,7 +4850,7 @@ def failed_retryable(res: dict) -> str | None:
     came = ((res.get("trace") or {}).get("refusal") or {}).get("from")
     if not (status == FROM_TABLES or (status == "partial_match" and came == FROM_TABLES)):
         return None
-    if repick_blocked(res, {}):
+    if repick_blocked(res):
         return None
     found = _found_now.get()
     if agent_action.picked_candidate(found) is None:
@@ -4575,6 +4941,18 @@ async def _judged(res: dict, state: dict | None, question: str, user_id: int | N
         # 아니라 밝힌 대안이다
         flow.add("답 판정", "대안 답변", f"판정 이유 '{first['reason']}'는 밝히고 바꾼 조건")
         record["disclosed_change"] = True
+        return
+    if first["verdict"] == "retry" and _told_top(res, shown, first):
+        flow.add("답 판정", "통과로 봄", "물은 1위를 첫 문장에 답하고 나머지 순위를 함께 보임")
+        record["overruled"] = "top"
+        return
+    if first["verdict"] == "retry" and _told_latest(res, shown, first):
+        flow.add("답 판정", "통과로 봄", "시점을 말하지 않은 질문에 최신 자료로 답함")
+        record["overruled"] = "latest"
+        return
+    if first["verdict"] == "retry" and _told_apart(res, first):
+        flow.add("답 판정", "통과로 봄", "묶음 하나로 합칠 수 없는 지표라 지역마다 답함")
+        record["overruled"] = "apart"
         return
     if first["verdict"] == "retry" and _disclosed_left_out(res, first):
         # 범위 밖 지표: 표를 찾지 않고 빼고 답 끝에 밝혔다. 다시 찾아도 범위 밖이다
@@ -4860,10 +5238,13 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
 def _exact_over_alternative(res: dict, computed: dict | None) -> bool:
     """사전 답은 물은 조건 그대로 값을 냈는데 다른 표는 조건을 바꿔서야(대안 답변) 값을 냈는가.
     그러면 사전 답을 둔다 ('중년층 인구': 사전 40~64세 값 · 표 40~59세 대안).
-    물은 칸이 아닌 다른 칸의 사전 값은 물은 조건 그대로가 아니다 ('혼인 귀화자' → 귀화자 전체)"""
+    물은 칸이 아닌 다른 칸('혼인 귀화자' → 귀화자 전체)이나 다른 사람들('장애인 인구' → 총인구)의
+    사전 값은 물은 조건 그대로가 아니다"""
+    parsed = res.get("parsed") or {}
     return (
         res.get("status") == "ok"
-        and not (res.get("parsed") or {}).get("other_cell")
+        and not parsed.get("other_cell")
+        and parsed.get("ungrounded_by") != qa.correction.OTHER_PEOPLE_ASKED
         and not substitute.common_change(res.get("result"))
         and (computed or {}).get("status") == "ok"
         and bool(substitute.common_change((computed or {}).get("result")))
@@ -5207,7 +5588,11 @@ async def _axis_rank(asked: str, parsed: dict, trace: dict) -> dict | None:
     spec = indicators.spec(parsed.get("indicator") or "")
     if not spec or spec.get("method") != "lookup":
         return None
-    q = {**parsed, "regions": parsed.get("regions") or ["전국"], "dynamic_spec": None}
+    q = {
+        **parsed,
+        "regions": parsed.get("regions") or ["전국"],
+        "dynamic_spec": None,
+    }
     step: dict = {"dynamic": []}
     for src in spec.get("sources") or []:
         try:
@@ -5290,7 +5675,9 @@ def _same_dictionary_table(parsed: dict, computed: dict | None, found: dict | No
         picked.append(context.get("tbl_id"))
     elif found:
         picked += [r.get("tbl_id") for r in (found.get("recommendations") or [])[:1]]
-    return next((t for t in picked if t and t in tables), None)
+    used = [t for t in picked if t]
+    # 다른 표의 수를 사전 표의 수로 나눈 답('장애인 인구 ÷ 총인구')은 사전 답과 같은 계산이 아니다
+    return used[0] if used and set(used) <= tables else None
 
 
 def _attach_figure(res: dict) -> None:
@@ -5333,6 +5720,7 @@ async def handle(
     """listed=False: 지난 대화 목록에 남기지 않는다 (보고서 에이전트가 따로 조회할 때).
     chart_view: 로그인하지 않은 화면이 보낸 마지막 차트의 보기 (로그인하면 저장한 보기를 읽는다)"""
     sid = session_id or new_id()
+    said, question = question, indicators.spell_out_regions(question)
     steps = flow.start()
     calls = llm_calls.start()
     understand_merged.start()
@@ -5366,12 +5754,19 @@ async def handle(
         res, sources, notice = await _turn(state, question, selections, user_id)
         talk = res.get("talk_summary")
         asked = talk["asked"] if talk else question
+        read_as = res.get(READ_AS)
+        meant = read_as or asked
         read = res.pop(CHART_READ, None)
-        await _attach_tables(res, state, asked, user_id)
-        await refusal.finalize(res, asked)
-        if res.get("status") == "no_joint_table" and (each := await _each_instead(res, asked)):
+        await _attach_tables(res, state, meant, user_id)
+        await refusal.finalize(res, meant)
+        if res.get("status") == "no_joint_table" and (each := await _each_instead(res, meant)):
             res, sources = each, each.get("sources") or {}
+        if read_as:
+            res[READ_AS] = read_as  # 답을 통계표에서 다시 만들면 지워진다
+        res[INHERITED] = "inherited" in sources.values()
         await _judged(res, state, asked, user_id)
+        res.pop(READ_AS, None)
+        res.pop(INHERITED, None)
         if res.get("status") in UNCOMPUTED:
             computing = [c for c in calls if c.get("stage") not in AFTER_ANSWER_STAGES]
             if limited := llm_calls.last_rate_limit(computing):
@@ -5434,7 +5829,7 @@ async def handle(
         flow.add("최종 답", res.get("status"), f"{res.get('request_type') or ''} · {first_line}")
         res.setdefault("trace", {})["flow"] = list(steps)
         res["trace"]["llm_calls"] = list(calls)
-        await _save(sid, after, res, state, question, user_id, listed)
+        await _save(sid, after, res, state, said, user_id, listed)
     return res
 
 
