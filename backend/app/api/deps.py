@@ -10,7 +10,7 @@ from app.core.config import get_settings
 from app.core.db import get_session
 from app.core.security import decode_access_token
 from app.models.app import User
-from app.services import auth_sessions, users
+from app.services.accounts import auth_sessions, users
 
 logger = logging.getLogger(__name__)
 

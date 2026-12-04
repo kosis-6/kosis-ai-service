@@ -6,8 +6,9 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from app.core.config import get_settings
-from app.services import dialog, llm_pick, search
-from app.services import slots as slot_parser
+from app.services.ask import dialog
+from app.services.retrieval import llm_pick, search
+from app.services.retrieval import slots as slot_parser
 
 
 class State(TypedDict, total=False):
@@ -87,12 +88,11 @@ async def understand(s: State, config: RunnableConfig) -> dict[str, Any]:
 async def retrieve(s: State, config: RunnableConfig) -> dict[str, Any]:
     start = time.perf_counter()
     tables = await search.load_tables()
-    result = search.find(
-        tables, s["slots"], True, s.get("dense"), scope_by_llm=get_settings().llm_pick
-    )
+    slots = search.ground_target(s["slots"], tables)
+    result = search.find(tables, slots, True, s.get("dense"), scope_by_llm=get_settings().llm_pick)
     timings = trace_of(config).setdefault("timings", {})
     timings["search_ms"] = round((time.perf_counter() - start) * 1000)
-    return {"result": result}
+    return {"result": result, "slots": slots}
 
 
 async def review(s: State, config: RunnableConfig) -> dict[str, Any]:

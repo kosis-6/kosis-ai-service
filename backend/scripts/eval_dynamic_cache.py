@@ -7,7 +7,9 @@ from sqlalchemy import text
 
 from app.core.db import engine
 from app.core.stats_db import rows as stats_rows
-from app.services import dynamic_indicator, indicators, lookup, plan_cache
+from app.services.calculation import plan_cache
+from app.services.statistics import indicators, lookup
+from app.services.table_binding import dynamic_indicator
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data" / "measure" / "dynamic_cache_eval.json"

@@ -2,7 +2,7 @@
 
 표마다 지역 코드를 다르게 쓴다 (예전 코드 체계, 이름 경로만 같은 표 등). 표의 원래 지역 코드를
 기준 지역(mart.regions, 2008~2025 주민등록 기준) 코드로 잇는 줄을 region_code_map에 넣는다.
-서비스(app/services/lookup.py)는 이 대응이 있어야 그 표에서 지역 조건으로 값을 찾는다.
+서비스(app/services/statistics/lookup.py)는 이 대응이 있어야 그 표에서 지역 조건으로 값을 찾는다.
 
   preprocess.py   서비스 기본 표 20개: CSV에서 지역 목록을 읽어 build 스키마에 한 번에 만든다
   이 파일         그 밖에 적재한 표: catalog.stat_code(적재 때 저장한 분류 코드)에서 지역 목록을

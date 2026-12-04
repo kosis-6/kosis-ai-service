@@ -17,7 +17,7 @@ from pathlib import Path
 from sqlalchemy import text
 
 from app.core.db import engine
-from app.services import ask_session
+from app.services.ask import ask_session
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data" / "measure" / "chat_state.json"

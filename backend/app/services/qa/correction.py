@@ -3,18 +3,10 @@
 import re
 from datetime import date
 
-from app.services import (
-    agegroup,
-    cross_indicator,
-    indicators,
-    lookup,
-    monthref,
-    slots,
-    substitute,
-    timeref,
-)
-from app.services.josa import josa
-from app.services.qa import computing, grounding, measures, parsing, patterns, reading
+from app.services.calculation import cross_indicator
+from app.services.language import agegroup, monthref, timeref
+from app.services.language.josa import josa
+from app.services.qa import computing, grounding, measures, parsing, patterns, reading, region_share
 from app.services.qa.patterns import (
     AGE_SEX,
     AGE_STEP,
@@ -77,6 +69,24 @@ from app.services.qa.patterns import (
     YEAR,
     YEAR_ASKED,
 )
+from app.services.retrieval import slots
+from app.services.review import substitute
+from app.services.statistics import indicators, lookup
+
+SPAN_KINDS = ("recent", "span", "span_from", "span_until", "until_now", "vs_now")
+RANGE_YEARS = re.compile(r"(?:19|20)\d{2}\s*년?\s*[~∼–-]\s*(?:19|20)\d{2}\s*년")
+
+
+def _over_period(question: str, parsed: dict) -> bool:
+    start, end = parsed.get("start_year"), parsed.get("end_year")
+    refs = parsed.get("time_refs") or []
+    if not start:
+        return False
+    if any(ref.get("kind") in SPAN_KINDS for ref in refs):
+        return True
+    if SINCE.search(question):
+        return end is None or end > start
+    return bool(end and end > start and RANGE_YEARS.search(question))
 
 
 def _code_of(name):
@@ -123,6 +133,19 @@ def _age_axis(question, parsed, ages):
     if SEX_SPLIT.search(question):
         return None if SEX_TOTAL.search(question) else AGE_SEX
     return "age"
+
+
+def _asks_age_share(question, names, ages):
+    """총인구 중 한 연령대의 비율을 묻는가 ('부산 청년 인구 비율'). 사전에 이름이 있는 비율
+    (고령인구 비율)이나 다른 집단의 비율('30대 미혼 비율')은 아니다"""
+    if not names <= {"총인구"} or len(ages or []) != 1 or not PCT_ASK.search(question):
+        return False
+    text = SHARE_WORDS.sub(" ", question)
+    spans = [(a, b) for a, b, _ in agegroup.spans(text)]
+    spans += [(a, b) for a, b, _ in parsing.age_spans(text)]
+    for start, end in spans:
+        text = text[:start] + " " * (end - start) + text[end:]
+    return not OTHER_PEOPLE.search(text) and (not text.strip() or _only_plain_words(f"인구 {text}"))
 
 
 def _last_of_years(question, parsed, fix):
@@ -210,7 +233,7 @@ def correct(question, parsed, today=None):
     if kind == "other" and CAUSAL.search(question):
         fix("type", "causal", "원인·효과를 묻는 질문")
         kind = "causal"
-    elif kind == "other" and STATS_WORDS.search(question):
+    elif kind == "other" and (STATS_WORDS.search(question) or indicators.find_in_text(question)):
         kind = "compare" if len(parsed.get("regions") or []) > 1 else "value"
         if COMPOSITION_WORDS.search(question) and re.search(rf"남녀|{SEX_WORD}|연령", question):
             kind = "composition"
@@ -219,7 +242,7 @@ def correct(question, parsed, today=None):
             # 말('얼마나 줄었어')이면 추이다: 기간은 아래 규칙이 최근 6개 연도로 채운다
             kind = "trend"
         fix("type", kind, "통계를 묻는 질문")
-        if indicators.spec(parsed.get("indicator")) is None:
+        if indicators.spec(parsed.get("indicator")) is None and STATS_WORDS.search(question):
             parsed["unsupported"] = True
 
     ages = parsing.extract_ages(question)
@@ -329,6 +352,11 @@ def correct(question, parsed, today=None):
                 parsed.pop("unsupported", None)
         if not names and plain:
             names.add("총인구")
+        if _asks_age_share(population_question, names, ages):
+            names = {indicators.AGE_SHARE}
+            if kind == "composition":
+                kind = "value"
+                fix("type", kind, "한 연령대의 비율")
         name = parsing._pick_indicator(question, names)
         if name is None and len(measures.asked_indicators(question)) <= 1:
             if population := indicators.population_spec(question):
@@ -346,6 +374,10 @@ def correct(question, parsed, today=None):
                 # 질문 이해의 비율 읽기를 둔다 (근거 여부는 아래에서 따로 본다).
                 # 두 지표를 나눈 값이면 뒤의 _cross 가 그 계산으로 잇는다
                 pass
+            elif _narrower_name(question, parsed.get("indicator"), name):
+                names = {current} if current else set()
+                if not current:
+                    parsed["unsupported"] = True  # 사전에 없는 더 좁은 지표: 통계표에서 찾는다
             elif parsing.same_family(current, name) and not parsing.splits_after(question, name):
                 # 질문의 글자로 찾은 지표와 질문 이해가 고른 지표가 사전의 같은 묶음이다 ('혼자 사는
                 # 집' = 1인 가구 수의 별칭, 질문 이해는 1인 가구 비율): 같은 대상의 수와 비율 가운데
@@ -389,9 +421,13 @@ def correct(question, parsed, today=None):
             parsed.pop("ungrounded_by", None)
         if chosen == "총인구":
             if measures.population_modifier(population_question):
-                _hard_ungrounded(parsed, "인구에 수식어")
+                _hard_ungrounded(parsed, OTHER_PEOPLE_ASKED)
             elif kind in ("value", "trend", "compare", "composition"):
                 measures._fix_short_population_region(population_question, parsed, fix)
+        elif kind == "composition" and measures.population_modifier(parsed.get("indicator") or ""):
+            # 사전에 없는 이름이라도 '장애인 인구 비율'은 전체 인구의 구성이 아니다
+            _hard_ungrounded(parsed, OTHER_PEOPLE_ASKED)
+            parsed["unsupported"] = True
         chosen_spec = indicators.spec(chosen) if chosen else None
         if undone_pct and chosen_spec and lookup.kind_of(chosen_spec) == "count":
             _hard_ungrounded(parsed, "비율을 물었는데 건수 지표")
@@ -428,7 +464,9 @@ def correct(question, parsed, today=None):
         fix("type", "composition", "구성비 지표")
     elif kind == "composition" and not is_comp:
         population = sp is None or sp["name"] == "총인구"
-        if not (population and COMPOSITION_WORDS.search(question) and not ages):
+        if not population and patterns.SHARE_BY.search(question):
+            _hard_ungrounded(parsed, "지표를 한 분류로 나눈 구성비")
+        elif not (population and COMPOSITION_WORDS.search(question) and not ages):
             kind = "rank" if BY_REGION.search(question) else "value"
             fix("type", kind, "구성·비중을 묻지 않음")
             not_composition = True
@@ -597,7 +635,7 @@ def correct(question, parsed, today=None):
         fix("year", None, "연도를 말하지 않음 → 자료 마지막 해")
 
     regions = parsed.get("regions") or []
-    if len(regions) > 1 and not parsed.get("share_of"):
+    if len(regions) > 1:
         if parsed.get("type") == "value" and parsed.get("aggregate") != "sum":
             fix("type", "compare", "지역이 여럿인데 합계를 묻지 않음")
         elif (
@@ -606,6 +644,8 @@ def correct(question, parsed, today=None):
             and not parsed.get("group")
         ):
             fix("type", "value", "여러 지역의 합계를 물음")
+        elif parsed.get("type") == "compare" and _over_period(question, parsed):
+            fix("type", "trend", "기간 동안 여러 지역을 견줌")
 
     names = measures.asked_indicators(question)
     if (
@@ -653,6 +693,10 @@ def correct(question, parsed, today=None):
                 parsed["indicators"] = ["합계출산율", "출생아 수"]
                 parsed.setdefault("asked", {})["birth_pair"] = True
 
+    _sex_share(question, parsed, fix)
+    region_share.read(question, parsed, fix)
+    if parsed.get("group") and parsed.get("type") == "value" and not parsed.get("region_share"):
+        parsed["aggregate"] = "sum"  # 구성비로 읽었다가 값으로 고친 질문도 묶음 하나의 값
     _cross(question, parsed, fix)
     per_base = patterns.asks_per_base(question)
     if per_base and not parsed.get("cross") and not parsed.get("indicators"):
@@ -669,7 +713,7 @@ def correct(question, parsed, today=None):
         _hard_ungrounded(parsed, "순위 축이 지역이 아님")
     if housing := patterns.housing_population_condition(question):
         parsed["housing_condition"] = housing
-    _one_region_years(parsed, fix)
+    _one_region_years(question, parsed, fix)
     measures._scope_pairs(question, parsed, fix)
     if (
         (routes := _movement_routes(question))
@@ -825,11 +869,11 @@ def _movement_one_end(question):
     return None
 
 
-def _one_region_years(parsed, fix):
+def _one_region_years(question, parsed, fix):
     """두 연도 비교를 추이로 해석해 화면에도 기간을 표시한다. 지역이 여럿이면 지역별 추이로
     (끝 해 하나만 견주면 물은 시작 해가 말없이 빠진다)"""
     y0, y1 = parsed.get("start_year"), parsed.get("end_year")
-    if (
+    if not (
         parsed.get("type") == "compare"
         and len(parsed.get("regions") or []) >= 1
         and y0
@@ -839,10 +883,13 @@ def _one_region_years(parsed, fix):
         and not parsed.get("indicators")
         and not parsed.get("group")
     ):
+        return
+    years = {int(year) for year in patterns.YEAR_NUMBER.findall(question)}
+    years |= slots.short_years(question)
+    years.update(ref["year"] for ref in parsed.get("time_refs") or [] if ref.get("year"))
+    if {y0, y1} <= years:
         one = len(parsed["regions"]) == 1
         fix("type", "trend", f"{'한 지역' if one else '지역마다'}의 두 연도 비교는 그 기간의 추이")
-        # 판정 요약(answer_judge.describe)이 두 시점을 물어 추이로 답했다고 적는다: 없으면
-        # "두 시점을 물었는데 16개 연도로 답함"(기간이 다름)으로 막았다 (11/30 S-50 · S-21)
         parsed["two_points"] = [y0, y1]
 
 
@@ -937,12 +984,81 @@ def _keeps_rate_reading(question, reading, found):
     return bool(RATE_NAME.search(str(reading)))
 
 
+SEX_SAID = re.compile(r"남자|여자|남성|여성|남녀")
+
+
+def _narrower_name(question, reading, found):
+    """질문 이해가 읽은 이름이 글자로 찾은 지표보다 좁고 그 좁히는 말이 질문에 있나
+    ('유소년 인구 부양비'에서 찾은 '부양비'는 총부양비지만 읽은 이름은 유소년부양비)"""
+    reading = indicators._norm(reading or "")
+    if found == "총인구" or not reading:
+        return False
+    said = indicators._norm(question)
+    spec = indicators.spec(found) or {}
+    for alias in sorted({found, *(spec.get("aliases") or [])}, key=len, reverse=True):
+        name = indicators._norm(alias)
+        if not reading.endswith(name) or name not in said:
+            continue
+        extra = reading[: -len(name)]
+        if len(extra) < 2 or extra not in said or indicators.find_regions(extra):
+            return False
+        if re.search(r"\d", extra) or SEX_SAID.search(extra):
+            return False
+        # 수는 나이로 나눠 셀 수 있지만 비율 · 지수는 나이를 붙이면 다른 지표다
+        return lookup.kind_of(spec) != "count" or not agegroup.spans(extra)
+    return False
+
+
 def _about_births(parsed):
     name = indicators.canonical_name(parsed.get("indicator") or "") or ""
     return "출생" in name or name == REVERSE_BIRTH_SEX_RATIO
 
 
+# 전체 인구의 성별 비율만 말한 이름 ('여성 비율' · '총인구 중 남자 비율')
+SEX_SHARE = re.compile(
+    r"(?:(?:총|전체)?\s*인구\s*(?:중|가운데)\s*)?(여성|여자|남성|남자)\s*(?:인구\s*)?(?:의\s*)?(?:비율|비중)"
+)
+# 전체 인구가 아닌 대상 안의 비율 ('1인 가구 중 여성 비율'): 앞에 인구 · 지역 말고 다른 말이 온다
+SHARE_OF_OTHER = re.compile(r"(?<!인구)\s*(?:중|가운데)(?:에서?)?\s*(?:여성|여자|남성|남자)")
+
+
+SEX_COUNT = re.compile(r"(?:총|전체)?\s*(여성|여자|남성|남자)\s*(?:총\s*)?인구(?:\s*수)?")
+
+
+def _sex_share(question, parsed, fix):
+    """'여성 비율이 가장 높은 시도': 전체 인구 중 한 성별의 비율은 주민등록인구로 바로 계산한다"""
+    name = indicators.without_national(parsed.get("indicator") or "").strip()
+    if one := SEX_COUNT.fullmatch(name):
+        fix("indicator", "총인구", "한 성별의 인구")
+        parsed.update(sex=one[1][0], term="총인구", grounded=True)
+        for key in ("unsupported", "ungrounded_by"):
+            parsed.pop(key, None)
+        return
+    said = SEX_SHARE.fullmatch(name)
+    if said is None or SHARE_OF_OTHER.search(question) or parsed.get("cross"):
+        return
+    named = {name for *_, name in indicators.find_in_text(question)}
+    if parsed.get("ages") or parsed.get("age_group") or named - {"총인구", *indicators.SEX_SHARES}:
+        return
+    if measures.population_modifier(question):
+        return
+    sex = "여자" if said[1][0] == "여" else "남자"
+    if parsed["indicator"] != f"{sex} 인구 비율":
+        fix("indicator", f"{sex} 인구 비율", "전체 인구 중 한 성별의 비율")
+    if parsed.get("sex") != "계":
+        fix("sex", "계", "성별은 지표에 들어 있음")
+    if parsed.get("type") == "composition":
+        fix("type", "rank" if BY_REGION.search(question) else "value", "한 성별의 비율")
+        if parsed["type"] == "rank":
+            fix("regions", [], "지역별 비율")
+    parsed.update(term=f"{sex} 인구 비율", grounded=True, by=None)
+    for key in ("unsupported", "ungrounded_by", "split_sex"):
+        parsed.pop(key, None)
+
+
 def _cross(question, parsed, fix):
+    if parsed.get("indicator") == indicators.AGE_SHARE:
+        return  # 총인구로 나누는 계산이 지표 안에 있다
     found = cross_indicator.detect(question) or cross_indicator.detect_partial(question)
     if found is None or parsed.get("type") == "causal":
         return
@@ -952,10 +1068,8 @@ def _cross(question, parsed, fix):
         if found.form != "within" or found.num == found.den:
             return
         fix("type", "value", "다른 지표 안의 비중 (두 지표를 나눈 값)")
-    if parsed.get("share_base"):
-        # '서울 인구 중 강남3구 비율'은 지역 묶음 ÷ 시도 (_group_against_others): '강남3구 인구'를
-        # 다른 지표로 읽어 두 지표를 나누면 묶음이 사라진다
-        return
+    if parsed.get("region_share"):
+        return  # '강남3구 인구'를 다른 지표로 읽어 두 지표를 나누면 지역의 비중이 아니다
     if found.official:
         if parsed.get("indicator") != found.official:
             fix("indicator", found.official, f"{found.formula}의 공식 지표")
@@ -987,9 +1101,13 @@ def _cross(question, parsed, fix):
 
 
 PEOPLE_WORD = re.compile(r"사람|주민")
+SHARE_WORDS = re.compile(
+    r"(?:%|퍼센트|몇\s*프로|비율|비중)(?:이|은|는|을|를|으로|로|가|의)?"
+    r"|차지하\S*|차지해\S*|어떻게\s*(?:돼요?|되나요|되지)|어때요?"
+)
 PEOPLE_YEAR = re.compile(YEAR.pattern + r"(?:에(?:는|도)?|당시)?")
 PLAIN_PEOPLE_WORD = re.compile(
-    r"^(?:사람들?|주민들?|인구수?|몇|몇명|"
+    r"^(?:사람들?|주민들?|총?인구수?|몇|몇명|"
     r"명(?:이야|이에요|입니까|인가요|인지|이나|이었어(?:요)?|이었나요|이었는지)?|수|얼마|얼마나|"
     r"총|전체|모두|다|더|제일|가장|어디|어느|쪽|중|누가|"
     r"순|순서|순위|위|등|상위|하위|곳|군데|개|구|시|군|도|동|읍|면|지역|도시|시도|시군구|전국|우리나라|"
@@ -1016,6 +1134,9 @@ def _plain_token(token):
             if indicators.resolve_region(form).get("status") == "ok":
                 return True
     return False
+
+
+OTHER_PEOPLE_ASKED = "인구에 수식어"  # 전체 인구가 아닌 사람들을 물었다 ('장애인 인구')
 
 
 def _hard_ungrounded(parsed, why):

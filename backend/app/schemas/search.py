@@ -15,7 +15,8 @@ class SearchRequest(BaseModel):
     )
     selections: dict[str, str] | None = Field(
         default=None,
-        description="화면 버튼으로 고른 값 (family_id / target / sex / edition=tbl_id). "
+        description="화면 버튼으로 고른 값 (family_id / target / sex / edition=선택지의 연도 또는"
+        " tbl_id). "
         "있으면 답 문자열 매칭 대신 쓴다",
         examples=[{"target": "혼인 귀화자", "sex": "여"}],
     )
@@ -32,7 +33,7 @@ class SearchResponse(BaseModel):
     answer: str = Field(description="화면에 그대로 보여줄 안내 문장")
     parsed: dict[str, Any] = Field(description="질의 분석 결과 (슬롯)")
     clarify: dict[str, Any] | None = Field(
-        description="clarify면 멤버·판 선택지 (level=member, axes), "
+        description="clarify면 멤버·판 선택지 (level=member, axes, combos=표가 있는 조합), "
         "ambiguous면 패밀리 선택지 (level=family, families)"
     )
     recommendations: list[dict[str, Any]] = Field(description="추천 통계표 (1순위가 확정 표)")

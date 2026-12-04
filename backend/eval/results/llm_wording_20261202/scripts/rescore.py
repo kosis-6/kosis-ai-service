@@ -5,7 +5,7 @@ import json
 import re
 import sys
 
-from app.services import llm_json
+from app.services.llm import llm_json
 from app.services.qa import llm_wording as lw
 
 REGION = re.compile(r"[가-힣]+(?:특별시|광역시|특별자치시|특별자치도|도|시|군|구)(?![가-힣])")

@@ -1,7 +1,7 @@
 import argparse
 import asyncio
 
-from app.services.hcx_client import HcxClient
+from app.services.llm.hcx_client import HcxClient
 
 DEFAULT_MODELS = ["HCX-007"]
 REASONING_MODELS = {"HCX-007"}

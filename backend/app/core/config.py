@@ -25,7 +25,8 @@ class Settings(BaseSettings):
     plan_cache: bool = False
     understand_merged: Literal["off", "gemma"] = "off"
     # 답이 나간 뒤 Gemma 1회가 그 답이 질문에 맞는지 판정하고, 틀렸다고 보면 한 번 다시 계산한다
-    # (app/services/answer_judge.py, ask_session._judged). 사전 지표로 답했으면 통계표 찾기로,
+    # 판정은 app/services/review/answer_judge.py, 재계산은 ask_session._judged 에서 한다.
+    # 사전 지표로 답했으면 통계표 찾기로,
     # 통계표에서 계산했으면 그 표를 빼고 다음 후보로. 다시 한 답이 판정을 통과할 때만 바꾼다.
     # 함께 켜지는 것: 조건이 모두 맞고 2위와 점수 차가 큰 1위 표는 검토(llm_pick)를 건너뛴다.
     # 기본은 켬 (ANSWER_JUDGE=false 로 끈다). GEMMA_BASE_URL 이 없으면 켜도 판정하지
@@ -39,7 +40,7 @@ class Settings(BaseSettings):
     # (실패 종류 skip_kind 로 행동을 나눈다)
     agent_on_failure: bool = True
     # 표 경로 지표 이름: 칸 이름을 이어 붙인 이름이 뜻이 어긋나기 쉬우면 HCX-DASH-002 가 다시
-    # 짓는다 (app/services/cell_name.py, 11/30 시험). 끄면 규칙 이름만
+    # 짓는다 (app/services/table_binding/cell_name.py, 11/30 시험). 끄면 규칙 이름만
     cell_name_llm: bool = False
     # 질문 분해가 찾은 '빠진 대상'을 통계표로 채울 때 한 질문에 계산하는 최대 개수 (대상마다
     # 표 찾기 · LLM 호출이 든다). 3이면 지표 3개까지 물은 질문은 사전 답이 모두 놓쳐도 다 채운다.
@@ -74,7 +75,8 @@ class Settings(BaseSettings):
     # gemma 가 실패해도 HCX 로 넘기지 않는다 (비교 실험이 섞이지 않게): 복원은 기존 경로로
     # 가고 흐름에 "실패"가 남는다. 기본은 hcx
     follow_llm: Literal["hcx", "gemma"] = "hcx"
-    # 조건 → 칸 잇기 1단계 (app/services/binding.py, docs/cell_binding_design_2026-11-23.md).
+    # 조건 → 칸 잇기 1단계 (app/services/table_binding/binding.py).
+    # 설계는 docs/cell_binding_design_2026-11-23.md 참고.
     # true: 바로 계산이 표 하나를 계산할 때 같은 표로 잇기를 돌려 처리 기록에만 남긴다
     # (답은 그대로).
     # 평가할 때 BINDING_SHADOW=true로 켜고 scripts/binding_compare.py로 견준다

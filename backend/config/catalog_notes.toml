@@ -329,7 +329,10 @@ alt_sources = [
 [[indicators]]
 name = "고령인구 비율"
 definition = "고령인구 비율은 전체 인구 중 65세 이상 인구가 차지하는 비율입니다"
-aliases = ["고령화율", "고령 비율", "노인 비율", "노인인구 비율", "65세 이상 비율", "65세 이상 인구 비율", "고령층", "노인층", "고령자 비율"]
+aliases = ["고령화율", "고령 비율", "노인 비율", "노인인구 비율", "65세 이상 비율", "65세 이상 인구 비율", "고령층", "노인층", "고령자 비율", "고령화 단계", "고령화 사회", "고령 사회", "초고령 사회"]
+stage_terms = ["고령화 단계", "고령화 사회", "고령 사회", "초고령 사회"]
+stages = [{ at = 7, name = "고령화 사회" }, { at = 14, name = "고령 사회" }, { at = 20, name = "초고령 사회" }]
+stages_rule = "65세 이상 인구 비율이 7% 이상이면 고령화 사회, 14% 이상이면 고령 사회, 20% 이상이면 초고령 사회로 구분합니다"
 # 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
 basis_terms = ["노인 비율", "고령화율", "고령 비율", "노인인구 비율", "고령자 비율"]
 basis_note = "노인 비율은 65세 이상 인구 ÷ 전체 인구(주민등록인구)로 답했습니다. 0~14세 인구 100명당 65세 이상 인구를 보는 노령화지수와는 다른 지표입니다"
@@ -363,6 +366,16 @@ alt_sources = [
   { survey = "장래인구추계", table = "DT_1BPB002", item_id = "T10", level = "시도", filters = { c1_id = "1", c3_id = "31" } },
   { survey = "장래인구추계", table = "DT_1BPA002", item_id = "T10", level = "전국", national_only = true, filters = { c1_id = "1", c2_id = "31" } },
 ]
+
+# 말한 연령 구간의 인구 ÷ 총인구. 구간은 질문마다 달라 별칭이 없고 질문 이해가 골라 넣는다
+[[indicators]]
+name = "연령대 인구 비율"
+definition = "연령대 인구 비율은 전체 인구 중 그 연령대 인구가 차지하는 비율입니다"
+aliases = []
+unit = "%"
+method = "computed"
+note = "주민등록인구로 계산한 값입니다. 인구총조사(외국인 포함)로 계산한 비율과 다를 수 있습니다"
+sources = [{ table = "DT_1B04006", level = "시군구" }]
 
 [[indicators]]
 name = "노령화지수"
@@ -477,6 +490,25 @@ alt_sources = [
   { survey = "장래인구추계", table = "DT_1BPB002", item_id = "T10", level = "시도", filters = { c1_id = "1", c3_id = "13" } },
   { survey = "장래인구추계", table = "DT_1BPA002", item_id = "T10", level = "전국", national_only = true, filters = { c1_id = "1", c2_id = "13" } },
 ]
+
+# '1인 가구 중 여성 비율'처럼 다른 대상 안의 비율도 있어 별칭을 두지 않는다 (qa.correction._sex_share)
+[[indicators]]
+name = "여자 인구 비율"
+definition = "여자 인구 비율은 전체 인구 중 여자가 차지하는 비율입니다"
+unit = "%"
+method = "computed"
+note = "주민등록인구로 계산한 값입니다. 인구총조사(외국인 포함)와 다를 수 있습니다"
+desc = "여자 인구 ÷ 총인구 × 100"
+sources = [{ table = "DT_1B04006", level = "시군구" }]
+
+[[indicators]]
+name = "남자 인구 비율"
+definition = "남자 인구 비율은 전체 인구 중 남자가 차지하는 비율입니다"
+unit = "%"
+method = "computed"
+note = "주민등록인구로 계산한 값입니다. 인구총조사(외국인 포함)와 다를 수 있습니다"
+desc = "남자 인구 ÷ 총인구 × 100"
+sources = [{ table = "DT_1B04006", level = "시군구" }]
 
 [[indicators]]
 name = "중위연령"
@@ -704,6 +736,8 @@ monthly_sources = [
 name = "조사망률"
 definition = "조사망률은 인구 1,000명당 그해 사망자 수입니다"
 aliases = ["사망률"]
+# 분모나 계산 방법이 다른 별도의 통계
+not_in = ["영아 사망률", "영유아 사망률", "신생아 사망률", "모성 사망률", "연령표준화 사망률", "표준화 사망률"]
 # 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
 basis_terms = ["사망률"]
 basis_note = "사망률은 조사망률(인구 1,000명당 사망자 수)로 답했습니다. 연령 구조 차이를 없앤 연령표준화 사망률이나 영아사망률과는 다릅니다"
@@ -1304,7 +1338,7 @@ sources = [
 [[indicators]]
 name = "외국인주민 유형 구성"
 definition = "외국인주민 유형 구성은 외국인주민을 근로자 · 결혼이민자 · 유학생 · 귀화자 · 자녀 등으로 나눈 비중입니다"
-aliases = ["외국인 주민 유형", "외국인주민 유형", "유형별", "외국인 주민을 유형별"]
+aliases = ["외국인 주민 유형", "외국인주민 유형", "외국인 유형별", "외국인을 유형별", "외국인 주민을 유형별"]
 unit = "%"
 kind = "composition"
 formula = "항목별 값 ÷ 합계 × 100"

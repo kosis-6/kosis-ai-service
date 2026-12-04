@@ -9,7 +9,8 @@
 
 import re
 
-from app.services import figure, report_compare
+from app.services.presentation import figure
+from app.services.reporting import report_compare
 
 MIN_SAME = 3
 # 주제를 볼 때 떼는 것: 괄호 안 (집계 대상), 연령 · 성별 수식어

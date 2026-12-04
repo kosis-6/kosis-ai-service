@@ -24,7 +24,8 @@ class AskRequest(BaseModel):
     )
     selections: dict[str, str] | None = Field(
         default=None,
-        description="통계표 선택지 버튼으로 고른 값 (family_id / target / sex). /search와 같다",
+        description="통계표 선택지 버튼으로 고른 값 (family_id / target / sex / edition)."
+        " /search와 같다",
     )
     chart_view: ChartViewName | None = Field(
         default=None,
@@ -99,6 +100,11 @@ class Chart(BaseModel):
     )
     map: ChartMap | None = Field(
         default=None, description="지도 보기용 지역별 값 (시도 · 시군구 막대일 때만)"
+    )
+    pie: list[ChartRow] | None = Field(
+        default=None,
+        description="원그래프 보기용 조각"
+        " (항목이 많은 구성비 막대일 때만. 작은 항목은 '그 밖'으로 묶음)",
     )
     crowded: bool = Field(
         default=False,

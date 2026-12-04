@@ -25,9 +25,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.services import embedding, search
-from app.services import slots as slot_parser
-from app.services.hcx_client import HcxError
+from app.services.llm import embedding
+from app.services.llm.hcx_client import HcxError
+from app.services.retrieval import search
+from app.services.retrieval import slots as slot_parser
 from pipeline import search_docs
 
 RESULTS = Path(__file__).resolve().parent.parent / "eval" / "results"

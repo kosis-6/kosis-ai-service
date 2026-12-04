@@ -13,7 +13,7 @@ import socket
 import sys
 
 from app.core.config import get_settings
-from app.services import email_verify, mailer
+from app.services.accounts import email_verify, mailer
 
 HINTS = {
     smtplib.SMTPAuthenticationError: (

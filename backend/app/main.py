@@ -15,8 +15,10 @@ from app.core.config import get_settings
 from app.core.security import AuthNotConfigured
 from app.core.security_headers import SecurityHeadersMiddleware
 from app.core.spa import SpaFiles
-from app.services import indicators, load_queue, log_retention, search
-from app.services.mailer import MailNotConfigured
+from app.services.accounts.mailer import MailNotConfigured
+from app.services.observability import log_retention
+from app.services.retrieval import search
+from app.services.statistics import indicators, load_queue
 
 logger = logging.getLogger(__name__)
 

@@ -10,7 +10,7 @@ from typing import Any
 import pandas as pd
 
 from app.services import qa
-from app.services.hcx_client import HcxClient, HcxError
+from app.services.llm.hcx_client import HcxClient, HcxError
 
 RAW_CSV = Path("data/raw/kosis_zip/processed/DT_1B04006.csv")
 OUT_DIR = Path("data/eval")

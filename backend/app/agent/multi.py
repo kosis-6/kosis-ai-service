@@ -10,9 +10,10 @@ from langgraph.types import Send
 
 from app.agent import graph as base
 from app.agent import plan as planner
-from app.services import asked, search
-from app.services import slots as slot_parser
-from app.services.hcx_client import HcxError
+from app.services.llm.hcx_client import HcxError
+from app.services.qa import asked
+from app.services.retrieval import search
+from app.services.retrieval import slots as slot_parser
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +58,7 @@ async def plan(s: State) -> dict[str, Any]:
         return {"plan": {**s["plan"], "_given": True}}
     start = time.perf_counter()
     try:
-        # 질문 분해(services/asked.py)가 질문 이해와 함께 미리 시작한 계획이 있으면 그것을 쓴다
+        # 질문 분해(services/qa/asked.py)가 질문 이해와 함께 미리 시작한 계획이 있으면 그것을 쓴다
         p = await asked.raw_plan(s["question"]) or await planner.call(s["question"])
     except HcxError as e:
         p = empty_plan(f"{type(e).__name__}: {e}")
@@ -101,7 +102,7 @@ async def indicator_search(s: dict[str, Any]) -> dict[str, Any]:
         tables = await search.load_tables()
         slots = slot_parser.correct(question, slot_parser.empty_slots(question))
         dense = await search.dense_scores(question)
-        search.ground_conditions(slots)
+        search.ground_target(search.ground_conditions(slots), tables)
         out["candidates"] = brief(search.fold(search.rank(tables, slots, dense)))
     except Exception as e:
         logger.exception("지표별 검색 실패: %s", question)

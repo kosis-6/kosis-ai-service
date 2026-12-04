@@ -14,8 +14,8 @@ import time
 
 from app.prompts.answer_wording import SYSTEM
 
-from app.services import llm_json, search_llm
-from app.services.hcx_client import HcxClient
+from app.services.llm import llm_json, search_llm
+from app.services.llm.hcx_client import HcxClient
 from app.services.qa import llm_wording as lw
 
 model, ids_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]

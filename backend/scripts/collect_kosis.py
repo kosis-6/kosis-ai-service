@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 
-from app.services.kosis_client import KosisClient
+from app.services.statistics.kosis_client import KosisClient
 
 MAX_CELLS = 40_000
 REQUEST_INTERVAL = 1.0

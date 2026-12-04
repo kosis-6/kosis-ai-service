@@ -17,7 +17,7 @@ REQUEST_LOG = REQUESTS_DIR / "requests.jsonl"
 
 
 def _append(path, record):
-    from app.services.file_logs import append
+    from app.services.observability.file_logs import append
 
     append(path, record)
 

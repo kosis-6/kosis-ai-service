@@ -2,7 +2,7 @@
 
 시나리오마다 턴을 차례로 보내고, 턴별 상태(clarify·ambiguous·ok …)와 마지막 표를 기대값과 비교한다.
 대화 상태는 DB(chat_sessions) 대신 메모리에 두어 실제 세션을 건드리지 않는다
-(tests/test_dialog_scenarios.py와 같은 방식, 상태는 DB처럼 JSON을 거쳐 저장).
+(`tests/ask/test_dialog_scenarios.py`와 같은 방식, 상태는 DB처럼 JSON을 거쳐 저장).
 
 시나리오 파일 한 줄 = 한 문항
   turns[]          user(보낼 말), expected_status, selections(화면 버튼 값, 선택),
@@ -34,8 +34,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.services import dialog, search
-from app.services import slots as slot_parser
+from app.services.ask import dialog
+from app.services.retrieval import search
+from app.services.retrieval import slots as slot_parser
 
 ROOT = Path(__file__).resolve().parent.parent
 SCENARIOS = ROOT / "eval" / "clarification_scenarios.jsonl"

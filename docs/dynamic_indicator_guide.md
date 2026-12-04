@@ -10,12 +10,12 @@
 
 | 파일 | 하는 일 |
 |---|---|
-| `backend/app/services/dynamic_indicator.py` | 칸 고르기, 계산 계획 만들기, 검증, 분류 안의 합·비교·순위 |
-| `backend/app/services/plan_cache.py` | 계산 방법 캐시 (`app.dynamic_plans`, 마이그레이션 0018) |
+| `backend/app/services/table_binding/dynamic_indicator.py` | 칸 고르기, 계산 계획 만들기, 검증, 분류 안의 합·비교·순위 |
+| `backend/app/services/calculation/plan_cache.py` | 계산 방법 캐시 (`app.dynamic_plans`, 마이그레이션 0018) |
 | `backend/app/services/memory_cache.py` | 서버 메모리 캐시 (LRU + TTL, 계산 방법·대화 상태) |
 | `backend/app/services/qa/` (correction·service) | 원인·예측 질문 거절, 지원하지 않는 조건, 근거 판단 (`grounded`) |
-| `backend/app/services/lookup.py` | 값·비교·추이·순위·구성비 계산, 맞는 구간 없음 (`band_mismatch`) |
-| `backend/app/services/ask_session.py` | 언제 바로 계산을 시도할지 (사전에 없음 / 근거 없음 / 옛 연도) |
+| `backend/app/services/statistics/lookup.py` | 값·비교·추이·순위·구성비 계산, 맞는 구간 없음 (`band_mismatch`) |
+| `backend/app/services/ask/ask_session.py` | 언제 바로 계산을 시도할지 (사전에 없음 / 근거 없음 / 옛 연도) |
 
 ## 1. 처리 흐름
 
@@ -169,7 +169,7 @@
 
 | 명령 | 하는 일 |
 |---|---|
-| `pytest tests/test_dynamic_indicator.py tests/test_plan_cache.py` | 칸 고르기·연산·검증·캐시 단위 테스트 |
+| `pytest tests/table_binding/test_dynamic_indicator.py tests/calculation/test_plan_cache.py` | 칸 고르기·연산·검증·캐시 단위 테스트 |
 | `python -m scripts.eval_dynamic_cache` | 캐시 재사용 정확성 (DB만, HCX 없음) |
 | `python -m scripts.measure_plan_cache` | 계산 방법 캐시 성능 (HCX 사용) |
 | `python -m scripts.measure_chat_state` | 대화 상태 메모리 캐시 성능 |

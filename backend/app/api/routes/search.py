@@ -6,7 +6,10 @@ from fastapi import APIRouter
 
 from app.api.deps import OptionalUser
 from app.schemas.search import SearchRequest, SearchResponse
-from app.services import dialog, refusal, search, search_answer, search_log
+from app.services.ask import dialog
+from app.services.observability import search_log
+from app.services.retrieval import search, search_answer
+from app.services.review import refusal
 
 router = APIRouter(tags=["통계표 검색"])
 logger = logging.getLogger(__name__)
