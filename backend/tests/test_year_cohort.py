@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 
 from app.services import ask_followup, qa
-from app.services import slots as sl
+from app.services.retrieval import slots as sl
 
 TODAY = date(2026, 11, 22)
 
