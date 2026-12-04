@@ -1659,6 +1659,7 @@ def _by_area() -> list[dict]:
     return se.prepare([*rows, whole])
 
 
+@pytest.mark.needs_data
 def test_tables_split_by_area_come_last_when_no_region_is_asked(monkeypatch) -> None:
     tables = _by_area()
     rows = [
@@ -1672,6 +1673,7 @@ def test_tables_split_by_area_come_last_when_no_region_is_asked(monkeypatch) -> 
     assert se.find(tables, wanted)["status"] == "clarify"
 
 
+@pytest.mark.needs_data
 @pytest.mark.parametrize(
     ("question", "over", "unasked"),
     [
