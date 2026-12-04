@@ -742,3 +742,22 @@ def test_getter_keeps_regions_the_ranking_left_out_for_no_data(monkeypatch) -> N
     getter = composite.Getter("질문", {}, {}, targets, {})
     t = asyncio.run(getter(0, "all", ["latest"]))
     assert t.regions() == ["서울", "부산"] and t.meta["no_data"] == ["대구"]
+
+
+@pytest.mark.needs_data
+@pytest.mark.parametrize(
+    ("question", "indicator", "cond"),
+    [
+        ("고령인구 비율이 20%를 넘는 시도는 어디인가요?", "고령인구 비율", {"gt": 20}),
+        ("합계출산율이 0.8 이상인 시도", "합계출산율", {"ge": 0.8}),
+        ("인구가 5만 명이 안 되는 시군구는?", "총인구", {"lt": 50000}),
+        ("고령인구 비율이 전국보다 높은 시도는?", "고령인구 비율", None),  # 기준이 값이 아니다
+        ("매년 출생아 수가 1만 명 넘는 시도", "출생아 수", None),  # 다른 조건이 있다
+        ("총인구가 20% 넘는 시도", "총인구", None),  # 단위가 다르다
+        ("20세 이상 인구가 가장 많은 시도", "총인구", None),
+    ],
+)
+def test_single_threshold_needs_no_llm_plan(real_rephrase, question, indicator, cond) -> None:
+    parsed = {"type": "rank", "indicator": indicator, "regions": [], "level": "시도"}
+    plan = composite.fixed_plan(question, parsed)
+    assert (plan["steps"][1]["cond"] if plan else None) == cond
