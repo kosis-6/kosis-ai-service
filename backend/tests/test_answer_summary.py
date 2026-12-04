@@ -141,7 +141,7 @@ def test_trend_up_and_down_counts_the_years() -> None:
 
 def test_trend_puts_what_was_asked_first() -> None:
     s = a.build(trend("전국", [100, 80, 60, 70], asked={"extreme": "min"}))
-    assert s["points"][0] == "2020~2023년 중 출생아 수가 가장 적었던 해는 2022년(60명)입니다."
+    assert s["headline"] == "2020~2023년 중 전국의 출생아 수가 가장 적었던 해는 2022년(60명)입니다."
     assert not any(p.startswith("가장 많았던 해") for p in s["points"])
 
 
