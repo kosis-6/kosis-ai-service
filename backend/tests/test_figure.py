@@ -72,7 +72,7 @@ def test_series():
     f = figure.figure_of(r)
     assert f["kind"] == "series"
     assert f["value"] == 3
-    assert f["conditions"]["period"] == "2015년~2025년"
+    assert f["conditions"]["period"] == "2015~2025년"
     assert [x["label"] for x in f["rows"]] == ["2015년", "2020년", "2025년"]
     assert f["change"]["diff"] == 2
 
@@ -522,6 +522,6 @@ def test_trend_by_sex_is_one_figure_per_sex():
 
     figs = figure.figures_of(_split(trend("남", 5, 4), trend("여", 6, 7)))
     assert [f["label"] for f in figs] == [
-        "2020년~2021년 서울특별시 남성 총인구",
-        "2020년~2021년 서울특별시 여성 총인구",
+        "2020~2021년 서울특별시 남성 총인구",
+        "2020~2021년 서울특별시 여성 총인구",
     ]
