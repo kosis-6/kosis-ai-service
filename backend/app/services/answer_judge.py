@@ -20,6 +20,7 @@ from typing import Any
 from app.core.config import get_settings
 from app.prompts.answer_judge import REASONS, SYSTEM
 from app.services import figure, llm_calls, llm_json, search_llm, substitute
+from app.services.retrieval import slots
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,11 @@ def _count_unit(p: dict[str, Any]) -> str | None:
 
 def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     """답의 형태(와 기간). 무엇을 주는지 적어야 판정이 '변화를 물었는데 값만 줬다'고 보지 않는다"""
+    from app.services import qa
+
     notes = [str(n) for n in p.get("notes") or []]
+    if meaning := qa.meaning_text(p):
+        return [f"형태: 지표의 뜻을 설명하고 최근 값을 함께 보임 — {meaning}"]
     if f := p.get("filtered"):
         # 복합 질문의 조건 걸러내기 결과: 순위로 읽혀 "하나를 물었는데 N곳" · "걸러야 하는데 순위"로
         # 막히지 않게
@@ -110,12 +115,19 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         years = [x["year"] for x in p["series"]]
         rate = " · 증감률" if "rate" in (p.get("change") or {}) else ""
         this_year = " (올해 값은 월별 최신 달)" if years[-1] >= date.today().year else ""
+        if p.get("change") and (found := qa._year_text(p)):
+            return [
+                f"형태: 물은 해를 찾은 답 — {found}",
+                f"기간: {years[0]}~{years[-1]}년 값에서 찾음{this_year}",
+            ]
         # 처음 해와 끝 해의 값 · 그 사이 변화량이 답에 있다는 것을 적는다: '1970년이랑 1980년
         # 비교'를 "두 시점이 아니라 전체 기간으로 읽음"으로 막지 않게 (11/30)
         return [
             f"형태: {years[0]}년 값과 {years[-1]}년 값, 그 사이 변화량{rate} "
             "(사이 연도의 값도 함께 보임)",
             f"기간: {years[0]}~{years[-1]}년 ({len(years)}개 연도){this_year}",
+            *(f"지역: {n}" for n in notes if n.endswith(MERGED_NOTES)),
+            *_apart(p),
         ]
     if p.get("values") and p.get("highest"):
         values = p["values"] if isinstance(p["values"], list) else []
@@ -126,10 +138,10 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         regions = ", ".join(names)
         ratio = " + 몇 배" if p.get("ratio") else ""
         line = f"형태: 지역 비교 ({regions}): 값마다 + 차이{ratio}"
-        if summed := next((n for n in notes if n.endswith("의 합계")), None):
-            # 묶음 합계 vs 지역 (qa._group_vs): 묶음을 더해 한 값으로 견줬다는 것을 적는다
-            line += f" — {summed}"
-        return [line]
+        if merged := [n for n in notes if n.endswith(MERGED_NOTES)]:
+            # 묶음을 한 덩어리로 계산해 견줬다는 것을 적는다 (qa.grouped)
+            line += " — " + " / ".join(merged)
+        return [line, *_apart(p)]
     if done := p.get("parts_op"):
         return _parts_shape(done)
     if parts := p.get("parts"):
@@ -182,7 +194,20 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         return [f"형태: 합계 — {names}{more}를 더한 값 ({len(members)}개)"]
     if total := next((n for n in notes if n.endswith("합계")), None):
         return [f"형태: 합계 ({total[:40]})"]
+    if merged := next((n for n in notes if n.endswith(MERGED_NOTES)), None):
+        return [f"형태: 묶은 지역 전체의 값 하나 ({merged})"]
     return ["형태: 값 하나"]
+
+
+# 묶어 부른 지역을 한 덩어리로 계산했다는 안내의 끝 (qa.grouped)
+MERGED_NOTES = ("의 합계", "합쳐 한 지역처럼 계산한 값")
+
+
+def _apart(p: dict[str, Any]) -> list[str]:
+    """지역끼리 합칠 수 없는 지표를 묶음으로 물어 지역마다 답했다"""
+    if not (why := p.get("apart")):
+        return []
+    return [f"참고: {why} 묶음 하나의 값이 없어 지역마다 답한 것이 맞는 답 (계산 누락 아님)"]
 
 
 def _parts_shape(done: dict[str, Any]) -> list[str]:
@@ -217,7 +242,8 @@ def _parts_shape(done: dict[str, Any]) -> list[str]:
     # 값은 구분마다 그 칸의 수다: 지표 이름('인구')만 보고 전체 합계로 답했다고 읽지 않게
     each = f" — 값은 {dim.strip()} 칸마다의 수 (전체 합계 아님)" if dim else ""
     return [
-        f"형태: {dim}구분별 순위 (값이 큰 순){each}, {done.get('of')}개 중 상위 "
+        f"형태: {dim}구분별 순위 (값이 {'작은' if done.get('low') else '큰'} 순){each}, "
+        f"{done.get('of')}개 중 {'하위' if done.get('low') else '상위'} "
         f"{done.get('top')}개를 답함 ({shown})",
         *period,
     ]
@@ -274,9 +300,6 @@ def _part(p: dict[str, Any], top: int | None) -> str:
         lo, hi = (cells.get("band") or [None, None])[:2]
         band = f"{lo}세 이상" if hi is None or hi >= 120 else f"{lo}~{hi}세"
         one.append(f"연령: {band} (연령 칸 {cells.get('count')}개를 더함)")
-    if share := p.get("share"):
-        # 'A 중 B 비율' (qa._share_of · _share_in): 값과 함께 그 비율을 냈다
-        one.append(f"계산: {share.get('base')} 값으로 나눈 비율 {share.get('value')}%")
     if p.get("unit"):
         counted = _count_unit(p)
         one.append(f"단위: {counted}, %" if counted else f"단위: {p['unit']}")
@@ -472,6 +495,19 @@ def time_read(parsed: dict[str, Any] | None, result: dict[str, Any] | None) -> s
     return ", ".join(said)
 
 
+def born_read(parsed: dict[str, Any] | None, result: dict[str, Any] | None) -> str:
+    """태어난 해로 말한 사람들을 이 자료의 해에 몇 살로 셌는지 한 줄"""
+    born = (parsed or {}).get("born")
+    years = {p.get("year") for p in leaves(result or {}) if p.get("year") and not p.get("series")}
+    if not born or len(years) != 1:
+        return ""
+    year = years.pop()
+    spans = [tuple(b) for b in born["spans"]]
+    said = " · ".join(f"{lo}~{hi}년" if lo != hi else f"{lo}년" for lo, hi in spans)
+    ages = " · ".join(slots.age_label(*b) for b in slots.birth_ages(spans, year))
+    return f"'{born['expr']}' = {said}에 태어난 사람 = {year}년 말에 {ages} (모두 더한 값)"
+
+
 def user_text(
     question: str,
     parsed: dict[str, Any] | None,
@@ -494,6 +530,8 @@ def user_text(
     ]
     if read := time_read(parsed, result):
         lines.append(f"질문에서 읽은 시점: {read}")
+    if born := born_read(parsed, result):
+        lines.append(f"질문에서 읽은 연령: {born}")
     if used := data_used(result):
         lines.append(f"실제로 쓴 자료 시점: {used}")
     lines += ["결과: 답함", summary]
