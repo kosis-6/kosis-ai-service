@@ -422,6 +422,27 @@ def test_chart_view_and_summary() -> None:
     assert s.lead("핵심 문장입니다.\n\n- 2020년: 1\n출처: ...") == "핵심 문장입니다."
 
 
+def test_numeric_display_followup_reuses_the_answer(talk: "Talk", monkeypatch) -> None:
+    talk.parsed = {**BASE, "type": "value", "year": 2024, "start_year": None, "end_year": None}
+    build = talk._result
+
+    def result(parsed, question=""):
+        res = build(parsed, question)
+        res["result"].update(
+            indicator=parsed["indicator"], unit="명", year=2024, region="부산", value=23_412
+        )
+        return res
+
+    monkeypatch.setattr(talk, "_result", result)
+    talk.say("2024년 부산 출생아 수")
+    shown = talk.say("만 명 단위로 다시 보여줘")
+    assert shown["answer"].startswith(
+        "요청하신 표시로 (만 단위): 2024년 부산 출생아 수 약 2.3만 명."
+    )
+    assert shown["request_type"] == s.DETAIL
+    assert len(talk.asked) == 1 and not talk.answered
+
+
 def test_stage_request_survives_a_year_only_followup(talk: "Talk") -> None:
     talk.parsed = {
         **BASE, "type": "value", "indicator": "고령인구 비율", "year": 2024,

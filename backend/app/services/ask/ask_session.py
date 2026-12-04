@@ -37,7 +37,7 @@ from app.services.llm.hcx_client import RATE_LIMIT_CODE, HcxClient, HcxError
 from app.services.memory_cache import MISSING, MemoryCache
 from app.services.observability import flow, progress
 from app.services.observability.log_redaction import mask, redact
-from app.services.presentation import answer_summary, charts, figure
+from app.services.presentation import answer_summary, charts, display, figure
 from app.services.qa import asked as asked_mod
 from app.services.qa import understand_merged
 from app.services.qa.patterns import CAUSE, SEX_SPLIT, SEX_TOTAL
@@ -2764,6 +2764,14 @@ async def _turn(
             return _chat_answer(state, early["answer"]), {}, None
         early["request_type"], early["question"] = NEW, question
         return early, {}, None
+    if state and (last := state.get("last")) and display.only_request(question):
+        answer = display.format_answer(
+            last.get("display_rows") or [],
+            question,
+            last.get("display_base") or last.get("answer") or "",
+        )
+        if answer:
+            return _reuse(state, answer, last.get("chart"), DETAIL), state["sources"], None
     if measures := await asyncio.to_thread(qa.separate_measures, question):
         return await _separate_measures(question, measures, state, user_id)
     usable = bool(
@@ -3348,6 +3356,10 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
     }
     if split_by := (res.get("result") or {}).get("split_by"):
         last["split_by"] = split_by  # 그림 바꾸기 안내가 값이 여럿인 답을 알게 (redraw)
+    if shown := display.rows(res.get("result") or {}):
+        last["display_rows"] = shown
+        if original_answer := res.get("display_base"):
+            last["display_base"] = original_answer
     if ranked := ranked_regions(res.get("result") or {}):
         last["ranked"] = ranked  # 순위 뒤 '거기는?'이 가리키는 1위 지역 (공동 1위면 모두)
     answered = [*(prev.get("answered") or [])]
@@ -5757,6 +5769,7 @@ async def handle(
             # 답이 _attach_tables · _judged 에서 바뀔 수 있어 마지막 답에 한 번 붙인다
             told = chart_views.with_asked_shape(res, asked, read)
             notice = " ".join(filter(None, [notice, told])) or None
+        display.apply(res, asked)
         progress.now(progress.WRAP_UP)
         if "summary" not in res:  # 직전 답을 다시 쓴 응답(_reuse)은 그 요약을 이미 들고 있다
             res["summary"] = _summary(res.get("result"))
@@ -5774,6 +5787,7 @@ async def handle(
                 filter(None, ["로그인 상태가 바뀌어 새 대화로 시작했습니다.", notice])
             )
         after = next_state(state, question, res, sources)
+        res.pop("display_base", None)
         after["user_id"] = user_id
         if listed:
             report_offer.update(state, res, after, user_id)
