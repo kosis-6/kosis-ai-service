@@ -387,7 +387,7 @@ def test_label_does_not_repeat_what_the_indicator_says():
 
 
 def test_report_limits_tell_total_and_women_apart():
-    from app.services import report_compare
+    from app.services.reporting import report_compare
 
     total = figure.figure_of(ok(region="서울특별시", year=2020, sex="계", value=1390701))
     women = figure.figure_of(
