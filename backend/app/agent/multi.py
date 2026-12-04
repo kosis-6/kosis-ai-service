@@ -101,7 +101,7 @@ async def indicator_search(s: dict[str, Any]) -> dict[str, Any]:
         tables = await search.load_tables()
         slots = slot_parser.correct(question, slot_parser.empty_slots(question))
         dense = await search.dense_scores(question)
-        search.ground_conditions(slots)
+        search.ground_target(search.ground_conditions(slots), tables)
         out["candidates"] = brief(search.fold(search.rank(tables, slots, dense)))
     except Exception as e:
         logger.exception("지표별 검색 실패: %s", question)
