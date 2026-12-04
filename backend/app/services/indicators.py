@@ -1,9 +1,11 @@
 import json
 import re
 import tomllib
+from collections import Counter
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 from app.core.stats_db import StatsTableMissing
 from app.core.stats_db import rows as _rows
@@ -32,6 +34,12 @@ PROJ_BASIS = "2022년 기준 장래인구추계, 각 연도 7월 1일 기준 (�
 PROJ_TABLE = "DT_1BPB002"
 DEFAULT_SCENARIO = "중위 추계"
 KOSIS_URL = "https://kosis.kr/statHtml/statHtml.do?orgId={org_id}&tblId={tbl_id}"
+
+AGE_SHARE = "연령대 인구 비율"  # 연령 구간이 있어야 계산한다 (_get_indicator)
+SEX_SHARES = ("여자 인구 비율", "남자 인구 비율")
+# 질문의 말에서 코드가 정하는 지표. LLM에 이름을 보이면 다른 대상의 비율('1인 가구 중 여성
+# 비율')이나 사람 수('남자 인구')도 이 이름으로 쓴다
+SET_BY_CODE = {AGE_SHARE, *SEX_SHARES}
 
 INDICATORS = {
     "총인구": {
@@ -111,6 +119,22 @@ INDICATORS = {
         "calc": lambda c: _div(c.get("male"), c.get("female")),
         "sexes": True,
         "meaning": "여자 100명당 남자가 {value}명",
+    },
+    "여자 인구 비율": {
+        "unit": "%",
+        "kind": "ratio",
+        "formula": "여자 인구 ÷ 총인구 × 100",
+        "calc": lambda c: _div(c.get("female"), c.get("both")),
+        "sexes": True,
+        "operands": [("female", "여자 인구", "명"), ("both", "총인구", "명")],
+    },
+    "남자 인구 비율": {
+        "unit": "%",
+        "kind": "ratio",
+        "formula": "남자 인구 ÷ 총인구 × 100",
+        "calc": lambda c: _div(c.get("male"), c.get("both")),
+        "sexes": True,
+        "operands": [("male", "남자 인구", "명"), ("both", "총인구", "명")],
     },
     "중위연령": {
         "unit": "세",
@@ -192,6 +216,37 @@ ROMANIZED_REGION = re.compile(
 
 def _norm(text):
     return re.sub(r"\s+", "", str(text))
+
+
+# 두 도를 줄여 나란히 부른 말 ('충청남도와 북도' · '경상남북도' · '전남북' · '충남·북')
+JOIN_WORD = r"\s*(?:와|과|이랑|랑|하고|및|이나|나|대|vs|,|·|/)\s*"
+SHORT_SIDES = re.compile(
+    rf"(?P<full>충청|전라|경상)\s*(?P<a>[남북])도(?P<join>{JOIN_WORD})(?P<b>[남북])도"
+    rf"|(?P<both>충청|전라|경상)\s*(?P<pair>남북|북남)도"
+    rf"|(?<![가-힣])(?P<short>[충전경])(?P<pair2>남북|북남)(?:도(?![가-힣]))?"
+    rf"|(?<![가-힣])(?P<abbr>[충전경])(?P<a2>[남북])(?P<join2>{JOIN_WORD})(?P<b2>[남북])"
+    r"(?:도(?=(?:의|은|는|가|를|에서|에)?(?:\s|$|[,?.])))?"
+    r"(?=(?:의|은|는|이|가|을|를|에서|에)?(?:\s|$|[,?.]))"
+)
+PROVINCES = {"충": "충청", "전": "전라", "경": "경상"}
+# 도 이름 없이 부른 '충청' · '충청 인구' ('충청남도' · '충청권' · '충청 지역'은 아니다)
+BARE_CHUNGCHEONG = re.compile(
+    r"(?<![가-힣])충청(?=(?:의|은|는|이|가|에서|에)?(?:\s+(?!지역|권)|$|[?.]))"
+)
+
+
+def spell_out_regions(text: str) -> str:
+    """줄여 부른 도 이름을 다 적는다: 뒤 도가 앞 도와 같은 '충청'인 것을 글자만으로는 알 수 없다"""
+
+    def full(m: re.Match) -> str:
+        name = m["full"] or m["both"] or PROVINCES[m["short"] or m["abbr"]]
+        if pair := m["pair"] or m["pair2"]:
+            return f"{name}{pair[0]}도와 {name}{pair[1]}도"
+        a, join, b = m["a"] or m["a2"], m["join"] or m["join2"], m["b"] or m["b2"]
+        join = re.sub("과|이(?=[랑나])", lambda j: "와" if j[0] == "과" else "", join)
+        return f"{name}{a}도{join}{name}{b}도"
+
+    return BARE_CHUNGCHEONG.sub("충청도", SHORT_SIDES.sub(full, text))
 
 
 def localize_region_names(text: str) -> str:
@@ -408,6 +463,16 @@ def _get_indicator(indicator, ages=None):
             "formula": formula,
             "calc": lambda c: c["band"],
             "band": (lo, hi),
+        }
+    if name == AGE_SHARE and ages:
+        label = age_label(ages[0])
+        return f"{label} 인구 비율", {
+            "unit": "%",
+            "kind": "ratio",
+            "formula": f"{label} 인구 ÷ 총인구 × 100",
+            "calc": lambda c: _div(c["band"], c["total"]),
+            "band": tuple(ages[0]),
+            "operands": [("band", f"{label} 인구", "명"), ("total", "총인구", "명")],
         }
     if name in INDICATORS:
         return name, INDICATORS[name]
@@ -656,6 +721,8 @@ def _attach_sexes(comps, codes, y0, y1):
                 if comp.get("as_of")
                 else got.get((year, code, s))
             )
+        if None not in (comp["male"], comp["female"]):
+            comp["both"] = comp["male"] + comp["female"]  # 물은 성별과 관계없는 전체
 
 
 def _attach_median(comps, codes, y0, y1, sex):
@@ -674,7 +741,8 @@ def _attach_median(comps, codes, y0, y1, sex):
     monthly = _matching_months(comps, sex)
     for key, comp in comps.items():
         counts = (monthly.get(key) or {}).get("ages") if comp.get("as_of") else ages.get(key)
-        comp["median_age"] = _median_age(counts or {})
+        comp["age_counts"] = counts or {}
+        comp["median_age"] = _median_age(comp["age_counts"])
 
 
 def _attach_households(comps, codes, y0, y1):
@@ -856,6 +924,54 @@ def _monthly(code, sex, year, ind=None):
     return _month_values([code], sex, year).get(code)
 
 
+class RegionSet(NamedTuple):
+    """한 덩어리로 보는 지역들 ('수도권' = 서울 · 인천 · 경기): 계산 함수에 지역 이름 대신 준다"""
+
+    name: str
+    members: tuple[str, ...]
+
+
+def member_names(region):
+    return list(region.members) if isinstance(region, RegionSet) else [region]
+
+
+def _merge_components(comps, codes, ind):
+    """지역들의 인구 칸을 해마다 더한다. 비율 · 밀도도 더한 칸으로 다시 나눠야 묶음의 값이다.
+    지역이 하나라도 빠졌거나 기준 시점이 다른 해는 더하지 않는다"""
+    out = {}
+    for year in sorted({y for y, _ in comps}):
+        each = [comps.get((year, code)) for code in codes]
+        if None in each or len({c.get("as_of") for c in each}) > 1:
+            continue
+        merged = {"year": year, "as_of": each[0].get("as_of"), "month": each[0].get("month")}
+        for key in MERGED_CELLS & set().union(*each):
+            values = [c.get(key) for c in each]
+            merged[key] = None if None in values else sum(values)
+        if any(c.get("area_year") for c in each):
+            merged["area_year"] = min(c.get("area_year") or year for c in each)
+        if ind.get("median"):
+            counts = Counter()
+            for c in each:
+                counts.update(c.get("age_counts") or {})
+            merged["median_age"] = _median_age(counts)
+        out[(year, MERGED)] = merged
+    return out
+
+
+MERGED = "+"  # 더한 지역의 코드 자리
+MERGED_CELLS = {
+    *("total", "young", "working", "old", "band", "male", "female", "both"),
+    *("households", "foreigners", "area"),
+}
+
+
+def _as_one(region, regs, comps, ind):
+    """계산할 지역 하나: (코드, 보일 이름, 그 코드로 찾는 칸). 묶음이면 지역들을 더한 칸"""
+    if not isinstance(region, RegionSet):
+        return regs[0]["region_code"], regs[0]["display"], comps
+    return MERGED, region.name, _merge_components(comps, [r["region_code"] for r in regs], ind)
+
+
 def latest_year(region_names, sex="계"):
     """연도를 말하지 않은 질문의 '가장 최근 해'. 지역이 여럿이면 모든 지역이 함께 있는 가장 최근
     해다: 첫 지역만 보면 서울(올해 월별 값 있음)과 전라남도(2025년까지 있는 지역)를 견줄 때 올해가
@@ -865,7 +981,7 @@ def latest_year(region_names, sex="계"):
         m = population_latest.components("00", sex)
         return m["year"] if m and m["year"] > hi else hi
     years = []
-    for name in region_names:
+    for name in (n for region in region_names for n in member_names(region)):
         reg = resolve_region(name, None, sigungu=True)
         if reg.get("status") != "ok":
             return hi
@@ -1205,6 +1321,10 @@ def resolve_region(name, year=None, sigungu=False):
     if len(found) > 1 and year is None and all(_same_place(r, found[0]) for r in found):
         found = [r for r in found if r["valid_to"] is None] or found
 
+    if len(found) > 1 and len({_display(r) for r in found}) == 1:
+        # 시도와 그 안의 시군구가 같은 이름이면(세종특별자치시) 고를 것이 없다
+        found = [r for r in found if r["kind"] == "시도"][:1] or found
+
     if not found:
         return {
             "status": "unknown_region",
@@ -1230,25 +1350,25 @@ def _optional(note):
 
 
 def value(indicator, region, year, sex="계", ages=None):
-    name, ind, regs, err = _prepare(indicator, [region], year, ages)
+    name, ind, regs, err = _prepare(indicator, member_names(region), year, ages)
     if err:
         return err
-    reg = regs[0]
-    if bad := _check(name, ind, reg, year, year):
-        if _older_total(name, ind, bad, year, ages):
-            from app.services import lookup
+    for reg in regs:
+        if bad := _check(name, ind, reg, year, year):
+            if _older_total(name, ind, bad, year, ages):
+                from app.services import lookup
 
-            return lookup.value(OLDER_TOTAL, reg["display"], year, sex)
-        return bad
-    comps = _components(
-        [reg["region_code"]], year, year, sex, ind.get("band"), ind.get("area"), ind
-    )
-    comp = comps.get((year, reg["region_code"]))
+                return lookup.value(OLDER_TOTAL, region, year, sex)
+            return bad
+    codes = [r["region_code"] for r in regs]
+    comps = _components(codes, year, year, sex, ind.get("band"), ind.get("area"), ind)
+    code, shown, comps = _as_one(region, regs, comps, ind)
+    comp = comps.get((year, code))
     v = ind["calc"](comp) if comp else None
     out = _base(
         name,
         ind,
-        region=reg["display"],
+        region=shown,
         year=year,
         sex=sex,
         value=_r(v, ind),
@@ -1271,43 +1391,42 @@ def value(indicator, region, year, sex="계", ages=None):
 
 
 def trend(indicator, region, start_year, end_year, sex="계", ages=None):
-    name, ind, regs, err = _prepare(indicator, [region], end_year, ages)
+    name, ind, regs, err = _prepare(indicator, member_names(region), end_year, ages)
     if err:
         return err
-    reg = regs[0]
     month = _asked_month(ind)
     _, hi, month_ok = _years_of(ind)
     deferred = bool(month and month_ok and end_year > hi)
-    if bad := _check(
-        name, ind, reg, start_year, end_year, monthly_available=True if deferred else None
-    ):
-        if _older_total(name, ind, bad, start_year, ages):
-            from app.services import lookup
+    available = True if deferred else None
+    for reg in regs:
+        if bad := _check(name, ind, reg, start_year, end_year, monthly_available=available):
+            if _older_total(name, ind, bad, start_year, ages):
+                from app.services import lookup
 
-            return lookup.trend(OLDER_TOTAL, reg["display"], start_year, end_year, sex)
-        return bad
-    comps = _components(
-        [reg["region_code"]], start_year, end_year, sex, ind.get("band"), ind.get("area"), ind
-    )
+                return lookup.trend(OLDER_TOTAL, region, start_year, end_year, sex)
+            return bad
+    codes = [r["region_code"] for r in regs]
+    comps = _components(codes, start_year, end_year, sex, ind.get("band"), ind.get("area"), ind)
+    code, shown, comps = _as_one(region, regs, comps, ind)
     if deferred and not any(c.get("as_of") for c in comps.values()):
-        return _check(name, ind, reg, start_year, end_year, monthly_available=False)
+        return _check(name, ind, regs[0], start_year, end_year, monthly_available=False)
     raw = [(y, v) for (y, _), c in sorted(comps.items()) if (v := ind["calc"](c)) is not None]
     if not raw:
-        return _base(name, ind, "missing_data", reason=f"{reg['display']}의 기간 자료가 없습니다.")
+        return _base(name, ind, "missing_data", reason=f"{shown}의 기간 자료가 없습니다.")
     series = [{"year": y, "value": _r(v, ind)} for y, v in raw]
     out = _base(
         name,
         ind,
-        region=reg["display"],
+        region=shown,
         sex=sex,
         series=series,
         change=_trend_change(raw, ind) if len(raw) > 1 else {},
-        notes=_change_notes(reg["region_code"], start_year, end_year)
+        notes=list(dict.fromkeys(n for c in codes for n in _change_notes(c, start_year, end_year)))
         + _series_break_notes(start_year, end_year)
         + _optional(_area_note(comps, end_year)),
     )
     for point in series:
-        if as_of := (comps.get((point["year"], reg["region_code"])) or {}).get("as_of"):
+        if as_of := (comps.get((point["year"], code)) or {}).get("as_of"):
             point["as_of"] = as_of
     if month:
         if any(p.get("as_of") for p in series):
