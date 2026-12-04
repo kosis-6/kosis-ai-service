@@ -329,7 +329,10 @@ def test_out_of_range_with_projection() -> None:
         "suggestion": projection,
     }
     answer = f"{qa.summary(r)}\n\n{qa.render(r)}"
-    assert answer.startswith("수집된 주민등록인구 자료는 2008~2025년(연간)만 있습니다. 대신")
+    assert answer.startswith(
+        "2030년 서울특별시의 고령인구 비율 장래인구추계(중위) 값은 24.2%입니다."
+    )
+    assert "수집된 주민등록인구 자료는 2008~2025년(연간)만 있습니다." in answer
     assert answer.count("실제 통계가 아닌 추계값입니다") == 1
     assert "출처: 장래인구추계 (2022년 기준)" in answer
 
