@@ -19,13 +19,13 @@ from app.services import (
     llm_json,
     progress,
     search_llm,
-    slots,
     understand_merged,
 )
 from app.services.hcx_client import HcxClient, HcxError
 from app.services.memory_cache import MISSING, MemoryCache
 from app.services.qa import correction
 from app.services.qa.patterns import YEAR_ARITH
+from app.services.retrieval import slots
 
 logger = logging.getLogger(__name__)
 
