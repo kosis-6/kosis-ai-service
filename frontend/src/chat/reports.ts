@@ -2,7 +2,7 @@ import type { Applied, AskResponse, Chart, ChartView, Source } from "../api/type
 import { authFetch } from "../auth/client";
 import { postJson } from "./api";
 
-// 보고서 하나에 담을 수 있는 수치 수 (서버 app/services/reports.py MAX_ITEMS와 같다).
+// 보고서 하나에 담을 수 있는 수치 수 (서버 app/services/reporting/reports.py MAX_ITEMS와 같다).
 // 지표 여럿을 함께 물은 답은 지표마다 하나로 센다
 export const MAX_ITEMS = 8;
 
