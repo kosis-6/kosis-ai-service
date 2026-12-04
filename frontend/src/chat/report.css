@@ -86,13 +86,19 @@ a:hover { color: var(--accent); }
 .meta { margin-top: 6px; color: var(--muted); font-size: 13px; }
 .purpose { max-width: 68ch; margin-top: 12px; }
 
+/* 개요: 무엇을 다룬 보고서인지 */
+.scope { margin-top: 24px; border-top: 1px solid var(--line); font-size: 14px; }
+.scope div { display: grid; grid-template-columns: 96px 1fr; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.scope dt { color: var(--muted); }
+
+.overview p { max-width: 68ch; font-size: 16px; line-height: 1.8; }
+
 /* 핵심 수치: 결과마다 이름과 값 (카드가 아니라 굵은 선으로 나눈 줄) */
 .figures {
   display: grid;
   /* auto-fill: 결과가 하나여도 한 칸 폭을 지킨다 (한 줄 전체로 늘지 않는다) */
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
   gap: 0 28px;
-  margin-top: 28px;
 }
 .figures div { padding: 12px 0 16px; border-top: 2px solid var(--accent); break-inside: avoid; }
 .figures dt { color: var(--muted); font-size: 13px; line-height: 1.5; }
@@ -112,6 +118,7 @@ a:hover { color: var(--accent); }
 .result { padding-bottom: 28px; }
 .result + .result { padding-top: 28px; border-top: 1px solid var(--line); }
 
+.asked { margin: -6px 0 10px; color: var(--muted); font-size: 13px; }
 .conditions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; padding: 0; list-style: none; }
 .conditions li {
   margin: 0;
@@ -161,6 +168,18 @@ figure > p { margin-bottom: 8px; color: var(--muted); font-size: 13px; }
 svg { display: block; width: 100%; height: auto; }
 svg text:not([fill]) { fill: var(--muted); }
 svg text { font-family: var(--font); }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 10px; padding: 0; list-style: none; font-size: 13px; }
+.legend li { display: flex; align-items: center; gap: 7px; margin: 0; }
+.legend svg { flex: none; width: 10px; height: 10px; }
+.legend b { font-weight: 600; font-variant-numeric: tabular-nums; }
+svg + .legend { margin-top: 12px; }
+/* 원그래프 · 지도: 그림 옆에 범례 */
+.split { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 36px; }
+.split > svg { flex: 0 1 240px; }
+.map > svg { flex-basis: 460px; }
+.split > div { flex: 1 1 180px; }
+.split .legend { flex-direction: column; gap: 8px; }
+.map-source { margin: 14px 0 0; color: var(--muted); font-size: 11px; }
 .report-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
 .report-cell { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; break-inside: avoid; }
 .report-cell h4 { font-size: 13px; }
