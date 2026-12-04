@@ -20,8 +20,9 @@ from app.agent import report_tools as tools
 from app.agent.plan import NOT_POPULATION
 from app.agent.report_router import agent_state
 from app.prompts import report_agent as prompt
-from app.services import llm_calls, llm_json, reports, search_llm
+from app.services import llm_calls, llm_json, search_llm
 from app.services.josa import josa
+from app.services.reporting import reports
 
 logger = logging.getLogger(__name__)
 
