@@ -271,6 +271,8 @@ async def answer(parsed, trace=None, question=""):
                 if gate and rec.get("decision") == dict_binding.HAND_OFF:
                     parsed["grounded"] = False
                     parsed["gate_reasons"] = rec.get("reasons") or []
+                    if rec.get("other_cell"):
+                        parsed["other_cell"] = True
                     flow.add("사전 게이트", "넘김", " · ".join(parsed["gate_reasons"])[:200])
                     if age_changed:
                         if requested := rec.get("requested_indicator"):
