@@ -2,11 +2,11 @@
 
 from datetime import date
 
-from app.services.calculation import analysis
+from app.services.calculation import analysis, computing
 from app.services.language import timeref
 from app.services.language.josa import josa
 from app.services.observability import flow
-from app.services.qa import computing, wording
+from app.services.presentation import wording
 from app.services.qa.patterns import LATEST_KINDS, MOVE_REASONS, _josa, _ro
 from app.services.retrieval import slots
 from app.services.statistics import indicators, lookup
@@ -202,7 +202,7 @@ def _compute_population(q, ind, kind, regions, year, sex, ages, hi):
         y0, y1 = q.get("start_year"), q.get("end_year")
         kind = "trend" if y0 and y1 and y0 != y1 else "value"
     if (q.get("asked") or {}).get("latest") and kind in ("value", "compare", "rank"):
-        # 나란히 견줄 묶음이 여럿이면 모두에 값이 있는 해로 (qa.grouped)
+        # 나란히 견줄 묶음이 여럿이면 모두에 값이 있는 해로 (grouped.py)
         year = indicators.latest_year(
             [] if kind == "rank" else q.get("side_by_side") or regions, sex
         )

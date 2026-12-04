@@ -11,10 +11,11 @@ from dataclasses import dataclass
 from datetime import date
 
 from app.prompts import rephrase as prompt
+from app.services.calculation import computing
 from app.services.language import agegroup, timeref
 from app.services.llm import llm_calls, llm_json, search_llm
 from app.services.observability import flow
-from app.services.qa import computing, grounding, parsing, patterns
+from app.services.qa import grounding, parsing, patterns
 from app.services.statistics import indicators
 from app.services.table_binding import dict_binding
 

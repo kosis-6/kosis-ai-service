@@ -28,7 +28,7 @@ from app.services.ask import (
     rephrase,
 )
 from app.services.ask import conditions as ask_conditions
-from app.services.calculation import cross_indicator, multi_indicator
+from app.services.calculation import computing, cross_indicator, multi_indicator, region_share
 from app.services.language import agegroup, timeref
 from app.services.language.josa import josa
 from app.services.llm import llm_calls, prefetch, search_llm
@@ -750,9 +750,9 @@ def sex_split_question(question: str, state: dict) -> str | None:
     elif not chart_views.only_splits_by_sex(question, state):
         return None
     name = c.get("term") or c.get("indicator")
-    if not name or c.get("indicators") or c.get("type") not in qa.computing.SEX_SPLIT_KINDS:
+    if not name or c.get("indicators") or c.get("type") not in computing.SEX_SPLIT_KINDS:
         return None
-    if indicators.canonical_name(c.get("indicator") or "") in qa.computing.NO_SEX_SPLIT:
+    if indicators.canonical_name(c.get("indicator") or "") in computing.NO_SEX_SPLIT:
         return None
     asked = {**c, "term": f"남녀 {name}", "indicator": f"남녀 {name}", "sex": "계"}
     if c["type"] == "rank":
@@ -776,7 +776,7 @@ def sex_view_changes(question: str, state: dict) -> dict | None:
         return changes
     if by_region := region_sex_changes(q, conditions):
         listed, _ = ask_conditions.apply_changes(conditions, by_region)
-        splits = qa.computing._splits_by_sex({**listed, "sex": "계"})
+        splits = computing._splits_by_sex({**listed, "sex": "계"})
         return {**by_region, "split_sex": True} if splits else None
     if not chart_views.only_splits_by_sex(q, state):
         return None
@@ -787,7 +787,7 @@ def sex_view_changes(question: str, state: dict) -> dict | None:
     # 남자만 본 뒤의 '남녀로 나눠줘'도 나눈다
     splits = dynamic_indicator.survey_by_sex(
         conditions.get("dynamic_spec")
-    ) or qa.computing._splits_by_sex({**conditions, "sex": "계"})
+    ) or computing._splits_by_sex({**conditions, "sex": "계"})
     return {"split_sex": True} if splits else None
 
 
@@ -3497,7 +3497,7 @@ async def _share_from_tables(res: dict, asked: str, user_id: int | None) -> bool
     """사전에 없는 대상이 한 지역에서 차지하는 비중: 통계표에서 지역마다 수를 내어 나눈다.
     내지 못하면 False (하던 대로 표를 찾는다)"""
     parsed = res.get("parsed") or {}
-    plain = await asyncio.to_thread(qa.region_share.as_count, asked, parsed)
+    plain = await asyncio.to_thread(region_share.as_count, asked, parsed)
     if plain is None:
         return False
     question, counted, share = plain
@@ -3508,7 +3508,7 @@ async def _share_from_tables(res: dict, asked: str, user_id: int | None) -> bool
         computed = await dynamic_indicator.compute_from_handoff(question, counted, found, trace)
         result = (computed or {}).get("result") or {}
         leaves = qa._leaves(result)
-        of = [await asyncio.to_thread(qa.region_share.of_values, x, share) for x in leaves]
+        of = [await asyncio.to_thread(region_share.of_values, x, share) for x in leaves]
         shared = next(filter(None, of), None)
     except Exception:
         logger.exception("통계표 값으로 지역 비중 계산 실패")

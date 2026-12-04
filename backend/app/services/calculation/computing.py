@@ -6,11 +6,12 @@ from uuid import uuid4
 
 from app.core.config import get_settings
 from app.core.stats_db import StatsTableMissing
-from app.services.calculation import cross_indicator
+from app.services.calculation import cross_indicator, grouped, indicator_values, region_share
 from app.services.language import agegroup
 from app.services.language.josa import josa, ro
 from app.services.observability import flow
-from app.services.qa import correction, figures, grouped, parsing, region_share, wording
+from app.services.presentation import wording
+from app.services.qa import correction, parsing
 from app.services.qa.patterns import (
     AGE_DECADE_PART,
     AGE_SEX,
@@ -82,7 +83,7 @@ def stage_of(sp, value):
 
 
 def _add_stages(result: dict, spec: dict) -> None:
-    for leaf in figures._leaves(result):
+    for leaf in indicator_values._leaves(result):
         if leaf.get("unit") != spec.get("unit") or leaf.get("change_from"):
             continue
         rows = leaf.get("values") or leaf.get("series") or leaf.get("ranking") or [leaf]
@@ -121,7 +122,11 @@ SEX_SPLIT_KINDS = ("value", "trend", "compare", "rank")
 def _splits_by_sex(q):
     if q.get("type") not in SEX_SPLIT_KINDS or q.get("sex") in ("남", "여"):
         return False
-    sp = q["dynamic_spec"] if figures._dynamic_fits(q) else indicators.spec(q.get("indicator"))
+    sp = (
+        q["dynamic_spec"]
+        if indicator_values._dynamic_fits(q)
+        else indicators.spec(q.get("indicator"))
+    )
     if sp is None or sp["name"] in NO_SEX_SPLIT:
         return False
     if sp.get("method") == "lookup":
@@ -212,7 +217,7 @@ def _with_months(q):
         q, months = {**q, "months_each": each}, each
     if len(months) > 1:
         parts = [compute({**q, "months_each": [m]}) for m in months]
-        return figures._combine(parts, by="month")
+        return indicator_values._combine(parts, by="month")
     m0, m1 = months[0]
     token = lookup.MONTHS.set((m0, m1))
     try:
@@ -226,7 +231,7 @@ def _with_months(q):
         )
     finally:
         lookup.MONTHS.reset(token)
-    for r in figures._leaves(result):
+    for r in indicator_values._leaves(result):
         if r.get("year") and _annual_only(r.get("indicator")):
             # 인구 계산 지표의 실제 시점은 기준 시점(as_of: 그달 말)이다. 없으면 연간 값이다
             if not r.get("as_of"):
@@ -252,10 +257,10 @@ def compute(q):
         # 묶음마다 지역과 연도가 함께 다르다: 묶음 하나씩 값으로 계산해 나란히
         asked = {k: v for k, v in (q.get("asked") or {}).items() if k != "latest"}
         base = {**q, "pairs": None, "type": "value", "start_year": None, "end_year": None}
-        parts = [compute(figures._pair_question(base, pair, asked)) for pair in pairs]
+        parts = [compute(indicator_values._pair_question(base, pair, asked)) for pair in pairs]
         if q.get("aggregate") == "sum":
-            return figures._sum_pairs(pairs, parts, q.get("indicator"))
-        return figures._pairs_answered(pairs, parts)
+            return indicator_values._sum_pairs(pairs, parts, q.get("indicator"))
+        return indicator_values._pairs_answered(pairs, parts)
     if q.get("months_each"):
         return _with_months(q)
     if (
@@ -273,7 +278,7 @@ def compute(q):
             else:
                 spans.append([lo, hi])
         if len(spans) > 1:
-            return figures._combine(
+            return indicator_values._combine(
                 [
                     compute(
                         {
@@ -293,12 +298,12 @@ def compute(q):
             formula = SEX_TOTAL_CELL.sub(r"\1 남 · 여", spec.get("formula") or "")
             q = {**q, "dynamic_spec": {**spec, "formula": formula}}
         parts = [compute({**q, "sex": s, "split_sex": False}) for s in ("남", "여")]
-        return figures._with_larger(figures._combine(parts), q)
+        return indicator_values._with_larger(indicator_values._combine(parts), q)
     result = _compute(q)
     result = _original_census_value(q, result)
     asked = q.get("asked") or {}
     if asked.get("birth_explain") and result.get("status") == "ok":
-        for r in figures._leaves(result):
+        for r in indicator_values._leaves(result):
             if TFR_MEANING not in r.setdefault("notes", []):
                 r["notes"].insert(0, TFR_MEANING)
     if (
@@ -370,7 +375,7 @@ def _original_census_value(q, result):
         edition := indicators.alt_spec(sp, "인구총조사", year=year, exact_edition=True)
     ):
         return result
-    census = figures._compute_lookup(
+    census = indicator_values._compute_lookup(
         q, edition, "value", q.get("regions") or [], year, q.get("sex") or "계", None
     )
     if census.get("status") != "ok" or census.get("value") is None:
@@ -433,7 +438,7 @@ def _substituted(q, result):
 def _monthly_empty(result):
     if result.get("status") != "ok":
         return False
-    leaves = [r for r in figures._leaves(result) if r.get("as_of")]
+    leaves = [r for r in indicator_values._leaves(result) if r.get("as_of")]
     vals = [
         v.get("value", v.get("count"))
         for r in leaves
@@ -446,7 +451,7 @@ def _add_latest_note(q, result):
     if result.get("status") != "ok" or q.get("prediction"):
         return
     asked_year = q.get("year") and not q.get("year_filled")
-    for r in figures._leaves(result):
+    for r in indicator_values._leaves(result):
         if r.get("series"):
             if q.get("end_year"):
                 continue
@@ -474,7 +479,7 @@ def _add_latest_note(q, result):
 def _add_definition_note(result):
     if result.get("status") != "ok":
         return
-    for r in figures._leaves(result):
+    for r in indicator_values._leaves(result):
         if r.get("method") == "dynamic" or r.get("status", "ok") != "ok":
             continue
         if r.get("indicator") == "총인구" and r.get("survey"):
@@ -510,7 +515,7 @@ def _calc_error(e: Exception) -> dict:
 
 def _together(q, sp, kind, regions, ages, calc, trend) -> dict | None:
     """묶어 부른 지역을 한 덩어리로 계산한 결과. 묶음이 없거나, 건수 하나의 합계(지역마다의 값을
-    함께 보이는 figures._sum_regions)면 None"""
+    함께 보이는 indicator_values._sum_regions)면 None"""
     units = grouped.units(q, kind, regions)
     if not units or any(q.get(k) for k in ("months", "months_each", "dated_months")):
         return None
@@ -564,13 +569,13 @@ def _compute(q):
             }
     if q.get("movement_route") and ind == "이동자 수":
         try:
-            return figures._compute_movement(q, kind, sex, ages)
+            return indicator_values._compute_movement(q, kind, sex, ages)
         except StatsTableMissing:
             raise
         except Exception as e:
             return _calc_error(e)
 
-    if (housing := q.get("housing_condition")) and not figures._dynamic_fits(q):
+    if (housing := q.get("housing_condition")) and not indicator_values._dynamic_fits(q):
         return {
             "status": "unknown_indicator",
             "indicator": f"{housing} 거주 인구",
@@ -600,7 +605,7 @@ def _compute(q):
             not measures
             and kind == "value"
             and not q.get("year")
-            and (year := figures._common_year(ok))
+            and (year := indicator_values._common_year(ok))
         ):
             asked = {**(q.get("asked") or {}), "latest": False}
             parts = each({"year": year, "asked": asked})
@@ -609,9 +614,9 @@ def _compute(q):
                 return parts[0]
         whole = len(ok) == len(parts)
         if q.get("aggregate") == "sum" and kind == "value" and whole:
-            if total := figures._sum_indicators(ok):
+            if total := indicator_values._sum_indicators(ok):
                 return total
-        result = figures._with_larger(figures._combine(ok, by="indicator"), q)
+        result = indicator_values._with_larger(indicator_values._combine(ok, by="indicator"), q)
         if (q.get("asked") or {}).get("birth_pair"):
             ok[0].setdefault("notes", []).insert(0, BIRTH_PAIR_NOTE)
         missed = [n for n, p in zip(names, parts, strict=False) if p.get("status") != "ok"]
@@ -630,7 +635,7 @@ def _compute(q):
     )
     if refusal:
         if not (q.get("dynamic_spec") or indicators.spec(ind)) or q.get("unsupported"):
-            return figures._limit_result(refusal, None)
+            return indicator_values._limit_result(refusal, None)
         # 예측은 그 지역(말하지 않았으면 전국)의 지금까지 변화를 대신 보인다. 원인 질문은 지역이
         # 없으면 지역별 값을 견준다. 미래 연도는 자료가 없으니 자료 마지막 해로 둔다
         if refusal == "prediction_question" and not regions:
@@ -657,7 +662,7 @@ def _compute(q):
             "reason": "질문의 지역을 시도·시군구로 확인하지 못했습니다.",
         }
     if kind == "rank" and q.get("rank_by") in ("decrease", "increase"):
-        return figures._rank_by_change(q, hi)
+        return indicator_values._rank_by_change(q, hi)
     if kind == "rank" and q.get("region_mean"):
         return correction._mean_of_regions(q)
     if q.get("region_share") and not q.get("unsupported_condition"):
@@ -674,13 +679,13 @@ def _compute(q):
                 "통계표에서 찾아 계산해야 합니다.",
             }
         result = cross_indicator.compute(q, compute)
-        for r in figures._leaves(result):
+        for r in indicator_values._leaves(result):
             if r.get("series"):
-                figures._add_yearly_change(r)
-                figures._add_trend_facts(r)
+                indicator_values._add_yearly_change(r)
+                indicator_values._add_trend_facts(r)
             r["asked"] = {**(q.get("asked") or {}), "top": q.get("top")}
         return result
-    dyn = q.get("dynamic_spec") if figures._dynamic_fits(q) else None
+    dyn = q.get("dynamic_spec") if indicator_values._dynamic_fits(q) else None
     sp = dyn or (None if q.get("unsupported") else indicators.spec(ind))
     base = q.get("birth_ratio_base")
     if sp and sp["name"] in BIRTH_RATIO_OPPOSITE and base is not None and base != 100:
@@ -724,9 +729,9 @@ def _compute(q):
             if (q.get("asked") or {}).get("latest"):
                 year = indicators.latest_year(regions[:1])
             if q.get("by") == AGE_SEX:
-                return figures._age_bands(q, regions, year, ("남", "여"))
+                return indicator_values._age_bands(q, regions, year, ("남", "여"))
             if by == "age" and q.get("age_step"):
-                return figures._age_bands(q, regions, year, (sex,))
+                return indicator_values._age_bands(q, regions, year, (sex,))
             return indicators.composition(regions[0], year, by, sex)
         except StatsTableMissing as e:
             if e.tbl_id:
@@ -771,19 +776,21 @@ def _compute(q):
     def calc(rs, at=None, how=None):
         at, how = at or q, how or kind
         if sp["method"] == "lookup":
-            return figures._compute_lookup(at, sp, how, rs, year, sex, ages)
+            return indicator_values._compute_lookup(at, sp, how, rs, year, sex, ages)
         months = at.get("months")
         token = None
         if months and lookup.MONTHS.get() is None and not at.get("start_year"):
             # 인구는 한 시점의 값: 물은 달이면 KOSIS 월별 자료의 그달 말 값으로 계산한다
             token = lookup.MONTHS.set((months[0], months[1]))
         try:
-            result = figures._compute_population(at, sp["name"], how, rs, year, sex, ages, hi)
+            result = indicator_values._compute_population(
+                at, sp["name"], how, rs, year, sex, ages, hi
+            )
         finally:
             if token is not None:
                 lookup.MONTHS.reset(token)
         if months and result.get("status") == "ok":
-            for r in figures._leaves(result):
+            for r in indicator_values._leaves(result):
                 if r.get("year") and not r.get("as_of"):
                     _annual_note(r, sp["name"], months)
         return result
@@ -852,7 +859,7 @@ def _compute(q):
         if together and together.get("status") == "ok":
             result = together
         elif kind == "trend" and len(regions) > 1 and q.get("aggregate") != "sum":
-            result = figures._combine(
+            result = indicator_values._combine(
                 [calc_since(r) for r in regions[:MAX_TREND_REGIONS]], by="region"
             )
             if result.get("status") == "ok" and len(regions) > MAX_TREND_REGIONS:
@@ -860,7 +867,7 @@ def _compute(q):
                     f"지역이 많아 앞의 {MAX_TREND_REGIONS}곳만 연도별로 봤습니다"
                 )
         elif kind == "trend" and len(regions) > 1:
-            result = figures._sum_region_periods([calc([r]) for r in regions], q)
+            result = indicator_values._sum_region_periods([calc([r]) for r in regions], q)
         elif kind in ("value", "compare") and len(regions) > 1:
             result = calc_existing(regions)
         else:
@@ -873,7 +880,7 @@ def _compute(q):
         return _calc_error(e)
 
     if together and together.get("status") == "not_additive" and result.get("status") == "ok":
-        for r in figures._leaves(result):
+        for r in indicator_values._leaves(result):
             r["apart"] = together["reason"]
             note = (
                 f"{together['reason']} {ro(q.get('group') or '묶음')} 묶지 않고 지역마다 답했습니다"
@@ -882,23 +889,23 @@ def _compute(q):
     if dyn:
         result["method"] = "dynamic"
         if area := dyn.get("area"):
-            figures.label_area(result, area)
+            indicator_values.label_area(result, area)
     if result.get("status") == "unknown_indicator" and "gap" not in result:
         result["gap"] = "not_collected"
-    for r in figures._leaves(result):
+    for r in indicator_values._leaves(result):
         if r.get("series"):
-            figures._add_yearly_change(r)
-            figures._add_trend_facts(r)
+            indicator_values._add_yearly_change(r)
+            indicator_values._add_trend_facts(r)
         r["asked"] = {**(q.get("asked") or {}), "top": q.get("top")}
     if result.get("status") == "out_of_range":
         result.setdefault("asked_year", q.get("end_year") or year)
     term = q.get("term")
     if result.get("status") == "ok" and term and indicators.canonical_name(term) == sp["name"]:
         if note := basis_note(sp, term):
-            for r in figures._leaves(result):
+            for r in indicator_values._leaves(result):
                 r["notes"] = [note] + r.get("notes", [])
         elif indicators._norm(term) != indicators._norm(sp["name"]):
-            for r in figures._leaves(result):
+            for r in indicator_values._leaves(result):
                 note = f"{josa(wording.repr_q(term), '을를')} {ro(sp['name'])} 보고 답했습니다"
                 r["notes"] = [note] + r.get("notes", [])
     if result.get("status") == "ok" and (q.get("asked") or {}).get("stage") and sp.get("stages"):
@@ -908,11 +915,11 @@ def _compute(q):
     group = None if ages_ignored else q.get("age_group")
     if result.get("status") == "ok" and group and group.get("basis"):
         note = age_basis_note(group)
-        for r in figures._leaves(result):
+        for r in indicator_values._leaves(result):
             if note not in r.get("notes", []):
                 r["notes"] = [note] + r.get("notes", [])
     if result.get("status") == "ok" and not ages_ignored and (note := q.get("age_note")):
-        for r in figures._leaves(result):
+        for r in indicator_values._leaves(result):
             if note not in r.get("notes", []):
                 r["notes"] = [note] + r.get("notes", [])
     if (
@@ -925,5 +932,5 @@ def _compute(q):
         scope = f"{_josa(group, '은는')} {names} 기준입니다."
         result["answer_note"] = " ".join(filter(None, [scope, result.get("answer_note")]))
     if refusal:
-        return figures._limit_result(refusal, result)
+        return indicator_values._limit_result(refusal, result)
     return result

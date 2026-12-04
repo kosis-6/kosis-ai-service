@@ -8,10 +8,9 @@ from fastapi import APIRouter, HTTPException, Path
 from app.api.deps import OptionalUser
 from app.core.stats_db import StatsNotLoadedError
 from app.schemas.ask import AskProgress, AskRequest, AskResponse, ProgressId
-from app.services import qa
 from app.services.ask import ask_session
 from app.services.llm.hcx_client import HcxError
-from app.services.observability import progress
+from app.services.observability import progress, request_log
 
 router = APIRouter(tags=["질문 답변"])
 logger = logging.getLogger(__name__)
@@ -62,9 +61,11 @@ async def ask(body: AskRequest, user: OptionalUser) -> AskResponse:
         progress.end(progress_request)
         elapsed_ms = round((time.perf_counter() - start) * 1000)
         try:
-            qa.log_request(question, res, error, elapsed_ms, user_id=user.id if user else None)
+            request_log.log_request(
+                question, res, error, elapsed_ms, user_id=user.id if user else None
+            )
             if res is not None:
-                qa.log_missing(question, res)
+                request_log.log_missing(question, res)
         except OSError:
             logger.exception("요청 기록 실패")
     return AskResponse(**res)

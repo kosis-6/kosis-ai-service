@@ -1,15 +1,4 @@
-"""질문 하나를 읽고(understanding·correction) 계산해(computing) 답 문장(wording)으로 돌려준다.
-
-예전 qa.py 한 파일을 단계별 하위 모듈로 나눴다. 바깥에서는 지금처럼 `qa.이름` 으로 쓴다.
-
-- 낱말·정규식 상수는 patterns 에만 두고, 다른 하위 모듈은 상수를 patterns 에서만 가져온다.
-  patterns 는 다른 하위 모듈을 부르지 않는다(import 순환 방지).
-- 다른 하위 모듈의 함수는 `computing.compute(...)` 처럼 모듈을 거쳐 부른다.
-  그래서 함수는 정의된 하위 모듈 한 곳에만 묶여 있다.
-- `qa.이름` 은 아래 _EXPORTS 의 하위 모듈에서 그때그때 찾아 온다(PEP 562 __getattr__).
-  테스트에서 바꿔치기할 때는 정의된 하위 모듈에 한다:
-  monkeypatch.setattr(qa.computing, "compute", ...)
-"""
+"""통계 질문 해석과 질의응답 진입점. 기존 `qa.이름` 호출은 정의된 모듈에 연결한다."""
 
 from importlib import import_module
 
@@ -18,20 +7,6 @@ from app.core.config import get_settings  # noqa: F401
 from app.services.ask import ask_followup  # noqa: F401
 from app.services.language import agegroup  # noqa: F401
 from app.services.llm.hcx_client import HcxClient  # noqa: F401
-from app.services.qa import (  # noqa: F401
-    computing,
-    correction,
-    figures,
-    grounding,
-    measures,
-    parsing,
-    patterns,
-    reading,
-    request_log,
-    service,
-    understanding,
-    wording,
-)
 from app.services.retrieval import slots as slots
 from app.services.statistics import indicators, lookup  # noqa: F401
 
@@ -209,14 +184,28 @@ _EXPORTS = {
     ),
 }
 _HOME = {name: module for module, names in _EXPORTS.items() for name in names}
+_MODULE_PATHS = {
+    **{module: f"{__name__}.{module}" for module in _EXPORTS},
+    "asked": f"{__name__}.asked",
+    "computing": "app.services.calculation.computing",
+    "figures": "app.services.calculation.indicator_values",
+    "grouped": "app.services.calculation.grouped",
+    "region_share": "app.services.calculation.region_share",
+    "request_log": "app.services.observability.request_log",
+    "understand_merged": f"{__name__}.understand_merged",
+    "which_year": f"{__name__}.which_year",
+    "wording": "app.services.presentation.wording",
+}
 
 
 def __getattr__(name):
+    if path := _MODULE_PATHS.get(name):
+        return import_module(path)
     module = _HOME.get(name)
     if module is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    return getattr(import_module(f"{__name__}.{module}"), name)
+    return getattr(import_module(_MODULE_PATHS[module]), name)
 
 
 def __dir__():
-    return sorted(set(globals()) | set(_HOME))
+    return sorted(set(globals()) | set(_HOME) | set(_MODULE_PATHS))

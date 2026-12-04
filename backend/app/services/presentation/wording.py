@@ -3,8 +3,9 @@
 import re
 
 from app.services.ask import ask_followup
+from app.services.calculation import indicator_values
 from app.services.language.josa import josa
-from app.services.qa import figures, which_year
+from app.services.qa import which_year
 from app.services.qa.patterns import NATIONAL_NAMES, _josa, _ro
 from app.services.review import substitute
 from app.services.statistics import indicators, lookup
@@ -741,7 +742,7 @@ def _source_result(result):
     if result.get("split"):
         first = _source_result(result["split"][0])
         notes = list(
-            dict.fromkeys(n for p in figures._leaves(result) for n in p.get("notes") or [])
+            dict.fromkeys(n for p in indicator_values._leaves(result) for n in p.get("notes") or [])
         )
         extra = list(first.get("extra_sources") or [])
         # 성별마다 표가 따로면 남 · 여 값의 표가 다르다

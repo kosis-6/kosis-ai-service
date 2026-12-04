@@ -4,8 +4,9 @@ import re
 import unicodedata
 
 from app.core.stats_db import StatsTableMissing
+from app.services.calculation import computing
 from app.services.language import agegroup, monthref, timeref
-from app.services.qa import computing, grounding, parsing, patterns
+from app.services.qa import grounding, parsing, patterns
 from app.services.qa.patterns import (
     AND_WORDS,
     BY_AGE,

@@ -31,11 +31,10 @@ async def purge() -> None:
 
 
 async def purge_files() -> None:
-    from app.services import qa
-    from app.services.observability import file_logs
+    from app.services.observability import file_logs, request_log
 
     cutoff = datetime.now(UTC) - timedelta(days=KEEP_DAYS)
-    for path in (qa.REQUEST_LOG, qa.MISSING_LOG):
+    for path in (request_log.REQUEST_LOG, request_log.MISSING_LOG):
         await asyncio.to_thread(file_logs.purge, path, cutoff)
 
 

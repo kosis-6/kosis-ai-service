@@ -106,7 +106,7 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
         ratio = " + 몇 배" if p.get("ratio") else ""
         line = f"형태: 지역 비교 ({regions}): 값마다 + 차이{ratio}"
         if merged := [n for n in notes if n.endswith(MERGED_NOTES)]:
-            # 묶음을 한 덩어리로 계산해 견줬다는 것을 적는다 (qa.grouped)
+            # 묶음을 한 덩어리로 계산해 견줬다는 것을 적는다 (calculation/grouped.py)
             line += " — " + " / ".join(merged)
         return [line, *_apart(p)]
     if done := p.get("parts_op"):
@@ -166,7 +166,7 @@ def _shape(p: dict[str, Any], top: int | None) -> list[str]:
     return ["형태: 값 하나"]
 
 
-# 묶어 부른 지역을 한 덩어리로 계산했다는 안내의 끝 (qa.grouped)
+# 묶어 부른 지역을 한 덩어리로 계산했다는 안내의 끝 (calculation/grouped.py)
 MERGED_NOTES = ("의 합계", "합쳐 한 지역처럼 계산한 값")
 
 

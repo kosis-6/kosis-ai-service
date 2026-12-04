@@ -9,17 +9,11 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.stats_db import StatsTableMissing
 from app.services.ask import ask_followup
+from app.services.calculation import computing, indicator_values
 from app.services.language import agegroup
 from app.services.observability import flow, progress
-from app.services.qa import (
-    computing,
-    correction,
-    figures,
-    parsing,
-    patterns,
-    understanding,
-    wording,
-)
+from app.services.presentation import wording
+from app.services.qa import correction, parsing, patterns, understanding
 from app.services.qa.patterns import PERIOD_KINDS, SUPPRESSED_GUIDE, SUPPRESSED_WHY
 from app.services.retrieval import slots
 from app.services.review import substitute
@@ -123,11 +117,11 @@ def _add_data_end_note(parsed, result, today=None):
         return
     today = today or date.today()
     refs = [r for r in parsed.get("time_refs") or [] if r.get("kind") in PERIOD_KINDS]
-    recent = figures._asked_years(parsed)
+    recent = indicator_values._asked_years(parsed)
     kinds = {r["kind"] for r in refs}
     if not recent and not kinds - {"span_from", "span_until"}:
         return
-    parts = figures._leaves(result) if result.get("split") else [result]
+    parts = indicator_values._leaves(result) if result.get("split") else [result]
     years = [
         (p["series"][0]["year"], p["series"][-1]["year"], len(p["series"]))
         for p in parts
@@ -185,12 +179,12 @@ async def answer(parsed, trace=None, question=""):
     start = time.perf_counter()
     child_counts = agegroup.child_counts(question)
     condition_reason = None
-    if slots.entry_cohort_years(question) and not figures._dynamic_fits(parsed):
+    if slots.entry_cohort_years(question) and not indicator_values._dynamic_fits(parsed):
         condition_reason = "입국연도로 나눈 통계표를 찾아야 합니다."
     if len(child_counts) == 1:
         expected = list(next(iter(child_counts)))
         supplied = (parsed.get("dynamic_spec") or {}).get("child_count")
-        if supplied != expected or not figures._dynamic_fits(parsed):
+        if supplied != expected or not indicator_values._dynamic_fits(parsed):
             condition_reason = "자녀 수 조건에 해당하는 항목을 집계한 통계표를 찾아야 합니다."
     if condition_reason:
         result = {
@@ -236,7 +230,7 @@ async def answer(parsed, trace=None, question=""):
             parsed["gate_reasons"] = [missed]
             flow.add("사전 게이트", "넘김", missed)
             # 표 경로가 값을 내지 못해 이 답이 남으면 물은 꼴과 다른 점을 밝힌다
-            for leaf in figures._leaves(result):
+            for leaf in indicator_values._leaves(result):
                 leaf["notes"] = [*(leaf.get("notes") or []), _MISS_NOTES[missed.split(":")[0]]]
         settings = get_settings()
         # 사전 지름길 (D1): 질문에 지표 이름이 글자로 없어 '근거 없음'이 된 것은 바로 넘기지 않고
