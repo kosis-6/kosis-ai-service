@@ -233,7 +233,7 @@ async def _check_and_refresh(tbl_id: str, org_id: str, trace: dict) -> Refresh:
         if db_year is None:
             return "skipped"
         kosis_year = await _kosis_last_year(tbl_id, org_id)
-    except Exception as e:  # noqa: BLE001 - 확인 실패가 답변을 막지 않게
+    except Exception as e:  # noqa: BLE001
         from app.services.statistics.kosis_client import mask_key
 
         trace["refresh_error"] = mask_key(f"{type(e).__name__}: {e}")[:300]

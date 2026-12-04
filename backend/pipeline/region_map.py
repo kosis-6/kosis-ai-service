@@ -1,22 +1,18 @@
-"""표 하나의 지역 대응표(mart.region_code_map)를 만든다 — 적재 후 단계 (AFTER_LOAD)
+"""표 하나의 지역 대응표(mart.region_code_map)를 만든다.
 
-표마다 지역 코드를 다르게 쓴다 (예전 코드 체계, 이름 경로만 같은 표 등). 표의 원래 지역 코드를
-기준 지역(mart.regions, 2008~2025 주민등록 기준) 코드로 잇는 줄을 region_code_map에 넣는다.
-서비스(app/services/statistics/lookup.py)는 이 대응이 있어야 그 표에서 지역 조건으로 값을 찾는다.
+표마다 지역 코드를 다르게 쓴다. 표의 원래 지역 코드를 기준 지역(mart.regions) 코드로 잇는 줄을
+넣으며, 이 대응이 있어야 그 표에서 지역 조건으로 값을 찾는다.
 
-  preprocess.py   서비스 기본 표 20개: CSV에서 지역 목록을 읽어 build 스키마에 한 번에 만든다
-  이 파일         그 밖에 적재한 표: catalog.stat_code(적재 때 저장한 분류 코드)에서 지역 목록을
-                  읽어 표 하나씩 만든다. 연결 규칙(match_region)은 두 곳이 같이 쓴다
+- preprocess.py: 서비스 기본 표의 대응을 CSV의 지역 목록으로 한 번에 만든다.
+- 이 파일: 그 밖에 적재한 표의 대응을 catalog.stat_code의 지역 목록으로 하나씩 만든다.
 
-지역 칸 찾기 (find_region_dim)
-  REGION_COLUMN에 적은 표는 그대로 따르고, 나머지는 분류 이름에 REGION_WORDS가 들어간 첫 칸.
-  (행정구역별, 시도별, 행정구역별(시군구), 현거주지별, 전출지별 …. 국적(지역)별은 국외라 제외)
-  지역처럼 보여도 기준 지역과 하나도 이어지지 않으면 그 표는 대응을 만들지 않는다.
+지역 칸은 REGION_COLUMN에 적은 표면 그대로 따르고, 나머지는 분류 이름에 REGION_WORDS가 들어간 첫
+칸으로 정한다(find_region_dim). 기준 지역과 하나도 이어지지 않으면 그 표는 대응을 만들지 않는다.
+run_all.py는 publish_stats.py가 대응표를 기본 표 것으로 바꾼 뒤 이 파일을 다시 실행한다.
 
-실행 (backend/ 에서)
-  python -m pipeline.region_map                 적재됐는데 대응이 없는 표 전부
-  python -m pipeline.region_map DT_1B26001 …    지정한 표 (있으면 다시 만든다)
-  ※ run_all.py는 publish_stats.py가 region_code_map을 기본 표 것으로 바꾼 뒤 이 파일을 다시 실행한다
+Examples:
+    python -m pipeline.region_map              # 적재됐는데 대응이 없는 표 전부
+    python -m pipeline.region_map DT_1B26001   # 지정한 표(있으면 다시 만든다)
 """
 
 from __future__ import annotations

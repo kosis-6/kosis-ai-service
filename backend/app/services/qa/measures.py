@@ -1,11 +1,10 @@
-"""인구 수식어와 여러 지표를 함께 물은 질문 나누기."""
-
 import re
 import unicodedata
 
 from app.core.stats_db import StatsTableMissing
+from app.services.calculation import computing
 from app.services.language import agegroup, monthref, timeref
-from app.services.qa import computing, grounding, parsing, patterns
+from app.services.qa import grounding, parsing, patterns
 from app.services.qa.patterns import (
     AND_WORDS,
     BY_AGE,
@@ -33,9 +32,11 @@ from app.services.table_binding import band as unit_band
 
 
 def unsplit_condition(question):
-    """사전 지표가 나눠 두지 않은 조건 (체중 · 임신 주수 · 혼인 기간 · '5년 미만' 같은 단위 구간,
-    '고령산모' · '저체중아' 같은 구간 정의어). 사전으로는 그 값을 낼 수 없어 그 조건으로 나뉜
-    통계표를 찾는다. 기간을 말한 '년' 구간('2015~2024년' · '23~24년' · '최근 5년 넘게')은 뺀다"""
+    """사전 지표가 나눠 두지 않은 조건을 질문에서 찾는다.
+
+    체중, 임신 주수, 혼인 기간과 '5년 미만' 같은 구간이 해당하며, 그 조건으로 나뉜 통계표를 찾게
+    한다. 기간을 말한 '년' 구간('2015~2024년')은 뺀다.
+    """
     if words := unit_band.asked_words([question]):
         return words[0].word
     if m := UNSUPPORTED_MEASURE.search(question):
@@ -47,10 +48,12 @@ def unsplit_condition(question):
 
 
 def _period_band(question, band, shown):
-    """'년' 구간이 조건이 아니라 기간인가. 그 길이를 가진 대상을 바로 앞에 말했으면 조건이다
-    ('혼인 지속기간 5년 미만' · '결혼 5년 미만' · '동거기간 20~24년'). 대상 없이 말한 두 해
-    사이('23~24년'), 때를 말하는 말 뒤('최근 5년 넘게'), 뒤에 변화를 묻는 말('5년 넘게 인구가
-    줄어든')은 기간이다. 연도('2015~2024년')는 언제나 기간"""
+    """'년' 구간이 조건이 아니라 기간인지 본다.
+
+    그 길이를 가진 대상을 바로 앞에 말했으면 조건이다('혼인 지속기간 5년 미만', '동거기간 20~24년').
+    두 해 사이('23~24년'), 때를 말하는 말 뒤('최근 5년 넘게'), 변화를 묻는 말 앞('5년 넘게 인구가
+    줄어든')은 기간이다. 연도('2015~2024년')는 언제나 기간이다.
+    """
     if band.unit != "년":
         return False
     if any(v is not None and v >= 1900 for v in (band.lo, band.hi)):
@@ -63,7 +66,7 @@ def _period_band(question, band, shown):
     word = POPULATION_PARTICLE.sub("", before[-1]) if before else ""
     timed = bool(word) and (bool(LATEST.fullmatch(word)) or _time_word(word))
     if word and not timed and not indicators.find_regions(word):
-        return False  # 앞의 말이 그 길이를 가진 대상이다
+        return False
     if timed or (band.lo is not None and band.hi is not None):
         return True
     return bool(CHANGE_ASK.search(text[at + len(shown) :]))
@@ -71,19 +74,16 @@ def _period_band(question, band, shown):
 
 def population_modifier(question):
     if group := agegroup.resolve(question):
-        # '중년층' · '청년층'의 '층'은 연령 말의 일부다
         question = re.sub(rf"{re.escape(group.expr)}층?", " ", question)
     if group := grounding.region_group(question):
         question = question.replace(group[0], " ")
     if sub := patterns.find_sub_area(question):
         question = question.replace(sub[0], " ")
-    question = BY_AGE.sub(" ", question)  # '장애인 연령별 인구'는 장애인 인구를 나눈 것이다
+    question = BY_AGE.sub(" ", question)
     for m in POPULATION_NOUN.finditer(question):
         if BY_REGION.fullmatch(m[1]):
             continue
         if any(SEX_SPLIT.fullmatch(w) for w in (m[1], POPULATION_PARTICLE.sub("", m[1]))):
-            # '성별 · 남녀 인구'는 남녀로 나눈 인구 (_both_sexes와 같은 기준)이지 인구를 좁히는
-            # 말이 아니다. 그 앞의 말은 같은 기준으로 본다 ('외국인 성별 인구'의 '외국인')
             before = question[: m.start(1)].split()
             if before and not re.search(r"(와|과|하고|랑|및|,)$", before[-1]):
                 if word := _modifier_word(before[-1]):
@@ -92,14 +92,9 @@ def population_modifier(question):
         start = m.start(1)
         while start and question[start - 1].isdigit():
             start -= 1
-        # 숫자까지 한 낱말로 본다: '2025년 인구'의 '년'은 숫자에 붙은 때 단위라 꾸미는 말이 아니고,
-        # '3인가구 인구'의 '3인가구'는 가구를 꾸미는 말이다
         token = question[start : m.end(1)]
         if word := _numeric_modifier(token) if start < m.start(1) else _modifier_word(token):
             return word
-        # '가구의 85세 이상 인구' · '외국인 30대 인구': 숫자 연령은 이름 연령(노인 · 청년)과 달리
-        # 위에서 지우지 않아 '인구' 바로 앞이 '이상' · '세'가 된다. 그 숫자 연령을 건너뛰고 앞의
-        # 말을 같은 기준으로 본다 (세대구성 같은 조건을 버리지 않게)
         if (before := _word_before_numeric_age(question[: m.start(1)], m[1])) and (
             word := _modifier_word(before)
         ):
@@ -108,7 +103,7 @@ def population_modifier(question):
 
 
 def _modifier_word(token):
-    """'인구'를 꾸미는 말이면 그 말 (조사를 뗀 짧은 쪽), 지역 · 연령 · 때 · 흔한 말이면 None"""
+    """'인구'를 꾸미는 말이면 그 말 (조사를 뗀 짧은 쪽), 지역 · 연령 · 때 · 흔한 말이면 None."""
     words = {token, POPULATION_PARTICLE.sub("", token) or token}
     if any(w in PLAIN_POPULATION or re.search(r"\d", w) or _time_word(w) for w in words):
         return None
@@ -119,9 +114,6 @@ def _modifier_word(token):
     return min(words, key=len)
 
 
-# 숫자에 붙은 때 · 연령 · 수량 단위로 시작하는 말 ('2025년' · '2025년까지' · '3월' · '30대' ·
-# '1990년생' · '100만' · '3개'): 단위 뒤에 무엇이 붙어도 꾸미는 말이 아니다.
-# '3세대' · '3대'(세대 수) · '3인가구'는 꾸미는 말의 일부다 (연령 '대'는 10의 배수: '30대')
 NUMERIC_UNIT = re.compile(
     r"(?:\d+\s*(?:년|월|일|분기|세(?!대)|살|만|천|백|억|명|개|곳|위)|\d*0\s*대)"
 )
@@ -129,7 +121,9 @@ NUMERIC_UNIT = re.compile(
 
 def _numeric_modifier(token):
     """숫자로 시작하는 '인구' 앞 말이 꾸미는 말이면 그 말 ('3인가구' · '2세대가구' · '2자녀가구').
-    숫자에 붙은 단위일 뿐이면 None ('2025년' · '30대')"""
+
+    숫자에 붙은 단위일 뿐이면 None ('2025년' · '30대').
+    """
     word = POPULATION_PARTICLE.sub("", token) or token
     if NUMERIC_UNIT.match(word) or _time_word(word):
         return None
@@ -137,12 +131,14 @@ def _numeric_modifier(token):
 
 
 NUMERIC_AGE_TAIL = {"이상", "이하", "미만", "초과", "세", "살", "대", "만", "~", "-"}
-TIME_ANCHOR = {"기준", "당시", "때"}  # '작년 기준' · '그 당시': 앞의 때를 붙잡는 말
+TIME_ANCHOR = {"기준", "당시", "때"}
 
 
 def _time_word(word):
-    """때를 말하는 낱말: 질문의 때를 읽는 규칙(timeref · LATEST · FUTURE_WORDS)이 통째로
-    알아보는 말. '요즘 인구' · '내년 인구'의 '요즘' · '내년'은 인구를 꾸미지 않는다"""
+    """'요즘', '내년'처럼 때를 말하는 낱말인지 본다.
+
+    질문의 때를 읽는 규칙이 통째로 알아보는 말은 인구를 꾸미는 말이 아니다.
+    """
     if word in TIME_ANCHOR or LATEST.fullmatch(word) or FUTURE_WORDS.fullmatch(word):
         return True
     ref = timeref.resolve(word)
@@ -150,15 +146,16 @@ def _time_word(word):
 
 
 def _word_before_numeric_age(text, tail):
-    """'…가구의 85세 이상' + '인구' 바로 앞 말(tail)에서 '가구의'. 건너뛴 말이 숫자 연령
-    (agegroup.NUMERIC_AGE: 85세 · 30대 · 65살)이 아니거나('3개'), 그 앞이 비었거나
-    '와 · 랑'처럼 다른 대상을 잇는 말이면 None"""
+    """'…가구의 85세 이상' + '인구' 바로 앞 말(tail)에서 '가구의'.
+
+    건너뛴 말이 숫자 연령 (agegroup.NUMERIC_AGE: 85세 · 30대 · 65살)이 아니거나('3개'), 그 앞이
+    비었거나 '와 · 랑'처럼 다른 대상을 잇는 말이면 None.
+    """
     tokens = text.split()
     skipped = []
     while tokens and (re.search(r"\d", tokens[-1]) or tokens[-1] in NUMERIC_AGE_TAIL):
         skipped.insert(0, tokens.pop())
     numeric = bool(agegroup.NUMERIC_AGE.search(" ".join(skipped) + tail))
-    # '1인 가구의 작년 기준 85세 이상': 숫자 연령과 꾸미는 말 사이의 때 말도 건너뛴다
     while tokens and _time_word(POPULATION_PARTICLE.sub("", tokens[-1]) or tokens[-1]):
         tokens.pop()
     if not numeric or not tokens or re.search(r"(와|과|하고|랑|및|,)$", tokens[-1]):
@@ -226,7 +223,6 @@ def _measure_phrase(part):
     )
 
 
-# 지역을 묶어 보는 말 ('시도별' · '시군구마다'). 낱말 처음부터 맞춘다 ('연도별'의 '도별'이 아님)
 GROUP_SCOPE = re.compile(
     r"^(?:시도|시·도|시군구|시·군·구|광역시도|지역|시|도|구|군|읍면동)(?:별|마다)(?:로|의|로는)?$"
 )
@@ -250,7 +246,6 @@ def _share_measure_scope(part, sibling):
         elif len(places := indicators.find_regions(sibling)) == 1:
             shared.append(places[0])
     if not _group_words(part):
-        # '2025년 시도별 고령인구 비율과 합계출산율': 합계출산율도 시도별로 (산점도 · 나란히 보기)
         shared += _group_words(sibling)[:1]
     return " ".join([*shared, part, "알려줘"])
 
@@ -274,9 +269,14 @@ def separate_measures(question):
 
 
 def scope_pairs(question):
-    """묶음마다 연도와 지역이 함께 다른 질문 → [[지역, 연도], ...] ('2020년 서울 인구와 2025년 부산
-    인구'). 지역 목록 하나와 기간 하나로는 담을 수 없어 묶음마다 계산한다. 같은 해 두 지역 · 같은
-    지역 두 해는 조건 하나로 담고, 묶음마다 다른 지표를 말하면 지표 나누기가 맡는다 (None)"""
+    """묶음마다 연도와 지역이 함께 다른 질문을 묶음으로 나눈다.
+
+    '2020년 서울 인구와 2025년 부산 인구'는 지역 목록 하나와 기간 하나로 담을 수 없다. 같은 해 두
+    지역이나 같은 지역 두 해는 조건 하나로 담는다.
+
+    Returns:
+        [지역, 연도] 목록. 나눌 필요가 없거나 묶음마다 지표가 다르면 None.
+    """
     parts = [p.strip() for p in MEASURE_JOIN.split(question.strip()) if p.strip()]
     if len(parts) < 2:
         return None
@@ -288,11 +288,11 @@ def scope_pairs(question):
             return None
         pair = [places[0], int(next(iter(years)))]
         if len(months := computing.months_asked(part)) == 1:
-            pair.append(months[0])  # 묶음마다 달 ('2020년 3월 서울 … 2025년 5월 부산')
+            pair.append(months[0])
         pairs.append(pair)
     if len({pair_period(p) for p in pairs}) < 2 or len({p[0] for p in pairs}) < 2:
         return None
-    relation = re.compile(rf"(?:{MEASURE_RELATION.pattern})\S*")  # '비교해줘' · '차이는?'
+    relation = re.compile(rf"(?:{MEASURE_RELATION.pattern})\S*")
     measures = {m for p in parts if (m := _measure_phrase(relation.sub(" ", _without_months(p))))}
     return pairs if len(measures) <= 1 else None
 
@@ -302,7 +302,7 @@ def pair_period(pair):
 
 
 def _without_months(text):
-    """묶음 구절의 달 말('3월' · '1~3월' · '상반기')을 뺀 것: 묶음마다 다른 달은 측정이 아니다"""
+    """묶음 구절의 달 말('3월' · '1~3월' · '상반기')을 뺀 것: 묶음마다 다른 달은 측정이 아니다."""
     text = MONTH_SPAN.sub(" ", text)
     for word in HALF:
         text = text.replace(word, " ")
@@ -320,7 +320,7 @@ def _scope_pairs(question, parsed, fix):
         return
     parsed["pairs"] = pairs
     if any(len(p) > 2 for p in pairs):
-        parsed["months"] = parsed["months_each"] = None  # 달은 묶음마다 (_pair_question)
+        parsed["months"] = parsed["months_each"] = None
     fix("regions", [p[0] for p in pairs], "묶음마다 지역")
     fix("year", max(p[1] for p in pairs), "묶음마다 연도")
     parsed["start_year"] = parsed["end_year"] = None
@@ -352,7 +352,6 @@ def _says_age(text):
 SHARED_WHEN = re.compile(r"^(?:(?:19|20)\d{2}년?|작년|올해|지난해|재작년|최근)")
 
 
-# 둘 중 어느 쪽인지 묻는 말 ('외국인 신부가 많아 외국인 신랑이 많아?'): 앞 '많아' 뒤에서 나눈다
 EITHER_OR = re.compile(
     r"(?:(?<=많아)|(?<=높아)|(?<=낮아)|(?<=적어)|(?<=커)|(?<=작아)|(?<=많니)|(?<=높니))\??\s+"
 )

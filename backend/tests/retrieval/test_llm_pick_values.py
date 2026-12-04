@@ -59,5 +59,5 @@ def test_review_does_not_move_to_a_table_without_the_asked_target(monkeypatch) -
     assert llm_pick.drops_target(slots, here, other)
     assert not llm_pick.drops_target(slots, None, other)
     assert not llm_pick.drops_target({**slots, "target": None}, here, other)
-    dims[0] = di.Dim(1, "구분", {"1": "기타 외국인"})  # 검토가 고른 표의 칸에 그 대상이 있다
+    dims[0] = di.Dim(1, "구분", {"1": "기타 외국인"})
     assert not llm_pick.drops_target(slots, here, other)

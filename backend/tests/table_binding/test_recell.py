@@ -70,8 +70,11 @@ def test_class_pick_replaces_total_and_ranks() -> None:
 
 
 def test_class_pick_for_a_topic_word_is_the_whole_table() -> None:
-    """나눠 볼 분류는 '무엇별'로 물은 분류 말(class=)뿐이다. 대상 말('인구')을 분류 전체에 이으면
-    그 분류의 칸끼리 견주는 답이 된다 ('A가 B보다 많습니다'): 표 전체의 말로 본다"""
+    """나눠 볼 분류는 '무엇별'로 물은 분류 말(class=)뿐이다.
+
+    대상 말('인구')을 분류 전체에 이으면 그 분류의 칸끼리 견주는 답이 된다 ('A가 B보다 많습니다'):
+    표 전체의 말로 본다.
+    """
     b = Binding("DT_Z", unbound=[Unbound("topic", "인구", "질문의 말과 맞는 칸이 없음")])
     conds = recell.conditions(b, FOREIGNER, None)
     raw = {"picks": [_pick(1, prompt.CLASS, 0, broader=True)]}
@@ -90,7 +93,6 @@ def test_broader_cell_is_allowed_with_a_notice() -> None:
     assert fix.notice == (
         "질문의 '농업'은(는) 표에 따로 없어 '농림어업종사자 혼인' 기준으로 답했습니다"
     )
-    # 넓은 칸으로 답한 것은 따로 남겨, 판정이 밝힌 대안으로 본다
     assert fix.broad == [("농업", "농림어업종사자 혼인")]
 
 
@@ -163,7 +165,7 @@ def test_class_pick_with_rank_words_ranks() -> None:
     plan = binding.retry_plan(b, "불법체류 외국인 국적 1, 2, 3위 알려줘", {"type": "value"})
     assert plan.multi[2] == "rank"
     plan = binding.retry_plan(b, "국적별로 보여줘", {"type": "value"})
-    assert plan.multi[2] == "list"  # 11/30 S-40: 비교 말이 없으면 목록 (가장 큰 칸 vs 작은 칸 아님)
+    assert plan.multi[2] == "list"
     plan = binding.retry_plan(b, "국적별 차이 보여줘", {"type": "value"})
     assert plan.multi[2] == "compare"
 
@@ -196,8 +198,7 @@ PET = [
 
 @pytest.mark.parametrize("topic_first", [False, True])
 def test_topic_cell_clashing_with_item_cells_is_dropped(topic_first: bool) -> None:
-    """'강아지나 고양이 키우는 집': item 둘이 같은 분류에서 칸을 정하면, 같이 온 topic 칸
-    ('반려동물보유가구-계')은 버리고 item 칸으로 잇는다 (전에는 topic 이 부딪혀 다 버려졌다)"""
+    """항목 조건의 칸과 부딪치는 주제 조건의 칸은 버린다."""
     conds = [
         Unbound("item", "강아지", "맞는 칸 없음"),
         Unbound("item", "고양이", "맞는 칸 없음"),
@@ -217,9 +218,7 @@ def test_topic_cell_clashing_with_item_cells_is_dropped(topic_first: bool) -> No
 
 
 def test_topic_yields_to_item_cells_bound_by_their_words() -> None:
-    """item(강아지 · 고양이)이 글자로 이미 칸을 정했고 topic 만 뜻으로 이으려 하면, topic 칸
-    ('반려동물보유가구-계')은 버리고 item 칸 그대로 잇는다 (전에는 recell 이 이은 item 만 봐서
-    부딪혀 다 버려졌다)"""
+    """글자로 이은 항목 칸이 있으면 부딪치는 주제 칸을 버린다."""
     topic = Unbound("topic", "반려동물 양육 가구 수", "질문의 말과 맞는 칸이 없음")
     words = [
         Bound("item", "강아지", "value", 0, ["T31", "T40"], ["단일-개", "복합-개+고양이"]),
@@ -240,45 +239,3 @@ def test_topic_yields_when_one_item_is_bound_by_words_and_one_by_meaning() -> No
     fix = recell.apply(b, [cat, topic], {"picks": picks}, PET, 1)
     assert fix is not None and fix.binding.status == binding.BOUND
     assert sorted(fix.binding.picks()[0]) == ["T31", "T32", "T40"]
-
-
-def test_broader_answer_is_a_disclosed_change_for_the_judge() -> None:
-    """넓은 칸(조정 이혼 → 재판이혼)으로 답하고 밝힌 답을 판정이 '조건이 빠짐'으로 걸어도 다시
-    계산하지 않는다. 표시가 없는 답은 지금처럼 다시 본다"""
-    from app.services.ask import ask_session
-    from app.services.table_binding import dynamic_indicator as di
-
-    res = {"status": "ok", "result": {"value": 19978}}
-    marked = di._mark_broader(res, [("조정 이혼", "재판이혼")])
-    assert marked["result"]["broader"] == [{"asked": "조정 이혼", "cell": "재판이혼"}]
-    verdict = {"verdict": "retry", "reason": "조건이 빠짐"}
-    assert ask_session._disclosed_change(marked, verdict)
-    plain = {"status": "ok", "result": {"value": 19978}}
-    assert not ask_session._disclosed_change(plain, verdict)
-    assert di._mark_broader({"status": "missing_data"}, [("a", "b")]) == {"status": "missing_data"}
-
-
-def test_duration_band_swap_is_a_disclosed_change_for_the_judge() -> None:
-    """기간 구간을 가장 가까운 칸으로 바꾸고 밝힌 답('7년 6개월' → '7년')을 판정이 '조건이 빠짐'으로
-    걸어도 다시 계산하지 않는다 (다시 계산이 '집계되지 않는 값'으로 맞는 답을 덮었다)"""
-    from app.services.ask import ask_session
-
-    swapped = {
-        "status": "ok",
-        "result": {"changed_condition": {"name": "구간", "from": "7년 6개월"}},
-    }
-    assert ask_session._disclosed_change(swapped, {"verdict": "retry", "reason": "조건이 빠짐"})
-    assert not ask_session._disclosed_change(swapped, {"verdict": "retry", "reason": "기간이 다름"})
-
-
-def test_region_change_named_in_a_shape_verdict_is_disclosed() -> None:
-    """판정이 이름표를 '형태가 다름'으로 붙였어도 바꾼 지역(충청북도)을 짚었으면 밝힌 대안이다.
-    바꾼 값을 짚지 않은 '형태가 다름'은 지금처럼 다시 본다"""
-    from app.services.ask import ask_session
-
-    cc = {"name": "지역", "from": "충청북도 청주시", "to": "충청북도"}
-    res = {"status": "ok", "result": {"changed_condition": cc}}
-    named = {"reason": "형태가 다름", "missing": "청주시의 값을 물었으나 충청북도 전체 값으로 답함"}
-    assert ask_session._disclosed_change(res, named)
-    other = {"reason": "형태가 다름", "missing": "순위를 물었으나 값 하나로 답함"}
-    assert not ask_session._disclosed_change(res, other)

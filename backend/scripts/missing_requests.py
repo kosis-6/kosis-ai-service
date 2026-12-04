@@ -3,7 +3,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from app.services.qa import MISSING_LOG
+from app.services.observability.request_log import MISSING_LOG
 
 REASONS = {
     "unknown_indicator": "지원하지 않는 지표",

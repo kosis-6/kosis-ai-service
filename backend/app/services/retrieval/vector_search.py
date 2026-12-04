@@ -76,7 +76,10 @@ async def embed_query(question: str) -> np.ndarray | None:
 
 
 def load_adapter(ids: list[str], vectors: np.ndarray) -> bool:
-    """검색 보정 값. 보정 파일을 만든 뒤 목록에 들어온 표는 표 벡터에 같은 변환을 해서 채운다"""
+    """검색 보정 값.
+
+    보정 파일을 만든 뒤 목록에 들어온 표는 표 벡터에 같은 변환을 해서 채운다.
+    """
     global _adapter
     from pathlib import Path
 

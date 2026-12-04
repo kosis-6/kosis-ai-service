@@ -1,5 +1,3 @@
-"""대화에서 이어받고 적용할 통계 조건."""
-
 import copy
 import re
 from typing import Any
@@ -43,7 +41,7 @@ def sources_of(question: str, parsed: dict) -> dict[str, str]:
 
 
 def _pair_when(pair: list) -> str:
-    """묶음 하나의 시점 ('2020년(서울)' · '2020년 3월(서울)')"""
+    """묶음 하나의 시점 ('2020년(서울)' · '2020년 3월(서울)')."""
     month = f" {qa._month_label(*pair[2])}" if len(pair) > 2 else ""
     return f"{pair[1]}년{month}({pair[0]})"
 
@@ -111,8 +109,6 @@ def effective(parsed: dict, result: dict) -> dict:
     if result.get("status") == "ok" and series:
         c["start_year"], c["end_year"] = series[0]["year"], series[-1]["year"]
         c["year"] = c["end_year"]
-        # 끝 해를 말하지 않은 추이('최근 10년' · '2020년부터')인가: 다른 지표를 이어 물으면 끝은
-        # 그 지표의 마지막 해다
         kept = c.pop("open_end", False) and parsed.get("end_year") == c["end_year"]
         if kept or not parsed.get("end_year"):
             c["open_end"] = True
@@ -122,8 +118,6 @@ def effective(parsed: dict, result: dict) -> dict:
         if "ranking" in result:
             c["change_from"] = result.get("change_from")
         if (c.get("asked") or {}).get("latest") and not result.get("as_of"):
-            # '최신'을 그해 연간 값으로 답했다: 이어 묻는 말도 그해로 ('시도별 인구 순위' 뒤의
-            # '부산은?'이 최신 달 값으로 바뀌지 않게). 월 값으로 답했으면 최신 그대로
             c["asked"] = {**c["asked"], "latest": False}
     if sex_not_split(parsed, result):
         c["sex"] = "계"
@@ -138,7 +132,7 @@ def sex_not_split(parsed: dict, result: dict) -> bool:
     spec = parsed.get("dynamic_spec") or {}
     named = SIDE_IN_NAME.get(parsed.get("sex") or "")
     if named and leaves and all(named.search(r.get("indicator") or "") for r in leaves):
-        return False  # 남편 · 아내를 따로 공표하는 지표: 지표 이름이 이미 그 성별의 값이다
+        return False
     if spec.get("kind") == "ratio" and (spec.get("fixed") or {}).get("sex") == parsed.get("sex"):
         return False
     return (
@@ -157,14 +151,43 @@ def inherited_notice(conditions: dict, sources: dict[str, str]) -> str | None:
     return f"앞 질문의 조건을 이어받았습니다: {', '.join(parts)}" if parts else None
 
 
+def restate_sources(question: str, previous: dict, current: dict, sources: dict) -> dict[str, str]:
+    """재작성한 문장에 채운 조건의 출처를 복원한다.
+
+    계산 조건은 그대로 둔다.
+    """
+    said = {
+        "indicator": bool(indicators.find_in_text(question)),
+        "regions": bool(
+            indicators.find_regions(question) or indicators.NATIONAL_WORDS.search(question)
+        ),
+        "period": has_period(question) or bool(timeref.find(question) or qa.months_asked(question)),
+        "sex": bool(SEX_WORDS.search(question)),
+    }
+    before = {row["name"]: row["value"] for row in applied(previous, {})}
+    after = {row["name"]: row["value"] for row in applied(current, {})}
+    inherited = {
+        key: "inherited"
+        for key, name in LABELS.items()
+        if not said[key]
+        and sources.get(key) == "user"
+        and name in before
+        and before[name] == after.get(name)
+    }
+    return {**sources, **inherited}
+
+
 def _names(value: Any) -> list[str]:
     values = value if isinstance(value, list) else [value]
     return [str(v).strip() for v in values if v and str(v).strip()]
 
 
 def _same_region(a: str, b: str) -> bool:
-    """같은 지역인가. 둘 다 찾으면 지역 코드로 본다: 글자로만 보면 '부산'과 '부산 해운대구'를
-    같은 곳으로 봐 '부산 전체도 같이'가 더해지지 않는다. 못 찾으면 글자가 서로 들어 있는지로"""
+    """같은 지역인가.
+
+    둘 다 찾으면 지역 코드로 본다: 글자로만 보면 '부산'과 '부산 해운대구'를 같은 곳으로 봐 '부산
+    전체도 같이'가 더해지지 않는다. 못 찾으면 글자가 서로 들어 있는지로.
+    """
     found = [indicators.resolve_region(x) for x in (a, b)]
     if all(f.get("status") == "ok" and f.get("region_code") for f in found):
         return found[0]["region_code"] == found[1]["region_code"]
@@ -185,14 +208,15 @@ def _without_gender(term: str, sex: str) -> str:
     return re.sub(rf"(?<![가-힣])(?:{word})\s*", "", term, count=1).strip()
 
 
-# 성별 말만으로 된 지표 이름 ('남자 여자' · '남녀'): 남 · 여 나눠 보기이지 따로 볼 지표가 아니다
 SEX_ONLY_TERM = re.compile(r"(?:남녀|남자|여자|남성|여성|성별|[\s,·와과및랑])+")
 
 
 def _without_sex_only_measures(c: dict) -> None:
-    """남 · 여 나눠 보기 답에 성별 말만으로 된 지표가 따로 남아 있으면 버린다. 첫 질문의 질문
-    분해가 '남자 여자'를 빠진 대상으로 세어 표 계산 지표(남자인구수)로 채우면, 이어 묻기가 그
-    지표를 따로 다시 묻느라(_measures_apart) 남 · 여 나눠 보기를 잃었다"""
+    """남녀 나눠 보기 답에 남은, 성별 말만으로 된 지표를 버린다.
+
+    질문 분해가 '남자 여자'를 빠진 대상으로 세면 남자인구수 같은 지표가 남는다. 그대로 두면 이어
+    묻기가 그 지표를 따로 물어 남녀 나눠 보기를 잃는다.
+    """
     measures = c.get("measure_conditions")
     if not (c.get("split_sex") and isinstance(measures, dict)):
         return
@@ -232,7 +256,6 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         if c["indicator"] not in qa.BIRTH_RATIO_OPPOSITE:
             c.pop("birth_ratio_base", None)
         if c.get("type") == "causal" and "type" not in changes:
-            # 원인을 묻던 앞 질문 뒤 '그럼 이혼 건수라도': 원인 유형이 남으면 다시 거절한다
             c["type"] = "value"
         changed.add("indicator")
 
@@ -258,7 +281,6 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         for key in ("group", "groups", "aggregate", "sub_area", "ungrounded_region", "pairs"):
             c.pop(key, None)
         if share := c.get("region_share"):
-            # 차지하는 비중을 물은 뒤 '부산은?': 전체 지역은 그대로, 비중을 볼 지역만 바꾼다
             parts = [{"label": name, "members": [name]} for name in current]
             c["region_share"] = {**share, "parts": parts}
         if pairs and op in ("add", "remove"):
@@ -267,8 +289,6 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
 
     year, start, end = (_year(changes.get(k)) for k in ("year", "start_year", "end_year"))
     if changes.get("latest") is True:
-        # 기간을 비우면 계산이 자료 마지막 해로 답한다 (새 질문의 '요즘 …'과 같게). 예측을 묻던
-        # 앞 질문의 표시를 지운다: 남으면 다시 '예측할 수 없습니다'로 답한다
         c["year"] = c["start_year"] = c["end_year"] = None
         if c.pop("prediction", None) and c.get("type") == "trend":
             c["type"] = "value"
@@ -285,8 +305,6 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         changed.add("period")
     if (months := changes.get("months_each")) and isinstance(months, list):
         if c.get("dated_months") and not (start or end):
-            # '2024년 1월부터 2025년 3월까지' 뒤 '6월은?': 두 해는 연월 범위의 것이라 함께 푼다
-            # (남기면 추이가 된다). 그 달은 끝 연도의 달로 본다
             c["start_year"] = c["end_year"] = None
         _clear_dated_months(c)
         c["months_each"] = [list(m) for m in months]
@@ -297,13 +315,12 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         _clear_dated_months(c)
         c.pop("time_refs", None)
         c.pop("years_said", None)
-        c.pop("pairs", None)  # 묶음마다 연도가 달랐다: 기간을 바꾸면 한 기간으로
+        c.pop("pairs", None)
     if "indicator" in changed or "regions" in changed:
         for key in ("movement_route", "movement_routes", "movement_reason", "movement_ratio"):
             c.pop(key, None)
 
     if changes.get("split_sex") is True and (changes.get("type") or c.get("type")) != "composition":
-        # '성별로 나눠서': 첫 질문의 '남녀 각각'과 같게 합계 대신 남 · 여를 따로 계산한다
         c["sex"], c["split_sex"] = "계", True
         changed.add("sex")
     elif changes.get("sex") in ("계", "남", "여"):
@@ -313,22 +330,17 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
             if not dynamic_indicator.PCT_ASK.search(term):
                 c["term"] = _without_gender(term, old_sex)
         c["sex"] = changes["sex"]
-        c.pop("split_sex", None)  # 한 성별을 고르면 나눠 보기를 그만둔다
+        c.pop("split_sex", None)
         if c.get("by") == qa.patterns.AGE_SEX and c["sex"] != "계":
-            # 인구 피라미드 뒤의 '남자만': 그 성별의 연령대별 인구
             c["by"], c["age_step"] = "age", c.get("age_step") or 5
         changed.add("sex")
 
     if (bands := changes.get("ages")) and isinstance(bands, list):
-        # 새 질문 경로의 이어받기(inherit)와 같게: 연령 구간을 바꾸고 지표 이름을 기준 말로
         c["ages"] = [list(band) for band in bands]
         if c.get("type") == "composition" and c.get("by") in (None, "age", qa.patterns.AGE_SEX):
-            # 연령대별 인구 뒤의 '20대는?': 그 연령의 인구 (남녀로 나눈 답이었으면 남녀로)
             c["type"], c["split_sex"] = "value", c.get("by") == qa.patterns.AGE_SEX
             c["by"] = None
             c.pop("age_step", None)
-        # 출생 연도(born)도 지운다: 남으면 계산이 출생 연도로 연령을 다시 정해 바꾼 연령을 버린다
-        # (11/29 PR 검토 #250: '1990년생 서울 인구' → '20대는?'이 다시 33세 값)
         for key in ("age_group", "age_note", "born"):
             c.pop(key, None)
         if c.get("indicator"):
@@ -338,7 +350,6 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
     if changes.get("type") in TYPES:
         c["type"] = changes["type"]
         if c["type"] == "trend" and c.get("aggregate") == "sum" and c.get("group"):
-            # 한 덩어리로 답한 묶음('수도권 인구')의 추이도 한 덩어리로
             c["groups"] = [{"label": c["group"], "members": list(c.get("regions") or [])}]
         if changes.get("by") or c.get("by") == qa.patterns.AGE_SEX:
             c["by"] = changes.get("by")
@@ -353,9 +364,6 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
         changed.add("view")
     if changes.get("level") in ("시도", "시군구"):
         if changes["level"] != c.get("level"):
-            # 단위만 바꾼 말('시도별로는?'): 앞 질문의 범위를 지운다. 범위 계산은 within(시 안의
-            # 구)을 단위보다 먼저 보고, sido 가 남으면 시도 순위가 그 시도 한 곳이 된다.
-            # 범위를 함께 말하면 아래에서 그 말대로
             if "within" not in changes:
                 c["within"] = None
             if changes["level"] == "시도" and "sido" not in changes:
@@ -372,8 +380,6 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
     if changed and "type" not in changes:
         _retype(c, changed)
     if c.get("type") not in qa.PAIR_KINDS or "view" in changed:
-        # 순위 · 추이로 바꿨거나 지역 단위 · 범위를 바꿨다('시도별로는?'): 묶음은 지역 몇 곳의
-        # 값 질문 조건이다
         c.pop("pairs", None)
     if changed and (measures := c.get("measure_conditions")):
         c["measure_conditions"] = {
@@ -383,8 +389,10 @@ def apply_changes(conditions: dict, changes: dict) -> tuple[dict, set[str]]:
 
 
 def _keep_pairs(c: dict, pairs: list, regions: list[str]) -> None:
-    """묶음(지역마다 다른 해)에서 지역을 빼거나 더했다: 남은 지역은 제 해를 지킨다
-    ('2020년 서울 · 2025년 부산' → '부산 빼고' = 2020년 서울). 더한 지역은 묶음의 가장 최근 해"""
+    """지역마다 해가 다른 묶음에서 지역을 빼거나 더할 때 해를 맞춘다.
+
+    남은 지역은 제 해를 지키고, 더한 지역에는 묶음의 가장 최근 해를 쓴다.
+    """
     latest = max(p[1] for p in pairs)
     kept = [p for p in pairs if any(_same_region(p[0], x) for x in regions)]
     added = [[x, latest] for x in regions if not any(_same_region(x, p[0]) for p in kept)]
@@ -419,11 +427,11 @@ def _retype(c: dict, changed: set[str]) -> None:
 
 
 def with_recent(conditions: dict, changed: set[str], n: int) -> tuple[dict, set[str]]:
-    """조건을 '자료 마지막 해를 포함한 N개 해' 추이로 (계산 단계가 asked.recent로 표마다 센다)"""
+    """조건을 '자료 마지막 해를 포함한 N개 해' 추이로 (계산 단계가 asked.recent로 표마다 센다)."""
     c = copy.deepcopy(conditions)
     c["asked"] = {**(c.get("asked") or {}), "recent": n}
     c.pop("time_refs", None)
-    c.pop("pairs", None)  # 묶음마다 연도가 달랐다: 최근 N년이면 한 기간으로
+    c.pop("pairs", None)
     _clear_dated_months(c)
     c["start_year"] = c["end_year"] = None
     if c.get("type") in ("value", "compare"):

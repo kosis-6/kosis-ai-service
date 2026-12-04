@@ -71,13 +71,11 @@ def test_merge_city_and_gu(regions, question, expected):
 @pytest.mark.parametrize(
     ("question", "regions", "expected"),
     [
-        # 11/27 차트 점검: 추이는 지역을 하나씩 조회해 '광주'를 경기 광주시와 헷갈린다고 되물었다
         (
             "서울 부산 대구 인천 광주 대전 울산 출생아 수 추이",
             ["서울", "부산", "대구", "인천", "광주", "대전", "울산"],
             ["서울", "부산", "대구", "인천", "광주광역시", "대전", "울산"],
         ),
-        # 혼자 말하거나 시군구와 함께 말하면 그대로 두고 되묻는다
         ("광주 인구 추이", ["광주"], ["광주"]),
         ("광주와 용인 인구", ["광주", "용인"], ["광주", "용인"]),
     ],
@@ -101,14 +99,12 @@ SIDO_17 = [
 @pytest.mark.parametrize(
     ("question", "parsed", "level", "sido"),
     [
-        # 11/27 차트 점검: HCX가 펼친 17개 시도를 '질문에 없는 지역'으로 막았다
         (
             "2024년 시도별 고령인구 비율 비교해줘",
             {"indicator": "고령인구 비율", "regions": SIDO_17, "level": "시도"},
             "시도",
             None,
         ),
-        # 11/27 차트 점검: '시군별'을 못 읽고 경기도 값 하나로 답했다
         (
             "2024년 경기도 시군별 인구 비교",
             {"indicator": "총인구", "regions": ["경기도"], "sido": "경기도", "level": "시군구"},
@@ -132,7 +128,7 @@ def test_compare_by_region_without_named_regions_is_a_list(question, parsed, lev
     "question", ["2024년 서울과 부산 인구 비교", "서울과 부산의 구별 인구 비교"]
 )
 def test_compare_of_named_regions_stays_a_compare(question):
-    """지역을 둘 이상 말한 비교는 '별'이 있어도 그 지역끼리의 비교로 둔다"""
+    """지역을 둘 이상 말한 비교는 '별'이 있어도 그 지역끼리의 비교로 둔다."""
     from datetime import date
 
     from app.services import qa
@@ -143,7 +139,7 @@ def test_compare_of_named_regions_stays_a_compare(question):
 
 
 def test_districts_come_from_region_codes():
-    """일반구는 시 이름 목록이 아니라 행정구역 코드(시 코드 앞 4자리 + kind='일반구')로 찾는다"""
+    """일반구는 시 이름 목록이 아니라 행정구역 코드(시 코드 앞 4자리 + kind='일반구')로 찾는다."""
     names = [r["region_name"] for r in indicators.districts("수원시")]
     assert names == ["장안구", "권선구", "팔달구", "영통구"]
     assert len(indicators.districts("성남시")) == 3
@@ -153,7 +149,6 @@ def test_districts_come_from_region_codes():
 @pytest.mark.parametrize(
     ("question", "kind", "city", "n"),
     [
-        # PR 리뷰: 시도만 범위로 남아 전국 시군구 순위로 넓어졌다
         ("2024년 수원시 구별 인구 비교", "compare", "수원시", 4),
         ("수원시 구별 인구", "value", "수원시", 4),
         ("2024년 성남시 구별 인구 비교", "compare", "성남시", 3),
@@ -172,7 +167,7 @@ def test_city_by_district_lists_its_districts(question, kind, city, n):
 
 
 def test_by_district_without_districts_keeps_the_sido_scope():
-    """'시군구별'의 '구별'이나 일반구가 없는 시도는 시 안의 구 범위로 읽지 않는다"""
+    """'시군구별'의 '구별'이나 일반구가 없는 시도는 시 안의 구 범위로 읽지 않는다."""
     from datetime import date
 
     from app.services import qa
@@ -186,7 +181,6 @@ def test_by_district_without_districts_keeps_the_sido_scope():
 @pytest.mark.parametrize(
     ("question", "parsed", "within", "n"),
     [
-        # PR 리뷰: 한 해 순위로 바뀌어 두 연도를 안 썼고, 되돌리면 경기도 전체 추이 하나였다
         (
             "2020년과 2024년 경기도 시군별 인구 비교",
             {"type": "trend", "regions": ["경기도"], "level": "시군구"},
@@ -223,7 +217,7 @@ def test_two_years_by_region_lists_both_years(question, parsed, within, n):
     ["2020년부터 2024년까지 경기도 시군별 인구 추이", "2020년과 2024년 서울 인구 비교"],
 )
 def test_whole_period_or_one_region_stays_a_trend(question):
-    """기간 전체('추이')나 지역 하나는 지역별 두 해 목록으로 바꾸지 않는다"""
+    """기간 전체('추이')나 지역 하나는 지역별 두 해 목록으로 바꾸지 않는다."""
     from datetime import date
 
     from app.services import qa
@@ -236,7 +230,7 @@ def test_whole_period_or_one_region_stays_a_trend(question):
 
 
 def test_two_year_change_of_a_ratio_is_rounded_in_percent_points():
-    """11/27 서버 확인: '2015년과 2024년 시도별 고령인구 비율 비교'가 9.249999999999998%로 나왔다"""
+    """두 해의 비율 차이를 퍼센트포인트 자리에서 반올림한다."""
     from datetime import date
 
     from app.services import qa
@@ -259,7 +253,7 @@ def test_difference_keeps_the_inputs_decimals():
 
 
 def test_two_indicators_by_region_lists_each_indicator():
-    """PR 리뷰: 목록으로 먼저 바뀌어 사망자 수가 빠졌다 → 지표마다 목록을 계산해 합친다"""
+    """두 지표를 지역별로 물으면 지표마다 목록을 만든다."""
     from datetime import date
 
     from app.services import qa
@@ -276,7 +270,7 @@ def test_two_indicators_by_region_lists_each_indicator():
 
 
 def test_sigungu_deaths_add_up_to_the_sido_value():
-    """사망자 수의 시군구 출처(DT_1B8000I T20)는 시도 표(DT_1B8000H T20)의 값과 합이 같다"""
+    """사망자 수의 시군구 출처(DT_1B8000I T20)는 시도 표(DT_1B8000H T20)의 값과 합이 같다."""
     from app.services import qa
 
     base = {"indicator": "사망자 수", "year": 2024, "sex": "계"}
@@ -288,17 +282,14 @@ def test_sigungu_deaths_add_up_to_the_sido_value():
 @pytest.mark.parametrize(
     ("question", "conditions", "changes"),
     [
-        # 11/27 PR #261 점검: 목록 뒤 지역만 말하면 새 질문으로 읽어 답하지 못했다
         ("부산은?", {"type": "rank", "sido": "경기도", "level": "시군구"},
          {"sido": "부산", "level": "시군구"}),
         ("성남시는?", {"type": "rank", "within": "경기도 수원시", "level": "시군구"},
          {"within": "경기도 성남시", "sido": None}),
         ("부산은?", {"type": "rank", "within": "경기도 수원시", "level": "시군구"},
          {"sido": "부산", "level": "시군구", "within": None}),
-        # 원래 말투('경기도 안에서는?')는 범위 없는 시도 순위 뒤에도 그대로
         ("경기도 안에서는?", {"type": "rank", "level": "시도"},
          {"sido": "경기도", "level": "시군구"}),
-        # 범위 없는 순위 뒤 지역만 · 시도 범위 뒤 구 있는 시 · 목록이 아닌 답은 이 규칙이 아니다
         ("부산은?", {"type": "rank", "level": "시도"}, None),
         ("성남시는?", {"type": "rank", "sido": "경기도", "level": "시군구"}, None),
         ("부산은?", {"type": "value", "regions": ["서울"]}, None),
@@ -318,7 +309,7 @@ def test_within_change_is_applied():
 
 
 def test_change_rank_uses_the_asked_start_year():
-    """11/27 PR #261 점검: '2015년 대비 2024년 … 가장 많이 줄어든'을 2023 → 2024년으로 계산했다"""
+    """변화 순위는 질문이 말한 시작 연도로 계산한다."""
     from app.services import qa
 
     q = {"type": "rank", "indicator": "총인구", "level": "시도", "sex": "계", "year": 2024,

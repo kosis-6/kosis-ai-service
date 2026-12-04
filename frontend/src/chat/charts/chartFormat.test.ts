@@ -146,7 +146,7 @@ describe("새 보기 도우미", () => {
   it("증감은 해마다 앞 해 대비, 지역별 꺾은선은 처음 대비 마지막 해 (큰 순)", () => {
     const single = changeRows({ rows: [{ label: "2022", value: 0.1 }, { label: "2023", value: 0.3 }, { label: "2024", value: null }] });
     expect(single).toEqual([
-      { label: "2023", value: 0.2, from: "2022", to: "2023" }, // 부동소수 오차 없이
+      { label: "2023", value: 0.2, from: "2022", to: "2023" },
       { label: "2024", value: null, from: "2023", to: "2024" },
     ]);
     const multi = changeRows({
@@ -174,7 +174,6 @@ describe("새 보기 도우미", () => {
     expect(scale.color(10)).toBe(MAP_STEPS[4]);
     expect(scale.color(null)).toBe(NO_DATA);
     expect(scale.legend).toHaveLength(5);
-    // 값 종류가 적으면 구간도 적고 진한 쪽 단계를 쓴다
     expect(mapScale([5, 5, 9], "명").legend.map((l) => l.color)).toEqual(MAP_STEPS.slice(3));
   });
 

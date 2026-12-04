@@ -125,7 +125,6 @@ SCHEMA = {
                         "diff",
                     ],
                 },
-                # ratio일 때 분자 · 분모 지표의 span (규칙 7-1). 필수가 아니다: 빠지면 코드가 '없음'으로 읽는다
                 "num": {"anyOf": [{"type": "null"}, {"type": "string"}]},
                 "den": {"anyOf": [{"type": "null"}, {"type": "string"}]},
                 "note": {"type": "string"},

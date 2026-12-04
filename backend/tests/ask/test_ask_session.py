@@ -33,16 +33,15 @@ USER = {"indicator": "user", "regions": "user", "period": "user", "sex": "defaul
 
 @pytest.fixture(autouse=True)
 def follow_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    """이어 묻기 설정을 기본값으로 고정한다: .env 에 FOLLOW_RESTATE=true · FOLLOW_LLM=gemma 가
-    있어도 테스트는 기존 경로 · HCX 로 시작한다. 켜야 하는 테스트는 restate_on · sure_on 처럼
-    그 테스트 안에서 다시 켠다 (autouse 가 먼저 돌고 그 뒤에 켜진다)"""
+    """이어 묻기 설정을 기본값으로 고정한다.
+
+    개발용 .env의 설정과 상관없이 기존 경로와 HCX로 시작하게 한다. 켜야 하는 테스트는 restate_on이나
+    sure_on으로 그 안에서 다시 켠다.
+    """
     settings = s.get_settings()
     monkeypatch.setattr(settings, "follow_restate", False)
     monkeypatch.setattr(settings, "follow_sure_rules", False)
     monkeypatch.setattr(settings, "follow_llm", "hcx")
-    # .env 에 GEMMA_BASE_URL 이 있으면 답 판정(Gemma)이 실제로 불려 답을 버리기도 한다.
-    # 대화 단위 테스트는 판정 없이 돈다 (판정 경로는 test_answer_judge · test_judged_* 몫)
-    monkeypatch.setattr(settings, "answer_judge", False)
 
 
 @pytest.fixture(autouse=True)
@@ -63,15 +62,12 @@ def names(monkeypatch: pytest.MonkeyPatch) -> None:
         return {"status": "unknown_region", "region": name}
 
     monkeypatch.setattr(stats_db, "_engine", no_db)
-    # '최근 5년'의 끝 연도는 통계 DB 에서 읽는다. no_db 의 pytest.fail 은 except Exception 에
-    # 잡히지 않아 대체값(작년)으로 넘어가지 못하므로 자료 연도를 고정한다
     monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
     monkeypatch.setattr(indicators, "resolve_region", resolve_region)
     monkeypatch.setattr(lookup, "_table", lambda table: {})
     known = {"출생아 수", "사망자 수", "합계출산율", "고령인구 비율"}
     monkeypatch.setattr(indicators, "canonical_name", lambda n: n if n in known else None)
     aliases = {**dict.fromkeys(known), "65세 이상 비율": "고령인구 비율"}
-    # 실제 find_in_text 처럼 [(시작, 끝, 지표 이름)] (없으면 빈 목록)
     monkeypatch.setattr(
         indicators,
         "find_in_text",
@@ -174,8 +170,11 @@ def test_new_question_inherits_region_and_same_kind_period() -> None:
 
 
 def test_latest_word_keeps_a_new_question_a_latest_value() -> None:
-    """추이 뒤 '그럼 요즘 이혼 건수는 몇 건이야?': 연도 숫자가 없어 기간 출처가 기본값이라 앞
-    추이(2020~2024)와 보는 방식을 이어받아 최근 값 대신 추이로 답했다"""
+    """추이 뒤에 요즘 값을 물으면 추이가 아니라 최근 값으로 답한다.
+
+    '그럼 요즘 이혼 건수는 몇 건이야?'에는 연도 숫자가 없어 앞 추이의 기간과 보는 방식을 이어받기
+    쉽다.
+    """
     plain = {"indicator": "user", "regions": "default", "period": "default", "sex": "default"}
     value = {
         **BASE,
@@ -188,9 +187,7 @@ def test_latest_word_keeps_a_new_question_a_latest_value() -> None:
     }
     p, src = s.inherit(value, plain, BASE, USER, "요즘 이혼 건수는?")
     assert p["type"] == "value" and (p["year"], p["start_year"], p["end_year"]) == (None,) * 3
-    assert src["period"] == "default" and p["regions"] == ["부산"]  # 지역은 그대로 이어받는다
-    # 시점을 말하지 않으면 지금처럼 앞 보는 방식 · 기간을 이어받는다 (연도 없는 값 질문에도
-    # asked.latest 가 붙는다: 그 표시만으로는 시점을 말했다고 보지 않는다)
+    assert src["period"] == "default" and p["regions"] == ["부산"]
     p, src = s.inherit({**value, "asked": {"latest": True}}, plain, BASE, USER, "이혼 건수는?")
     assert p["type"] == "trend" and src["period"] == "inherited"
 
@@ -288,7 +285,6 @@ def test_pick_region_reply() -> None:
         ("서울도 막대로 보여줘", None),
         ("추이를 막대그래프로 보여줘", None),
         ("통계표 보여줘", None),
-        # 요청 말 · 채움말만 더한 그림 바꾸기
         ("막대그래프로 다시 보여줘", "bar"),
         ("막대그래프로 좀 볼 수 있을까요?", "bar"),
         ("그래프 형태로 바꿔 주세요", "chart"),
@@ -296,7 +292,6 @@ def test_pick_region_reply() -> None:
         ("막대그래프가 보고 싶어", "bar"),
         ("그래프로 그려줄래?", "chart"),
         ("그림으로 보여줘", "chart"),
-        # 조건이 남으면 조건 변경 (11/26 리뷰: 빼는 말 목록에 없는 조건은 버리고 그림만 바꿨다)
         ("남자만 막대그래프로 보여줘", None),
         ("여자는 그래프로", None),
         ("65세 이상만 막대로", None),
@@ -321,8 +316,10 @@ def test_chart_shape_is_read_with_a_condition_change() -> None:
 
 
 def test_crowded_line_chart_is_not_said_to_be_bars() -> None:
-    """지역이 6개를 넘는 추이는 화면이 막대 없이 지역별 꺾은선으로 그린다: 막대로 바꿨다고
-    답하면 화면과 어긋났다 (11/26 리뷰)"""
+    """지역이 6개를 넘는 추이를 막대로 바꿨다고 답하지 않는다.
+
+    화면은 이런 추이를 막대 없이 지역별 꺾은선으로 그린다.
+    """
     seven = {"type": "line", "rows": [], "series": [f"지역{i}" for i in range(7)]}
     chart, said = chart_views.redraw(seven, "bar", "ok")
     assert chart["view"] == "line"
@@ -348,7 +345,6 @@ def test_crowded_line_chart_is_not_said_to_be_bars() -> None:
         ("parts", "chart", "bar", "구성비 막대그래프로 보여 드립니다."),
         ("parts", "pie", "pie", "원그래프로 바꿨습니다."),
         ("line", "change", "change", "증감 막대그래프로 바꿨습니다."),
-        # 못 그리는 모양은 이유를 말하고 그릴 수 있는 기본 모양으로 보여 준다
         (
             "bar",
             "scatter",
@@ -399,7 +395,6 @@ def test_redraw_shows_a_drawable_view(kind, view, shown, text) -> None:
 def test_chart_view_and_summary() -> None:
     chart, said = chart_views.redraw(None, "bar", "ok")
     assert chart is None and said.startswith("직전 답은 값이 하나라 그래프로 그릴 수 없습니다.")
-    # 지표마다 나눈 답에 차트가 없으면 단위나 모양이 다른 지표다. 표를 달라면 표로 말한다
     _, said = chart_views.redraw(None, "table", "ok", "indicator")
     assert "단위나 모양" in said and "한 표로" in said
     assert chart_views.redraw(None, "chart", "tables") == (
@@ -615,8 +610,7 @@ def talk(monkeypatch: pytest.MonkeyPatch) -> Talk:
 def test_conversation_deleted_while_answering_is_not_saved_again(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """이어 묻는 답을 만드는 사이 대화를 지우면 상태 · 기록 · 목록을 다시 만들지 않는다.
-    그대로 저장하면 같은 ID로 다시 생겨 지운 대화가 되살아났다 (11/26 리뷰)"""
+    """답을 만드는 사이 지운 대화의 상태, 기록, 목록을 다시 만들지 않는다."""
     talk.say("부산 출생아 최근 5년 보여 줘")
     touched: list[str] = []
 
@@ -628,12 +622,12 @@ def test_conversation_deleted_while_answering_is_not_saved_again(
 
     async def deleted_while_answering(*args, **kwargs):
         out = await turn(*args, **kwargs)
-        talk.store.clear()  # conversations.delete가 상태까지 지운다
+        talk.store.clear()
         return out
 
     monkeypatch.setattr(s, "_turn", deleted_while_answering)
     res = talk.say("서울은?")
-    assert res["status"] == "ok"  # 보낸 요청에는 답한다
+    assert res["status"] == "ok"
     assert talk.store == {} and touched == []
     assert [q for *_, q in talk.turns] == ["부산 출생아 최근 5년 보여 줘"]
 
@@ -721,27 +715,27 @@ def test_chart_of_a_single_value_says_why_instead_of_asking_back(talk: Talk) -> 
         ("노인은?", {"ages": [[65, None]]}),
         ("그럼 30대는 어때?", {"ages": [[30, 39]]}),
         ("20대 여자만", {"ages": [[20, 29]], "sex": "여"}),
-        ("서울 65세 이상만", None),  # 지역도 바꾼다: 변경 추출에
+        ("서울 65세 이상만", None),
         ("2023년 65세 이상만", None),
-        ("65세 이상 비율은?", None),  # 비율 후속 질문
+        ("65세 이상 비율은?", None),
         ("남자만", None),
     ],
 )
 def test_age_only_follow_up(said: str, changes: dict | None) -> None:
-    """변경 추출 형식에 연령이 없어 '65세 이상만'을 HCX가 지표('고령인구')로 바꾸거나 새 질문으로
-    읽어 앞 조건을 잃었다 (11/26 점검)"""
+    """연령만 바꾼 말은 앞 조건을 이어받고 연령만 바꾼다.
+
+    변경 추출 형식에 연령이 없어 HCX가 '65세 이상만'을 지표나 새 질문으로 읽기 쉽다.
+    """
     assert s.age_only_changes(said, {"indicator": "총인구", "type": "trend"}) == changes
 
 
 @pytest.mark.parametrize(
     ("said", "before", "changes"),
     [
-        # '~도 같이'는 앞 연령에 더한다 (바꾸면 앞 연령 값이 빠졌다)
         ("50대도 같이 보여줘", [[20, 29]], {"ages": [[20, 29], [50, 59]]}),
         ("30대도 함께 알려줘", [[60, 69]], {"ages": [[60, 69], [30, 39]]}),
-        ("50대는?", [[20, 29]], {"ages": [[50, 59]]}),  # 더한다는 말이 없으면 바꾼다
-        ("50대도 같이 보여줘", None, {"ages": [[50, 59]]}),  # 앞 연령이 없으면 그 연령만
-        # '~만 보면?'도 연령만 바꾸는 말 (지표 '고령인구'로 읽혀 표 안내로 끝났다)
+        ("50대는?", [[20, 29]], {"ages": [[50, 59]]}),
+        ("50대도 같이 보여줘", None, {"ages": [[50, 59]]}),
         ("70세 이상만 보면?", None, {"ages": [[70, None]]}),
     ],
 )
@@ -758,11 +752,11 @@ def test_age_only_follow_up_adds_or_narrows(said: str, before, changes: dict) ->
         ("성별로 구분해 줘", {"sex": "남", "year": 2021}, {"year": 2021, "split_sex": True}),
         ("여자만", {"sex": "여"}, None),
         ("남녀 합계로", {"sex": "계"}, None),
-        ("남녀 출생아 수는?", {"indicator": "출생아 수"}, None),  # 지표를 바꾸는 말은 변경 추출대로
+        ("남녀 출생아 수는?", {"indicator": "출생아 수"}, None),
     ],
 )
 def test_sex_split_follow_up(said: str, changes: dict, expected: dict | None) -> None:
-    """변경 추출의 성별 칸은 계 · 남 · 여 하나라 '남녀 따로'를 한 성별로 적었다"""
+    """'남녀 따로'를 한 성별이 아니라 남녀 나눠 보기로 읽는다."""
     assert s.sex_split_changes(said, changes) == expected
 
 
@@ -777,8 +771,10 @@ def test_sex_split_follow_up_answers_both_sexes(talk: Talk) -> None:
 
 
 def test_adding_a_province_keeps_its_district(monkeypatch: pytest.MonkeyPatch) -> None:
-    """'서울 전체도 같이': 글자로만 보면 '서울'이 '서울 마포구' 안에 있어 같은 곳으로 보고
-    더하지 않았다. 지역 코드로 본다"""
+    """'서울 전체도 같이'는 앞 시군구에 시도를 더한다.
+
+    글자로는 '서울'이 '서울 마포구' 안에 있으므로 지역 코드로 견준다.
+    """
     codes = {"서울": "11", "서울특별시": "11", "서울 마포구": "11440", "마포구": "11440"}
     monkeypatch.setattr(
         indicators,
@@ -798,7 +794,6 @@ def test_adding_a_province_keeps_its_district(monkeypatch: pytest.MonkeyPatch) -
     assert ask_conditions.apply_changes(before, add("마포구"))[0]["regions"] == ["서울 마포구"]
     seoul = {**before, "regions": ["서울"]}
     assert ask_conditions.apply_changes(seoul, add("서울특별시"))[0]["regions"] == ["서울"]
-    # '서울 평균이랑 견줘 봐': 비교로 바꾸며 말한 지역을 변경 추출이 빠뜨리면 더한다
     added = s.compare_region_changes("서울 평균이랑 견줘 봐", before, {"type": "compare"})
     assert added == {"type": "compare", **add("서울")}
     assert s.compare_region_changes("서울 평균이랑 견줘 봐", seoul, {"type": "compare"}) is None
@@ -806,8 +801,7 @@ def test_adding_a_province_keeps_its_district(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_up_to_the_data_after_out_of_range_is_one_year() -> None:
-    """범위 밖 연도(2070) 뒤 '자료 있는 데까지': 변경 추출이 준 끝 연도만 보고 앞 연도를 시작으로
-    이어받아 2025~2070 기간이 됐다. 끝 연도 한 해로 본다"""
+    """범위 밖 연도 뒤의 '자료 있는 데까지'는 끝 연도 한 해로 본다."""
     state = {"last": {"status": "out_of_range"}, "conditions": {"year": 2070}}
     assert s.out_of_range_period({"end_year": 2025}, state) == {"year": 2025}
     answered = {**state, "last": {"status": "ok"}}
@@ -823,14 +817,16 @@ def test_up_to_the_data_after_out_of_range_is_one_year() -> None:
         ("현재 기준으로 알려줘", {"type": "value"}, {"latest": True}),
         ("최근 자료로 바꿔 줘", {"type": "value"}, {"latest": True}),
         ("최근 값만 알려줘", {"type": "trend"}, {"latest": True, "type": "value"}),
-        ("최근 10년 보여줘", {"type": "value"}, None),  # 기간 길이: 다른 규칙
+        ("최근 10년 보여줘", {"type": "value"}, None),
         ("요즘 추이는?", {"type": "value"}, None),
-        ("지금 대구는?", {"type": "value"}, None),  # 지역도 바꾼다
+        ("지금 대구는?", {"type": "value"}, None),
     ],
 )
 def test_latest_data_follow_up(said: str, conditions: dict, changes: dict | None) -> None:
-    """예측 · 범위 밖 답 뒤 '그럼 최신 값만': 변경 추출이 연도를 비우거나 새 질문으로 읽어 같은
-    거절이 되풀이되거나 지역 · 지표를 잃었다"""
+    """예측이나 범위 밖 답 뒤의 '그럼 최신 값만'은 최신 값으로 답한다.
+
+    변경 추출이 연도를 비우거나 새 질문으로 읽어도 지역과 지표를 잃지 않는다.
+    """
     assert s.latest_changes(said, {"indicator": "혼인 건수", **conditions}) == changes
 
 
@@ -862,15 +858,12 @@ def test_latest_after_a_prediction_keeps_place_without_llm(talk: Talk) -> None:
 @pytest.mark.parametrize(
     ("said", "changes", "expected"),
     [
-        # 변경 추출이 연령 말을 사전에 없는 지표로 적었다 → 표 안내
         ("어르신 인구도 알려 줘", {"indicator": "고령인구"}, {"ages": [[65, None]]}),
-        # 사람 수를 물었는데 비율 지표로 바꿨다
         ("그 구 노인은 몇 명이야?", {"indicator": "고령인구 비율"}, {"ages": [[65, None]]}),
         ("유소년 인구는?", {"indicator": "유소년 인구", "year": 2022}, {"ages": [[0, 14]]}),
-        ("노인 비율은?", {"indicator": "고령인구 비율"}, None),  # 비율을 물었다
+        ("노인 비율은?", {"indicator": "고령인구 비율"}, None),
         ("어르신은 몇 퍼센트야?", {"indicator": "고령인구 비율"}, None),
         ("사망자는?", {"indicator": "사망자 수"}, None),
-        # 연령 말 밖에 지표가 있으면 그 지표 그대로 (총인구로 덮지 않는다)
         ("70세 이상 혼인 건수는?", {"indicator": "70세 이상 혼인 건수"}, None),
         ("30대 사망자는?", {"indicator": "30대 사망자 수"}, None),
     ],
@@ -886,15 +879,17 @@ def test_age_word_indicator_becomes_population_with_ages(
 
 
 def test_comparing_with_a_place_after_a_nationwide_answer_keeps_nationwide() -> None:
-    """지역을 말하지 않은 앞 질문(전국) 뒤 '서울 평균이랑 견줘 봐': 지역 칸이 비어 있어 서울만
-    더하면 전국이 빠지고 서울 값 하나가 된다"""
+    """전국 답 뒤에 다른 지역과 견주면 전국을 함께 남긴다.
+
+    지역을 말하지 않은 앞 질문은 지역 칸이 비어 있어, '서울 평균이랑 견줘 봐'에 서울만 더하면 전국이
+    빠진다.
+    """
     added = s.compare_region_changes("서울 평균이랑 견줘 봐", {"regions": []}, {"type": "compare"})
     assert added == {"type": "compare", "regions": {"op": "add", "value": ["전국", "서울"]}}
 
 
 def test_new_indicator_after_a_why_question_is_a_value() -> None:
-    """'요즘 왜 결혼을 늦게 해?'(원인 질문, 거절) 뒤 '그럼 혼인 건수라도': 원인 유형이 남아 다시
-    거절했다"""
+    """원인을 물은 뒤 새 지표를 말하면 그 값을 답한다."""
     before = {"indicator": "", "type": "causal", "regions": []}
     after, _ = ask_conditions.apply_changes(before, {"indicator": "출생아 수"})
     assert after["type"] == "value" and after["indicator"] == "출생아 수"
@@ -903,8 +898,7 @@ def test_new_indicator_after_a_why_question_is_a_value() -> None:
 
 
 def test_age_change_after_a_split_by_sex_keeps_both_sexes() -> None:
-    """'광주 서구 남녀 중 어느 쪽이 많아?'의 질문 분해가 '남녀'를 빠진 대상으로 세어 표 계산 지표로
-    채웠다. 뒤에 '노인만 보면?'이 지표마다 따로 다시 묻느라 남 · 여 나눠 보기를 잃었다"""
+    """남녀로 나눈 답 뒤에 연령만 바꾸면 남녀 나눠 보기를 남긴다."""
     before = {
         "indicator": "총인구",
         "term": "총인구",
@@ -922,14 +916,12 @@ def test_age_change_after_a_split_by_sex_keeps_both_sexes() -> None:
     assert after["split_sex"] is True and after["ages"] == [[65, None]] and changed == {"ages"}
     assert list(after["measure_conditions"]) == ["총인구"] and after["indicators"] == ["총인구"]
     assert s.measure_questions(after) == []
-    # 나눠 보기가 아니면 성별 이름의 지표도 그대로 둔다
     kept = ask_conditions.apply_changes({**before, "split_sex": None}, {"ages": [[65, None]]})[0]
     assert list(kept["measure_conditions"]) == ["남녀", "총인구"]
 
 
 def test_there_after_a_ranking_is_the_first_region() -> None:
-    """순위 뒤 '거기 혼인 건수는?': 변경 추출이 '거기'를 비워 두면 순위 유형이 남아 새 지표의
-    순위로 답했다. 앞 답의 1위 지역 한 곳의 값으로"""
+    """순위 뒤의 '거기'는 앞 답의 1위 지역 한 곳으로 읽는다."""
     ranked = {"ranking": [{"region": "세종특별자치시", "rank": 1}, {"region": "서울", "rank": 2}]}
     assert s.ranked_regions(ranked) == ["세종특별자치시"]
     state = {
@@ -940,24 +932,24 @@ def test_there_after_a_ranking_is_the_first_region() -> None:
     for said in ("거기 혼인 건수는?", "그 지역은 사망자가 몇 명이야?", "1위 지역 출생아 수는?"):
         changes = {"indicator": "출생아 수", "type": "rank", "top": 1}
         assert s.pointed_region_changes(said, state, changes) == {"indicator": "출생아 수", **one}
-    assert s.pointed_region_changes("부산 출생아 수는?", state, {}) is None  # 지역을 말함
+    assert s.pointed_region_changes("부산 출생아 수는?", state, {}) is None
     assert s.pointed_region_changes("출생아 수는?", state, {}) is None
     assert s.pointed_region_changes("거기는?", {**state, "last": {}}, {}) is None
     value = {**state, "conditions": {**state["conditions"], "type": "value"}}
-    assert s.pointed_region_changes("거기는?", value, {}) is None  # 순위 뒤에만
+    assert s.pointed_region_changes("거기는?", value, {}) is None
 
 
 def test_there_after_a_ranking_keeps_rank_numbers_ties_and_trend() -> None:
-    """PR #309 리뷰: '12위 지역'의 끝자리를 1위로 읽음 · 공동 1위 중 한 곳만 남음 ·
-    '거기 … 추이'가 한 해 값이 됨"""
+    """순위 뒤의 '거기'가 말한 순위, 공동 순위, 추이를 지킨다.
+
+    '12위 지역'의 끝자리를 1위로 읽지 않고, 공동 1위를 모두 남기고, 추이를 물으면 추이로 답한다.
+    """
     state = {
         "conditions": {"indicator": "조혼인율", "type": "rank", "level": "시도"},
         "last": {"ranked": ["대전", "울산"]},
     }
-    # 두 자릿수 순위는 1위가 아니다: 변경 추출이 찾은 지역 그대로
     for said in ("12위 지역 이혼 건수는?", "21위 시도 혼인 건수는?"):
         assert s.pointed_region_changes(said, state, {"indicator": "이혼 건수"}) is None
-    # 공동 1위면 그 지역 모두
     rows = [
         {"region": "대전", "rank": 1},
         {"region": "울산", "rank": 1},
@@ -971,7 +963,6 @@ def test_there_after_a_ranking_keeps_rank_numbers_ties_and_trend() -> None:
             "regions": {"op": "set", "value": ["대전", "울산"]},
             "type": "compare",
         }
-    # 변경 추출이 추이로 적었으면 추이와 기간을 지키고 지역만 채운다
     trend = {"indicator": "이혼 건수", "type": "trend", "start_year": 2014, "end_year": 2023}
     kept = s.pointed_region_changes("그 지역 이혼 건수 흐름은?", state, trend)
     assert kept == {**trend, "regions": {"op": "set", "value": ["대전", "울산"]}}
@@ -998,7 +989,6 @@ def test_whole_talk_summary_request() -> None:
         "지금까지 분석한 내용을 요약해줘",
         "앞에서 본 거 정리해줘",
         "대화 내용 요약해 줘",
-        # 범위를 가리키는 다른 말 (11/26 점검: 몇 낱말만 잡아 직전 답만 요약했다)
         "전체 내용 요약해줘",
         "다 정리해줘",
         "처음부터 요약해줘",
@@ -1020,10 +1010,10 @@ def test_whole_talk_summary_request() -> None:
 
 
 def test_whole_talk_summary_lists_every_answer(talk: Talk) -> None:
-    """'지금까지 분석한 내용을 요약해줘'가 요약으로 분류돼도 직전 답만 요약했다 (11/26 리뷰)"""
+    """대화 전체를 요약해 달라고 하면 모든 답을 요약한다."""
     first = talk.say("부산 출생아 최근 5년 보여 줘")
     second = talk.say("서울은?")
-    talk.say("막대그래프로 보여줘")  # 차트만 바꾼 턴은 새 답이 아니다
+    talk.say("막대그래프로 보여줘")
     res = talk.say("지금까지 분석한 내용을 요약해줘")
     assert res["request_type"] == "summary" and talk.extracted == []
     lines = res["answer"].split("\n")
@@ -1046,10 +1036,9 @@ def test_recent_trend_reply(said: str, kind: str, expected: bool) -> None:
 
 
 def test_recent_trend_follow_up_does_not_depend_on_llm(talk: Talk) -> None:
-    """'최근 5년간 추이를 보여줘'는 변경 추출(HCX) 분류에 따라 결과가 달랐다 (11/26 리뷰)"""
+    """'최근 5년간 추이를 보여줘'의 답은 LLM 분류에 달라지지 않는다."""
     talk.parsed = {**BASE, "type": "value", "year": 2024, "start_year": None, "end_year": None}
     talk.say("2024년 부산 출생아 수")
-    # 가짜 계산은 N년을 연도로 풀지 못한다: 조건만 본다
     talk.fail_when = lambda p: bool((p.get("asked") or {}).get("recent"))
     res = talk.say("최근 5년간 추이를 보여줘")
     assert res["request_type"] == "change" and talk.extracted == []
@@ -1059,40 +1048,30 @@ def test_recent_trend_follow_up_does_not_depend_on_llm(talk: Talk) -> None:
 
 
 def test_chart_with_a_sex_change_recomputes_and_keeps_the_shape(talk: Talk) -> None:
-    """'남자만 막대그래프로'가 성별을 다시 계산하지 않고 전체 값의 차트 모양만 바꿨다
-    (11/26 리뷰)"""
+    """'남자만 막대그래프로'는 성별을 다시 계산하고 말한 모양으로 그린다."""
     talk.say("부산 출생아 최근 5년 보여 줘")
     res = talk.say("남자만 막대그래프로 보여줘", request_type="change", changes={"sex": "남"})
-    # 변경 추출에는 조건 부분만: 차트 말이 섞이면 HCX가 '그림 바꾸기'로 읽어 조건을 버렸다
     assert talk.extracted == ["남자만 보여줘"]
     assert res["request_type"] == "change" and talk.answered[-1]["sex"] == "남"
     assert res["chart"]["view"] == "bar"
-    # 질문의 모양 말이 '차트'뿐이면 변경 추출이 읽은 모양
     res = talk.say("여자만 바 차트로", request_type="change", changes={"sex": "여"}, chart="bar")
     assert talk.answered[-1]["sex"] == "여" and res["chart"]["view"] == "bar"
 
 
-def test_new_question_with_a_chart_shape_keeps_the_shape(
-    talk: Talk, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """차트 말과 함께 새 질문을 하면 새 질문 경로가 말한 모양을 버렸다 (11/26 점검)"""
-
-    async def accept_answer(_text: str) -> dict[str, str]:
-        return {"verdict": "ok", "reason": "없음", "missing": ""}
-
-    monkeypatch.setattr(s.answer_judge, "_ask", accept_answer)
-    first = talk.say("부산 출생아 최근 5년 막대그래프로 보여 줘")  # 첫 질문
+def test_new_question_with_a_chart_shape_keeps_the_shape(talk: Talk) -> None:
+    """차트 모양과 함께 새 질문을 하면 말한 모양으로 그린다."""
+    first = talk.say("부산 출생아 최근 5년 막대그래프로 보여 줘")
     assert first["request_type"] == "new" and first["chart"]["view"] == "bar"
 
     talk.parsed = {**BASE, "regions": ["대구"]}
-    res = talk.say("대구 출생아 수 최근 5년 막대그래프로", request_type="new")  # 이어 묻는 새 질문
+    res = talk.say("대구 출생아 수 최근 5년 막대그래프로", request_type="new")
     assert res["result"]["region"] == "대구"
     assert res["request_type"] == "new" and res["chart"]["view"] == "bar"
 
     talk.parsed = dict(BASE)
     plain = talk.say("부산 출생아 최근 5년 보여 줘", request_type="new")
     assert plain["result"]["region"] == "부산"
-    assert plain["chart"].get("view") is None  # 모양을 말하지 않으면 기본 차트 그대로
+    assert plain["chart"].get("view") is None
 
 
 @pytest.mark.parametrize(
@@ -1111,8 +1090,10 @@ def test_condition_part_drops_only_the_chart_words(said: str, condition: str) ->
 
 
 def test_parse_delta_moves_a_chart_shape_out_of_the_changes() -> None:
-    """HCX가 그림 모양을 조건에 넣었다 ("type": "table"). 맞지 않는 type이 남으면 보는 방식을
-    다시 맞추는 단계를 건너뛴다 (11/26 점검)"""
+    """변경 조건에 든 그림 모양을 차트 칸으로 옮긴다.
+
+    맞지 않는 type이 남으면 보는 방식을 다시 맞추는 단계를 건너뛴다.
+    """
     raw = '{"request_type": "change", "changes": {"sex": "여", "type": "table"}}'
     assert s.parse_delta(raw) == {
         "request_type": "change",
@@ -1127,7 +1108,7 @@ def test_parse_delta_moves_a_chart_shape_out_of_the_changes() -> None:
 
 
 def test_parse_delta_drops_a_type_that_is_not_a_word() -> None:
-    """HCX가 type 에 글자 대신 객체를 넣으면 버린다 (전에는 set 비교에서 TypeError로 500)"""
+    """HCX가 type에 글자 대신 객체를 넣으면 버린다."""
     raw = (
         '{"request_type": "change", "changes": {"type": {"from": "trend", "to": "rank"}, "top": 3}}'
     )
@@ -1358,7 +1339,7 @@ def test_unsupported_indicator_computed_from_found_table(talk: Talk) -> None:
 
 @pytest.mark.parametrize(("said", "view"), [("표로 줘", "table"), ("차트로 내놔", "chart")])
 def test_chart_request_after_a_table_path_answer(talk: Talk, said: str, view: str) -> None:
-    """표 검색 경로 답(질문 이해 유형 other) 뒤의 그림만 바꾸는 말은 직전 답으로 처리한다"""
+    """표 검색 경로 답(질문 이해 유형 other) 뒤의 그림만 바꾸는 말은 직전 답으로 처리한다."""
     talk.parsed = {**BASE, "type": "value", "indicator": "반려동물 수"}
     talk.dynamic = {
         "status": "ok",
@@ -1396,8 +1377,7 @@ def _two_measures(talk: Talk, units: tuple[str, str]) -> None:
 
 
 def test_chart_or_table_after_an_indicator_split_shows_the_values(talk: Talk) -> None:
-    """'강아지나 고양이 키우는 집이 얼마나 돼?' 뒤 '차트로 내놔' · '표로 줘': 지표마다 나눈 답도
-    단위가 같으면 지표별 막대로 그리고 표로도 바꿔 보여 준다"""
+    """지표마다 나눈 답도 단위가 같으면 차트와 표로 바꿔 보여 준다."""
     _two_measures(talk, ("가구", "가구"))
     res = talk.say("차트로 내놔")
     assert res["request_type"] == s.CHART and res["chart"]["type"] == "bar"
@@ -1407,7 +1387,7 @@ def test_chart_or_table_after_an_indicator_split_shows_the_values(talk: Talk) ->
 
 
 def test_chart_request_after_indicators_of_other_units_says_why(talk: Talk) -> None:
-    """단위가 다른 지표는 한 그래프로 그리지 않고 그 이유를 말한다 ('값이 하나라'가 아니다)"""
+    """단위가 다른 지표는 한 그래프로 그리지 않고 그 이유를 말한다 ('값이 하나라'가 아니다)."""
     _two_measures(talk, ("가구", "%"))
     res = talk.say("차트로 내놔")
     assert res["request_type"] == s.CHART and res["chart"] is None
@@ -1468,14 +1448,12 @@ def _refused_by_dictionary(talk: Talk, status: str, year: int) -> None:
 @pytest.mark.parametrize(
     ("status", "year"),
     [
-        # 11/27 변형셋 P-128 '80년에 세종시엔 몇 명 살았어?' → partial_match 로 바뀌었다
         ("region_not_in_year", 1980),
-        # 11/27 변형셋 P-126 '수성구 내년 인구 알려줘' → no_region_level 로 바뀌었다
         ("out_of_range", s.date.today().year + 1),
     ],
 )
 def test_ungrounded_sure_refusal_kept_when_no_table_is_found(talk: Talk, status, year) -> None:
-    """근거 없는 지표라도 지표와 상관없이 참인 사전 거절은 다른 표를 못 찾으면 그대로 둔다"""
+    """근거 없는 지표라도 지표와 상관없이 참인 사전 거절은 다른 표를 못 찾으면 그대로 둔다."""
     _refused_by_dictionary(talk, status, year)
     res = talk.say("그 해 거기 몇 명 살았어?")
     assert res["status"] == status and "replaced" not in res["trace"]
@@ -1483,7 +1461,10 @@ def test_ungrounded_sure_refusal_kept_when_no_table_is_found(talk: Talk, status,
 
 
 def test_ungrounded_past_range_refusal_is_still_replaced(talk: Talk) -> None:
-    """과거 자료 범위는 지표마다 달라, 지표가 틀렸을 수 있는 근거 없는 답은 전처럼 바꾼다"""
+    """근거 없는 지표의 과거 범위 거절은 다른 표의 답으로 바꾼다.
+
+    과거 자료 범위는 지표마다 다르다.
+    """
     _refused_by_dictionary(talk, "out_of_range", 1975)
     res = talk.say("1975년 거기 몇 명 살았어?")
     assert res["status"] == "out_of_scope" and res["trace"]["replaced"]["by"] == "tables"
@@ -1509,9 +1490,7 @@ def _alternative_by_dictionary(talk: Talk, status: str, extra: dict) -> None:
 @pytest.mark.parametrize(
     ("status", "extra", "kept"),
     [
-        # 11/28 '80년에 세종시엔 몇 명 살았어?'(P-128): 2012년 값 대안 답변 → 표 안내로 바뀌었다
         ("ok", {"changed_condition": SEJONG_2012}, "changed_condition"),
-        # 11/28 '2030년에 강남구 사람 몇 명이야?': 서울 장래추계 대체 → no_region_level 로 바뀌었다
         ("out_of_range", {"suggestion": SEOUL_2030}, "suggestion"),
     ],
 )
@@ -1519,7 +1498,7 @@ def _alternative_by_dictionary(talk: Talk, status: str, extra: dict) -> None:
 def test_ungrounded_alternative_kept_when_no_table_computes(
     talk: Talk, status, extra, kept, found
 ) -> None:
-    """근거 없는 질문이라도 다른 표가 값을 못 내면 사전의 대안 답변 · 장래추계 대체를 둔다"""
+    """근거 없는 질문이라도 다른 표가 값을 못 내면 사전의 대안 답변 · 장래추계 대체를 둔다."""
     _alternative_by_dictionary(talk, status, extra)
     talk.found = {"status": found, "answer": "표 안내"}
     res = talk.say("그 해 거기 사람 몇 명이야?")
@@ -1530,15 +1509,13 @@ def test_ungrounded_alternative_kept_when_no_table_computes(
 @pytest.mark.parametrize(
     "because",
     [
-        # 11/28 '1970년에 경기도에 사는 사람 몇 명이었어?': 사전 자료가 2008년부터라 2008년 값
-        # 대안 답변이 남았다. 1970년 값은 인구총조사 표에 있다
         "out_of_range",
         "band_mismatch",
         "unknown_region",
     ],
 )
 def test_ungrounded_indicator_specific_alternative_still_replaced(talk: Talk, because) -> None:
-    """지표마다 다른 까닭으로 바꾼 대안 답변은 지표가 틀렸을 수 있어 다른 표가 못 내도 바꾼다"""
+    """지표마다 다른 까닭으로 바꾼 대안 답변은 지표가 틀렸을 수 있어 다른 표가 못 내도 바꾼다."""
     changed = {"name": "연도", "from": "1970년", "to": "2008년", "because": because}
     _alternative_by_dictionary(talk, "ok", {"changed_condition": changed})
     res = talk.say("그 해 거기 사람 몇 명이었어?")
@@ -1550,7 +1527,7 @@ def test_ungrounded_indicator_specific_alternative_still_replaced(talk: Talk, be
     [("ok", {"changed_condition": SEJONG_2012}), ("out_of_range", {"suggestion": SEOUL_2030})],
 )
 def test_ungrounded_alternative_replaced_when_table_computes(talk: Talk, status, extra) -> None:
-    """다른 표가 값을 내면 대안 답변이라도 전처럼 그 값으로 바꾼다 (수성구 내년 인구)"""
+    """다른 표가 값을 내면 사전의 대안 답변을 그 값으로 바꾼다."""
     _alternative_by_dictionary(talk, status, extra)
     talk.dynamic = {
         "status": "ok",
@@ -1738,7 +1715,6 @@ def test_followup_uses_one_structured_read_and_keeps_previous_year(talk: Talk, m
         pytest.fail("이어 묻기를 문장으로 다시 썼습니다")
 
     monkeypatch.setattr(s.rephrase, "read", no_rewrite)
-    # 질문을 분명하다고 간주하는 기본 테스트 설정을 풀어, 예전 재작성 분기까지 갈 질문으로 확인한다.
     monkeypatch.setattr(s.rephrase, "plain", lambda question: False)
     monkeypatch.setattr(s.rephrase, "only_conditions", lambda question: False)
     question = "그 해 여자 쪽 숫자도 궁금해"
@@ -1859,22 +1835,19 @@ def test_choice_reply_reads_one_place_of_a_joined_option() -> None:
 
 
 @pytest.mark.parametrize(
-    ("chosen", "kind", "expected", "shown"),
+    ("chosen", "kind", "expected"),
     [
-        ({"year": 2007, "year_end": 2015}, "value", ("trend", 2007, 2015, None), "2007~2015년"),
-        ({"recent": 5}, "value", ("trend", None, None, 5), "최근 5년"),
-        ({"year": 2015, "year_end": None}, "value", ("value", None, None, None), "2015년"),
-        ({"year": 2007, "year_end": 2015}, "rank", ("rank", None, None, None), "2007~2015년"),
+        ({"year": 2007, "year_end": 2015}, "value", ("trend", 2007, 2015, None)),
+        ({"recent": 5}, "value", ("trend", None, None, 5)),
+        ({"year": 2015, "year_end": None}, "value", ("value", None, None, None)),
+        ({"year": 2007, "year_end": 2015}, "rank", ("rank", None, None, None)),
     ],
 )
-def test_period_chosen_in_the_card_is_the_period_of_the_answer(
-    chosen, kind, expected, shown
-) -> None:
+def test_period_chosen_in_the_card_is_the_period_of_the_answer(chosen, kind, expected) -> None:
     found = {"parsed": {"conditions": chosen}, "recommendations": [{"tbl_nm": "고른 표"}]}
     parsed = s._with_chosen_period({"type": kind, "indicator": "귀화자"}, found)
     recent = (parsed.get("asked") or {}).get("recent")
     assert (parsed["type"], parsed.get("start_year"), parsed.get("end_year"), recent) == expected
-    assert s._table_choice_text({"type": kind}, found) == f"{shown}, '고른 표' 통계표로"
 
 
 def test_conditions_chosen_in_the_card_are_not_shown_as_defaults() -> None:
@@ -1964,9 +1937,6 @@ def test_complete_question_skips_change_extraction(talk: Talk, region: str) -> N
 
 @pytest.mark.parametrize("question", ["서울시 구별 출생아 수", "경기도 시군별 출생아 수"])
 def test_region_list_question_skips_change_extraction(talk: Talk, question: str) -> None:
-    # 12/03: '전국 시군구별 인구 분포' 뒤 '서울시 구별 인구 분포'가 조건 바꾸기 길로 가서
-    # 목록이 서울 합계 한 값이 됐다. 지표와 지역 단위 목록을 함께 말하면 새 질문이다
-    # (이 테스트의 지표 사전에는 '인구'가 없어 출생아 수로 본다)
     talk.say("전국 시군구별 출생아 수")
     res = talk.say(question)
     assert res["request_type"] == "new"
@@ -2021,9 +1991,9 @@ def test_region_list_keeps_previous_single_year_when_unspecified(
     [
         ("서울시 구별 출생아 수", True),
         ("2024년 서울 25개 구 중 출생아 수 많은 곳", True),
-        ("시도별로는?", False),  # 지표가 없으면 앞 질문의 단위만 바꾸는 말
-        ("서울 구별 출생아 수도 같이 보여줘", False),  # 앞 답에 더하는 말
-        ("서울 합계출산율은?", False),  # 목록 말이 없으면 앞 기간을 이어 간다
+        ("시도별로는?", False),
+        ("서울 구별 출생아 수도 같이 보여줘", False),
+        ("서울 합계출산율은?", False),
     ],
 )
 def test_region_list_question(question: str, expected: bool) -> None:
@@ -2033,7 +2003,7 @@ def test_region_list_question(question: str, expected: bool) -> None:
 @pytest.mark.parametrize(
     "question,expected",
     [
-        ("경기도 시군별 출생아 수", False),  # 도 이름의 '도'는 조사가 아니다
+        ("경기도 시군별 출생아 수", False),
         ("전라남도 출생아 수", False),
         ("서울도 보여줘", True),
         ("경기도도 보여줘", True),
@@ -2160,7 +2130,7 @@ def test_region_reply_without_suffix_and_ambiguous_name(talk: Talk):
 def test_local_region_reply_with_comma_and_sigungu_first(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """변형셋 P-121: '영도구, 부산이요'를 지역 답으로 못 읽어 같은 되묻기를 되풀이했다 (11/25)"""
+    """'영도구, 부산이요'를 지역 답으로 읽는다."""
     monkeypatch.setattr(
         indicators, "find_regions", lambda t: [r for r in ("영도구", "부산") if r in t]
     )
@@ -2181,8 +2151,10 @@ def test_local_region_reply_with_comma_and_sigungu_first(
 
 
 def test_follow_up_unit_word_with_one_province_is_a_ranking_inside_it() -> None:
-    """변경 추출이 단위를 "구"로 적고 지역을 시도 한 곳으로 바꿨다('서울 구별로'): 단위를 버리고
-    그 시도의 값 하나로 답하지 않고, 그 시도 안의 시군구 순위로 읽는다"""
+    """'서울 구별로'는 그 시도 안의 시군구 순위로 읽는다.
+
+    변경 추출이 단위를 '구'로 적고 지역을 시도 한 곳으로 바꿔도 그 시도의 값 하나로 답하지 않는다.
+    """
     rank = {**BASE, "type": "rank", "regions": [], "level": "시군구"}
     rank.update(start_year=None, end_year=None)
     seoul = {"regions": {"op": "set", "value": ["서울"]}, "level": "구"}
@@ -2190,21 +2162,16 @@ def test_follow_up_unit_word_with_one_province_is_a_ranking_inside_it() -> None:
     assert got == {"level": "시군구", "type": "rank", "sido": "서울", "within": None}
     c, changed = ask_conditions.apply_changes(rank, got)
     assert (c["type"], c["level"], c["sido"], c["regions"]) == ("rank", "시군구", "서울", [])
-    # 값 하나를 본 뒤에 말해도 같다: 앞 질문의 지역은 지우고 순위로
     value = {**BASE, "type": "value"}
     got = s.unit_scope_changes({**seoul, "level": "구별"}, value)
     assert got["regions"] == {"op": "remove", "value": ["부산"]}
     c, _ = ask_conditions.apply_changes(value, got)
     assert (c["type"], c["level"], c["sido"], c["regions"]) == ("rank", "시군구", "서울", [])
-    # 단위만 말했거나 지역을 더한 변경은 단위만 표준 값으로 고친다
     assert s.unit_scope_changes({"level": "구"}, rank) == {"level": "시군구"}
     added = {"regions": {"op": "add", "value": ["서울"]}, "level": "군"}
     assert s.unit_scope_changes(added, rank) == {**added, "level": "시군구"}
-    # 변경 추출이 단위만 적고 지역을 빠뜨렸으면 질문이 말한 시도로
     got = s.unit_scope_changes({"level": "구"}, rank, "서울 구별로 보여줘")
     assert (got["level"], got["sido"], got["type"]) == ("시군구", "서울", "rank")
-    # 변경 추출이 순위가 아닌 유형을 적었으면 지역을 범위로 옮기지 않는다: 범위는 순위만 읽어
-    # 그 시도 조건이 빠지고 전국으로 답한다 ('서울 구별 출생아 수 추이' → 전국 추이)
     for kind in ("trend", "value", "compare"):
         got = s.unit_scope_changes({**seoul, "type": kind}, value)
         assert got == {**seoul, "level": "시군구", "type": kind}
@@ -2214,17 +2181,15 @@ def test_follow_up_unit_word_with_one_province_is_a_ranking_inside_it() -> None:
         "level": "시군구",
         "type": "trend",
     }
-    # 순위라고 적었으면 지금처럼 범위로
     got = s.unit_scope_changes({**seoul, "type": "rank"}, value)
     assert (got["sido"], got["type"]) == ("서울", "rank")
-    # 모르는 단위 · 이미 표준인 값은 그대로
     unknown = {"level": "읍면동"}
     assert s.unit_scope_changes(unknown, rank) is unknown
     assert s.unit_scope_changes({"level": "시도"}, rank) == {"level": "시도"}
 
 
 def test_follow_up_rules_for_region_order_scope_and_period() -> None:
-    """후속 질문이 새 질문(new)으로 읽혀 앞 조건을 잃던 것 (11/25 멀티턴 평가 조건 변경)"""
+    """지역, 순서, 범위, 기간을 바꾼 후속 질문이 앞 조건을 이어받는다."""
     value = {**BASE, "type": "value", "start_year": None, "end_year": None}
     rank = {**BASE, "type": "rank", "regions": [], "start_year": None, "end_year": None}
     assert s.region_only_changes("그럼 부산은 어때?", value) == {
@@ -2245,7 +2210,6 @@ def test_follow_up_rules_for_region_order_scope_and_period() -> None:
         ("7년치로", 7),
     ):
         assert s.period_length_reply(said) and periods.recent_years(said) == n, said
-    # 기간을 말하는 낱말이 없으면 줄여 말한 연도일 수 있다 ('24년으로 바꿔줘'는 2024년)
     for said in (
         "2015년으로",
         "10년 전은?",
@@ -2282,7 +2246,10 @@ def test_follow_up_rules_for_region_order_scope_and_period() -> None:
 
 
 def test_follow_up_naming_another_word_does_not_inherit_the_indicator(talk: Talk) -> None:
-    """출생아 수 뒤 '사망자도 알려줘': HCX가 지표를 비우면 앞 지표 출생아 수로 답했다 (11/26)"""
+    """다른 지표를 말한 후속 질문은 앞 지표를 이어받지 않는다.
+
+    출생아 수 뒤의 '사망자도 알려줘'에 HCX가 지표를 비우는 경우다.
+    """
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.parsed = {**BASE, "indicator": None, "term": None}
     res = talk.say("혼인도 알려줘")
@@ -2306,7 +2273,7 @@ def test_rank_follow_ups_change_scope_and_order_without_llm(talk: Talk) -> None:
 
 
 def test_rank_follow_up_reads_the_order_from_the_question(talk: Talk) -> None:
-    """'하위 3곳' 뒤 '상위 5곳은?': 변경 추출이 순서를 빼도 질문 말대로 높은 순이다"""
+    """'하위 3곳' 뒤 '상위 5곳은?': 변경 추출이 순서를 빼도 질문 말대로 높은 순이다."""
     talk.parsed = {**BASE, "type": "rank", "regions": [], "start_year": None, "end_year": None}
     talk.say("2024년 시도별 혼인 건수 순위")
     talk.say("하위 3곳은?", request_type="change", changes={"top": 3, "ascending": True})
@@ -2328,8 +2295,7 @@ def test_period_length_follow_up_keeps_conditions_without_llm(talk: Talk) -> Non
 
 
 def test_short_year_follow_up_is_not_read_as_period_length(talk: Talk) -> None:
-    """'24년으로 바꿔줘'는 2024년: 기간 길이 규칙이 24년치 추이로 바꾸거나
-    변경 추출이 읽은 연도를 덮지 않는다 (11/26 리뷰)"""
+    """'24년으로 바꿔줘'는 24년치 추이가 아니라 2024년으로 읽는다."""
     talk.say("부산 출생아 최근 5년 보여 줘")
     res = talk.say("24년으로 바꿔줘", request_type="change", changes={"year": 2024})
     assert res["request_type"] == "change" and talk.extracted
@@ -2396,16 +2362,17 @@ def test_invalid_region_chart_has_notice_and_keeps_numeric_answer(talk: Talk, mo
 
 
 def test_signed_out_detail_keeps_the_view_chosen_on_screen(talk: Talk) -> None:
-    """로그인하지 않으면 보기를 저장할 곳이 없어, 막대로 바꾼 뒤 '자세히 말해줘'가 꺾은선으로
-    돌아갔다. 화면이 질문과 함께 보낸 보기로 직전 차트를 그린다"""
+    """로그인하지 않아도 화면에서 고른 보기로 직전 차트를 그린다.
+
+    보기를 저장할 곳이 없어 화면이 질문과 함께 보낸 보기를 쓴다.
+    """
     talk.user_id = None
     first = talk.say("부산 출생아 최근 5년 보여 줘")
     assert first["chart"]["type"] == "line"
     res = talk.say("더 자세히 설명해줘", chart_view="bar")
     assert res["request_type"] == "detail" and res["chart"] == {**first["chart"], "view": "bar"}
-    again = talk.say("더 자세히 설명해줘")  # 보낸 보기는 다음 상태에도 남는다
+    again = talk.say("더 자세히 설명해줘")
     assert again["chart"]["view"] == "bar"
-    # 그 차트로 그릴 수 없는 보기(꺾은선 차트에 없는 모양)는 버린다
     assert talk.say("더 자세히 설명해줘", chart_view="pie")["chart"]["view"] == "bar"
 
 
@@ -2811,8 +2778,10 @@ def test_region_not_in_year_is_not_turned_into_table_guide() -> None:
 
 
 def test_year_in_a_table_of_another_survey_is_not_offered(monkeypatch) -> None:
-    """그해 값이 있는 표라도 집계 대상이 다른 조사면 (외국인주민 수 ↔ 인구총조사 외국인)
-    '그해 자료는 아래 통계표에 있다'고 하지 않는다"""
+    """집계 대상이 다른 조사의 표를 그해 자료로 안내하지 않는다.
+
+    외국인주민 수와 인구총조사의 외국인은 대상이 다르다.
+    """
     res = {"status": "out_of_range", "result": {}}
     found = {"status": "ok", "handoff": _handoff("exact", True)}
     monkeypatch.setattr(dynamic_indicator, "other_population", lambda q, tbl_id: "다른 조사")
@@ -2897,9 +2866,6 @@ def test_after_table_choice_computes_with_original_question(monkeypatch) -> None
     res = asyncio.run(s._after_table_choice(pending, found))
     assert res["question"] == "원래 질문" and res["request_type"] == s.REPLY
     assert seen == ["원래 질문"]
-    # 판정은 되묻기에서 고른 것까지 본다. 고른 표의 계산 방법은 원래 질문의 것으로 저장하지 않는다
-    shown, asked = s.judge_question(res, None, "혼인 귀화자, 2010년")
-    assert shown == "원래 질문 → 이어서: 2010년, '고른 표' 통계표로" and asked == "원래 질문"
     assert "plan_cache_candidates" not in res["trace"]
     assert asyncio.run(s._after_table_choice({"missing": "table"}, {"status": "ok"})) is None
 
@@ -3015,7 +2981,6 @@ def test_ratio_follow_up_respects_a_named_indicator(question: str) -> None:
     ],
 )
 def test_ratio_follow_up_leaves_questions_that_name_their_own_base(question: str) -> None:
-    # 분모를 질문이 말하면 직전 대상 안의 비율이 아니다: 직전 조건을 붙이지 않고 변경 추출에 맡긴다
     conditions = {"type": "value", "indicator": "총인구", "regions": ["서울특별시"], "year": 2025}
     state = {"conditions": conditions}
     assert s.ratio_followup(question, state) is None
@@ -3284,13 +3249,12 @@ def test_switching_to_all_sexes_removes_stale_filter_from_search(term):
 
 
 def test_same_number_matches_value_unit_and_year_only() -> None:
-    # '사전 근거 없음' 규칙이 표 경로로 다시 계산했는데 같은 숫자면 사전 답을 둔다 (11/24 평가)
     a = {"status": "ok", "value": 12802, "unit": "건", "year": 2025}
     assert s.same_number(a, {**a, "indicator": "다른 이름"})
     assert not s.same_number(a, {**a, "value": 12803})
     assert not s.same_number(a, {**a, "unit": "명"})
     assert not s.same_number(a, {**a, "year": 2024})
-    assert not s.same_number(a, {"status": "ok", "values": [1, 2]})  # 값 하나가 아니다
+    assert not s.same_number(a, {"status": "ok", "values": [1, 2]})
     assert not s.same_number(a, None)
 
 
@@ -3304,8 +3268,10 @@ def test_same_number_matches_value_unit_and_year_only() -> None:
     ],
 )
 def test_age_only_follow_up_keeps_the_indicator(question, term) -> None:
-    """ "서울 청년 미혼 비율" 뒤 "20~24세로 보여줘": HCX가 '20~24세'를 지표로 적어도 연령만 바꾸고
-    미혼 비율을 이어받는다 (11/24 S-45, 전에는 연앙인구 표로 564,693.5명이라 답했다)"""
+    """연령만 바꾼 말은 지표를 이어받는다.
+
+    HCX가 '20~24세'를 지표로 적어도 '서울 청년 미혼 비율'의 연령만 바꾼다.
+    """
     youth = {"expr": "청년", "range": "19~34세", "basis": "청년기본법 19~34세"}
     prev = {
         **BASE,
@@ -3341,22 +3307,20 @@ def test_age_only_follow_up_keeps_the_indicator(question, term) -> None:
 
 
 def test_term_with_age_and_other_words_still_names_an_indicator() -> None:
-    # 연령에 다른 말이 붙은 지표 표현("30대 미혼 인구")은 지금처럼 지표를 말한 것이다
     assert s.names_indicator("30대 미혼 인구는?", {"term": "30대 미혼 인구"})
 
 
 def test_recent_years_follow_up_is_counted_by_code() -> None:
-    """이어 묻는 "최근 5년간 어떻게 변했어?"도 새 질문 경로처럼 자료 마지막 해를 포함한 N개 해
-    (11/24 S-44, 전에는 HCX 변경 추출의 기본 기간 6개 해로 답했다)"""
+    """이어 묻는 '최근 5년간'도 마지막 해를 포함한 5개 해로 센다."""
     assert periods.recent_years("최근 5년간 어떻게 변했어?") == 5
     assert periods.recent_years("10년 동안은?") == 10
-    assert periods.recent_years("2020년부터 5년간") is None  # 숫자 연도를 말했다
-    assert periods.recent_years("작년은?") is None  # 한 해는 follow_year가 맡는다
+    assert periods.recent_years("2020년부터 5년간") is None
+    assert periods.recent_years("작년은?") is None
     before = {**BASE, "type": "value", "asked": {"survey": "인구총조사"}}
     c, changed = ask_conditions.with_recent(before, set(), 5)
     assert c["type"] == "trend" and c["asked"] == {"survey": "인구총조사", "recent": 5}
     assert c["start_year"] is None and c["end_year"] is None and changed == {"period"}
-    assert before["asked"] == {"survey": "인구총조사"}  # 앞 조건은 그대로
+    assert before["asked"] == {"survey": "인구총조사"}
 
 
 def test_recent_years_follow_up_sends_recent_to_the_calculation(talk: Talk) -> None:
@@ -3367,9 +3331,9 @@ def test_recent_years_follow_up_sends_recent_to_the_calculation(talk: Talk) -> N
         request_type="change",
         changes={"type": "trend", "start_year": 2019, "end_year": 2024},
     )
-    asked = talk.answered[0]  # 첫 질문은 해석(qa.ask)으로 답하므로 조건으로 계산한 첫 번째가 이 턴
+    asked = talk.answered[0]
     assert asked["type"] == "trend" and asked["asked"]["recent"] == 5
-    assert asked["start_year"] is None and asked["end_year"] is None  # HCX가 적은 기간은 버린다
+    assert asked["start_year"] is None and asked["end_year"] is None
 
 
 def test_parse_restate_reads_relation_and_question() -> None:
@@ -3387,29 +3351,24 @@ def test_parse_restate_reads_relation_and_question() -> None:
 
 def test_verify_restate_falls_back_and_checks_indicator_and_period() -> None:
     cond = {"type": "value", "indicator": "출생아 수", "regions": ["부산광역시"], "year": 2024}
-    # 못 읽음 → 새 말 그대로 새 질문
     assert s.verify_restate({"relation": "", "question": ""}, cond, "대구는?") == (
         "new",
         "대구는?",
         "복원 못 읽음 → 새 말 그대로",
     )
-    # followup 인데 직전 지표가 없음 → 새 질문
     rel, q, note = s.verify_restate(
         {"relation": "followup", "question": "2024년 대구 혼인 건수는?"}, cond, "대구는?"
     )
-    assert rel == "new" and q == "2024년 대구 혼인 건수는?" and "직전 지표" in note
-    # followup 에 연도가 빠짐 → 직전 기간을 앞에 붙임
+    assert rel == "unclear" and q == "" and "직전 지표" in note
     assert s.verify_restate(
         {"relation": "followup", "question": "대구 출생아 수는?"}, cond, "대구는?"
     ) == ("followup", "2024년 대구 출생아 수는?", "직전 기간 2024년 붙임")
-    # 상대 시점은 코드가 센 연도로 (test_verify_restate_replaces_llm_year_with_code_relative_year)
     assert (
         s.verify_restate({"relation": "unclear", "question": ""}, cond, "거기는?")[0] == "unclear"
     )
 
 
 def test_verify_restate_replaces_llm_year_with_code_relative_year(monkeypatch) -> None:
-    # "작년은?"의 연도는 코드가 센다: LLM이 적은 2022년을 버리고 follow_year 의 값으로
     monkeypatch.setattr(periods, "follow_year", lambda q, c: 2025)
     cond = {"type": "value", "indicator": "혼인 건수", "regions": ["서울특별시"], "year": 2023}
     assert s.verify_restate(
@@ -3417,11 +3376,10 @@ def test_verify_restate_replaces_llm_year_with_code_relative_year(monkeypatch) -
     ) == ("followup", "2025년 서울 혼인 건수는?", "상대 시점은 코드로 2025년")
     assert s.verify_restate(
         {"relation": "new", "question": "서울 인구는?"}, cond, "작년 인구는?"
-    ) == ("new", "2025년 서울 인구는?", "상대 시점은 코드로 2025년")
+    ) == ("new", "작년 인구는?", "")
 
 
 def test_verify_restate_keeps_recent_years_for_code(monkeypatch) -> None:
-    # "최근 5년은?"의 기간은 코드가 센다: LLM이 적은 연도를 지우고 '최근 5년'을 앞에
     monkeypatch.setattr(periods, "recent_years", lambda q: 5)
     cond = {"type": "value", "indicator": "고령인구 비율", "regions": ["전국"], "year": 2024}
     rel, q, note = s.verify_restate(
@@ -3439,12 +3397,10 @@ def test_verify_restate_keeps_recent_years_for_code(monkeypatch) -> None:
 def test_restate_outcome_separates_broken_from_unfilled() -> None:
     ok = '{"relation": "new", "question": "2024년 대구 출생아 수는?", "why": "x"}'
     assert s.restate_outcome(s.parse_restate(ok), ok) == "ok"
-    # 호출 실패 · JSON 없음 → 기존 경로
     assert s.restate_outcome({"relation": "", "question": "", "why": "호출 실패"}, None) == "failed"
     assert s.restate_outcome(s.parse_restate("말로 답함"), "말로 답함") == "failed"
     odd = '{"relation": "maybe", "question": "2024년 대구 출생아 수는?"}'
     assert s.restate_outcome(s.parse_restate(odd), odd) == "failed"
-    # JSON 은 읽혔는데 문장을 못 채움 → 되묻기 (11/25 C25)
     empty = '{"relation": "followup", "question": "", "why": "새로 언급한 대상이 없음"}'
     assert s.restate_outcome(s.parse_restate(empty), empty) == "unclear"
     unclear = '{"relation": "unclear", "question": "", "why": "x"}'
@@ -3456,6 +3412,54 @@ def restate_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(s.get_settings(), "follow_restate", True)
 
 
+def test_gemma_routes_later_questions_before_legacy_inheritance(talk: Talk, monkeypatch) -> None:
+    settings = s.get_settings()
+    monkeypatch.setattr(settings, "follow_restate", True)
+    monkeypatch.setattr(settings, "follow_llm", "gemma")
+    monkeypatch.setattr(settings, "gemma_base_url", "https://gemma.example.invalid/v1")
+    calls = []
+
+    async def route(question, system):
+        calls.append(question)
+        if question == "서울은?":
+            return '{"relation":"followup","question":"2024년 서울 출생아 수"}'
+        return '{"relation":"new","question":"2024년 서울 사망자 수"}'
+
+    def no_inheritance(*args):
+        pytest.fail("재작성 결과에 이전 조건이 다시 적용됐습니다")
+
+    monkeypatch.setattr(s, "_follow_chat", route)
+    monkeypatch.setattr(s, "inherit", no_inheritance)
+    talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None}
+    talk.say("2024년 부산 출생아 수")
+    assert calls == []
+    talk.parsed = {**talk.parsed, "regions": ["서울"]}
+    followup = talk.say("서울은?")
+    assert followup["status"] == "ok" and followup["request_type"] == "change"
+    assert followup["question"] == "2024년 서울 출생아 수"
+    assert {row["name"]: row["source"] for row in followup["applied"]} == {
+        "지표": "inherited",
+        "지역": "user",
+        "기간": "inherited",
+        "성별": "default",
+    }
+    assert "기간 2024년" in followup["notice"]
+    talk.parsed = {**talk.parsed, "indicator": "사망자 수", "regions": [], "year": 2025}
+    independent = talk.say("사망자 수는?")
+    assert independent["request_type"] == "new" and independent["question"] == "사망자 수는?"
+    assert independent["parsed"]["regions"] == [] and independent["parsed"]["year"] == 2025
+    assert calls == ["서울은?", "사망자 수는?"]
+    assert talk.asked == ["2024년 부산 출생아 수", "2024년 서울 출생아 수", "사망자 수는?"]
+
+
+def test_verify_restate_rejects_changes_to_explicit_region_or_year() -> None:
+    prior = {**BASE, "regions": ["부산"]}
+    wrong_region = {"relation": "followup", "question": "2023년 부산 출생아 수"}
+    wrong_year = {"relation": "followup", "question": "2024년 서울 출생아 수"}
+    assert s.verify_restate(wrong_region, prior, "2023년 서울은?")[0] == "unclear"
+    assert s.verify_restate(wrong_year, prior, "2023년 서울은?")[0] == "unclear"
+
+
 def _has_step(res: dict, stage: str, result: str) -> bool:
     return any(x["stage"] == stage and x["result"] == result for x in res["trace"]["flow"])
 
@@ -3463,9 +3467,10 @@ def _has_step(res: dict, stage: str, result: str) -> bool:
 def test_follow_restate_call_failure_goes_back_to_existing_path(
     talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """복원 호출이 실패하면 새 말만 새 질문으로 보내지 않고 기존 경로(규칙 + 변경 추출)로 이어 간다
-    (11/25 HCX 42901: "2020년은?"이 직전 대화 없이 새 질문으로 갔다).
-    "2022년만"은 기존 경로의 연도만 규칙(YEAR_ONLY_REPLY)이 변경 추출보다 먼저 잡는다"""
+    """복원 호출이 실패하면 규칙과 변경 추출로 이어 간다.
+
+    '2022년만'은 연도만 말한 답의 규칙(YEAR_ONLY_REPLY)이 변경 추출보다 먼저 잡는다.
+    """
     tried: list[str] = []
 
     async def broken(state, question, trace):
@@ -3475,12 +3480,12 @@ def test_follow_restate_call_failure_goes_back_to_existing_path(
     monkeypatch.setattr(s, "restate", broken)
     talk.say("부산 출생아 최근 5년 보여 줘")
     res = talk.say("2022년만", request_type="change", changes={"year": 2022})
-    assert tried == ["2022년만"]  # 복원을 한 번 시도했다
+    assert tried == ["2022년만"]
     assert _has_step(res, "이어 묻기 판단", "실패")
-    assert _has_step(res, "후속 질문", "연도 변경")  # 기존 경로의 연도만 규칙을 탔다
+    assert _has_step(res, "후속 질문", "연도 변경")
     assert res["request_type"] == "change"
     assert res["parsed"]["year"] == 2022 and res["parsed"]["regions"] == ["부산"]
-    assert talk.asked == ["부산 출생아 최근 5년 보여 줘"]  # 새 말만으로 새 질문을 하지 않았다
+    assert talk.asked == ["부산 출생아 최근 5년 보여 줘"]
 
 
 def test_follow_restate_unreadable_answer_goes_back_to_existing_path(
@@ -3495,9 +3500,9 @@ def test_follow_restate_unreadable_answer_goes_back_to_existing_path(
     monkeypatch.setattr(s, "_chat", prose)
     talk.say("부산 출생아 최근 5년 보여 줘")
     res = talk.say("2022년만", request_type="change", changes={"year": 2022})
-    assert tried == ["2022년만"]  # 복원 LLM 을 한 번 불렀다
+    assert tried == ["2022년만"]
     assert _has_step(res, "이어 묻기 판단", "실패")
-    assert _has_step(res, "후속 질문", "연도 변경")  # 기존 경로의 연도만 규칙을 탔다
+    assert _has_step(res, "후속 질문", "연도 변경")
     assert res["parsed"]["year"] == 2022 and res["parsed"]["regions"] == ["부산"]
     assert talk.asked == ["부산 출생아 최근 5년 보여 줘"]
 
@@ -3505,7 +3510,7 @@ def test_follow_restate_unreadable_answer_goes_back_to_existing_path(
 def test_follow_restate_unclear_shows_fixed_sentence_not_llm_note(
     talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """unclear 의 why 는 LLM 판단 메모라 화면에 내지 않는다 (11/25 "더" → "새 말이 불완전함 …")"""
+    """복원이 불분명하면 LLM 메모가 아니라 정해 둔 문장을 보여 준다."""
 
     async def unclear(question, system):
         return '{"relation": "unclear", "question": "", "why": "새 말이 불완전함"}'
@@ -3516,13 +3521,13 @@ def test_follow_restate_unclear_shows_fixed_sentence_not_llm_note(
     assert res["request_type"] == "unclear"
     assert res["answer"].startswith(s.RESTATE_UNCLEAR)
     assert "새 말이 불완전함" not in res["answer"]
-    assert talk.extracted == []  # unclear 는 복원의 판단이라 기존 경로로 가지 않는다
+    assert talk.extracted == []
 
 
 def test_follow_restate_unfilled_sentence_asks_back(
     talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """JSON 은 읽혔는데 문장이 비면 기존 경로가 아니라 되묻기 (11/25 C25 "거기는 작년에?")"""
+    """복원한 문장이 비어 있으면 되묻는다."""
 
     async def unfilled(question, system):
         return '{"relation": "followup", "question": "", "why": "새로 언급한 대상이 없음"}'
@@ -3538,7 +3543,7 @@ def test_follow_restate_unfilled_sentence_asks_back(
 def test_follow_restate_failure_keeps_llm_raw_in_flow(
     talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """실패해 기존 경로로 가도 LLM 이 낸 원문은 처리 흐름에 남는다 (무엇이 깨졌는지 보려고)"""
+    """실패해 기존 경로로 가도 LLM 이 낸 원문은 처리 흐름에 남는다 (무엇이 깨졌는지 보려고)."""
 
     async def prose(question, system):
         return "죄송하지만 이해하지 못했습니다"
@@ -3553,7 +3558,7 @@ def test_follow_restate_failure_keeps_llm_raw_in_flow(
 
 @pytest.fixture
 def sure_on(monkeypatch: pytest.MonkeyPatch) -> list:
-    """3-a 켬 + 복원 호출을 기록만 하는 가짜 (불리면 기록이 남는다)"""
+    """확실한 규칙을 먼저 쓰는 설정을 켜고 복원 호출을 기록만 하는 가짜로 바꾼다."""
     monkeypatch.setattr(s.get_settings(), "follow_restate", True)
     monkeypatch.setattr(s.get_settings(), "follow_sure_rules", True)
     called: list = []
@@ -3569,9 +3574,8 @@ def sure_on(monkeypatch: pytest.MonkeyPatch) -> list:
 def test_sure_rule_picks_only_trusted_rules_after_an_ok_answer() -> None:
     ok = {"last": {"status": "ok"}, "conditions": dict(BASE)}
     assert asyncio.run(s._sure_rule(ok, "서울은?")) == "지역만"
-    assert asyncio.run(s._sure_rule(ok, "구성비로 보여줘")) is None  # 규칙도 틀리던 말 → LLM
-    assert asyncio.run(s._sure_rule(ok, "작년은?")) is None  # 규칙이 못 잡는 말 → LLM
-    # 거절 · 표 안내 뒤에는 규칙을 쓰지 않는다 (C27: 거절된 조건을 이어받았다)
+    assert asyncio.run(s._sure_rule(ok, "구성비로 보여줘")) is None
+    assert asyncio.run(s._sure_rule(ok, "작년은?")) is None
     refused = {"last": {"status": "partial_match"}, "conditions": dict(BASE)}
     assert asyncio.run(s._sure_rule(refused, "서울은?")) is None
 
@@ -3579,7 +3583,7 @@ def test_sure_rule_picks_only_trusted_rules_after_an_ok_answer() -> None:
 def test_sure_rules_skip_restate_for_region_only(talk: Talk, sure_on: list) -> None:
     talk.say("부산 출생아 최근 5년 보여 줘")
     res = talk.say("서울은?")
-    assert sure_on == []  # LLM 복원을 부르지 않았다
+    assert sure_on == []
     assert talk.answered[-1]["regions"] == ["서울"] and res["request_type"] == "change"
     steps = [x for x in res["trace"]["flow"] if x["stage"] == "이어 묻기 판단"]
     assert steps and steps[0]["result"] == "규칙"
@@ -3596,7 +3600,7 @@ def test_sure_rules_skip_restate_for_ratio_follow_up(talk: Talk, sure_on: list) 
 def test_sure_rules_leave_other_follow_ups_to_restate(talk: Talk, sure_on: list) -> None:
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.say("작년은?")
-    assert sure_on == ["작년은?"]  # 규칙이 못 잡는 말은 LLM 복원으로 ("2022년만"은 연도만 규칙)
+    assert sure_on == ["작년은?"]
 
 
 def test_sure_rule_names_develop_follow_up_rules() -> None:
@@ -3604,11 +3608,11 @@ def test_sure_rule_names_develop_follow_up_rules() -> None:
     ratio = {"last": {"status": "ok"}, "conditions": {**BASE, "indicator": qa.BIRTH_SEX_RATIO}}
     assert asyncio.run(s._sure_rule(ratio, "그럼 반대로는?")) == "출생성비 반대로"
     assert asyncio.run(s._sure_rule(ratio, "1,000명 기준으로는?")) == "출생성비 기준 인원"
-    assert asyncio.run(s._sure_rule(ok, "반대로는?")) is None  # 출생성비가 아니면 규칙 아님
+    assert asyncio.run(s._sure_rule(ok, "반대로는?")) is None
     assert asyncio.run(s._sure_rule(ok, "2022년만")) == "연도만"
     assert asyncio.run(s._sure_rule(ok, "재작년까지 5년간은?")) == "끝 연도 기간"
     refused = {"last": {"status": "partial_match"}, "conditions": dict(ratio["conditions"])}
-    assert asyncio.run(s._sure_rule(refused, "반대로는?")) is None  # 직전 답이 ok 일 때만
+    assert asyncio.run(s._sure_rule(refused, "반대로는?")) is None
 
 
 BIRTH_RATIO_2024 = {**BASE, "type": "value", "indicator": qa.BIRTH_SEX_RATIO, "regions": ["전국"],
@@ -3619,8 +3623,11 @@ TREND_2021_2025 = {"type": "trend", "start_year": 2021, "end_year": 2025}
 
 def _follow_up(monkeypatch: pytest.MonkeyPatch, sure: bool, parsed: dict, first: str,
                second: str, delta: dict) -> tuple[dict, dict, list]:  # fmt: skip
-    """같은 두 턴을 끔(sure=False) 또는 3-a(복원 + 확실한 규칙)로 돌린다
-    → (계산 조건, 답, 복원 호출)"""
+    """같은 두 턴을 확실한 규칙을 끈 채로 또는 켠 채로 돌린다.
+
+    Returns:
+        (계산 조건, 답, 복원 호출).
+    """
 
     class FixedDate(date):
         @classmethod
@@ -3659,12 +3666,11 @@ def _follow_up(monkeypatch: pytest.MonkeyPatch, sure: bool, parsed: dict, first:
 def test_sure_rules_run_develop_follow_up_rules_before_restate(
     monkeypatch: pytest.MonkeyPatch, parsed, first, second, delta, rule
 ) -> None:
-    """3-a: develop 의 후속 질문 규칙이 잡는 말은 LLM 복원을 부르지 않고 끔과 같은 조건으로 계산한다
-    (반대로는? → 출생성비를 다시 답함, 1000명 기준 · 재작년까지 5년간 → unclear 되묻기 이던 것)"""
+    """확실한 규칙이 잡는 말은 복원을 부르지 않고 끈 때와 같이 계산한다."""
     off, off_res, off_called = _follow_up(monkeypatch, False, parsed, first, second, delta)
     sure, res, called = _follow_up(monkeypatch, True, parsed, first, second, delta)
-    assert off_called == [] and called == []  # 복원 LLM 을 부르지 않았다
-    assert sure == off  # 끔과 같은 조건으로 계산했다
+    assert off_called == [] and called == []
+    assert sure == off
     assert res["request_type"] == off_res["request_type"] == "change"
     assert _has_step(res, "이어 묻기 판단", "규칙")
     assert any(rule in x["detail"] for x in res["trace"]["flow"] if x["stage"] == "이어 묻기 판단")
@@ -3673,7 +3679,10 @@ def test_sure_rules_run_develop_follow_up_rules_before_restate(
 def test_sure_rules_follow_up_results_match_expected_conditions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """위 네 말이 3-a 에서 실제로 맞는 조건이 되는지 (끔과 같다는 것만으로는 둘 다 틀릴 수 있다)"""
+    """확실한 규칙이 잡은 네 말이 맞는 조건으로 바뀐다.
+
+    규칙을 끈 때와 같다는 것만으로는 둘 다 틀릴 수 있다.
+    """
     reverse, *_ = _follow_up(monkeypatch, True, BIRTH_RATIO_2024, "출생성비", "반대로는?", {})
     assert reverse["indicator"] == qa.REVERSE_BIRTH_SEX_RATIO and reverse["year"] == 2024
     count, *_ = _follow_up(
@@ -3689,7 +3698,7 @@ def test_sure_rules_follow_up_results_match_expected_conditions(
 
 
 def test_follow_llm_gemma_uses_gemma_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    """FOLLOW_LLM=gemma: 복원 LLM 을 GemmaClient 로 부른다 (HCX _chat 은 부르지 않는다)"""
+    """FOLLOW_LLM이 gemma면 복원에 HCX가 아니라 GemmaClient를 쓴다."""
     monkeypatch.setattr(s.get_settings(), "follow_llm", "gemma")
     sent: list = []
 
@@ -3741,7 +3750,6 @@ def test_follow_up_keeps_user_specified_end_year(talk: Talk, monkeypatch, questi
 
 
 def test_verify_restate_does_not_repeat_recent_years(monkeypatch) -> None:
-    # LLM이 이미 '최근 10년간'을 썼으면 앞에 다시 붙인 '최근 10년'과 겹치지 않게 지운다
     monkeypatch.setattr(periods, "recent_years", lambda q: 10)
     cond = {"type": "trend", "indicator": "출생아 수", "regions": ["서울"]}
     rel, q, _ = s.verify_restate(
@@ -3753,7 +3761,6 @@ def test_verify_restate_does_not_repeat_recent_years(monkeypatch) -> None:
 
 
 def test_other_subject_question_puts_previous_region_and_period(monkeypatch) -> None:
-    # '혼인도 알려줘': 낱말만 표 검색어로 넣지 않고 직전 지역 · 기간을 붙여 질문 이해에 맡긴다
     monkeypatch.setattr(
         s.indicators,
         "resolve_region",
@@ -3764,21 +3771,16 @@ def test_other_subject_question_puts_previous_region_and_period(monkeypatch) -> 
     rank = {"type": "rank", "indicator": "총인구", "level": "시군구", "sido": "경기도"}
     rank["year"] = 2025
     assert s.other_subject_question("이혼은?", rank) == "2025년 경기도 이혼은?"
-    # 지역 이름 · 지표 이름 · 묻는 말은 붙이지 않는다
     assert s.other_subject_question("강남은?", value) is None
     assert s.other_subject_question("사망자 수도 알려줘", value) is None
     assert s.other_subject_question("몇명이야?", value) is None
 
 
 def test_inherit_judges_subject_by_what_was_said_alone() -> None:
-    # 붙인 질문에서도 사용자가 한 말('혼인도 알려줘')로 보고 앞 지표를 이어받지 않는다
     prev = {"type": "value", "indicator": "출생아 수", "regions": ["서울"], "year": 2025}
     parsed = {"type": "value", "regions": ["서울"], "year": 2025}
     p, _ = s.inherit(parsed, {}, prev, {}, "2025년 서울 혼인도 알려줘", "혼인도 알려줘")
     assert p.get("indicator") != "출생아 수" and p.get("term") == "혼인"
-
-
-# --- 대화 보고서: 변경 추출 · 이어 묻기 복원의 report 선택지 ---
 
 
 def test_parse_delta_reads_report() -> None:
@@ -3824,8 +3826,10 @@ SCOPED_ASK = "지금까지 물어본 서울 사망자 수 정리해줘"
 def test_scoped_talk_summary_lists_only_the_named_answers(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """'지금까지 물어본 서울 인구 정리해줘'는 앞 답 중 서울 인구만 정리한다 (가짜 사전이라 지표는
-    사망자 수로). 로그인하지 않은 대화는 대화 상태의 요약 줄로"""
+    """범위를 말한 정리는 앞 답 가운데 그 답만 정리한다.
+
+    가짜 사전을 써서 지표는 사망자 수이고, 로그인하지 않은 대화는 대화 상태의 요약 줄을 쓴다.
+    """
     talk.user_id = None
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.say("서울은?")
@@ -3834,7 +3838,6 @@ def test_scoped_talk_summary_lists_only_the_named_answers(
     res = talk.say(SCOPED_ASK, request_type="new")
     assert res["request_type"] == s.SUMMARY and len(talk.asked) == asked_before
     assert res["answer"] == "2025년 서울 사망자 수"
-    # 대화에 없는 범위는 새 질문이다
     res = talk.say("지금까지 물어본 서울 출생아 수 정리해줘", request_type="new")
     assert res["request_type"] == s.NEW and len(talk.asked) == asked_before + 1
 
@@ -3842,8 +3845,7 @@ def test_scoped_talk_summary_lists_only_the_named_answers(
 def test_logged_in_talk_summary_is_text_not_report(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """'정리 · 요약'은 로그인해도 보고서를 만들지 않고 차트 없는 글로 답한다 (11/30 기능 정의:
-    보고서는 차트 포함 PDF, 요약은 차트 없이 텍스트)"""
+    """로그인해도 '정리'와 '요약'은 보고서가 아니라 차트 없는 글로 답한다."""
     talk.say("부산 출생아 최근 5년 보여 줘")
     talk.say("서울은?")
     talk.store[talk.sid][0]["answered"] = ANSWERED
@@ -3862,7 +3864,6 @@ def test_scatter_notice_when_last_result_has_no_chart() -> None:
 
 
 def test_report_choice_in_multi_turn_is_text_summary(monkeypatch) -> None:
-    # 멀티턴 길(_turn)에서 LLM 이 report 를 고르면 늘 차트 없는 글 요약이다
     state = {
         **REPORT_STATE,
         "last": {"status": "ok", "answer": "2025년 서울 출생아 수는 1명입니다."},
@@ -3876,7 +3877,6 @@ def test_report_choice_in_multi_turn_is_text_summary(monkeypatch) -> None:
         res, _, _ = asyncio.run(s._turn(state, q, None, 7))
         assert res["request_type"] == s.SUMMARY and res["chart"] is None
         assert "지금까지 본 내용 2가지" in res["answer"]
-    # 보고서는 보고서 에이전트만 만든다 ('보고서'라는 말은 handle 에서 에이전트가 먼저 받는다)
     assert made == []
 
 
@@ -3909,7 +3909,7 @@ def _talk_state() -> dict:
 
 
 def test_talk_split_summary_then_question_answers_both(monkeypatch, ask_sessions) -> None:
-    """'앞에서 본 거 정리해주고 혼인도 구해줘': 정리 글 + 질문 부분만 다시 계산한 답 (11/27)"""
+    """정리와 새 질문을 함께 말하면 정리 글과 새 답을 모두 낸다."""
     asked: list[str] = []
 
     async def split(question, trace):
@@ -4002,7 +4002,7 @@ def test_talk_summary_remains_after_new_question_refusal(monkeypatch, ask_sessio
 
 
 def test_talk_split_failure_with_indicator_keeps_the_old_path(monkeypatch) -> None:
-    """나누기 LLM 이 실패하고 지표 · 지역이 있는 말이면 예전처럼 요약으로 보지 않는다"""
+    """말 나누기가 실패하면 지표나 지역이 있는 말은 요약으로 보지 않는다."""
     monkeypatch.setattr(s, "_chat", lambda prompt, system: _async('{"request_type": "new"}'))
     called = {}
 
@@ -4016,7 +4016,7 @@ def test_talk_split_failure_with_indicator_keeps_the_old_path(monkeypatch) -> No
 
 
 def test_talk_split_summary_only_follows_the_old_rule(monkeypatch) -> None:
-    """LLM 이 '서울 인구 전체 정리해줘'를 정리로만 읽어도, 지표 · 지역 있는 말은 예전처럼 새 질문"""
+    """말 나누기가 정리로만 읽어도 지표와 지역이 있는 말은 새 질문으로 본다."""
 
     async def split(question, trace):
         return [{"kind": "summary", "text": ""}]
@@ -4040,8 +4040,10 @@ def _split(*names: str) -> dict:
 
 
 def test_composite_rate_limit_is_not_replaced_by_the_dictionary_answer(monkeypatch) -> None:
-    """복합 계산이 HCX 호출 제한에 걸리면 사전 답(다른 모양의 답)으로 내려가지 않고 올린다:
-    api 가 '잠시 후 다시'(429)로 답한다"""
+    """복합 계산이 호출 제한에 걸리면 사전 답으로 바꾸지 않고 예외를 올린다.
+
+    API가 잠시 뒤 다시 묻도록 429로 답한다.
+    """
     from app.services.calculation import composite
     from app.services.llm.hcx_client import RATE_LIMIT_CODE, HcxError
 
@@ -4059,15 +4061,14 @@ def test_composite_rate_limit_is_not_replaced_by_the_dictionary_answer(monkeypat
 
 
 def test_composite_answer_that_drops_an_indicator_keeps_the_dictionary() -> None:
-    """11/27 PR 2: '출생아 수와 사망자 수 상위 5개 시도'를 사전이 지표마다 목록으로 냈는데
-    복합 계획이 마지막 단계(사망자 수)만 남겼다"""
+    """복합 답이 물은 지표를 빠뜨리면 사전 답을 남긴다."""
     dictionary = _split("출생아 수", "사망자 수")
     last_step = {"status": "ok", "result": {"status": "ok", "indicator": "사망자 수"}}
     assert s._indicators_dropped_by(dictionary, last_step) == {"출생아 수"}
 
 
 def test_composite_answer_with_a_new_measure_is_kept() -> None:
-    """지표 사이를 계산한 복합 답('사망자 수 - 출생아 수')은 사전 답의 일부가 아니라 그대로 쓴다"""
+    """지표 사이를 계산한 복합 답('사망자 수 - 출생아 수')은 사전 답의 일부가 아니라 그대로 쓴다."""
     dictionary = _split("출생아 수", "사망자 수")
     computed = {"status": "ok", "result": {"status": "ok", "indicator": "사망자 수 - 출생아 수"}}
     assert s._indicators_dropped_by(dictionary, computed) == set()
@@ -4077,9 +4078,7 @@ def test_composite_answer_with_a_new_measure_is_kept() -> None:
 
 
 def test_asks_new_numbers() -> None:
-    """지표 · 연도를 말한 문장은 대화 보고서(report)가 아니다 (11/29 PR 검토)"""
-    # 이 파일은 지표 사전을 가짜(출생아 수 · 사망자 수 …)로 바꿔 쓴다. 실제 사전에서는
-    # '서울 전체 인구 정리해줘'의 '인구'가 총인구로 잡힌다 (11/29 확인)
+    """지표나 연도를 말한 문장은 대화 보고서 요청으로 보지 않는다."""
     for said in ("서울 출생아 수 전체 정리해줘", "2023~2025년 정리해줘", "2023년 것도 정리해줘"):
         assert s.asks_new_numbers(said), said
     for said in ("지금까지 정리해줘", "지금까지 본 서울 자료 묶어줘", "물어본 것들 모아줘"):
@@ -4098,8 +4097,10 @@ ANSWERED = [
 
 
 def test_named_scope_is_a_summary_only_when_the_talk_has_that_answer() -> None:
-    """지표 · 지역 · 연도를 말한 정리 · 보고서 요청은 그 답이 이 대화에 있으면 그 답들의 정리이고,
-    없으면 새 통계를 묻는 말이다"""
+    """범위를 말한 정리 요청은 그 답이 대화에 있을 때만 정리로 본다.
+
+    없으면 새 통계를 묻는 말이다.
+    """
     for said in ("지금까지 물어본 서울 사망자 수 정리해줘", "앞에서 본 2024년 출생아 수 정리해줘"):
         assert s.whole_talk_summary_request(said, ANSWERED), said
         assert not s.asks_new_numbers(said, ANSWERED), said
@@ -4126,8 +4127,11 @@ def _report_spy(monkeypatch: pytest.MonkeyPatch) -> list:
 
 
 def test_follow_up_naming_indicator_and_view_is_a_new_question(talk: Talk) -> None:
-    """'시도별 출생아 수 순위는?': 변경 추출이 지표만 바꾸고 유형을 놓쳐도 앞 질문의 모양(값)으로
-    답하지 않는다. 새 질문으로 읽고(질문 이해가 순위로 읽음) 지역 · 기간만 이어받는다"""
+    """지표와 보는 방식을 함께 말한 후속 질문은 새 질문으로 읽는다.
+
+    '시도별 출생아 수 순위는?'에 변경 추출이 지표만 바꿔도 앞 질문의 모양으로 답하지 않고, 지역과
+    기간만 이어받는다.
+    """
     talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None, "year": 2025}
     talk.say("2025년 부산 인구")
     asked = len(talk.asked)
@@ -4137,12 +4141,10 @@ def test_follow_up_naming_indicator_and_view_is_a_new_question(talk: Talk) -> No
     )
     assert talk.asked[asked:] == ["시도별 출생아 수 순위는?"]
     assert res["request_type"] == s.NEW
-    # 유형을 함께 정했으면 전처럼 바꾼 조건으로 다시 계산한다
     asked = len(talk.asked)
     changes = {"indicator": "사망자 수", "type": "rank", "level": "시도"}
     res = talk.say("사망자 수 순위는?", request_type="change", changes=changes)
     assert talk.asked[asked:] == [] and res["request_type"] == s.CHANGE
-    # 지역 단위 목록('시도별')을 말했으면 변경 추출 없이 새 질문이다 (region_list_question)
     asked = len(talk.asked)
     res = talk.say("시도별 사망자 수 순위는?", request_type="change", changes=changes)
     assert talk.asked[asked:] == ["시도별 사망자 수 순위는?"]
@@ -4152,8 +4154,7 @@ def test_follow_up_naming_indicator_and_view_is_a_new_question(talk: Talk) -> No
 def test_report_pick_with_an_indicator_is_a_new_question(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """변경 추출이 '서울 전체 인구 정리해줘'를 report 로 골라 앞 답들을 정리했다
-    (가짜 사전이라 지표는 사망자 수로)"""
+    """변경 추출이 보고서로 골라도 지표를 말한 문장은 새 질문으로 읽는다."""
     called = _report_spy(monkeypatch)
     talk.say("부산 출생아 최근 5년 보여 줘")
     res = talk.say("서울 전체 사망자 수 정리해줘", request_type="report")
@@ -4162,7 +4163,7 @@ def test_report_pick_with_an_indicator_is_a_new_question(
 
 
 def test_split_table_answer_follow_up_asks_each_measure() -> None:
-    """표 경로로 지표마다 계산한 답의 이어 묻기는 지표마다 바뀐 조건으로 다시 찾는다"""
+    """표 경로로 지표마다 계산한 답의 이어 묻기는 지표마다 바뀐 조건으로 다시 찾는다."""
     spec = {"name": "개 보유 가구", "dynamic": True}
     measures = {
         "강아지 키우는 집": {**BASE, "type": "value", "regions": ["서울"], "dynamic_spec": spec},
@@ -4172,7 +4173,6 @@ def test_split_table_answer_follow_up_asks_each_measure() -> None:
     asks = s.measure_questions(conditions)
     assert [name for name, _ in asks] == list(measures)
     assert all("서울" in asked and name in asked for name, asked in asks)
-    # 사전 지표(표 계산이 아닌 것)는 qa.compute 가 지표마다 계산한다
     plain = {
         **conditions,
         "measure_conditions": {k: {**v, "dynamic_spec": None} for k, v in measures.items()},
@@ -4181,8 +4181,10 @@ def test_split_table_answer_follow_up_asks_each_measure() -> None:
 
 
 def test_follow_up_asks_dictionary_and_table_measures_apart() -> None:
-    """사전 지표에 표에서 계산한 지표를 붙인 답도 지표마다 나눠 다시 묻는다. 조건을 남기지 않은
-    지표는 답 전체의 조건으로 묻는다"""
+    """사전 지표에 표에서 계산한 지표를 붙인 답도 지표마다 나눠 다시 묻는다.
+
+    조건을 남기지 않은 지표는 답 전체의 조건으로 묻는다.
+    """
     spec = {"name": "1인 가구 수", "dynamic": True}
     table = {**BASE, "type": "value", "regions": ["서울"], "dynamic_spec": spec}
     conditions = {
@@ -4200,9 +4202,11 @@ def test_follow_up_asks_dictionary_and_table_measures_apart() -> None:
 def test_also_asked_table_measure_is_asked_again_on_follow_up(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """사전 답에 표에서 계산한 지표를 붙이면 그 지표의 표 조건을 대화에 남긴다. 칸 여러 개를 더한
-    표 계산은 함께 다시 계산하지 못해 이어 묻는 말('부산은?')이 지표마다 나눠 다시 묻는다.
-    붙인 지표의 말은 사전에 없는 이름이어도 앞 지표(출생아 수)를 이어받지 않는다"""
+    """사전 답에 표에서 계산한 지표를 붙이면 그 지표의 표 조건을 대화에 남긴다.
+
+    칸 여러 개를 더한 표 계산은 함께 다시 계산하지 못해 이어 묻는 말('부산은?')이 지표마다 나눠 다시
+    묻는다. 붙인 지표의 말은 사전에 없는 이름이어도 앞 지표(출생아 수)를 이어받지 않는다.
+    """
     value = {**BASE, "type": "value", "year": 2020, "start_year": None, "end_year": None}
     talk.parsed = {
         **value,
@@ -4252,7 +4256,6 @@ def test_also_asked_table_measure_is_asked_again_on_follow_up(
     assert sorted(talk.asked[asked:]) == ["2020년 부산 개 키우는 가구 수", "2020년 부산 출생아 수"]
     names = [p.get("indicator") for p in res["result"]["split"]]
     assert names == ["출생아 수", "개 보유 가구"]
-    # 나눠 물은 답의 지표 조건이 대화에 남는다: 다음 이어 묻기도 지표마다 다시 묻는다
     measures = talk.store[talk.sid][0]["conditions"]["measure_conditions"]
     assert list(measures) == ["출생아 수", "개 키우는 가구 수"]
     assert measures["개 키우는 가구 수"]["dynamic_spec"] == spec
@@ -4271,7 +4274,7 @@ def test_lost_measures_are_table_measures_compute_cannot_redo() -> None:
     assert s.lost_measures(conditions) == ["개 키우는 가구 수"]
 
 
-def test_split_measure_follow_up_keeps_the_recent_period_and_is_judged(
+def test_split_measure_follow_up_keeps_the_recent_period(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     talk.user_id = None
@@ -4298,27 +4301,21 @@ def test_split_measure_follow_up_keeps_the_recent_period_and_is_judged(
         res["result"]["sex"] = "계"
         return res
 
-    judged = []
-
-    async def verdict(question, parsed, result):
-        judged.append((question, parsed["type"], [len(p["series"]) for p in result["split"]]))
-        return {"reason": "없음", "missing": "", "verdict": "ok"}
-
     monkeypatch.setattr(qa.service, "ask", ask)
-    monkeypatch.setattr(s.answer_judge, "enabled", lambda: True)
-    monkeypatch.setattr(s.answer_judge, "verdict", verdict)
 
     res = talk.say("최근 5년은?")
 
     assert res["status"] == "ok" and res["request_type"] == s.CHANGE
-    assert res["changed"] == ["period", "type"]
+    assert res["parsed"]["type"] == "trend"
     assert talk.asked[1:] == ["최근 5년 부산 출생아 수 추이", "최근 5년 부산 개 보유 가구 추이"]
-    assert judged == [(f"{first} → 이어서: 최근 5년은?", "trend", [5, 5])]
+    assert [len(p["series"]) for p in res["result"]["split"]] == [5, 5]
 
 
 def test_measure_question_does_not_inherit_the_previous_indicator() -> None:
-    """지표마다 나눠 묻는 말은 그 지표를 물은 말이다: 사전에 없는 이름이어도 앞 지표를 이어받지
-    않는다. 지역 · 기간은 전처럼 이어받는다"""
+    """지표마다 나눠 묻는 말은 앞 지표를 이어받지 않는다.
+
+    사전에 없는 이름이어도 마찬가지며 지역과 기간은 이어받는다.
+    """
     prev = {**BASE, "type": "value", "indicator": "출생아 수"}
     parsed = {"type": "value", "indicator": None, "term": None, "regions": [], "year": None}
     question = "개 키우는 가구 수"
@@ -4331,8 +4328,10 @@ def test_measure_question_does_not_inherit_the_previous_indicator() -> None:
 
 
 def test_measure_questions_keep_the_rank_shape() -> None:
-    """지표마다 나눠 다시 묻는 말에도 순위의 모양(단위 · 순서 · 개수)을 넣는다. 넣지 않으면
-    '2024년 서울 강아지 키우는 집' 같은 값 질문으로 다시 계산한다"""
+    """지표마다 나눠 다시 묻는 말에도 순위의 모양(단위 · 순서 · 개수)을 넣는다.
+
+    넣지 않으면 '2024년 서울 강아지 키우는 집' 같은 값 질문으로 다시 계산한다.
+    """
     spec = {"name": "개 보유 가구", "dynamic": True}
     rank = {**BASE, "type": "rank", "year": 2024, "start_year": None, "end_year": None,
             "level": "시도", "top": 3, "ascending": False, "dynamic_spec": spec}  # fmt: skip
@@ -4364,7 +4363,7 @@ def test_inherited_question_names_every_split_indicator() -> None:
     [
         ({"level": "시군구", "within": "수원시"}, {"level": "시도"}, None, None),
         ({"level": "시군구", "sido": "경기도"}, {"level": "시도"}, None, None),
-        ({"level": "시군구", "within": "수원시"}, {"level": "시군구"}, "수원시", None),  # 단위 같음
+        ({"level": "시군구", "within": "수원시"}, {"level": "시군구"}, "수원시", None),
         ({"level": "시", "within": "수원시"}, {"level": "시군구"}, None, None),
         ({"level": "시", "sido": "경기도"}, {"level": "시군구"}, None, "경기도"),
         (
@@ -4376,14 +4375,17 @@ def test_inherited_question_names_every_split_indicator() -> None:
     ],
 )
 def test_level_change_clears_the_old_scope(before, changes, within, sido) -> None:
-    """'수원시 구별 …' → '시도별로는?': 앞 범위가 남아 수원시 구 순위가 다시 나왔다 (11/29 #261)"""
+    """지역 단위를 바꾸면 앞 범위를 지운다.
+
+    '수원시 구별' 뒤의 '시도별로는?'에 앞 범위가 남으면 수원시 구 순위가 다시 나온다.
+    """
     base = {"type": "rank", "indicator": "총인구", "regions": [], "within": None, "sido": None}
     out, _ = ask_conditions.apply_changes({**base, **before}, changes)
     assert (out["level"], out["within"], out["sido"]) == (changes["level"], within, sido)
 
 
 def test_report_agent_state_survives_a_refusal_turn() -> None:
-    """거절한 보고서 제안 · 보고서 번호가 답변 불가 · 표 안내 답 뒤에도 남는다 (11/29 #256)"""
+    """보고서 제안과 보고서 번호가 답변 불가와 표 안내 뒤에도 남는다."""
     prev = {"turn_no": 3, "report_agent": {"declined": True, "offered": True, "report_id": 7}}
     refused = {"status": "out_of_scope", "result": {"status": "out_of_scope"}, "question": "q"}
     valued = {"status": "ok", "result": {"status": "ok", "value": 1}, "parsed": {}, "question": "q"}
@@ -4394,7 +4396,7 @@ def test_report_agent_state_survives_a_refusal_turn() -> None:
 
 
 def test_follow_up_keeps_the_year_a_latest_annual_answer_used() -> None:
-    """'최신'을 그해 연간 값으로 답했으면 이어 묻는 말도 그해로 (월 값으로 답했으면 최신 그대로)"""
+    """'최신'을 그해 연간 값으로 답했으면 이어 묻는 말도 그해로 (월 값으로 답했으면 최신 그대로)."""
     latest = {**BASE, "type": "rank", "year": None, "asked": {"latest": True}}
     annual = ask_conditions.effective(latest, {"status": "ok", "year": 2025, "ranking": []})
     assert annual["year"] == 2025 and annual["asked"]["latest"] is False
@@ -4405,8 +4407,10 @@ def test_follow_up_keeps_the_year_a_latest_annual_answer_used() -> None:
 
 
 def test_unanswered_turn_after_a_rate_limit_asks_to_retry(talk: Talk, monkeypatch) -> None:
-    """답을 내지 못했는데 그사이 호출 제한에 걸린 단계가 있으면 '계산하지 못했습니다' 대신
-    호출 제한(잠시 뒤 다시)으로 알린다. 답을 냈으면 그 답을 둔다"""
+    """호출 제한 때문에 답을 내지 못했으면 잠시 뒤 다시 묻도록 알린다.
+
+    답을 냈으면 그 답을 둔다.
+    """
     from app.services.llm import llm_calls
     from app.services.llm.hcx_client import HcxError
 
@@ -4431,12 +4435,12 @@ def test_unanswered_turn_after_a_rate_limit_asks_to_retry(talk: Talk, monkeypatc
 def test_rate_limit_after_the_answer_does_not_replace_a_table_guide(
     talk: Talk, monkeypatch
 ) -> None:
-    """답이 정해진 뒤의 단계(답 판정)만 호출 제한에 걸렸으면 통계표 안내 답을 그대로 둔다"""
+    """답이 정해진 뒤의 단계(거절 사유 안내)만 호출 제한에 걸렸으면 통계표 안내 답을 그대로 둔다."""
     from app.services.llm import llm_calls
     from app.services.llm.hcx_client import HcxError
 
     async def turn(state, question, selections=None, user_id=None):
-        with llm_calls.stage("answer_judge"):
+        with llm_calls.stage("refusal_reason"):
             limited = HcxError("42901", "Too many requests", 429, retry_after=38.0)
             llm_calls.record(
                 llm="gemma", model="m", ms=1, options={}, attempts=1, waited_ms=0, error=limited
@@ -4494,8 +4498,7 @@ def test_table_search_cannot_replace_a_pair_sum_failure_with_a_single_value(monk
 
 
 def test_follow_up_naming_an_indicator_keeps_the_month(talk: Talk) -> None:
-    """'서울 인구' 뒤 '출생아 수 3월은?': 지표는 변경 추출이 바꾸고, 변경 추출 칸에 없는 달은
-    코드가 읽어 넣는다 (지표를 말했다고 달을 버리지 않는다)"""
+    """지표를 말한 후속 질문에서도 함께 말한 달을 지킨다."""
     talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None, "year": 2025}
     talk.say("2025년 부산 인구")
     talk.say("출생아 수 3월은?", request_type="change", changes={"indicator": "출생아 수"})
@@ -4504,8 +4507,10 @@ def test_follow_up_naming_an_indicator_keeps_the_month(talk: Talk) -> None:
 
 
 def test_month_reply_changes_the_month_like_a_year_reply() -> None:
-    """'12월은?' · '2026년 12월은?' · '상반기는?'은 달(과 연도)만 바꾸는 말이다. 다른 말이 섞이면
-    규칙이 잡지 않는다 (변경 추출로)"""
+    """'12월은?' · '2026년 12월은?' · '상반기는?'은 달(과 연도)만 바꾸는 말이다.
+
+    다른 말이 섞이면 규칙이 잡지 않는다 (변경 추출로).
+    """
     assert periods.month_reply("12월은?") == {"months_each": [[12, 12]]}
     assert periods.month_reply("2026년 12월은?") == {"months_each": [[12, 12]], "year": 2026}
     assert periods.month_reply("상반기로 보여줘") == {"months_each": [[1, 6]]}
@@ -4519,7 +4524,6 @@ def test_month_reply_changes_the_month_like_a_year_reply() -> None:
     )
     assert c["months_each"] == [[12, 12]] and c["year"] == 2026 and "period" in changed
     assert ask_conditions.period_text(c) == "2026년 12월"
-    # 연월 범위('2024년 1월부터 2025년 3월까지') 뒤 '6월은?': 추이가 아니라 끝 연도의 6월
     dated = {**value, "type": "value", "start_year": 2024, "end_year": 2025, "year": 2025,
              "months": [1, 3], "dated_months": True}  # fmt: skip
     c, _ = ask_conditions.apply_changes(dated, {"months_each": [[6, 6]]})
@@ -4531,7 +4535,7 @@ def test_month_reply_changes_the_month_like_a_year_reply() -> None:
 
 
 def test_pairs_keep_through_follow_ups_that_do_not_change_region_or_period() -> None:
-    """묶음(2020년 서울 · 2025년 부산)은 성별 · 지표를 바꾸면 그대로, 지역 · 기간을 바꾸면 풀린다"""
+    """지역과 기간을 바꾸지 않는 후속 질문은 지역과 연도 묶음을 남긴다."""
     pairs = {
         **BASE,
         "type": "value",
@@ -4548,7 +4552,6 @@ def test_pairs_keep_through_follow_ups_that_do_not_change_region_or_period() -> 
         "pairs"
         not in ask_conditions.apply_changes(pairs, {"regions": {"op": "set", "value": ["대구"]}})[0]
     )
-    # 지역을 빼거나 더하면 남은 지역은 제 해를 지킨다 (더한 지역은 묶음의 가장 최근 해)
     left = ask_conditions.apply_changes(pairs, {"regions": {"op": "remove", "value": ["부산"]}})[0]
     assert left["regions"] == ["서울"] and left["year"] == 2020 and "pairs" not in left
     more = ask_conditions.apply_changes(pairs, {"regions": {"op": "add", "value": ["대구"]}})[0]
@@ -4584,8 +4587,7 @@ def test_full_ascending_rank_preserves_order_when_rebuilding_the_question() -> N
 
 @pytest.mark.parametrize("kind", ["rank", "trend"])
 def test_rank_or_trend_follow_up_does_not_take_the_pairs(kind: str) -> None:
-    """묶음은 값 질문의 조건이다: '시도별 출생아 수 순위는?' · '출생아 수 추이는?'에 두 값을
-    다시 내지 않는다"""
+    """순위나 추이를 물은 후속 질문은 지역과 연도 묶음을 이어받지 않는다."""
     pairs = {
         **BASE,
         "type": "value",
@@ -4602,13 +4604,12 @@ def test_rank_or_trend_follow_up_does_not_take_the_pairs(kind: str) -> None:
     changed, _ = ask_conditions.apply_changes(pairs, {"type": kind})
     assert changed["type"] == kind and "pairs" not in changed
     assert "pairs" not in ask_conditions.with_recent(pairs, set(), 5)[0]
-    # 바꾸는 말이 유형 없이 지역 단위만 바꿔도('시도별 출생아 수') 묶음은 맞지 않는다
     changed, _ = ask_conditions.apply_changes(pairs, {"indicator": "출생아 수", "level": "시군구"})
     assert "pairs" not in changed
 
 
 def test_age_change_drops_the_birth_year() -> None:
-    """'1990년생 서울 인구' → '20대는?': 출생 연도가 남아 33세로 다시 계산했다 (11/29 #250)"""
+    """연령을 바꾸면 앞 질문의 출생 연도를 버린다."""
     born = {"expr": "1990년생", "spans": [[1990, 1990]]}
     base = {"type": "value", "indicator": "총인구", "ages": [[33, 33]], "born": born}
     out, changed = ask_conditions.apply_changes(base, {"ages": [[20, 29]]})
@@ -4616,7 +4617,7 @@ def test_age_change_drops_the_birth_year() -> None:
 
 
 def _gate_answer(talk: Talk, monkeypatch: pytest.MonkeyPatch, blocked_word: str) -> list:
-    """사전 게이트 흉내: 넘겨받은 말에 사전 표가 담지 못한 낱말이 있으면 gate_reasons 를 단다"""
+    """사전 게이트 흉내: 넘겨받은 말에 사전 표가 담지 못한 낱말이 있으면 gate_reasons 를 단다."""
     seen: list = []
 
     async def answer(parsed, trace=None, question=""):
@@ -4635,7 +4636,7 @@ def _gate_answer(talk: Talk, monkeypatch: pytest.MonkeyPatch, blocked_word: str)
 
 
 def _after_table_path(talk: Talk) -> None:
-    """앞 질문이 표 경로로 답했다: 조건에 근거 없음 · 게이트 사유 · 표 계산 명세가 남아 있다"""
+    """앞 질문이 표 경로로 답했다: 조건에 근거 없음 · 게이트 사유 · 표 계산 명세가 남아 있다."""
     talk.say("2025년 외국인 아내와 이혼한 건 수")
     talk.store[talk.sid][0]["conditions"].update(
         grounded=False, gate_reasons=["질문의 '외국인'이 사전 지표 표의 칸에 없음"],
@@ -4647,20 +4648,19 @@ def _after_table_path(talk: Talk) -> None:
 def test_follow_up_swapped_to_a_dictionary_indicator_goes_through_the_dictionary_gate(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """변경 추출이 비슷한 사전 지표로 바꿔 넣었는데 말에 그 지표가 담지 못한 조건이 있으면
-    사전 답을 버리고 말 그대로 새 질문 경로로 (11/30 D안)"""
+    """바꾼 사전 지표가 조건을 담지 못하면 새 질문으로 다시 답한다."""
     _after_table_path(talk)
     seen = _gate_answer(talk, monkeypatch, "외국인")
     said = "전체 이혼 수 중 외국인 아내와 이혼한 수의 비율"
     res = talk.say(said, request_type="change", changes={"indicator": "조이혼율"})
-    assert seen[0][0] == said  # 사용자의 말로 게이트를 돌렸다
+    assert seen[0][0] == said
     assert talk.asked == [said] and res["request_type"] == s.NEW
 
 
 def test_follow_up_dictionary_swap_that_passes_the_gate_stays_a_change(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """앞 지표의 게이트 사유를 물려받아 넘기지 않는다: 바뀐 사전 지표로 게이트를 새로 본다"""
+    """앞 지표의 게이트 사유를 물려받아 넘기지 않는다: 바뀐 사전 지표로 게이트를 새로 본다."""
     _after_table_path(talk)
     seen = _gate_answer(talk, monkeypatch, "외국인")
     res = talk.say("조이혼율은?", request_type="change", changes={"indicator": "조이혼율"})
@@ -4670,7 +4670,7 @@ def test_follow_up_dictionary_swap_that_passes_the_gate_stays_a_change(
 
 
 def _shape_turn(monkeypatch, kind: str, read: str | None) -> None:
-    """_turn 은 꺾은선 답을, 판정 고리는 다시 계산한 꺾은선 답(모양 없음)으로 바꾼다"""
+    """표 검색이 처음 답을 모양이 없는 새 답으로 바꾸는 상황을 재현한다."""
 
     def line() -> dict:
         return {"type": "line", "series": [{"name": "부산", "points": []}]}
@@ -4682,7 +4682,7 @@ def _shape_turn(monkeypatch, kind: str, read: str | None) -> None:
             res[s.CHART_READ] = read
         return res, {}, None
 
-    async def judged(res, state, question, user_id):
+    async def attach_tables(res, state, question, user_id):
         kept = res.get("request_type")
         res.clear()
         res.update({"status": "ok", "answer": "다시 한 답", "trace": {}, "chart": line()})
@@ -4692,14 +4692,12 @@ def _shape_turn(monkeypatch, kind: str, read: str | None) -> None:
         return None
 
     monkeypatch.setattr(s, "_turn", turn)
-    monkeypatch.setattr(s, "_judged", judged)
-    monkeypatch.setattr(s, "_attach_tables", nothing)
+    monkeypatch.setattr(s, "_attach_tables", attach_tables)
     monkeypatch.setattr(s.refusal, "finalize", nothing)
 
 
-def test_asked_shape_survives_a_judge_replacement(monkeypatch, ask_sessions) -> None:
-    """'부산 출생아 수 최근 5년 막대그래프로': 판정 고리가 답을 바꿔도 말한 모양(막대)으로.
-    전에는 모양을 붙인 뒤에 답이 바뀌어 기본 모양(꺾은선)으로 돌아갔다"""
+def test_asked_shape_survives_a_table_answer_replacement(monkeypatch, ask_sessions) -> None:
+    """표 검색이 답을 바꿔도 질문이 말한 차트 모양으로 그린다."""
     _shape_turn(monkeypatch, s.NEW, None)
     res = asyncio.run(s.handle(None, "부산 출생아 수 최근 5년 막대그래프로"))
     assert res["answer"].startswith("다시 한 답") and res["chart"]["view"] == "bar"
@@ -4707,14 +4705,14 @@ def test_asked_shape_survives_a_judge_replacement(monkeypatch, ask_sessions) -> 
 
 
 def test_change_shape_read_by_extraction_is_kept_to_the_end(monkeypatch, ask_sessions) -> None:
-    """조건 변경에서 변경 추출이 읽은 모양('그래프로'처럼 정하지 않은 말)도 마지막 답에 붙인다"""
+    """조건 변경에서 변경 추출이 읽은 모양('그래프로'처럼 정하지 않은 말)도 마지막 답에 붙인다."""
     _shape_turn(monkeypatch, s.CHANGE, "bar")
     res = asyncio.run(s.handle(None, "남자만 그래프로"))
     assert res["chart"]["view"] == "bar" and s.CHART_READ not in res
 
 
 def test_no_joint_each_value_is_built_from_the_classified_parts(monkeypatch) -> None:
-    """거절 사유 분류가 낸 두 질문을 각각 계산해 나란히 보이고, 그 대안은 판정하지 않는다"""
+    """거절 사유 분류가 낸 두 질문을 각각 계산해 나란히 보인다."""
     values = {"등록외국인 수": 1604920, "미혼모 수": 20074}
 
     async def new(question, state, **_):
@@ -4738,13 +4736,12 @@ def test_no_joint_each_value_is_built_from_the_classified_parts(monkeypatch) -> 
     assert each["status"] == "ok" and each["request_type"] == "new"
     assert "그 수는 알 수 없습니다" in each["answer"].split("\n")[0]
     assert "1,604,920" in each["answer"] and "20,074" in each["answer"]
-    assert not s.judgeable(each)
     res["trace"]["refusal_reason"]["parts"] = ["등록외국인 수"]
-    assert asyncio.run(s._each_instead(res, "q")) is None  # 조건이 둘이 아니면 거절 그대로
+    assert asyncio.run(s._each_instead(res, "q")) is None
 
 
 def test_unknown_town_goes_on_to_table_search() -> None:
-    """지역 목록에 없는 읍면동('조치원읍')은 거절 전에 통계표 찾기까지 간다 (읍면동 표가 있다)"""
+    """지역 목록에 없는 읍면동('조치원읍')은 거절 전에 통계표 찾기까지 간다 (읍면동 표가 있다)."""
     town = {"status": "unknown_region", "request_type": s.NEW}
     assert s.searchable_after({**town, "parsed": {"regions": ["조치원읍"]}})
     assert s.searchable_after({**town, "parsed": {"regions": ["역삼1동"]}})
@@ -4813,14 +4810,14 @@ def test_other_sex_is_read_from_the_paired_table_with_the_same_cells(monkeypatch
     ((tbl_id, question, forced, slots),) = tried
     assert tbl_id == "M" and forced == {2: "T"}
     assert slots["table_sex"] == "남" and slots["table_target"] == "기타"
-    assert "기타" not in question  # 지표 이름의 글자로 '기타' 칸을 고르지 않게
+    assert "기타" not in question
 
 
 @pytest.mark.parametrize(
     ("sex", "table"),
     [
-        ("여", "F"),  # 성별을 바꾸지 않음
-        ("계", "F"),  # 짝이 되는 표가 없음
+        ("여", "F"),
+        ("계", "F"),
         ("남", "NOT_LISTED"),
     ],
 )
@@ -4859,7 +4856,7 @@ def test_naming_other_statistics_does_not_inherit_the_previous_question(
         "작년 자료 찾아줘",
         "30대 여자 통계 찾아줘",
         "시도별 통계 보여줘",
-        "출생아 수 통계 찾아줘",  # 사전 지표: 앞 지역 · 기간으로 답한다
+        "출생아 수 통계 찾아줘",
         "서울도 통계 찾아줘",
         "다른 통계 찾아줘",
         "방금 본 통계 보여줘",
@@ -4872,7 +4869,7 @@ def test_changing_a_condition_is_not_naming_other_statistics(question: str) -> N
 
 
 def test_dictionary_value_of_another_cell_does_not_beat_another_table() -> None:
-    """다른 표가 조건을 바꿔 낸 값이라도, 묻지 않은 칸의 사전 값보다는 낫다"""
+    """다른 표가 조건을 바꿔 낸 값이라도, 묻지 않은 칸의 사전 값보다는 낫다."""
     changed = {"changed_condition": {"name": "연도", "from": "2022년", "to": "2015년"}}
     computed = {"status": "ok", "result": {"status": "ok", **changed}}
     res = {"status": "ok", "result": {"status": "ok", "value": 1}, "parsed": {}}
@@ -4906,7 +4903,7 @@ def test_survey_answer_is_read_again_for_the_other_sex(monkeypatch) -> None:
     [
         None,
         {**SURVEY_SPEC, "parts_op": {"op": "list"}},
-        {**SURVEY_SPEC, "sources": [{"table": "USE"}]},  # 남녀 칸이 없는 표
+        {**SURVEY_SPEC, "sources": [{"table": "USE"}]},
     ],
 )
 def test_only_a_survey_with_both_sexes_is_read_by_sex(spec) -> None:
@@ -4920,7 +4917,7 @@ def test_survey_answer_can_be_split_by_sex() -> None:
 
 
 def test_chosen_table_is_computed_after_understanding_the_first_question(monkeypatch) -> None:
-    """'… 통계 있어?'는 표만 찾아 질문 이해가 없다: 카드를 고르면 그때 원래 질문을 이해한다"""
+    """'… 통계 있어?'는 표만 찾아 질문 이해가 없다: 카드를 고르면 그때 원래 질문을 이해한다."""
     asked = []
 
     async def understand(question):
@@ -4931,7 +4928,7 @@ def test_chosen_table_is_computed_after_understanding_the_first_question(monkeyp
     pending = {"missing": "table", "original_question": "국적 취득한 외국인 통계 있어?"}
     filled = asyncio.run(s._with_understanding(pending))
     assert filled["parsed"] == {"type": "value"} and "parsed" not in pending
-    assert asyncio.run(s._with_understanding(filled)) is filled  # 이미 이해한 질문은 그대로
+    assert asyncio.run(s._with_understanding(filled)) is filled
     failed = {**pending, "original_question": "??"}
     assert asyncio.run(s._with_understanding(failed)) is failed
     assert asyncio.run(s._with_understanding(None)) is None
@@ -4943,10 +4940,10 @@ def test_chosen_table_is_computed_after_understanding_the_first_question(monkeyp
     [
         ("2025년 통학 인구", True),
         ("통학 인구는?", True),
-        ("2025년 통근 인구", False),  # 앞 답의 통계
+        ("2025년 통근 인구", False),
         ("서울은?", False),
         ("2020년은?", False),
-        ("통학 인구도 같이", False),  # 앞 답에 더하는 말
+        ("통학 인구도 같이", False),
         ("아무말 대잔치", False),
     ],
 )

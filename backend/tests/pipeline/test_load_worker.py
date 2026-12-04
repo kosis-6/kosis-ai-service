@@ -89,7 +89,7 @@ def test_update_with_nothing_to_fetch_does_not_load(
 
 
 def test_loaded_table_is_skipped(calls: list, monkeypatch: pytest.MonkeyPatch) -> None:
-    """원본 저장과 적재 후 단계가 한 트랜잭션이라 원본이 있으면 매핑까지 끝난 표다"""
+    """원본 저장과 적재 후 단계가 한 트랜잭션이라 원본이 있으면 매핑까지 끝난 표다."""
     monkeypatch.setattr(w, "_with_pg", lambda fn, *args: fn(None, *args))
     monkeypatch.setattr(w, "is_loaded", lambda pg, tbl_id: True)
     asyncio.run(w.handle(_job(attempts=2)))
@@ -97,7 +97,7 @@ def test_loaded_table_is_skipped(calls: list, monkeypatch: pytest.MonkeyPatch) -
 
 
 class TxPg:
-    """psycopg 연결 대신: 트랜잭션 시작 · 확정 · 되돌림을 적는다"""
+    """psycopg 연결 대신: 트랜잭션 시작 · 확정 · 되돌림을 적는다."""
 
     def __init__(self, events: list) -> None:
         self.events = events
@@ -123,8 +123,7 @@ class TxPg:
 def test_raw_rows_and_after_load_steps_commit_together(
     monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
-    """원본을 저장한 뒤 지역 매핑이 실패하면 원본만 확정돼 '적재됨'이 됐다 (11/26 리뷰).
-    원본 저장과 적재 후 단계를 한 트랜잭션으로: 매핑이 실패하면 원본도 되돌린다"""
+    """원본 저장과 적재 후 단계는 함께 확정되거나 함께 되돌려진다."""
     events: list = []
     monkeypatch.setattr(w.psycopg, "connect", lambda *a, **k: TxPg(events))
     monkeypatch.setattr(w, "load_table", lambda pg, path, merge=False: events.append("raw"))

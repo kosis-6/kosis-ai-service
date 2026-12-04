@@ -1,16 +1,3 @@
-"""보고서에 담은 결과끼리 비교할 수 있는지 검사하고, 비교할 수 있는 쌍만 코드가 계산한다
-(명세서 5.1)
-
-LLM은 이 결과의 이름 · 조건 · 방향만 보고 문장을 쓴다. 시점 간 비교는 코드가 문장까지 만든다.
-
-  R1 모집단     conditions.population 이 서로 다르면 비교 · 계산 안 함
-  R2 단위       단위가 다르면 차이 · 배율 계산 안 함 (나란히 보여 주기만)
-  R3 추계       한쪽만 추계값이면 비교는 하되 "추계값과 실측값" 문구가 있어야 함 (writer 가 검사)
-  R4 기준 시점  시점이 다르면 지역 비교 안 함. 같은 지표 · 같은 지역이면 변화로 계산
-  R5 출처       같은 지표 이름인데 출처 표가 다르면 직접 비교 안 함
-  R6 추세       같은 지표 · 지역의 시점이 3개 미만이면(추이 답 제외) "추세" 표현 금지
-"""
-
 import re
 from itertools import combinations
 from typing import Any
@@ -25,17 +12,20 @@ POINT_PERIOD = re.compile(r"(\d{4})\s*년(?:\s*(1[0-2]|0?[1-9])\s*월(?:\s*말)?
 
 
 def _norm(name: str | None) -> str:
-    """'1인 가구 수'와 '1인가구'를 같은 지표로 본다"""
+    """'1인 가구 수'와 '1인가구'를 같은 지표로 본다."""
     return COUNT_TAIL.sub("", SPACES.sub("", name or ""))
 
 
 def items_of(snapshots: list[dict]) -> list[dict]:
-    """담긴 순서대로 r1, r2 … 번호를 붙인 항목. figure 가 없는 snapshot 은 건너뛴다"""
+    """담긴 순서대로 r1, r2 … 번호를 붙인 항목.
+
+    figure 가 없는 snapshot 은 건너뛴다.
+    """
     out = []
     for snap in snapshots:
         body = snap.get("snapshot") or snap
         figs = figure.figures(body)
-        for fig in figs:  # 지표 여럿을 함께 물은 답은 지표마다 한 결과 (r1, r2 …)
+        for fig in figs:
             out.append(
                 {
                     "id": f"r{len(out) + 1}",
@@ -60,7 +50,7 @@ def gap_side(it: dict, key: str) -> str:
 
 
 def _same_series(a: dict, b: dict) -> bool:
-    """같은 지표 · 같은 지역 · 같은 성별 · 연령 (시점만 다를 수 있음)"""
+    """같은 지표 · 같은 지역 · 같은 성별 · 연령 (시점만 다를 수 있음)."""
     fa, fb = a["figure"], b["figure"]
     return (
         _norm(fa.get("indicator")) == _norm(fb.get("indicator"))
@@ -70,7 +60,11 @@ def _same_series(a: dict, b: dict) -> bool:
 
 
 def check_pair(a: dict, b: dict) -> tuple[str | None, str | None]:
-    """(막는 규칙, 이유). 비교할 수 있으면 (None, None)"""
+    """두 결과를 비교해도 되는지 규칙으로 검사한다.
+
+    Returns:
+        막는 규칙과 이유. 비교할 수 있으면 (None, None).
+    """
     fa, fb = a["figure"], b["figure"]
     pa, pb = _cond(a, "population"), _cond(b, "population")
     if pa and pb and pa != pb:
@@ -93,13 +87,17 @@ def _fmt(v: float | None, unit: str) -> str:
     return qa._val(v, unit)
 
 
-# 한 해 안의 달 범위 ('2024년 1~3월')
 MONTH_SPAN_PERIOD = re.compile(r"(\d{4})\s*년\s*(1[0-2]|0?[1-9])\s*[~∼-]\s*(1[0-2]|0?[1-9])\s*월")
 
 
 def _period_key(period: str | None) -> tuple[tuple[int, int], str] | None:
-    """기간 → (순서, 모양). 모양이 같아야 두 시점의 변화다: 시점 하나('2024년' · '2025년 3월')
-    끼리, 같은 달 범위('2024년 1~3월' · '2025년 1~3월')끼리. 추이('2021~2025년')는 None"""
+    """기간을 순서와 모양으로 바꾼다.
+
+    모양이 같아야 두 시점의 변화로 본다. 시점 하나끼리, 같은 달 범위끼리 견준다.
+
+    Returns:
+        (순서, 모양). 여러 해에 걸친 추이는 None.
+    """
     text = (period or "").strip()
     if match := POINT_PERIOD.fullmatch(text):
         return (int(match[1]), int(match[2] or 0)), "point"
@@ -109,7 +107,10 @@ def _period_key(period: str | None) -> tuple[tuple[int, int], str] | None:
 
 
 def _derive(a: dict, b: dict) -> dict | None:
-    """비교할 수 있는 쌍의 차이 · 변화. 값이 하나라도 없거나 의미 있는 비교가 아니면 None"""
+    """비교할 수 있는 쌍의 차이 · 변화.
+
+    값이 하나라도 없거나 의미 있는 비교가 아니면 None.
+    """
     fa, fb = a["figure"], b["figure"]
     va, vb = fa.get("value"), fb.get("value")
     if va is None or vb is None or fa.get("kind") in ("compare", "parts"):
@@ -120,8 +121,6 @@ def _derive(a: dict, b: dict) -> dict | None:
     if _same_series(a, b) and pa and pb and pa != pb:
         ka, kb = _period_key(pa), _period_key(pb)
         if ka is None or kb is None or ka[1] != kb[1]:
-            # 한쪽이 추이('2021~2025년')이거나 기간의 모양이 다르면 두 시점의 변화가 아니다:
-            # 추이의 마지막 값과 한 해 값을 견주게 된다. 추이 안의 변화는 추이 결과의 문장이 말한다
             return None
         if ka[0] > kb[0]:
             a, b, va, vb, pa, pb = b, a, vb, va, pb, pa
@@ -140,7 +139,6 @@ def _derive(a: dict, b: dict) -> dict | None:
     differs = [
         k for k in ("region", "sex", "ages", "population", "period") if _cond(a, k) != _cond(b, k)
     ]
-    # 지역 하나 또는 성별 하나만 다를 때만 차이를 계산한다 (서울 20대 vs 부산 30대는 안 함)
     if _norm(fa.get("indicator")) == _norm(fb.get("indicator")) and differs in (
         ["region"],
         ["sex"],
@@ -163,14 +161,16 @@ def _derive(a: dict, b: dict) -> dict | None:
 
 
 def _series_change(it: dict) -> dict | None:
-    """추이 결과 하나의 처음 → 끝 변화. steady: 모든 구간이 같은 방향인가 ("꾸준히"의 근거)"""
+    """추이 하나의 처음과 끝 변화를 계산한다.
+
+    steady는 모든 구간의 방향이 같은지를 나타내며 "꾸준히"라고 쓰는 근거다.
+    """
     f = it["figure"]
     vals = [r.get("value") for r in f.get("rows") or [] if r.get("value") is not None]
     if f.get("kind") != "series" or len(vals) < 2:
         return None
     rows = f["rows"]
     change = f.get("change") or {}
-    # 답이 계산한 변화(반올림 전 값)가 있으면 그것을 쓴다: 답 문장과 같은 숫자가 되도록
     diff = change["diff"] if change.get("diff") is not None else vals[-1] - vals[0]
     steps = [b - a for a, b in zip(vals, vals[1:], strict=False)]
     pct = f.get("unit") == "%"
@@ -225,7 +225,7 @@ def compare(items: list[dict]) -> dict[str, Any]:
     by_id = {it["id"]: it for it in items}
 
     def worth_saying(x: dict) -> bool:
-        """단위나 지표가 아예 다른 쌍은 당연히 비교하지 않으니 한계에 적지 않는다"""
+        """단위나 지표가 아예 다른 쌍은 당연히 비교하지 않으니 한계에 적지 않는다."""
         a, b = (by_id[i]["figure"] for i in x["pair"])
         return x["rule"] in ("R1", "R5") or (
             x["rule"] == "R4" and _norm(a.get("indicator")) == _norm(b.get("indicator"))
@@ -251,7 +251,7 @@ def compare(items: list[dict]) -> dict[str, Any]:
 
 
 def value_text(it_or_d: dict) -> str:
-    """자리표시자 {rN.value} · {cN.value} 에 들어갈 글"""
+    """자리표시자 {rN.value}와 {cN.value}에 들어갈 글을 만든다."""
     if "figure" in it_or_d:
         f = it_or_d["figure"]
         return _fmt(f.get("value"), f.get("unit") or "")

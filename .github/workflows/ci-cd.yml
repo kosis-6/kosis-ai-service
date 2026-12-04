@@ -10,7 +10,6 @@ on:
 permissions:
   contents: read
 
-# 같은 PR 에 새 커밋이 오면 이전 검사는 멈춘다 (push 는 커밋마다 따로 돈다)
 concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.sha }}
   cancel-in-progress: true
@@ -38,9 +37,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0  # PR 에서 바뀐 파일을 고르려고 base 브랜치까지 받는다
-      # setup-uv 는 v8 부터 v10 같은 큰 번호 태그를 만들지 않는다. 공식 안내대로 커밋으로 고정한다
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
@@ -76,7 +74,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      - run: npm run build  # 타입 검사 + 빌드
+      - run: npm run build
       - run: npm test
 
   deploy:
@@ -87,7 +85,6 @@ jobs:
     environment:
       name: production
       url: https://like-snake.kro.kr/chat/
-    # 배포는 하나씩. 진행 중인 배포는 멈추지 않고 다음 배포가 기다린다
     concurrency:
       group: deploy
       cancel-in-progress: false
@@ -111,7 +108,6 @@ jobs:
           for path in health health/search; do
             curl -fsS --max-time 10 --retry 30 --retry-all-errors --retry-delay 5 "https://like-snake.kro.kr/$path"
           done
-      # /health 만으로는 질문 이해(HCX) · DB 계산 · 답 만들기가 실제로 도는지 모른다
       - name: 확인 (실제 질문 하나에 숫자로 답하는지)
         run: |
           res=$(curl -fsS --max-time 90 --retry 5 --retry-all-errors --retry-delay 15 \

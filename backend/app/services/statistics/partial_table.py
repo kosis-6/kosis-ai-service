@@ -13,7 +13,7 @@ MAX_REQUESTS = int(os.environ.get("PARTIAL_MAX_REQUESTS", "3"))
 YEARLY = ("A", "F")
 REQUEST_PERIODS = ("Y", "F")
 CHECK_REASON = "칸만 받은 표라 표 전체로 하는 검증을 할 수 없음 (적재 뒤 계산)"
-HIDDEN = "X"  # KOSIS 가 비밀보호로 값을 감춘 칸의 표시
+HIDDEN = "X"
 
 
 class Unsupported(ValueError):
@@ -26,7 +26,7 @@ class Row(NamedTuple):
     codes: tuple[str, ...]
     value: Decimal | None
     unit: str
-    flag: str | None = None  # 값 대신 온 표시 (비밀보호 X · 해당 없음 - 등). 적재 표의 flag 와 같다
+    flag: str | None = None
 
 
 @dataclass
@@ -304,8 +304,11 @@ def sum_rows(
     table, src, region_codes, y0, y1, item_key, filters, age_codes, group_dim, projection,
     marks: list | None = None,
 ):  # fmt: skip
-    """lookup._sum 과 같은 합. 더하는 칸 중 비공개(X)가 있으면 그 합은 None.
-    marks 를 주면 값이 없는 키마다 표시(X · 그 밖의 flag · None)를 담는다 (lookup._empty_marks)"""
+    """lookup._sum 과 같은 합.
+
+    더하는 칸 중 비공개(X)가 있으면 그 합은 None. marks 를 주면 값이 없는 키마다 표시(X · 그 밖의
+    flag · None)를 담는다 (lookup._empty_marks).
+    """
     items = src.get(item_key) or src.get("item_id")
     pairs = [(0, items), *((_dim_no(col), val) for col, val in filters.items())]
     if src.get("age_dim") and age_codes is not None:
@@ -347,7 +350,7 @@ def sum_rows(
             elif r.flag == HIDDEN:
                 acc[2] += 1
             elif r.flag and (acc[3] is None or r.flag > acc[3]):
-                acc[3] = r.flag  # lookup 의 max(v.flag) 와 같게
+                acc[3] = r.flag
     out = {}
     for k, (total, n, hidden, flag) in sums.items():
         if required and len(seen.get(k, ())) != expected:

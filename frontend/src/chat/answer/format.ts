@@ -33,7 +33,6 @@ export function metaLine(r: Recommendation): string {
   return [r.org_nm, r.survey_nm, `제공 기간 ${r.period}년`].join(" · ");
 }
 
-/** 표의 KOSIS 목록 경로. 조사 이름까지는 기관 · 조사 줄과 겹쳐서 그 뒤만 보인다 */
 export function pathText(r: Recommendation): string | null {
   if (!r.path) return null;
   let parts = r.path.split(" > ");
@@ -48,7 +47,6 @@ export function defaultOption(a: Axis): string | undefined {
   return a.options.find((o) => o === "전체" || o === "계");
 }
 
-/** 앞 축에서 고른 것과 함께 표가 있는 선택지 (대상 → 성별 → 연도 순). combos 가 없는 지난 답은 모두 보인다 */
 export function openOptions(axes: Axis[], combos: Picked[] | undefined, picked: Picked, axis: string): string[] {
   const at = axes.findIndex((a) => a.axis === axis);
   if (!combos?.length) return axes[at].options;
@@ -57,7 +55,6 @@ export function openOptions(axes: Axis[], combos: Picked[] | undefined, picked: 
   return axes[at].options.filter((o) => open.some((c) => c[axis] === o));
 }
 
-/** 앞 축을 바꿔 표가 없는 조합이 되면 뒤 축을 남은 선택지의 기본값으로 바꾼다 */
 export function settlePicked(axes: Axis[], combos: Picked[] | undefined, picked: Picked): Picked {
   const next = { ...picked };
   for (const { axis } of axes) {

@@ -4,6 +4,7 @@ from datetime import date
 import pytest
 
 from app.services import qa
+from app.services.calculation.values import trend_values
 from app.services.qa import correction
 from app.services.statistics import indicators
 
@@ -343,7 +344,7 @@ def test_streak_uses_whole_period() -> None:
 def test_sub_area_and_ungrounded_region() -> None:
     q = "2015년부터 2020년까지 송도의 65세 이상 인구의 증감율은 어떻게 되나요?"
     p = qa.correct(q, parsed(type="trend", indicator="총인구", regions=["인천광역시"]), TODAY)
-    assert p["sub_area"][:2] == ["송도", "인천 연수구"]  # 셋째: 같은 이름 동이 있는 다른 곳 (11/29)
+    assert p["sub_area"][:2] == ["송도", "인천 연수구"]
     assert p["ungrounded_region"] == "인천광역시"
     p1 = qa.correct("2025년 부산 해운대구랑 수영구 합친 65세 이상 인구는?", parsed(), TODAY)
     p2 = qa.correct("2025년 성남시 분당구 인구는?", parsed(), TODAY)
@@ -664,11 +665,9 @@ def test_region_word_before_population_is_not_a_modifier(question: str, modifier
 @pytest.mark.parametrize(
     ("question", "modifier"),
     [
-        # '성별'은 남녀로 나눈 인구라 인구를 좁히지 않는다 ('연령대별'과 같다)
         ("2023년 부산 성별 인구 구성비", None),
         ("서울 성별 인구 몇 명", None),
         ("2020년 서울 연령대별 인구 구성비", None),
-        # 성별 앞의 수식어는 그대로 본다. 성별이 아닌 '…성별'(특성별)도 그대로 수식어다
         ("외국인 성별 인구", "외국인"),
         ("외국인 남녀 인구", "외국인"),
         ("가구 특성별 인구", "특성"),
@@ -801,8 +800,7 @@ def test_unsupported_condition(question: str, condition) -> None:
 
 
 def test_unsupported_condition_goes_to_table_search(monkeypatch: pytest.MonkeyPatch) -> None:
-    """사전 지표가 나눠 두지 않은 조건은 버리지도 거절하지도 않고 통계표 찾기로 넘긴다
-    (unknown_indicator): 출생 통계에는 체중 · 임신 주수별 표가 있다"""
+    """사전 지표가 나눠 두지 않은 조건은 통계표 찾기로 넘긴다."""
     monkeypatch.setattr(qa.lookup, "refresh_if_reloaded", lambda: False)
     monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
     q = parsed(indicator="출생아 수", regions=[], year=2025, unsupported_condition="3.2kg")
@@ -817,15 +815,13 @@ def test_unsupported_condition_goes_to_table_search(monkeypatch: pytest.MonkeyPa
         ("2024년 고령산모 출생아 수", "고령산모"),
         ("2024년 저체중아 수", "저체중아"),
         ("2.5kg 미만 출생아 수", "2.5kg"),
-        ("2015~2024년 출생아 수", None),  # 연도 범위는 기간
+        ("2015~2024년 출생아 수", None),
         ("최근 5년 출생아 수", None),
         ("65세 이상 인구", None),
-        # 기간을 말한 '년' 구간: 대상 없이 말한 두 해 사이 · 때를 말하는 말 뒤 · 변화를 묻는 말 앞
         ("23~24년 출생아 수", None),
         ("서울 23~24년 출생아 수", None),
         ("최근 5년 넘게 출생아 수가 줄어든 시도", None),
         ("5년 넘게 인구가 줄어든 시군구", None),
-        # 그 길이를 가진 대상을 앞에 말했으면 조건
         ("결혼 5년 미만 이혼 건수", "5년 미만"),
         ("혼인 지속기간 20~24년 이혼 건수", "20~24년"),
         ("10년 이상 거주한 외국인 수", "10년 이상"),
@@ -849,7 +845,6 @@ def test_unsplit_condition(question: str, condition) -> None:
         ("주민등록인구", None),
         ("강남 인구 알려줘", None),
         ("수원 인구는?", None),
-        # 숫자로 시작하는 꾸미는 말과 숫자에 붙은 단위
         ("2024년 3인가구 인구", "3인가구"),
         ("2세대가구 인구", "2세대가구"),
         ("3세대 인구", "3세대"),
@@ -858,7 +853,6 @@ def test_unsplit_condition(question: str, condition) -> None:
         ("30대 인구", None),
         ("1990년생 인구", None),
         ("100만 인구 도시", None),
-        # 숫자 단위 뒤의 때 말도 단위다
         ("2025년까지 인구", None),
         ("2020년부터 인구", None),
         ("2025년기준 인구", None),
@@ -1049,7 +1043,6 @@ def test_counting_words_before_population_are_plain() -> None:
 @pytest.mark.parametrize(
     ("question", "modifier"),
     [
-        # 11/28 변형셋 P-144: 세대구성 조건을 버리고 85세 이상 총인구(6,097명)로 답했다
         ("부산 금정구에서 부부와 결혼 안 한 형제자매가 함께 사는 가구의 85세 이상 인구", "가구"),
         ("1인 가구의 작년 기준 85세 이상 인구", "가구"),
         ("외국인 30대 인구", "외국인"),
@@ -1061,21 +1054,19 @@ def test_counting_words_before_population_are_plain() -> None:
     ],
 )
 def test_modifier_before_numeric_age(question: str, modifier) -> None:
-    """숫자 연령은 이름 연령처럼 지우지 않으니, 그 앞의 말까지 보고 꾸밈말을 찾는다"""
+    """숫자 연령은 이름 연령처럼 지우지 않으니, 그 앞의 말까지 보고 꾸밈말을 찾는다."""
     assert qa.population_modifier(question) == modifier
 
 
 @pytest.mark.parametrize("question", ["요즘 인구 얼마나 돼?", "작년 기준 인구", "내년 인구"])
 def test_time_words_do_not_modify_population(question: str) -> None:
-    """때 말은 인구를 꾸미지 않는다. 11/28 P-126 '수성구 내년 인구'가 '인구에 수식어'로
-    근거 없음이 되어 사전의 장래추계 대체를 표 찾기로 넘겼다"""
+    """때를 나타내는 말은 인구를 꾸미는 말로 보지 않는다."""
     assert qa.population_modifier(question) is None
 
 
 @pytest.mark.parametrize(
     ("question", "llm"),
     [
-        # 11/28 변형셋 P-040: HCX는 추이로 읽었는데 '한 시점만 물음'으로 2025년 값 하나가 됐다
         ("재작년보다 작년에 아기가 더 많이 태어났어?", {"type": "trend", "start_year": 2022}),
         ("재작년보다 작년에 아기가 더 많이 태어났어?", {"year": 2024}),
         ("재작년에 비해 작년 출생아 늘었어?", {"type": "trend"}),
@@ -1089,7 +1080,6 @@ def test_base_word_and_compared_word_are_two_years(question: str, llm: dict) -> 
 @pytest.mark.parametrize(
     ("question", "sex", "split"),
     [
-        # 11/28 변형셋 P-060: 남녀를 나누지 않고 출생아 전체 수로 답했다
         ("작년 출생아 중에 아들이 많았어 딸이 많았어?", "계", True),
         ("작년에 아들 몇 명 태어났어?", "남", None),
         ("작년에 태어난 딸은 몇 명이야?", "여", None),
@@ -1109,10 +1099,9 @@ def test_child_words_outside_birth_questions_are_not_sex_words() -> None:
 @pytest.mark.parametrize(
     ("question", "prediction"),
     [
-        # 11/28 변형셋 P-149: '까 · 지'로 끝나지 않아 추이로 답했다
         ("출산율 언젠가 반등할 것 같아?", True),
         ("서울 인구 늘 것 같아?", True),
-        ("출산율 많이 떨어진 것 같아", None),  # 지난 일을 짐작하는 말은 예측이 아니다
+        ("출산율 많이 떨어진 것 같아", None),
         ("요즘 결혼 많이 하는 것 같아?", None),
     ],
 )
@@ -1122,7 +1111,7 @@ def test_will_change_with_guess_tail_is_prediction(question: str, prediction) ->
 
 
 def test_ratio_sibling_is_found_by_alias(monkeypatch: pytest.MonkeyPatch) -> None:
-    """11/28 변형셋 P-087: '다문화 출생아 비중'은 '다문화 출생 비중'의 별칭이라 못 찾았다"""
+    """비율 지표의 짝을 별칭으로도 찾는다."""
     monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
     q = "작년 태어난 아기 중 다문화 가정 아이는 몇 퍼센트야?"
     p = qa.correct(q, parsed(indicator="다문화 출생 비중", type="composition", year=2025), TODAY)
@@ -1136,7 +1125,7 @@ def test_ratio_sibling_is_found_by_alias(monkeypatch: pytest.MonkeyPatch) -> Non
 @pytest.mark.parametrize(
     "question",
     [
-        "작년 한 해 인구 감소 폭 큰 시도 top3",  # 11/28 변형셋 P-074: 2023 → 2024 순위로 답했다
+        "작년 한 해 인구 감소 폭 큰 시도 top3",
         "작년에 서울 인구 얼마나 줄었어?",
         "작년 출생아 수 얼마나 늘었어?",
     ],
@@ -1195,7 +1184,7 @@ def test_rank_by_change(monkeypatch) -> None:
 
 
 def test_rank_by_change_names_regions_left_out(monkeypatch) -> None:
-    """한 해 값이 없는 지역은 순위에서 빼되 안내한다 (생긴 해를 알면 그 까닭까지)"""
+    """한 해 값이 없는 지역은 순위에서 빼되 안내한다 (생긴 해를 알면 그 까닭까지)."""
 
     def fake(q):
         if q.get("rank_by"):
@@ -1216,7 +1205,7 @@ def test_rank_by_change_names_regions_left_out(monkeypatch) -> None:
 
 
 def test_two_years_of_several_regions_is_a_trend_each() -> None:
-    """여러 지역의 두 연도 비교도 지역마다 추이로 (끝 해 하나만 견주면 시작 해가 빠진다)"""
+    """여러 지역의 두 연도 비교도 지역마다 추이로 (끝 해 하나만 견주면 시작 해가 빠진다)."""
     q = "2009년과 2019년 대구랑 광주 인구 견줘줘"
     p = qa.correct(
         q,
@@ -1355,7 +1344,6 @@ def trend(**kw) -> dict:
         ("지난 3년간 인천 사망자 수 변화", (2022, 2024), (2023, None)),
         ("부산 조출생률 7년 동안 어떻게 됐어?", (2017, 2024), (2019, None)),
         ("8년 전보다 고령인구 비율 얼마나 올랐어?", (2018, 2026), (2017, None)),
-        # 늘고 준 양을 물으면 N년이 지난 해까지 (Y → Y+N), 추이는 N개 해 (Y ~ Y+N-1)
         ("울산 인구 1995년부터 8년 동안 얼마나 늘었어?", (1995, None), (1995, 2003)),
         ("1992년 이후 10년간 인천 남동구 인구 얼마나 증가했어?", (1992, None), (1992, 2002)),
         ("2008년부터 10년동안 출생아 수 추이", (2008, None), (2008, 2017)),
@@ -1377,8 +1365,6 @@ def test_years_later_is_counted_from_today(data_end_2025) -> None:
 
 def test_llm_year_without_number_is_dropped(data_end_2025) -> None:
     p = qa.correct("외국인 작년에 얼마나 늘었어?", trend(start_year=2024, end_year=2024), TODAY)
-    # HCX가 넣은 2024~2024는 쓰지 않는다. 코드가 '작년 한 해의 변화'를 센다 (11/28부터:
-    # 전에는 셀 규칙이 없어 비워 두고 추이 기본 창으로 답했다)
     assert (p["start_year"], p["end_year"]) == (2024, 2025)
     assert any("한 해 변화" in c for c in p["corrections"])
 
@@ -1572,7 +1558,7 @@ def test_blank_values_are_cleaned(given: dict, want: dict) -> None:
 
 
 def test_trend_end_note_only_when_end_asked(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(qa.figures, "_lookup_span", lambda sp, region, sex: (2015, 2024))
+    monkeypatch.setattr(trend_values, "_lookup_span", lambda sp, region, sex: (2015, 2024))
     monkeypatch.setattr(qa.lookup, "trend", lambda *a: {"status": "ok", "notes": []})
     sp = {"name": "외국인주민 수", "sources": []}
     q = {"type": "trend", "indicator": "외국인주민 수", "regions": ["서울"]}
@@ -1773,14 +1759,12 @@ def test_sum_indicators_refuses_mixed_periods_or_rates() -> None:
 
 
 def test_two_word_time_refs_become_start_and_end(monkeypatch) -> None:
-    # "작년이랑 재작년": 낱말 시점 둘을 다 풀어 놓고도 쓰지 않아 HCX의 year 하나만 남았다 (11/24)
     monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))
     q = "작년이랑 재작년 혼인 건수 비교해 줘"
     p = qa.correct(q, parsed(type="trend", indicator="총인구", year=2024), TODAY)
     assert (p["start_year"], p["end_year"]) == (2024, 2025)
     p = qa.correct(q, parsed(type="value", indicator="총인구", year=2024), TODAY)
     assert p["type"] == "trend" and (p["start_year"], p["end_year"]) == (2024, 2025)
-    # 변화 낱말 없이 "비교하면"만 있어도 '작년에' 한 시점 규칙에 걸려 값으로 바뀌지 않는다
     q = "작년에 혼인 많이 했어? 재작년이랑 비교하면?"
     p = qa.correct(q, parsed(type="trend", indicator="총인구", year=2024), TODAY)
     assert p["type"] == "trend" and (p["start_year"], p["end_year"]) == (2024, 2025)
@@ -1829,7 +1813,6 @@ def test_lookup_pick_skips_sources_without_years(monkeypatch: pytest.MonkeyPatch
         ),
         ("작년에 이사 들어온 사람 몇 명이야?", "총인구", "전입자 수"),
         ("경북 구미시 작년에 이사 나간 사람이 들어온 사람보다 많아?", "순이동", "순이동"),
-        # 서울에서 나간 사람들이 간 곳(전입지) 순위: 서울 → 시도별 이동자 수
         ("작년에 서울에서 이사 나간 사람들 제일 많이 간 시도 3곳", "순이동", "이동자 수"),
     ],
 )
@@ -2025,7 +2008,6 @@ def test_guessed_sigungu_in_asked_sido_becomes_rank(monkeypatch) -> None:
     p = qa.correct(
         q, parsed(type="value", indicator="총인구", regions=["수원시", "용인시", "고양시"]), TODAY
     )
-    # 시도 하나는 지역 목록이 아니라 순위의 범위(sido)로 둔다 (cc4aed6)
     assert p["type"] == "rank" and p["sido"] == "경기도" and not p["regions"] and p["top"] == 3
     assert not p.get("ungrounded_region")
     p = qa.correct(
@@ -2042,7 +2024,6 @@ def test_rank_without_regions_is_missing_data_not_an_error() -> None:
 
 
 def test_rank_with_one_sido_in_regions_becomes_scope() -> None:
-    # '경기도 내 시군구 인구 순위': 시도가 범위(sido) 아닌 지역(regions)에만 오면 전국 229곳이 됐다
     for q in ("2025년 경기도 내 시군구 인구 순위는?", "2025년 경기도 시군구 인구 낮은 순 순위는?"):
         p = qa.correct(
             q,
@@ -2050,7 +2031,6 @@ def test_rank_with_one_sido_in_regions_becomes_scope() -> None:
             TODAY,
         )
         assert p["sido"] == "경기도" and not p.get("regions"), q
-    # 시군구가 들어온 것 · 등수를 물은 것은 그대로
     p = qa.correct(
         "2025년 수원시 인구는 경기도 시군구 중 몇 위?",
         parsed(type="rank", indicator="총인구", regions=["수원시"], level="시군구", year=2025),
@@ -2062,7 +2042,6 @@ def test_rank_with_one_sido_in_regions_becomes_scope() -> None:
 @pytest.mark.parametrize(
     ("question", "modifier"),
     [
-        # '2025년 인구'의 '년'은 숫자에 붙은 단위다
         ("서울 2025년 인구", None),
         ("2025년 인구는?", None),
         ("서울 2025년 10월 인구", None),
@@ -2073,16 +2052,16 @@ def test_year_right_before_population_is_not_a_modifier(question: str, modifier)
     assert qa.population_modifier(question) == modifier
 
 
-@pytest.mark.needs_data  # 지역 이름을 resolve_region 으로 찾는다
+@pytest.mark.needs_data
 @pytest.mark.parametrize(
     ("question", "pairs"),
     [
         ("2020년 서울 인구와 2025년 부산 인구", [["서울", 2020], ["부산", 2025]]),
         ("2020년 서울과 2025년 부산 출생아 수 차이는?", [["서울", 2020], ["부산", 2025]]),
         ("서울은 2020년, 부산은 2025년 인구", [["서울", 2020], ["부산", 2025]]),
-        ("2025년 서울과 부산 인구", None),  # 같은 해 두 지역은 지역 비교
-        ("2020년과 2025년 서울 인구", None),  # 같은 지역 두 해는 기간
-        ("2020년 서울 출생아 수와 2025년 부산 사망자 수", None),  # 묶음마다 다른 지표
+        ("2025년 서울과 부산 인구", None),
+        ("2020년과 2025년 서울 인구", None),
+        ("2020년 서울 출생아 수와 2025년 부산 사망자 수", None),
     ],
 )
 def test_scope_pairs_read_groups_with_their_own_region_and_year(question: str, pairs) -> None:
@@ -2091,7 +2070,7 @@ def test_scope_pairs_read_groups_with_their_own_region_and_year(question: str, p
 
 @pytest.mark.needs_data
 def test_pairs_are_computed_one_by_one_side_by_side() -> None:
-    """'2020년 서울 인구와 2025년 부산 인구': 지역 목록 하나와 기간 하나로는 담을 수 없다"""
+    """'2020년 서울 인구와 2025년 부산 인구': 지역 목록 하나와 기간 하나로는 담을 수 없다."""
     q = qa.correct(
         "2020년 서울 인구와 2025년 부산 인구",
         parsed(indicator="총인구", regions=["서울"], year=2020),
@@ -2105,13 +2084,12 @@ def test_pairs_are_computed_one_by_one_side_by_side() -> None:
         ("부산광역시", 2025),
     ]
     assert "2020년 서울특별시가" in qa.summary(r)
-    # 순위로 물으면 묶음은 쓰지 않는다 (값 질문의 조건)
     ranked = qa.compute({**q, "type": "rank", "level": "시도", "regions": []})
     assert ranked.get("split_by") != "pair"
 
 
 def test_trend_until_a_year_ends_at_that_year() -> None:
-    """'2025년까지 서울 인구'를 추이로 읽었는데 끝 연도를 비우면 자료 마지막 달까지 간다"""
+    """'2025년까지 서울 인구'를 추이로 읽었는데 끝 연도를 비우면 자료 마지막 달까지 간다."""
     q = qa.correct(
         "2025년까지 서울 인구",
         parsed(type="trend", indicator="총인구", regions=["서울"], start_year=2020),
@@ -2121,8 +2099,11 @@ def test_trend_until_a_year_ends_at_that_year() -> None:
 
 
 def test_pairs_keep_their_own_months() -> None:
-    """'2020년 3월 서울 출생아 수와 2025년 5월 부산 출생아 수': 묶음마다 달까지 다르다. 달 말이
-    섞였다고 묶음을 놓치면 2020년이 말없이 빠진다"""
+    """묶음마다 다른 달도 함께 지킨다.
+
+    '2020년 3월 서울 출생아 수와 2025년 5월 부산 출생아 수'에서 달 때문에 묶음을 놓치면 2020년이
+    빠진다.
+    """
     q = qa.correct(
         "2020년 3월 서울 출생아 수와 2025년 5월 부산 출생아 수",
         parsed(indicator="출생아 수", regions=["서울", "부산"], year=2025, months=[3, 5]),
@@ -2138,7 +2119,7 @@ def test_pairs_keep_their_own_months() -> None:
 
 
 def test_pairs_are_summed_when_the_question_asks_a_sum() -> None:
-    """'2020년 서울 출생아 수와 2025년 부산 출생아 수를 합산해줘': 두 값과 비교가 아니라 합계"""
+    """'2020년 서울 출생아 수와 2025년 부산 출생아 수를 합산해줘': 두 값과 비교가 아니라 합계."""
     q = qa.correct(
         "2020년 서울 출생아 수와 2025년 부산 출생아 수를 합산해줘",
         parsed(indicator="출생아 수", regions=["서울"], year=2020, aggregate="sum"),
@@ -2159,9 +2140,10 @@ def test_a_pair_without_data_is_left_out_not_the_whole_answer() -> None:
 
 
 def test_month_without_monthly_data_says_it_is_the_annual_value() -> None:
-    """'2025년 서울 인구' 뒤 '3월은?': 그달 월별 인구를 받지 못하면(시험에서는 KOSIS 호출 없음)
-    연간(12월 말) 값을 '3월 · 월별 자료'로 적지 않고 연간 값이라고 밝힌다.
-    월별 자료가 있는 지표(출생아 수)는 그달 값"""
+    """월별 자료가 없으면 연간 값이라고 밝힌다.
+
+    월별 자료가 있는 지표는 그달 값을 답한다.
+    """
     base = {"type": "value", "regions": ["서울"], "year": 2024, "sex": "계"}
     for extra in ({"months_each": [[3, 3]]}, {"months": [3, 3]}):
         people = qa.compute({**base, **extra, "indicator": "총인구"})
@@ -2172,7 +2154,7 @@ def test_month_without_monthly_data_says_it_is_the_annual_value() -> None:
 
 
 def test_region_founded_later_starts_at_its_founding(monkeypatch) -> None:
-    """지역마다 추이: 시작 해에 없던 지역은 생긴 해부터, 다른 지역의 답까지 거절하지 않는다"""
+    """지역마다 추이: 시작 해에 없던 지역은 생긴 해부터, 다른 지역의 답까지 거절하지 않는다."""
 
     def fake(q, ind, kind, regions, year, sex, ages, hi):
         if regions == ["세종"] and q["start_year"] < 2012:
@@ -2192,8 +2174,7 @@ def test_region_founded_later_starts_at_its_founding(monkeypatch) -> None:
 def test_compare_answers_regions_that_existed_and_says_when_all_can_be_compared(
     monkeypatch,
 ) -> None:
-    """한 해 비교에 그 해에 없던 지역(2010년 세종)이 있으면 있는 지역만 답하고, 없던 지역과
-    함께 비교할 수 있는 해를 밝힌다 (전체를 거절하지 않는다)"""
+    """그해에 있던 지역만 비교하고 모두 비교할 수 있는 해를 밝힌다."""
     seen = []
 
     def fake(q, ind, kind, regions, year, sex, ages, hi):
@@ -2219,8 +2200,10 @@ def test_compare_answers_regions_that_existed_and_says_when_all_can_be_compared(
 
 
 def test_remaining_region_before_the_data_uses_the_year_alternative(monkeypatch) -> None:
-    """'1990년 세종이랑 대전': 세종은 그 해에 없고 대전도 자료가 2008년부터면 대전만 2008년 값으로
-    답하고(연도 대안), 세종은 1990년 값이 없다고 밝힌다 (11/30 세진: 대전만 답하고 세종 안내)"""
+    """남은 지역의 자료가 시작되기 전이면 가까운 해로 답한다.
+
+    그해에 없던 지역은 값이 없다고 밝힌다.
+    """
     monkeypatch.setattr(
         qa.computing, "get_settings", lambda: type("S", (), {"alternative_answer": True})()
     )
@@ -2259,7 +2242,7 @@ def test_remaining_region_before_the_data_uses_the_year_alternative(monkeypatch)
     ],
 )
 def test_count_said_in_native_words_sets_top(question: str, top: int) -> None:
-    """'두 곳' · '네 군데'처럼 한글 수로 말한 순위 개수 (11/30)"""
+    """'두 곳'처럼 한글 수로 말한 순위 개수를 읽는다."""
     p = qa.correct(question, parsed(type="rank", top=3), TODAY)
     assert p["top"] == top
 
@@ -2269,7 +2252,7 @@ def test_count_said_in_native_words_sets_top(question: str, top: int) -> None:
     [
         "두 곳 중 어디가 인구가 더 많아?",
         "한 곳씩 순위 보여줘",
-        "이사 제일 많이 한 지역 순서대로",  # '한'은 했다는 말이지 한 곳이 아니다 (12/01)
+        "이사 제일 많이 한 지역 순서대로",
         "전입이 많이 늘어난 도시 순위에서 이사 한 곳",
     ],
 )
@@ -2287,14 +2270,10 @@ def test_native_count_words_that_are_not_a_top(question: str) -> None:
         ),
         ("2010년이랑 지금 부산 인구 비교", {"year": 2010}),
         ("요즘이랑 2015년 대구 인구 비교", {"year": 2015}),
-        # 연간 자료 마지막 해(2025)를 물어도 두 번째 시점(올해 월별 최신 달)이 남는다 (#291)
         ("2025년과 최근 서울 인구 비교", {"year": 2025, "start_year": 2025, "end_year": 2025}),
     ],
 )
 def test_year_vs_now_runs_to_the_latest_data(question, given) -> None:
-    # 11/30 S-21: '2000년과 최근'의 끝(최근)이 '질문에 없는 연도'로 지워져 2000년 값 하나로
-    # 답했다. '그 해부터 지금까지'처럼 끝을 비워 월별 최신 달까지 본다. DB 를 읽지 않는다
-    # (빈 DB TypeError)
     p = qa.correct(question, parsed(type="compare", indicator="총인구", **given), TODAY)
     start = int(qa.patterns.YEAR.findall(question)[0])
     assert (p["start_year"], p.get("end_year"), p.get("year")) == (start, None, None)
@@ -2313,7 +2292,6 @@ def test_year_vs_now_leaves_other_questions(monkeypatch, question) -> None:
 
 
 def test_two_year_compare_marks_two_points(monkeypatch) -> None:
-    # 11/30 S-50: 두 연도 비교를 추이로 답했다는 것을 판정 요약이 알 수 있게 두 시점을 남긴다
     monkeypatch.setattr(qa.indicators, "_data_years", lambda: (2008, 2025))
     p = qa.correct(
         "2010년과 2025년 서울 인구수 비교해줘",
@@ -2332,20 +2310,21 @@ def test_two_year_compare_marks_two_points(monkeypatch) -> None:
 
 
 def test_two_said_years_are_read_when_understanding_gave_one() -> None:
-    """(12/01) 'A년과 B년 비교'에 질문 이해가 연도 하나만 줘도 두 연도를 질문에서 읽는다"""
+    """질문 이해가 연도 하나만 줘도 말한 두 연도를 모두 읽는다."""
     q = "부산 사망자 수 1985년과 1995년 비교해줘"
     p = qa.correct(q, parsed(type="compare", regions=["부산"], year=1985), TODAY)
     assert (p["start_year"], p["end_year"], p["type"]) == (1985, 1995, "trend")
     assert p["two_points"] == [1985, 1995]
-    # 질문 이해가 이미 기간을 줬으면 그대로
     given = parsed(type="compare", regions=["부산"], start_year=1985, end_year=1995)
     p = qa.correct(q, given, TODAY)
     assert (p["start_year"], p["end_year"]) == (1985, 1995)
 
 
 def test_qualified_population_phrase_is_not_total_population() -> None:
-    """(12/01) '○○ 인구'처럼 인구 앞에 다른 집단을 가리키는 말이 있으면 총인구로 바꾸지 않는다.
-    범위 · 꾸밈 말('전체 인구')이나 변화를 묻는 말('인구 증감률')만 붙으면 그대로 총인구"""
+    """다른 집단을 가리키는 말이 붙은 인구는 총인구로 바꾸지 않는다.
+
+    범위를 말하거나('전체 인구') 변화를 묻는 말('인구 증감률')만 붙으면 총인구로 본다.
+    """
     from app.services.qa import grounding
 
     def other(phrase: str) -> bool:
@@ -2359,7 +2338,9 @@ def test_qualified_population_phrase_is_not_total_population() -> None:
 
 def test_generation_word_read_as_age_is_dropped() -> None:
     """질문 이해가 '1세대 가구'의 '1세대'를 1세로 읽으면 연령 조건을 지운다 (세대구성이다).
-    나이로도 말했으면('1세') 그대로 둔다"""
+
+    나이로도 말했으면('1세') 그대로 둔다.
+    """
     from app.services.qa import correction
 
     q = "태백시에 부부와 기타 친척이 함께 사는 1세대 가구 몇 가구야?"
@@ -2379,7 +2360,6 @@ def test_generation_word_read_as_age_is_dropped() -> None:
     ],
 )
 def test_second_and_later_births_over_birth_order_share(monkeypatch, question: str) -> None:
-    # '첫째 말고 둘째부터'의 '첫째'는 출산순위별 출생 구성(별칭 '첫째')을 물은 것이 아니다
     monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
     p = qa.correct(question, parsed(indicator="출산순위별 출생 구성", type="composition"), TODAY)
     assert p["indicator"] == "둘째 이상 출생아 수"
@@ -2387,40 +2367,35 @@ def test_second_and_later_births_over_birth_order_share(monkeypatch, question: s
 
 
 def test_group_scope_is_shared_with_the_other_measure(monkeypatch) -> None:
-    # '시도별'이 뒤 지표에 이어지지 않으면 합계출산율은 전국 값 하나가 되어 산점도를 못 그린다
     monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
     q = "2025년 시도별 고령인구 비율과 합계출산율 산점도로"
     pairs = dict(qa.separate_measures(q))
     assert pairs["합계출산율 산점도로"] == "2025년 시도별 합계출산율 산점도로 알려줘"
     assert pairs["시도별 고령인구 비율"] == "2025년 시도별 고령인구 비율 알려줘"
     assert qa.measure_question(q, "합계출산율") == "2025년 시도별 합계출산율 산점도로"
-    # '연도별'의 '도별'은 지역 묶음이 아니다
     assert qa.measure_question("연도별 출생아 수와 사망자 수", "사망자 수") == "사망자 수"
 
 
 def test_ratio_pair_chosen_by_understanding_is_not_overwritten_with_the_count(monkeypatch) -> None:
-    """질문의 글자는 수 지표의 별칭인데 질문 이해가 그 비율 짝을 골랐다: 수와 비율 가운데 무엇을
-    물었는지는 뜻을 읽어야 안다. 수로 덮어쓰면 비율을 물은 말에 수만 답한다"""
+    """질문 이해가 고른 비율 지표를 수 지표로 덮어쓰지 않는다."""
     monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
     p = qa.correct("1인 가구 중 비율은?", parsed(indicator="1인 가구 비율"), TODAY)
     assert p["indicator"] == "1인 가구 비율"
-    # 질문 이해가 수를 골랐으면 그대로 수
     p = qa.correct("1인 가구 몇 가구야?", parsed(indicator="1인 가구 수"), TODAY)
     assert p["indicator"] == "1인 가구 수"
-    # 짝이 아닌 다른 지표로 샌 것은 지금처럼 글자로 찾은 지표로 바꾼다
     p = qa.correct("1인 가구 몇 가구야?", parsed(indicator="합계출산율"), TODAY)
     assert p["indicator"] == "1인 가구 수"
-    # 지표 안의 일부를 나눠 묻는 말('○○ 중 여성 비율')은 그 지표의 비율 짝이 아니다: 지금처럼
-    # 수로 두고 통계표의 칸으로 계산하게 넘긴다
     p = qa.correct("1인 가구 중 여성 비율은?", parsed(indicator="1인 가구 비율", sex="여"), TODAY)
     assert p["indicator"] == "1인 가구 수" and p.get("unsupported") is True
-    # 이름 꼴이 달라도('건수' ↔ '비중', '인구' ↔ '비율') 사전에 같은 묶음으로 적혀 있으면 같다
     p = qa.correct("다문화 혼인 얼마나 돼?", parsed(indicator="다문화 혼인 비중"), TODAY)
     assert p["indicator"] == "다문화 혼인 비중"
 
 
 def test_family_groups_only_the_same_subject(monkeypatch) -> None:
-    """묶음은 같은 대상의 수와 비율만이다. 방향이 다른 이동 · 기준이 다른 외국인 통계는 따로다"""
+    """묶음은 같은 대상의 수와 비율만이다.
+
+    방향이 다른 이동 · 기준이 다른 외국인 통계는 따로다.
+    """
     monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
     same = qa.parsing.same_family
     assert same("1인 가구 수", "1인 가구 비율") and same("다문화 혼인 건수", "다문화 혼인 비중")
@@ -2431,8 +2406,10 @@ def test_family_groups_only_the_same_subject(monkeypatch) -> None:
 
 
 def test_revived_statistics_question_that_asks_a_change_is_a_trend() -> None:
-    """질문 이해가 유형을 못 정한(other) 통계 질문을 살릴 때 늘 값 하나로 살렸다. 변화를 물은
-    말이면 추이로 살린다 (기간은 최근 연도들로 채운다)"""
+    """질문 이해가 유형을 못 정한(other) 통계 질문을 살릴 때 늘 값 하나로 살렸다.
+
+    변화를 물은 말이면 추이로 살린다 (기간은 최근 연도들로 채운다).
+    """
     p = qa.correct("인구 얼마나 늘었어?", parsed(type="other"), TODAY)
     assert p["type"] == "trend"
     p = qa.correct("인구 몇 명이야?", parsed(type="other"), TODAY)
@@ -2538,7 +2515,6 @@ def test_weight_or_more_is_not_read_as_triplets_or_more(question, indicator, mon
             {"type": "composition", "indicator": "총인구", "regions": ["서울"], "by": "age"},
             {"type": "composition", "by": "age", "age_step": None},
         ),
-        # 인구를 좁히는 말이 있으면 총인구로 답하지 않는다
         (
             "장애인 연령별 인구 분포",
             {"type": "composition", "indicator": "총인구", "by": "age"},
@@ -2590,10 +2566,10 @@ def test_population_of_one_sex_is_the_population_of_that_sex(name, sex):
     [
         ("유소년 인구 부양비 알려줘", "유소년부양비", True),
         ("쌍둥이 출생아 수", "쌍둥이 출생아 수", True),
-        ("청년 출생아 수", "청년 출생아 수", False),  # 수는 연령으로 나눠 센다
+        ("청년 출생아 수", "청년 출생아 수", False),
         ("서울 출생아 수", "서울 출생아 수", False),
         ("여성 출생아 수", "여성 출생아 수", False),
-        ("출생아 수 알려줘", "쌍둥이 출생아 수", False),  # 질문에 없는 말로 좁힌 이름
+        ("출생아 수 알려줘", "쌍둥이 출생아 수", False),
     ],
 )
 def test_narrower_name_than_the_dictionary_one(monkeypatch, question, reading, narrower):
@@ -2610,14 +2586,12 @@ def test_infant_mortality_is_not_the_crude_death_rate(monkeypatch):
 
 
 def test_stage_word_makes_a_statistics_question_and_asks_the_stage(monkeypatch) -> None:
-    """수를 묻는 낱말 없이 지표의 단계 말('고령화 단계' · '초고령 사회')로 물은 말도 그 지표의 값을
-    구해야 답하는 통계 질문이다. 값이 든 단계까지 답하게 표시한다"""
+    """지표의 단계를 물은 말은 통계 질문으로 보고 단계까지 답한다."""
     monkeypatch.setattr(indicators, "_alias_map", REAL_ALIASES)
     q = "2024년 고령화 단계는 고령화 사회, 고령 사회, 초고령 사회 중 어디야"
     p = qa.correct(q, parsed(type="other", indicator="", year=2024), TODAY)
     assert (p["type"], p["indicator"]) == ("value", "고령인구 비율")
     assert p["asked"]["stage"] is True
-    # 단계 말이 아닌 별칭으로 물으면 단계를 붙이지 않는다
     p = qa.correct("2024년 고령화율 몇 퍼센트야", parsed(indicator="고령인구 비율"), TODAY)
     assert not (p.get("asked") or {}).get("stage")
     assert qa.parsing.stage_asked("초고령 사회야?") and not qa.parsing.stage_asked("인구 몇 명")
@@ -2640,7 +2614,6 @@ def test_stage_of_a_value_follows_the_dictionary_thresholds() -> None:
     ["최근 3년 광주와 대전 출생아 수 비교", "2015년부터 2024년까지 세종과 충북 인구 비교"],
 )
 def test_period_with_many_regions_is_trend_not_one_year_compare(question) -> None:
-    # 12/05: 기간 + '비교'면 유형이 compare 로 남아 기간을 버리고 마지막 해만 견줬다
     p = parsed(
         type="compare",
         indicator="출생아 수" if "출생" in question else "총인구",

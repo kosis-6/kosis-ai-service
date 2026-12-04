@@ -7,7 +7,6 @@ import httpx
 from app.core.config import get_settings
 
 _API_KEY = re.compile(r"(apiKey=)[^&\s\"']+")
-# API와 적재 워커가 같은 키를 쓴다. 각 프로세스에서 메타데이터와 수치 요청을 함께 센다.
 _REQUEST_INTERVAL = 60 / 90
 _request_lock = asyncio.Lock()
 _last_request_at = 0.0

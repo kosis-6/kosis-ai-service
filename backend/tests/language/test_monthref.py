@@ -1,6 +1,3 @@
-"""달 범위 읽기 (monthref): 묶음으로 말한 달만 읽고, 달 하나 · 시점 표현은 읽지 않는다.
-문장은 평가셋과 다르게"""
-
 from app.services.language import monthref
 
 
@@ -28,5 +25,5 @@ def test_ranges_halves_and_quarters() -> None:
 def test_single_month_and_as_of_are_not_ranges() -> None:
     assert monthref.find("10월 부산 인구") is None
     assert monthref.find("2025년 10월 말 기준 인구") is None
-    assert monthref.find("5월부터 2월까지") is None  # 뒤집힌 범위
+    assert monthref.find("5월부터 2월까지") is None
     assert monthref.label(1, 3) == "1~3월" and monthref.label(5, 5) == "5월"

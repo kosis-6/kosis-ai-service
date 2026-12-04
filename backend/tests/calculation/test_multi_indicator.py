@@ -164,7 +164,7 @@ def test_ratio_distinguishes_same_cell_from_equal_counts(world, same_cell) -> No
 
 
 def test_ratio_asked_as_rate_word_is_percent(world) -> None:
-    """'-률/-율'로 물은 비율은 % ('외국인 여성과 결혼한 사람들 중의 이혼률'이 0.391배로 나왔다)"""
+    """'-률'이나 '-율'로 물은 비율은 배가 아니라 %로 답한다."""
     den, num = "외국인 여성과 결혼한 사람들", "외국인 여성과 결혼한 사람들 중의 이혼률"
     world["values"] = {den: _value(den, 14677, "건"), num: _value(num, 5743, "건")}
     tables = {
@@ -174,7 +174,6 @@ def test_ratio_asked_as_rate_word_is_percent(world) -> None:
     targets = [
         {
             **_target(span),
-            # 계획의 검색어는 LLM 말이라 값보다 셀 수 있다: 표 이름이 먼저다
             "search": f"시도별 외국인 아내 혼인자 중 {span} 수",
             "candidates": [{"tbl_id": f"T_{span}", "tbl_nm": tables[span], "checks": {}}],
         }
@@ -184,9 +183,7 @@ def test_ratio_asked_as_rate_word_is_percent(world) -> None:
     found["handoff"]["combine"].update(num=num, den=den)
     res, trace = run("2015년 외국인 여성과 결혼한 사람들 중의 이혼률", found)
     assert res["result"]["unit"] == "%" and res["result"]["value"] == 39.13
-    # 구절이 꼬여('… 사람들 중 … 사람들 중의 이혼률 비율') 값을 읽은 표 이름으로 바꾼다
     assert trace["multi"]["ratio_names"] == ["외국인 아내의 이혼 건수", "외국인 아내의 혼인 건수"]
-    # 제목은 물은 말에서 끝말만 '비율'로, 무엇을 나눴는지는 값 뒤 괄호에
     assert res["answer"].startswith(
         "2020년 서울특별시의 외국인 여성과 결혼한 사람들 중의 이혼 비율은 39.13%"
         "(외국인 아내의 이혼 건수 ÷ 외국인 아내의 혼인 건수 × 100)입니다."
@@ -196,7 +193,6 @@ def test_ratio_asked_as_rate_word_is_percent(world) -> None:
         in (res["answer"])
     )
 
-    # 다른 사건의 건수끼리 나눈 비율: 정의 주석
     assert (
         "※ 같은 해 외국인 아내의 이혼 건수를 같은 해 외국인 아내의 혼인 건수로 나눈 값으로, "
         "혼인한 사람 중 이혼한 비율과는 다릅니다"
@@ -220,7 +216,7 @@ def test_ratio_asked_as_rate_word_is_percent(world) -> None:
             "같은 해 사망 건수를 같은 해 출생 건수로 나눈 값으로, "
             "같은 대상을 따라가며 센 비율과는 다릅니다",
         ),
-        ("미혼 취업자 수", "미혼 인구 수", ("명", "명"), None),  # 사건 건수가 아니면 없음
+        ("미혼 취업자 수", "미혼 인구 수", ("명", "명"), None),
     ],
 )
 def test_event_ratio_note(num_name, den_name, units, note) -> None:
@@ -229,7 +225,7 @@ def test_event_ratio_note(num_name, den_name, units, note) -> None:
 
 
 def test_event_ratio_note_names_the_years_when_they_differ() -> None:
-    """두 연도의 값을 나눈 비율은 '같은 해'라고 적지 않고 실제 연도를 적는다 (#297 리뷰)"""
+    """두 연도의 값을 나눈 비율은 실제 연도를 적는다."""
     num, den = {"unit": "건", "year": 2025}, {"unit": "건", "year": 2024}
     note = multi_indicator.event_ratio_note("이혼 건수", "혼인 건수", num, den)
     assert note == (
@@ -247,16 +243,13 @@ def _named(span, search=None, tbl_nm=None):
 @pytest.mark.parametrize(
     ("tn", "td", "names"),
     [
-        # 보통은 질문 구절 그대로 (분자가 분모를 품는 '중 … 비율'은 정상)
         (_named("노인 1인 가구"), _named("1인 가구"), ("노인 1인 가구", "1인 가구", False)),
         (_named("통근 인구"), _named("1인 가구 수"), ("통근 인구", "1인 가구 수", False)),
-        # 분자 구절이 '분모 + 중'을 품으면: 표 이름이 없으면 검색어로
         (
             _named("미혼 남성 중 취업자", "시도별 취업자 수"),
             _named("미혼 남성", "시도별 미혼 남성 인구"),
             ("취업자 수", "미혼 남성 인구", True),
         ),
-        # 표 이름이 있으면 표 이름이 먼저
         (
             _named("미혼 남성 중 취업자", "시도별 취업자 수", "시도/성별 미혼 취업자"),
             _named("미혼 남성", "시도별 미혼 남성 인구", "시도/성별 미혼 인구"),
@@ -280,11 +273,9 @@ def _span_of(target):
         ("외국인 아내 이혼율", "외국인 아내 이혼 비율"),
         ("1인 가구 중 노인 비율", "1인 가구 중 노인 비율"),
         ("미혼 남성 중 취업자", "미혼 남성 중 취업자 비율"),
-        # 계획은 구절을 질문에서 그대로 복사해 조사가 붙어 온다
         ("외국인 아내 이혼율은", "외국인 아내 이혼 비율"),
         ("사망률의", "사망 비율"),
         ("1인 가구 중 노인 비율은", "1인 가구 중 노인 비율"),
-        # 비율이 아닌 -률 낱말은 끝말을 바꾸지 않는다
         ("법률", "법률 비율"),
     ],
 )
@@ -299,9 +290,8 @@ def test_rate_title_changes_only_the_last_word(span, title) -> None:
         ("외국인 아내 이혼율은 얼마야", True),
         ("1인 가구 중 노인 1인 가구 비율", True),
         ("출생아 수는 사망자 수의 몇 배야", False),
-        ("출생률은 사망률의 몇 배야", False),  # 몇 배를 물으면 배
+        ("출생률은 사망률의 몇 배야", False),
         ("통근 인구에 비해 1인 가구 수는 얼마나 되나", False),
-        # 비율이 아닌 -률/-율 낱말
         ("법률상 혼인 건수 대비 이혼 건수", False),
         ("효율이 높은 시도의 인구 대비 출생아 수", False),
         ("환율 오른 해 외국인 수 대비 귀화자 수", False),
@@ -465,7 +455,7 @@ def test_compare_same_unit_adds_gap_line(world) -> None:
 
 
 def test_compare_leads_with_larger_side_gap_and_times(world) -> None:
-    """(12/01) compare 도 큰 쪽 · 차이 · 몇 배를 첫 줄에 (which_larger 와 같은 한 줄)"""
+    """비교 답은 첫 줄에 큰 쪽, 차이, 배수를 적는다."""
     world["values"] = {"가": _value("가", 300, "명"), "나": _value("나", 120, "명")}
     res, _ = run("질문", _found([_target("가"), _target("나")], "compare"))
     assert res["answer"].splitlines()[0] == "가가 나보다 많습니다 (차이 180명, 2.5배)"
@@ -485,8 +475,6 @@ def test_filter_then_lookup_uses_top_region(world) -> None:
 
 
 def test_filter_then_lookup_needs_a_word_that_picks_one_region(world) -> None:
-    # 계획이 대상의 조건('…가 함께 사는 가구의')을 거르는 지표로 나눴다: 1위 지역을 골라 그
-    # 지역으로 답하면 질문한 지역(부산 금정구)을 버린다. 이 계산을 하지 않는다
     world["values"] = {
         "부부와 형제자매가 사는 가구": lambda p: _rank("가구", ["경기도 고양시"]),
         "85세 이상 인구": lambda p: _value("85세 이상 인구", 7, "명", region=p["regions"][0]),
@@ -530,19 +518,20 @@ def test_intersect_of_one_group_has_no_number(world) -> None:
     assert res["status"] == "no_joint_table" and "value" not in res["result"]
     assert "함께 만족하는 대상을 따로 집계한 통계표를 찾지 못했습니다" in res["answer"]
     assert res["tables"]["recommendations"][0]["tbl_id"] == "T1"
-    # 조건마다의 값을 먼저 계산해 본다 (둘 다 못 내면 거절 그대로)
     assert [a[0] for a in world["asked"]] == ["노인 1인 가구", "연금 수급자"]
 
 
 def test_intersect_without_joint_table_shows_each_value(world, monkeypatch) -> None:
-    """두 조건을 함께 가진 수를 집계한 표가 없으면 거절 대신 조건마다의 값을 보이고, 함께 가진
-    수는 알 수 없다고 첫 문장에 밝힌다 (밝힌 대안이라 판정에 넘기지 않는다)"""
+    """두 조건을 함께 센 표가 없으면 조건마다의 값을 보인다.
+
+    함께 가진 수는 알 수 없다고 첫 문장에 밝힌다.
+    """
     world["values"] = {
         "노인 1인 가구": _value("노인 1인 가구", 300),
         "연금 수급자": _value("연금 수급자", 900, "명"),
     }
     found = _found([_target("노인 1인 가구"), _target("연금 수급자")], "intersect")
-    monkeypatch.setattr(multi_indicator, "_dictionary_value", lambda res: True)  # 사전 지표
+    monkeypatch.setattr(multi_indicator, "_dictionary_value", lambda res: True)
     res, _ = run("2020년 서울 노인 1인 가구 중 연금 수급자 수", found)
     assert res["status"] == "ok" and res["result"]["no_joint_each"]
     first = res["answer"].split("\n")[0]
@@ -707,7 +696,6 @@ def test_which_larger_says_which_is_bigger_with_gap_and_ratio(world) -> None:
 
 
 def test_target_parsed_drops_unsupported_mark_of_the_whole_question() -> None:
-    # 질문 전체가 '지원하지 않는 지표'였어도 계획이 사전 지표(dict)를 적으면 그 지표로 계산한다
     parsed = {**BASE, "indicator": "남자와 여자", "unsupported": True}
     q = multi_indicator.target_parsed(parsed, {"span": "x", "dict": "총인구"})
     assert q["indicator"] == "총인구" and q["unsupported"] is None
@@ -724,13 +712,12 @@ def test_joint_candidates_prefer_tables_in_both_targets_then_whole() -> None:
     b = _target("전체", cands=("T2", "T3"))
     a["candidates"][1]["picked"] = True
     got = multi_indicator.joint_candidates(h, [a, b])
-    assert [c["tbl_id"] for c in got] == ["T2", "W1"]  # 둘 다에 있는 표, 그 뒤 ✘ 없는 전체 상위 표
+    assert [c["tbl_id"] for c in got] == ["T2", "W1"]
     assert got[0]["picked"] is True and got[1]["picked"] is False
     assert multi_indicator.joint_candidates(h, [a]) == []
 
 
 def test_ratio_tries_one_table_before_splitting(world) -> None:
-    # 분자 · 분모가 한 표에 있으면 원래 질문으로 그 표에서 비율을 낸다 (지표 둘 따로는 돌지 않는다)
     def one_table(parsed):
         return {
             "status": "ok",
@@ -751,9 +738,7 @@ def test_ratio_tries_one_table_before_splitting(world) -> None:
     assert res["result"]["kind"] == "ratio" and res["result"]["value"] == 36.0
     assert trace["multi"]["one_table"]["tables"] == ["T9"]
     assert "분자와 분모를 한 통계표에서 계산했습니다" in res["result"]["notes"]
-    assert [a[0] for a in world["asked"]] == [
-        "전체 가구 중 혼자 사는 집 비율"
-    ]  # 지표 둘은 부르지 않음
+    assert [a[0] for a in world["asked"]] == ["전체 가구 중 혼자 사는 집 비율"]
 
 
 def test_ratio_falls_back_to_two_targets_when_one_table_fails(world) -> None:
@@ -762,13 +747,12 @@ def test_ratio_falls_back_to_two_targets_when_one_table_fails(world) -> None:
         "부분": _value("부분", 1, "명"),
         "전체": _value("전체", 4, "명"),
     }
-    # 기본 방향은 뒤 지표 ÷ 앞 지표: 전체(4)를 앞에, 부분(1)을 뒤에 둔다
     found = _found(
         [_target("전체", cands=("T9", "T3")), _target("부분", cands=("T1", "T9"))], "ratio"
     )
     res, trace = run("전체 가구 중 혼자 사는 집 비율", found)
     assert trace["multi"]["one_table"]["status"] is None
-    assert res["status"] == "ok" and res["result"]["value"] == 25.0  # 1 ÷ 4 × 100
+    assert res["status"] == "ok" and res["result"]["value"] == 25.0
 
 
 def test_age_note_only_applies_to_the_age_filtered_measure() -> None:
@@ -782,7 +766,7 @@ def test_age_note_only_applies_to_the_age_filtered_measure() -> None:
 
 
 def test_two_indicators_on_the_same_cell_are_not_both_answers() -> None:
-    """서로 다른 지표가 같은 칸으로 계산되면 뒤의 것은 조건을 놓친 계산이라 답으로 내지 않는다"""
+    """서로 다른 지표가 같은 칸으로 계산되면 뒤의 것은 조건을 놓친 계산이라 답으로 내지 않는다."""
     cell = {"table": "DT_1PH2011", "region_code": "00", "filters": {"item_key": ["T00"]}}
     same = {"status": "ok", "result": {"status": "ok", "value": 1, "source_cell": cell}}
     other = {
@@ -798,8 +782,7 @@ def test_two_indicators_on_the_same_cell_are_not_both_answers() -> None:
 
 
 def test_split_table_answer_keeps_each_measure_for_follow_ups() -> None:
-    """질문 이해가 값 질문으로 읽지 못했어도(other) 지표마다 값을 답했으면 이어 묻기가 다시
-    계산할 수 있게 값 질문과 지표마다의 조건을 남긴다"""
+    """지표마다 나눈 표 답은 이어 묻기가 쓸 지표별 조건을 남긴다."""
     parsed = {"type": "other", "indicator": ""}
     spec = {"name": "개 보유 가구"}
     ok = [
@@ -826,14 +809,13 @@ def test_split_table_answer_keeps_each_measure_for_follow_ups() -> None:
 
 
 def test_a_measure_that_could_not_be_computed_is_recorded_on_the_answer() -> None:
-    """계산하지 못해 답 끝에 밝힌 지표는 결과에도 남긴다: 판정이 그 지표를 짚으면 밝힌 것으로
-    본다"""
+    """계산하지 못한 지표를 결과에 남긴다."""
     ok = [_measure("출생아 수", 47445, None)]
     failed = [{"span": "고령자 가구 비율", "candidates": [], "failure_message": None}]
     res = multi_indicator._side_by_side(dict(BASE), ok, failed, {})
     assert res["result"]["missed"] == ["고령자 가구 비율"]
     assert "고령자 가구 비율은 통계표에서 바로 계산하지 못했습니다" in res["answer"]
-    assert "missed" not in ok[0][1]["result"]  # 지표 답 자체는 바꾸지 않는다
+    assert "missed" not in ok[0][1]["result"]
     whole = multi_indicator._side_by_side(dict(BASE), ok, [], {})
     assert "missed" not in whole["result"]
 
@@ -860,7 +842,6 @@ def test_ratio_of_two_yearly_counts_says_it_is_not_a_cohort_ratio() -> None:
     combine = {"op": "ratio", "num": "이혼한 사람", "den": "결혼한 사람"}
     out = multi_indicator._two("ratio", q, {}, ok, {}, combine)
     assert out and "28.58%" in out["answer"]
-    # 건 ÷ 건 안내는 지연님 event_ratio_note 하나로, 이름을 바꾸지 않아도 늘 (한 번만)
     assert out["answer"].count("같은 대상을 따라가며 센 비율과는 다릅니다") == 1
 
 
@@ -872,8 +853,7 @@ def _measure(span: str, value: int, spec: dict | None) -> tuple[dict, dict]:
 
 
 def test_targets_with_the_same_search_sentence_are_told_apart_by_their_words() -> None:
-    """계획이 두 지표를 같은 검색 문장으로 바꿔 쓰면 그 문장으로는 지표를 가르지 못한다: 질문에서
-    그 지표를 말한 부분으로 계산한다. 문장이 다르면 계획의 문장 그대로"""
+    """검색 문장이 같은 지표들은 질문에서 그 지표를 말한 부분으로 가른다."""
     question = "2020년 서울 강아지 키우는 집과 고양이 키우는 집 알려줘"
     same = "서울 반려동물 양육 가구 현황"
     targets = [
@@ -888,8 +868,10 @@ def test_targets_with_the_same_search_sentence_are_told_apart_by_their_words() -
 
 
 def test_dictionary_and_table_measures_keep_each_condition() -> None:
-    """사전 지표와 표에서 계산한 지표를 나란히 놓으면 둘 다 지표마다의 조건을 남긴다: 표 지표는
-    이름만으로 다시 찾지 못한다. 사전 지표만이면 남기지 않는다 (qa.compute 가 이름으로 계산)"""
+    """사전 지표와 표 지표를 나란히 놓으면 지표마다의 조건을 남긴다.
+
+    표 지표는 이름만으로 다시 찾지 못한다. 사전 지표만 있으면 남기지 않는다.
+    """
     spec = {"name": "1인 가구 수"}
     ok = [_measure("출생아 수", 1, None), _measure("1인 가구 수", 2, spec)]
     res = multi_indicator._side_by_side(dict(BASE), ok, [], {})
@@ -903,8 +885,10 @@ def test_dictionary_and_table_measures_keep_each_condition() -> None:
 
 
 def test_measure_conditions_left_in_parsed_do_not_win() -> None:
-    """넘겨받은 parsed 의 지표 조건(앞 턴 상태)은 새로 계산한 조건을 덮지 않는다. 새로 남길
-    것이 없으면 앞 턴 조건도 지운다"""
+    """넘겨받은 parsed 의 지표 조건(앞 턴 상태)은 새로 계산한 조건을 덮지 않는다.
+
+    새로 남길 것이 없으면 앞 턴 조건도 지운다.
+    """
     spec = {"name": "1인 가구 수"}
     ok = [_measure("출생아 수", 1, None), _measure("1인 가구 수", 2, spec)]
     old = {"1인 가구 수": {**BASE, "indicator": "1인 가구 수", "dynamic_spec": None, "year": 2015}}
@@ -918,8 +902,10 @@ def test_measure_conditions_left_in_parsed_do_not_win() -> None:
 
 
 def test_single_indicator_target_uses_the_understood_dictionary_indicator(monkeypatch) -> None:
-    """지표가 하나인 질문의 꾸러미에는 지표 구절이 없어 질문 전체가 이름이 된다. 그 지표는 질문
-    이해가 읽은 사전 지표다"""
+    """지표가 하나인 질문의 꾸러미에는 지표 구절이 없어 질문 전체가 이름이 된다.
+
+    그 지표는 질문 이해가 읽은 사전 지표다.
+    """
     monkeypatch.setattr(
         multi_indicator.indicators, "spec", lambda n: {"name": n} if n == "고령인구 비율" else None
     )
@@ -929,14 +915,13 @@ def test_single_indicator_target_uses_the_understood_dictionary_indicator(monkey
     assert p["indicator"] == "고령인구 비율"
     named = {**target, "span": "강아지 키우는 집"}
     assert multi_indicator.target_parsed(BASE, named, "rank")["indicator"] == "강아지 키우는 집"
-    # 질문 이해가 근거 없다고 본 사전 지표는 대체 이름으로 쓰지 않는다 (사전 값으로 계산하게 됨)
     for flag in ({"grounded": False}, {"unsupported": True}):
         p = multi_indicator.target_parsed({**BASE, "indicator": "고령인구 비율", **flag}, target)
         assert p["indicator"] != "고령인구 비율"
 
 
 def test_each_value_needs_dictionary_indicators(world) -> None:
-    """표에서 바로 계산한 값(사전 지표 아님)은 판정 없이 내보내지 않는다: 거절 그대로"""
+    """표에서 바로 계산한 값이 섞이면 조건마다의 값으로 바꾸지 않고 거절한다."""
     world["values"] = {
         "농업 종사자": _value("농업 종사자", 10),
         "외국인 혼인": _value("외국인 혼인", 5),
@@ -947,7 +932,7 @@ def test_each_value_needs_dictionary_indicators(world) -> None:
 
 
 def test_ratio_accepts_two_cells_compared_in_one_table(world) -> None:
-    """'낮 인구가 밤 인구의 몇 배': 한 표의 두 칸을 견준 답(차이 · 몇 배)이면 그 답을 쓴다"""
+    """'낮 인구가 밤 인구의 몇 배': 한 표의 두 칸을 견준 답(차이 · 몇 배)이면 그 답을 쓴다."""
 
     def one_table(parsed):
         return {
@@ -977,7 +962,7 @@ def test_ratio_accepts_two_cells_compared_in_one_table(world) -> None:
 
 
 def test_joint_candidates_ignore_item_checks() -> None:
-    """질문 전체 상위 표의 항목 조건(item:) ✘는 칸을 계산할 때 확인하므로 후보에서 빼지 않는다"""
+    """질문 전체 상위 표의 항목 조건(item:) ✘는 칸을 계산할 때 확인하므로 후보에서 빼지 않는다."""
     h = {
         "whole": [
             {"tbl_id": "W1", "checks": {"year": True, "item:농업": False}},
@@ -989,8 +974,7 @@ def test_joint_candidates_ignore_item_checks() -> None:
 
 
 def test_joint_candidates_need_every_target() -> None:
-    """지표가 셋이면 세 지표의 후보에 모두 있는 표만 '함께 있는 표'다: 후보가 같은 앞 두 지표의
-    표가 질문 전체 상위 표를 밀어내지 않는다"""
+    """모든 지표의 후보에 있는 표만 함께 있는 표로 본다."""
     h = {"whole": [{"tbl_id": "W1", "checks": {"year": True}}]}
     targets = [
         _target("농업 종사 남자", cands=("A", "B", "C")),
@@ -1003,8 +987,11 @@ def test_joint_candidates_need_every_target() -> None:
 
 
 def test_either_or_question_is_told_apart_and_own_tables_come_first() -> None:
-    """'A가 많아 B가 많아?'도 지표마다 나눈다. 같은 검색 문장으로 찾아 후보가 같으면 제목에 그 지표
-    이름(동의어 포함)이 있는 표를 앞에 둔다: 아니면 두 지표가 같은 1위 표의 같은 칸으로 계산된다"""
+    """'A가 많아 B가 많아?'도 지표마다 나눈다.
+
+    같은 검색 문장으로 찾아 후보가 같으면 제목에 그 지표 이름(동의어 포함)이 있는 표를 앞에 둔다:
+    아니면 두 지표가 같은 1위 표의 같은 칸으로 계산된다.
+    """
     question = "국제결혼 중에 외국인 신부가 많아 외국인 신랑이 많아?"
     same = "시도별 배우자 국적별 혼인 건수"
     cands = [

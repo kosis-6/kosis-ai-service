@@ -2,11 +2,8 @@ import type { Applied, AskResponse, Chart, ChartView, Source } from "../../api/t
 import { authFetch } from "../../auth/client";
 import { postJson } from "../api";
 
-// 보고서 하나에 담을 수 있는 수치 수 (서버 app/services/reporting/reports.py MAX_ITEMS와 같다).
-// 지표 여럿을 함께 물은 답은 지표마다 하나로 센다
 export const MAX_ITEMS = 8;
 
-// 보고서 API(/reports) 응답 중 화면이 쓰는 부분 (app/schemas/reports.py, 생성 결과는 report_writer.write)
 export type ReportLine = { text: string; refs?: string[] };
 export type ReportResult = {
   id: string;
@@ -21,7 +18,6 @@ export type ReportResult = {
 export type ReportContent = {
   title?: string;
   purpose?: string | null;
-  // 개요(지역 · 기간 · 지표 · 자료) · 전체 요약 · 비교 그래프: app/services/reporting/report_overview.py
   scope?: { name: string; value: string }[];
   overview?: ReportLine[];
   charts?: Chart[];
@@ -32,19 +28,16 @@ export type ReportContent = {
   items?: ReportResult[];
   error?: string;
 };
-// 대표 수치 (app/services/figure.py): 값 하나면 value, 추이 · 비교 · 순위 · 구성비면 rows
 export type FigureRow = { label: string; value: number | null; rank?: number | null; count?: number | null };
 export type Figure = {
   kind?: string;
   label?: string;
   value?: number | null;
   unit?: string;
-  // 줄이 지역이 아니라 표의 칸일 때 그 분류 ('연령대' · '국적')
   axis?: string;
   rows?: FigureRow[];
   operands?: { label: string; value: number | null; unit: string }[];
 };
-// 담을 때 복사한 답 화면 내용 중 보고서가 쓰는 것
 export type ReportSnapshot = { applied?: Applied[]; figure?: Figure | null; figures?: Figure[] | null };
 export type Report = {
   id: number;
@@ -56,7 +49,6 @@ export type Report = {
   items: { turn_id: number; snapshot?: ReportSnapshot }[];
 };
 
-// size: 이 답이 차지하는 수치 수 (지표 여럿을 함께 물은 답은 지표 수)
 export type Pick = { turnId: number; question: string; answer: string; size: number };
 
 function lead(answer: string): string {
@@ -64,9 +56,6 @@ function lead(answer: string): string {
   return first.length > 90 ? `${first.slice(0, 89)}…` : first;
 }
 
-/** 이 대화의 답 중 보고서에 고를 수 있는 답만: 검증된 수치로 답했고(reportable) 저장된(turn_id) 답.
- *  요약 · 차트만 다시 보여 준 답, 표 안내, 실패한 답은 목록에 넣지 않는다
- *  (요약은 보고서가 고른 답으로 직접 만든다. 고를 수 없는 답을 꺼 두고 보여 주면 '이미 쓴 답'처럼 읽혔다) */
 export function pickable(answers: AskResponse[]): Pick[] {
   return answers.flatMap((a) =>
     a.reportable && a.turn_id != null
@@ -75,7 +64,6 @@ export function pickable(answers: AskResponse[]): Pick[] {
   );
 }
 
-/** 고른 답(한 대화의 답만)으로 보고서를 만들고 문장 생성까지 한 번에 */
 export function createReport(sessionId: string | null, turnIds: number[], chartViews: Record<number, ChartView>): Promise<Report> {
   return postJson<Report>("/reports", {
     session_id: sessionId, turn_ids: turnIds, generate: true, chart_views: chartViews,

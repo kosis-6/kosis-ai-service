@@ -1,41 +1,45 @@
-"""되묻기 시나리오 채점: eval/clarification_scenarios.jsonl을 대화 흐름(dialog.handle)에 넣어 본다
+"""되묻기 시나리오를 검색 흐름에 넣어 채점한다.
 
-시나리오마다 턴을 차례로 보내고, 턴별 상태(clarify·ambiguous·ok …)와 마지막 표를 기대값과 비교한다.
-대화 상태는 DB(chat_sessions) 대신 메모리에 두어 실제 세션을 건드리지 않는다
-(`tests/ask/test_dialog_scenarios.py`와 같은 방식, 상태는 DB처럼 JSON을 거쳐 저장).
+eval/clarification_scenarios.jsonl의 시나리오마다 턴을 차례로 보내고, 턴별 상태와 마지막 표를
+기대값과 비교한다. 대화 상태는 DB(chat_sessions) 대신 메모리에 두어 실제 세션을 건드리지 않는다.
 
-시나리오 파일 한 줄 = 한 문항
-  turns[]          user(보낼 말), expected_status, selections(화면 버튼 값, 선택),
-                   session(세션 이름 꼬리, 선택), expected_questions(되물을 축·선택지, 선택),
-                   expected_turn·expected_target_default (선택)
-  final_table      마지막 턴에 안내해야 할 표 (tbl_id가 null이면 표는 보지 않음)
+시나리오 파일의 한 줄은 한 문항이다.
 
-expected_status 읽는 법
-  ok              ok 또는 partial_match
-  ok_or_clarify   ok·partial_match·clarify (번호로 패밀리를 고른 뒤 대상을 더 물을 수 있음)
-  new_question    앞 턴과 다른 패밀리로 새로 검색했는가
-  그 밖           그 상태와 같아야 함 (clarify, ambiguous …)
-'N번'으로 답한 턴은 앞 턴 선택지 N번째 패밀리로 확정됐는지도 본다.
+- turns: user(보낼 말), expected_status와 선택 항목 selections(화면 버튼 값),
+  session(세션 이름 꼬리), expected_questions(되물을 축과 선택지), expected_turn,
+  expected_target_default를 담는다.
+- final_table: 마지막 턴에 안내해야 할 표. tbl_id가 null이면 표는 보지 않는다.
 
-결과: eval/results/clarify_scenarios_YYYYMMDD.md
-실행
-  python -m scripts.check_clarify_scenarios              # 실제 검색 (HCX 슬롯 + 임베딩)
-  python -m scripts.check_clarify_scenarios --rule-slots
-      HCX 없이 규칙 슬롯 (빠름, 대화 규칙 점검용)
-  python -m scripts.check_clarify_scenarios --sleep 3
-      턴 사이 3초 쉬기 (HCX 호출 제한 42901 대응)
+expected_status는 다음처럼 읽는다. 'N번'으로 답한 턴은 앞 턴 선택지의 N번째 패밀리로 확정됐는지도
+본다.
+
+- ok: ok 또는 partial_match
+- ok_or_clarify: ok, partial_match, clarify 가운데 하나
+- new_question: 앞 턴과 다른 패밀리로 새로 검색함
+- 그 밖: 그 상태와 같음
+
+결과는 eval/results/clarify_scenarios_YYYYMMDD.md에 쓴다.
+
+Examples:
+    python -m scripts.check_clarify_scenarios                # 실제 검색(HCX와 임베딩)
+    python -m scripts.check_clarify_scenarios --rule-slots   # HCX 없이 규칙으로 조건 읽기
+    python -m scripts.check_clarify_scenarios --sleep 3      # 호출 제한을 피해 턴 사이 쉬기
 """
 
 import argparse
 import asyncio
 import json
 import re
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+from app.agent import graph
+from app.core.config import get_settings
 from app.services.ask import dialog
-from app.services.retrieval import search
+from app.services.retrieval import llm_pick
 from app.services.retrieval import slots as slot_parser
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -117,7 +121,7 @@ async def run_one(
         session = scenario["id"] + turn.get("session", "")
         if sleep:
             await asyncio.sleep(sleep)
-        result = await dialog.handle(turn["user"], session, turn.get("selections"))
+        result = await graph.handle(turn["user"], session, turn.get("selections"))
         problems = []
         if not status_ok(turn["expected_status"], result, before):
             problems.append(f"상태 {result['status']} (기대 {turn['expected_status']})")
@@ -206,18 +210,21 @@ def report(runs: list[dict[str, Any]], mode: str) -> str:
 
 async def main_async(path: Path, rule_slots: bool, sleep: float = 0.0) -> Path:
     sessions = MemorySessions()
-    dialog.load_state = sessions.load_state
-    dialog.save_state = sessions.save_state
-    if rule_slots:
 
-        async def rule_search(question, trace=None, allow_clarify=True):
-            tables = await search.load_tables()
-            slots = slot_parser.correct(question, slot_parser.empty_slots(question))
-            dense = await search.dense_scores(question)
-            return search.find(tables, slots, allow_clarify, dense)
+    async def rule_extract(question, trace=None):
+        return slot_parser.correct(question, slot_parser.empty_slots(question))
 
-        dialog.search.search = rule_search
-    runs = [await run_one(s, sessions, sleep) for s in read_scenarios(path)]
+    async def no_review(question, result, tables, trace):
+        return result
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(dialog, "load_state", sessions.load_state))
+        stack.enter_context(patch.object(dialog, "save_state", sessions.save_state))
+        if rule_slots:
+            stack.enter_context(patch.object(slot_parser, "extract", rule_extract))
+            stack.enter_context(patch.object(get_settings(), "llm_pick", False))
+            stack.enter_context(patch.object(llm_pick, "review", no_review))
+        runs = [await run_one(s, sessions, sleep) for s in read_scenarios(path)]
     mode = "규칙 슬롯 (HCX 없음)" if rule_slots else "실제 검색 (HCX 슬롯 + 임베딩)"
     RESULTS.mkdir(parents=True, exist_ok=True)
     out = RESULTS / f"clarify_scenarios_{datetime.now():%Y%m%d}.md"

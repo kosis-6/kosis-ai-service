@@ -65,7 +65,6 @@ def test_birth_sex_ratio_words(
         ("여아 삼억오천만 명당 남아는 몇 명이야?", "출생성비", 350_000_000),
         ("남아 1조 명당 여아는 몇 명이야?", "남아 100명당 여아 수", 10**12),
         ("여아 이조 오천억 명당 남아는 몇 명이야?", "출생성비", 2_500_000_000_000),
-        # 숫자 + 단위를 이어 쓴 수 (11/26 리뷰: '2천 5백'을 기준 인원으로 못 읽음)
         ("남아 2천 5백 명당 여아는 몇 명이야?", "남아 100명당 여아 수", 2500),
         ("남아 2천5백 명당 여아는 몇 명이야?", "남아 100명당 여아 수", 2500),
         ("여아 2천 오백 명당 남아는 몇 명이야?", "출생성비", 2500),
@@ -79,8 +78,10 @@ def test_birth_sex_ratio_reads_korean_numbers(question: str, indicator: str, bas
 
 @pytest.mark.parametrize(("text", "count"), [("0천", 0), ("0만", 0), ("천", 1000), ("만", 10000)])
 def test_zero_before_a_unit_is_zero_not_one(text: str, count: int) -> None:
-    """'0천'을 1,000명으로 읽었다 (11/26 리뷰). 앞 수가 없을 때만 1이다.
-    0명 기준은 계산 단계가 '기준 인원은 1명 이상이어야 합니다'로 거절한다"""
+    """단위 앞의 0은 1이 아니라 0으로 읽는다.
+
+    앞 수가 없을 때만 1이다.
+    """
     assert qa.birth_ratio_count(text) == count
 
 
@@ -318,8 +319,6 @@ RATE_TODAY = date(2026, 11, 30)
 def test_rate_reading_is_not_turned_into_count(
     seoul_region, data_years, question, reading, kind, cross
 ) -> None:
-    # 비율 · N명당을 물었는데 질문 글자에 보이는 건수 지표(등록외국인 수 · 결혼이민자 수)로
-    # 바꾸면 건수로 답한다. 두 지표를 나눈 값으로 잇는다
     parsed = qa.correct(
         question,
         {"type": kind, "indicator": reading, "regions": [], "sex": "계", "year": 2025},
@@ -331,8 +330,6 @@ def test_rate_reading_is_not_turned_into_count(
 
 
 def test_per_base_with_count_reading_goes_to_tables(seoul_region, data_years) -> None:
-    # 기준 N명당 값을 물었는데 건수 지표로 읽었고 두 지표 나누기로도 잇지 못하면 사전 답(건수)을
-    # 두지 않는다
     parsed = qa.correct(
         "2025년 서울 인구 100명당 몇 명이 이사했어?",
         {"type": "value", "indicator": "이동자 수", "regions": ["서울"], "sex": "계"},
@@ -345,8 +342,6 @@ def test_per_base_with_count_reading_goes_to_tables(seoul_region, data_years) ->
 
 @pytest.mark.parametrize("reading", ["노년부양비", "총인구"])
 def test_dependency_ratio_by_age_groups_and_base(seoul_region, data_years, reading) -> None:
-    # '일하는 연령 100명이 부양하는 노인 수' = 노년부양비. '노인'(연령)과 '몇 명' 때문에 연령 구간
-    # 인구 수(총인구)로 바꾸지 않는다. 미래 연도의 값을 물은 것이라 예측 거절도 아니다
     parsed = qa.correct(
         "2052년 서울 일하는 연령 100명이 부양하는 노인 수 몇 명으로 예상돼?",
         {"type": "value", "indicator": reading, "regions": ["서울"], "sex": "계", "year": 2052},
@@ -361,8 +356,6 @@ def test_dependency_ratio_by_age_groups_and_base(seoul_region, data_years, readi
 def test_direction_guess_is_prediction_whatever_year_was_read(
     seoul_region, data_years, hcx_year
 ) -> None:
-    # 늘지 · 줄지를 짐작해 달라는 말은 미래 연도를 말해도 판단을 묻는다. 질문 이해가 연도를
-    # 어떻게 적었는지('내년'을 2027로 · 마지막 해로)에 따라 갈리지 않는다
     parsed = qa.correct(
         "내년에 출생아 늘어날 것 같아?",
         {"type": "value", "indicator": "출생아 수", "regions": [], "sex": "계", "year": hcx_year},
@@ -388,7 +381,6 @@ def test_prediction_guide_names_projection_and_monthly_views() -> None:
 
 
 def test_projection_cell_comes_from_dictionary_alt_sources() -> None:
-    # 코드 정의(INDICATORS)에 추계 칸이 없던 지표도 사전의 장래인구추계 출처로 추계값을 낸다
     assert indicators.projection_code("총인구", indicators.INDICATORS["총인구"]) == "10"
     assert indicators.projection_code("노년부양비", indicators.INDICATORS["노년부양비"]) == "42"
     assert indicators.projection_code("성비", indicators.INDICATORS["성비"]) == "13"
@@ -411,7 +403,6 @@ def test_future_dependency_ratio_suggests_projection(monkeypatch: pytest.MonkeyP
 
 @pytest.mark.parametrize("reading", ["성비", "총인구"])
 def test_sex_ratio_by_base_group(seoul_region, data_years, reading) -> None:
-    # '여성 100명에 남성 몇 명꼴' = 성비 (여자 100명당 남자). 남녀 인구 수로 바꾸지 않는다
     parsed = qa.correct(
         "서울 여성 100명에 남성 몇 명꼴이야?",
         {"type": "value", "indicator": reading, "regions": ["서울"], "sex": "계"},
@@ -423,8 +414,6 @@ def test_sex_ratio_by_base_group(seoul_region, data_years, reading) -> None:
 def test_changed_amount_is_a_change_over_the_word_year(
     seoul_region, data_years, monkeypatch
 ) -> None:
-    # '지난해 외국인 몇 명이나 늘었어?': 그해의 전년 대비 변화. 외국인주민 통계에 없는 해라
-    # '외국인 몇 명'을 외국인주민 수로 바꾸지 않고 질문 이해의 읽기를 둔다
     from app.services.qa import parsing
 
     monkeypatch.setattr(parsing, "_past_foreign_residents", lambda question, today: True)
@@ -447,7 +436,6 @@ def test_changed_without_period_is_recent_trend(seoul_region, data_years) -> Non
 
 
 def test_rank_words_win_over_a_trend_reading(seoul_region, data_years) -> None:
-    # 질문 이해가 추이로 읽었어도 '제일 많이 … 시도 3곳'은 시도 순위다
     parsed = qa.correct(
         "작년에 이사 온 사람에서 떠난 사람 빼면 제일 많이 남는 시도 3곳",
         {"type": "trend", "indicator": "순이동", "regions": [], "sex": "계", "year": 2025},
@@ -479,7 +467,6 @@ def test_which_larger_leads_with_the_bigger_value(seoul_region, data_years) -> N
 
 
 def test_married_women_average_is_not_tfr(seoul_region, data_years) -> None:
-    # 기혼 여성의 평균 출생아 수는 모든 여성 기준의 합계출산율이 아니다 (사전 not_in)
     parsed = qa.correct(
         "2010년 기혼 여성 한 명당 평균 몇 명 출산했어?",
         {"type": "value", "indicator": "합계출산율", "regions": [], "sex": "여", "year": 2010},
@@ -498,7 +485,7 @@ def test_dictionary_misses_sex_split_or_base() -> None:
     assert service._dictionary_misses("남녀 중 사망률 어느 쪽이 높아?", sexes) == service.SEX_MISS
     assert service._dictionary_misses("인구 1,000명당 사망자 수", base) is None
     births = {"type": "value", "indicator": "출생아 수", "split_sex": True}
-    assert service._dictionary_misses("남녀 출생아 수", births) is None  # 성별 표가 있음
+    assert service._dictionary_misses("남녀 출생아 수", births) is None
 
 
 def test_span_from_accepts_since() -> None:
@@ -509,7 +496,6 @@ def test_span_from_accepts_since() -> None:
 
 
 def test_most_remaining_is_descending_even_if_read_ascending(seoul_region, data_years) -> None:
-    # 질문 이해가 낮은 순으로 읽어도 '제일 많이 남는'은 큰 순이다
     parsed = qa.correct(
         "작년에 이사 온 사람에서 떠난 사람 빼면 제일 많이 남는 시도 3곳",
         {"type": "rank", "indicator": "순이동", "regions": [], "sex": "계", "ascending": True},
@@ -530,8 +516,6 @@ def test_tables_first_answer_of_another_indicator_is_not_used() -> None:
 
 
 def test_origin_only_movement_ranks_destinations(seoul_region, data_years) -> None:
-    # '서울에서 전출한 사람들이 가장 많이 옮겨 간 시도': 전출지만 정하고 전입지를 줄 세운다
-    # (시도별 전출자 수 순위가 아니다)
     parsed = qa.correct(
         "지난해 서울에서 전출한 사람들이 가장 많이 옮겨 간 시도 세 군데",
         {"type": "rank", "indicator": "순이동", "regions": ["서울"], "sex": "계"},

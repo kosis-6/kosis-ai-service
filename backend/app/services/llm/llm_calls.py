@@ -89,7 +89,10 @@ def record(
 
 
 def last_rate_limit(calls: list[dict[str, Any]] | None) -> dict[str, Any] | None:
-    """이 요청에서 호출 제한에 걸린 마지막 호출. 없으면 None"""
+    """이 요청에서 호출 제한에 걸린 마지막 호출.
+
+    없으면 None.
+    """
     return next((c for c in reversed(calls or []) if c.get("outcome") == "rate_limit"), None)
 
 

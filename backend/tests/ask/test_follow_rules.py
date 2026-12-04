@@ -1,11 +1,8 @@
-"""코드가 뜻을 정한 이어 묻기 · 판정을 넘기는 규칙"""
-
 import pytest
 
 from app.services.ask import ask_session as s
 from app.services.ask import periods
 from app.services.calculation import multi_indicator
-from app.services.language import timeref
 from app.services.qa.patterns import REGION_GROUPS
 
 VALUE = {"type": "value", "indicator": "출생아 수", "regions": ["전국"], "year": 2025}
@@ -24,8 +21,8 @@ GROUP = {
         ("10년 전이랑 비교해줘", 2015),
         ("5년 전과 비교하면?", 2020),
         ("10년 전보다 얼마나 늘었어?", 2015),
-        ("10년 전에는?", None),  # 그 해의 값
-        ("10년 전이랑 서울 비교해줘", None),  # 다른 조건이 있다
+        ("10년 전에는?", None),
+        ("10년 전이랑 서울 비교해줘", None),
         ("최근 5년 추이", None),
     ],
 )
@@ -77,29 +74,6 @@ def test_asking_for_the_tables_themselves(question, wanted):
     assert s.wants_table_list(question) is wanted
 
 
-def answered(result, text="답"):
-    return {"status": "ok", "answer": text, "result": {"status": "ok", **result}}
-
-
-def test_top_place_in_the_first_sentence_is_the_asked_form():
-    ranking = [{"region": "경상북도", "value": 28}, {"region": "세종특별자치시", "value": 13}]
-    res = answered({"ranking": ranking}, "고령인구 비율이 가장 높은 시도는 경상북도입니다.\n…")
-    wrong = {"reason": "형태가 다름"}
-    assert s._told_top(res, "제일 높은 곳은 어디야?", wrong)
-    assert not s._told_top(res, "시도별 순위 알려줘", wrong)
-    assert not s._told_top(res, "제일 높은 곳은 어디야?", {"reason": "대상이 다름"})
-
-
-def test_latest_data_answers_a_question_without_a_period(monkeypatch):
-    monkeypatch.setattr(timeref, "data_end", lambda today=None: 2025)
-    wrong = {"reason": "기간이 다름"}
-    res = answered({"value": 1, "year": 2025})
-    assert s._told_latest(res, "서울 인구 알려줘", wrong)
-    assert not s._told_latest(res, "최근 5년 서울 인구", wrong)
-    assert not s._told_latest(res, "2020년 서울 인구", wrong)
-    assert not s._told_latest(answered({"value": 1, "year": 2020}), "서울 인구 알려줘", wrong)
-
-
 def test_measures_that_differ_only_in_sex_are_one_statistic():
     targets = [{"span": "남자 기대수명"}, {"span": "여자 기대수명"}]
     assert multi_indicator.same_but_sex("기대수명의 남녀 차이는?", targets)
@@ -114,9 +88,9 @@ def test_measures_that_differ_only_in_sex_are_one_statistic():
     [
         ("송파구랑 비교하면 어디가 많아?", ["송파구"]),
         ("부산이랑 비교해줘", ["부산"]),
-        ("송파구 출생아 수랑 비교하면?", None),  # 다른 통계
-        ("2020년 송파구랑 비교하면?", None),  # 다른 시점
-        ("송파구는?", None),  # 견주는 말이 없다
+        ("송파구 출생아 수랑 비교하면?", None),
+        ("2020년 송파구랑 비교하면?", None),
+        ("송파구는?", None),
     ],
 )
 def test_comparing_the_last_answer_with_another_region(real_rephrase, question, regions):

@@ -1,5 +1,3 @@
-"""규칙 통과한 Sonnet 문장을 실제 nli_gate.score 로 판정 (템플릿과 다른 것만)"""
-
 import json
 import sys
 import time

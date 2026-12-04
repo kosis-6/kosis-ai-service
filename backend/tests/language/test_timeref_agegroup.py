@@ -46,11 +46,10 @@ def test_compare_base_and_non_years_are_not_time() -> None:
 @pytest.mark.parametrize(
     ("question", "words"),
     [
-        # 11/28 변형셋 P-040: 기준 '재작년'을 잃어 한 시점 질문이 됐다
         ("재작년보다 작년에 아기가 더 많이 태어났어?", {"작년": False, "재작년": True}),
         ("지지난해보다 지난해 혼인", {"지난해": False, "지지난해": True}),
         ("작년보다 올해 인구", {"올해": False, "작년": True}),
-        ("작년보다 인구가 늘었어?", {}),  # 견줄 낱말이 없으면 기준은 시점이 아니다 (전년 대비)
+        ("작년보다 인구가 늘었어?", {}),
     ],
 )
 def test_compare_base_is_a_time_when_another_word_is_compared(question, words) -> None:
@@ -245,7 +244,6 @@ def test_age_said() -> None:
     ],
 )
 def test_not_yet_age_is_under(text: str, bands: list) -> None:
-    # "N살 안 됐는데"는 N세 미만 (연령을 못 읽으면 사전이 연령 없이 전체 값으로 답했다, 11/25)
     from app.services import qa
 
     assert qa.extract_ages(text) == bands
@@ -256,30 +254,26 @@ def _span_question(kind: str, n: int, start: int, **more) -> dict:
 
 
 def test_relative_span_keeps_its_length_when_the_data_ends_early(monkeypatch) -> None:
-    """질문 이해는 전체 자료의 마지막 해(2025)에서 '5년 동안'을 2021부터로 적어 둔다. 자료가
-    2024년까지인 지표는 끝만 2024로 당겨져 2021~2024 네 해가 됐다: 끝이 밀린 만큼 시작도 민다"""
+    """자료가 일찍 끝나는 지표도 '5년 동안'의 길이를 지킨다.
+
+    끝 연도가 밀린 만큼 시작 연도도 앞으로 민다.
+    """
     monkeypatch.setattr(timeref, "data_end", lambda today=None: 2025)
     q = _span_question("span", 5, 2021)
     assert timeref.lookup_trend_years(q, 2015, 2024, 2024) == (2020, 2024)
-    # 자료가 2025년까지면 그대로
     assert timeref.lookup_trend_years(q, 2015, 2025, 2025) == (2021, 2025)
-    # 'N년 전이랑 비교'는 마지막 해에서 N을 뺀 해
     ago = _span_question("compare_ago", 5, 2020)
     assert timeref.lookup_trend_years(ago, 2015, 2024, 2024) == (2019, 2024)
 
 
 def test_relative_span_leaves_years_the_user_said(monkeypatch) -> None:
     monkeypatch.setattr(timeref, "data_end", lambda today=None: 2025)
-    # '○년부터 N년 동안'은 시작을 사용자가 말했다
     said = {"start_year": 2021, "time_refs": [{"expr": "x", "kind": "span_from", "n": 5}]}
     assert timeref.lookup_trend_years(said, 2015, 2024, 2024) == (2021, 2024)
-    # 시작 해가 이 표현에서 센 값이 아니면(다른 근거로 정해진 해) 건드리지 않는다
     other = _span_question("span", 5, 2018)
     assert timeref.lookup_trend_years(other, 2015, 2024, 2024) == (2018, 2024)
-    # 끝 해를 말했으면 건드리지 않는다
     pinned = _span_question("span", 5, 2021, end_year=2023)
     assert timeref.lookup_trend_years(pinned, 2015, 2024, 2024) == (2021, 2023)
-    # 기간 표현이 둘이면 어느 것이 시작을 정했는지 몰라 그대로 둔다
     two = {
         "start_year": 2021,
         "time_refs": [

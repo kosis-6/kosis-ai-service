@@ -1,10 +1,11 @@
-"""대화 상태 읽기: 서버 메모리 캐시가 있을 때와 없을 때 (대화 기록 보관, 산출물 "성능 측정 결과")
+"""대화 상태를 읽는 시간을 서버 메모리 캐시가 있을 때와 없을 때로 나눠 잰다.
 
 /ask는 턴마다 대화 상태(app.chat_sessions)를 읽는다. 서버 메모리 사본(ask_session.STATE_CACHE)이
-있으면 DB를 읽지 않는다. 임시 대화 상태 하나를 만들어 읽기 시간을 재고 지운다.
+있으면 DB를 읽지 않는다. 임시 대화 상태 하나를 만들어 읽기 시간을 재고 지운다. API 컨테이너와 DB가
+필요하며 결과는 data/measure/chat_state.json에도 남긴다.
 
-실행 (API 컨테이너, DB 필요): python -m scripts.measure_chat_state [--n 500]
-결과는 data/measure/chat_state.json에도 남긴다.
+Examples:
+    python -m scripts.measure_chat_state --n 500
 """
 
 import argparse

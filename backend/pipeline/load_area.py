@@ -186,7 +186,7 @@ def main() -> None:
 
     try:
         rows = fetch()
-    except Exception as e:  # noqa: BLE001 - 어떤 이유든 이 단계만 건너뛴다
+    except Exception as e:  # noqa: BLE001
         why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
         print(f"면적 자료를 받지 못해 건너뜁니다 (기존 mart.area 유지): {why}")
         return

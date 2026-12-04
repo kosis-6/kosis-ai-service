@@ -44,7 +44,6 @@ const TEXT = {
   note: ["수치는 KOSIS 통계표에서 조회·계산한 값입니다. 출처에서 확인해 주세요.", "수치는 KOSIS 통계표 기준입니다."],
 } as const;
 
-/** 첫 화면에서 보이는 할 수 있는 일: 찾기만 하는 게 아니라 값을 계산 · 그림 · 요약까지 한다 */
 const ABILITIES = [
   { icon: "calculator", name: "계산", desc: "증감 · 비율 · 순위" },
   { icon: "chart", name: "차트", desc: "꺾은선 · 막대 · 표" },
@@ -82,7 +81,6 @@ export function ChatPage() {
 
   const inChat = messages.length > 0 || opening;
   const answers = messages.flatMap((m) => (m.kind === "answer" ? [m.data] : []));
-  // 보고서는 로그인한 사용자가 저장된 대화(주소에 대화 id)의 답으로 만든다
   const canMakeReport = saved && routeId !== null && answers.length > 0 && !busy && !opening;
 
   useEffect(() => {
@@ -111,8 +109,6 @@ export function ChatPage() {
         ? { ...message, data: { ...message.data, chart: { ...message.data.chart, view: chartView } } }
         : message,
     ));
-    // 서버의 답에도 남긴다: 말로 만든 보고서와 다시 연 대화가 이 모양을 쓴다.
-    // 잠깐 실패하면 큐가 다시 보낸다. 끝내 남기지 못해도 화면은 그대로 두고, [보고서] 시트는 chart_views로 따로 보낸다
     const target = messages.find((message) => message.id === messageId);
     const data = target?.kind === "answer" ? target.data : null;
     const sessionOf = data?.session_id ?? routeId;
@@ -199,7 +195,6 @@ export function ChatPage() {
       if (sid) await chartViews.wait(sid);
       if (v !== view.current) return;
       const has = selections && Object.keys(selections).length > 0;
-      // 로그인한 대화는 서버가 답에 저장한 보기를 읽는다. 로그인하지 않았으면 화면의 보기를 보낸다
       const chartView = saved ? undefined : lastChartView(answers);
       const data = await ask({
         question: q,
@@ -236,8 +231,6 @@ export function ChatPage() {
     inputRef.current?.focus();
   }
 
-  /** 로그인하지 않은 대화는 주소가 계속 '/'라 링크만으로는 처음 화면으로 돌아가지 않는다:
-   *  새 탭으로 여는 클릭이 아니면 '새 대화'처럼 비운다 */
   function goHome(e: MouseEvent<HTMLAnchorElement>) {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();

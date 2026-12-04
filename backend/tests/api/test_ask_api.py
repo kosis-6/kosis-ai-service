@@ -7,12 +7,22 @@ from fastapi.testclient import TestClient
 from app.core.stats_db import StatsNotLoadedError
 from app.main import app
 from app.services import qa
+from app.services.ask import ask_session
 from app.services.llm.hcx_client import HcxError
+from app.services.table_binding import dynamic_indicator
 
 client = TestClient(app)
 
 
 def test_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_finishes = []
+
+    def finish_understanding(res, accepted):
+        cache_finishes.append(("understanding", accepted))
+
+    async def finish_plan(res, verdict):
+        cache_finishes.append(("plan", verdict))
+
     async def fake_ask(question: str, adjust=None) -> dict:
         return {
             "status": "ok",
@@ -22,6 +32,8 @@ def test_ask(monkeypatch: pytest.MonkeyPatch) -> None:
             "sources": [{"name": "출처", "basis": "기준", "tbl_id": "DT_TEST", "url": None}],
         }
 
+    monkeypatch.setattr(qa, "finish_understand_cache", finish_understanding)
+    monkeypatch.setattr(dynamic_indicator, "finish_plan_cache", finish_plan)
     monkeypatch.setattr(qa.service, "ask", fake_ask)
     response = client.post("/ask", json={"question": "서울 인구"})
     assert response.status_code == 200
@@ -29,6 +41,7 @@ def test_ask(monkeypatch: pytest.MonkeyPatch) -> None:
     assert body["answer"] == "답변: 서울 인구"
     assert body["status"] == "ok"
     assert body["sources"][0]["tbl_id"] == "DT_TEST"
+    assert cache_finishes == [("understanding", None), ("plan", None)]
 
 
 def test_ask_empty_question() -> None:
@@ -81,8 +94,7 @@ def test_ask_hcx_error_detail_hides_raw_message(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_ask_progress_steps_while_answering(monkeypatch: pytest.MonkeyPatch) -> None:
-    """답을 만드는 동안 처리 단계를 모으고 (같은 단계로 돌아오면 맨 뒤로), 끝나면 지운다"""
-    from app.services.ask import ask_session
+    """답을 만드는 동안 처리 단계를 모으고 (같은 단계로 돌아오면 맨 뒤로), 끝나면 지운다."""
     from app.services.observability import progress
 
     seen = []
@@ -90,7 +102,7 @@ def test_ask_progress_steps_while_answering(monkeypatch: pytest.MonkeyPatch) -> 
     async def fake_handle(session_id, question, user_id=None, selections=None, **kw) -> dict:
         for step in (progress.UNDERSTAND, progress.COMPUTE, progress.COMPUTE, progress.CHECK):
             progress.now(step)
-        progress.now(progress.COMPUTE)  # 판정 뒤 다시 계산
+        progress.now(progress.COMPUTE)
         seen.append(client.get("/ask/progress/pid-12345678").json()["steps"])
         return {"status": "ok", "answer": "답", "parsed": {}, "result": {}, "sources": []}
 

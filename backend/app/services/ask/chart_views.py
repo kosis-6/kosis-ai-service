@@ -1,12 +1,8 @@
-"""대화에서 요청한 차트 보기의 해석과 표시 전환."""
-
 import re
 
 from app.services import qa
 from app.services.presentation import charts
 
-# 순서대로 본다: '막대그래프'는 bar, 모양을 말하지 않은 '그래프로'는 chart(직전 차트의 기본 모양).
-# '증감 막대 · 누적 막대'는 bar보다 먼저, '지도로 그려'는 chart보다 먼저 본다
 CHART_WORDS = {
     "table": re.compile(r"표\s*로|표\s*형태|표로\s*정리|테이블"),
     "pyramid": qa.patterns.PYRAMID_WORDS,
@@ -31,9 +27,6 @@ CHART_REQUEST = re.compile(
 )
 CHART_INSTEAD = re.compile(r"말고|대신|아니고|아니라")
 CHART_MAX_CHARS = 40
-# 차트 말을 지운 나머지가 이런 말뿐이어야 그림만 바꾸는 요청이다. 무엇이든 조건이 남으면
-# ('남자만' · '상위 5개만' · '비율로' …) 변경 추출에 맡긴다 (빼는 말 목록 방식은 목록에 없는
-# 조건을 버린다)
 _CHART_FILLER = (
     r"그럼|그러면|그렇다면|혹시|이거|그거|이걸|그걸|이것|그것|이건|그건|지금|이번엔|이번에는"
     r"|(?:이|그|위|앞선|직전)?\s*결과|다시|한\s*번|좀|형태|모양|말고|대신|아니고|아니라"
@@ -48,7 +41,6 @@ _CHART_VERB = (
 )
 _CHART_PARTICLE = r"으로|로|는|은|도|요|가|을|를|에|서|이"
 CHART_ONLY_REST = re.compile(rf"(?:{_CHART_FILLER}|{_CHART_VERB}|{_CHART_PARTICLE}|[\s?.!~,])*")
-# 모양을 정하지 않는 차트 말 ('표 말고 그래프로'의 '표'). '통계표'의 표는 아니다
 CHART_NOUN = re.compile(r"(?<![가-힣])표")
 CHART_NAMES = {
     "line": "꺾은선 그래프",
@@ -75,18 +67,19 @@ CHART_CANNOT = {
     "stack": "누적 막대는 지역별 · 연령대별로 남녀를 나눈 사람 수에만 씁니다",
     "pyramid": "인구 피라미드는 지역 하나의 연령대별 남녀 인구에만 씁니다",
 }
-# 그래프 종류를 정하는 보기 (막대 · 꺾은선 · 표는 차트 종류에 따라 이름이 달라진다)
 NAMED_VIEWS = ("pie", "change", "scatter", "map", "stack", "pyramid")
-# 막대로 보면 이름이 달라지는 차트 (꺾은선 → 막대, 인구 피라미드 → 남녀 묶음 막대)
 BAR_OF = {"line": "bar", "pyramid": "group"}
 
 
 def chart_request(question: str) -> str | None:
-    """직전 답의 그림만 바꾸는 말이면 모양 (table · bar · line · pie · scatter · chart),
-    아니면 None.
-    차트 말을 지운 나머지에 요청 말 · 조사만 남아야 한다. 연도 · 지표 · 지역 · 성별 · 순위 같은
-    조건이 남으면 조건 변경이라 변경 추출에 맡긴다 ('남자만 막대그래프로'를 전체 값의 막대로만
-    바꿨다)"""
+    """직전 답의 그림만 바꾸는 말이면 차트 모양을 읽는다.
+
+    차트 말을 지운 나머지에 요청 말과 조사만 남아야 한다. 연도, 지표, 지역, 성별, 순위가 남으면 조건
+    변경이라 변경 추출에 맡긴다.
+
+    Returns:
+        table, bar, line, pie, scatter, chart 중 하나. 그림만 바꾸는 말이 아니면 None.
+    """
     q = question.strip()
     if len(q) > CHART_MAX_CHARS or not (view := chart_shape(q)):
         return None
@@ -97,21 +90,23 @@ def chart_request(question: str) -> str | None:
 
 
 def chart_shape(question: str) -> str | None:
-    """말한 차트 모양. 조건 변경과 함께 말해도 읽는다 ('남자만 막대그래프로' → bar)"""
+    """질문이 말한 차트 모양을 읽는다.
+
+    '남자만 막대그래프로'처럼 조건 변경과 함께 말해도 읽는다.
+    """
     if not CHART_REQUEST.search(question):
         return None
-    asked = CHART_INSTEAD.split(question)[-1]  # '표 말고 그래프로' → '그래프로'
+    asked = CHART_INSTEAD.split(question)[-1]
     return next((view for view, pattern in CHART_WORDS.items() if pattern.search(asked)), None)
 
 
-# 차트 말을 지운 뒤 홀로 남은 조사 · 모양 말 ('막대로' → '로')
 CHART_LEFTOVER = re.compile(
     r"(?<!\S)(?:(?:형태|모양)\s*)?(?:으로|로)(?:는|도)?(?!\S)|(?<!\S)(?:형태|모양|말고|대신)(?!\S)"
 )
 
 
 def condition_part(question: str) -> str:
-    """차트 말을 뺀 조건 부분 ('10개만 막대로 보여줘' → '10개만 보여줘')"""
+    """차트 말을 뺀 조건 부분을 남긴다('10개만 막대로'면 '10개만')."""
     rest = question
     for pattern in [*CHART_WORDS.values(), CHART_NOUN]:
         rest = pattern.sub(" ", rest)
@@ -124,7 +119,10 @@ SEX_VIEW_WORDS = re.compile(
 
 
 def only_sex_view_words(question: str) -> bool:
-    """남녀로 나눠 보자는 말과 그림 말뿐인가. 다른 조건이 있으면 변경 추출에 맡긴다"""
+    """남녀로 나눠 보자는 말과 그림 말뿐인가.
+
+    다른 조건이 있으면 변경 추출에 맡긴다.
+    """
     if not qa.SEX_SPLIT.search(question) or len(question) > CHART_MAX_CHARS:
         return False
     rest = SEX_VIEW_WORDS.sub(" ", question)
@@ -135,7 +133,9 @@ def only_sex_view_words(question: str) -> bool:
 
 def only_splits_by_sex(question: str, state: dict) -> bool:
     """직전 답을 남녀로 나누라는 말뿐인가 ('남녀로 나눠줘' · '남녀 묶음 막대로').
-    이미 나눈 답이면 아니다: 그림만 바꾸면 된다"""
+
+    이미 나눈 답이면 아니다: 그림만 바꾸면 된다.
+    """
     chart = (state.get("last") or {}).get("chart") or {}
     if chart.get("type") in ("group", "pyramid") or state["conditions"].get("split_sex"):
         return False
@@ -145,14 +145,22 @@ def only_splits_by_sex(question: str, state: dict) -> bool:
 def redraw(
     chart: dict | None, view: str, status: str | None, split_by: str | None = None
 ) -> tuple[dict | None, str]:
-    """직전 차트를 view 모양으로. 그 모양으로 못 그리면 그릴 수 있는 기본 모양과 이유를 준다.
-    되묻지 않는다: 무엇을 원하는지(그림 바꾸기)는 분명하다.
-    split_by: 직전 답이 지표별로 나눈 답이면 "indicator" (값이 여럿이라 '값이 하나라'가 아니다)"""
+    """직전 차트를 요청한 모양으로 다시 그린다.
+
+    무엇을 원하는지 분명하므로 되묻지 않는다.
+
+    Args:
+        chart: 직전 차트.
+        view: 요청한 모양.
+        status: 직전 답의 상태.
+        split_by: 직전 답이 나뉜 기준. 지표별로 나눈 답이면 "indicator".
+
+    Returns:
+        다시 그린 차트와 안내 문장. 그 모양으로 못 그리면 기본 모양의 차트와 이유.
+    """
     if not chart:
         prefix = f"{CHART_CANNOT[view]}. " if view in NAMED_VIEWS else ""
         if status == "ok" and split_by == "indicator":
-            # 지표마다 나눠 답한 값은 여럿이다 ('값이 하나라'가 아니다). 단위가 같은 지표는
-            # 차트가 있다(charts._indicators): 여기는 단위나 모양(값 · 추이)이 다른 지표다
             shape = "표" if view == "table" else "그래프"
             return None, (
                 f"{prefix}직전 답은 단위나 모양(값 · 추이)이 다른 지표들이라 한 {shape}로 "
@@ -188,10 +196,14 @@ def chart_name(chart: dict) -> str:
 
 
 def reshape(chart: dict, view: str) -> tuple[dict, str | None]:
-    """차트를 view 모양으로 → (차트, 못 그린 이유). 못 그리면 그릴 수 있는 기본 모양으로 둔다"""
+    """차트를 요청한 모양으로 바꾼다.
+
+    Returns:
+        차트와 그리지 못한 이유. 못 그리면 기본 모양으로 두고, 그렸으면 이유는 None.
+    """
     kind = chart["type"]
     if view == "stack" and kind == "parts":
-        view = "bar"  # 구성비 막대가 전체를 쌓아 나눈 막대다
+        view = "bar"
     shown = {**chart, "view": charts.default_view(chart)}
     if view == "chart":
         return shown, None
@@ -204,8 +216,16 @@ def reshape(chart: dict, view: str) -> tuple[dict, str | None]:
 
 
 def with_asked_shape(res: dict, question: str, read: str | None) -> str | None:
-    """다시 계산한 답의 차트를 질문에서 함께 말한 모양으로 ('남자만 막대그래프로') → 못 그린 이유.
-    말한 모양이 '그래프 · 차트'처럼 정해지지 않았으면 변경 추출이 읽은 모양(read)을 쓴다"""
+    """다시 계산한 답의 차트를 질문에서 함께 말한 모양으로 바꾼다.
+
+    Args:
+        res: 다시 계산한 답.
+        question: 사용자 질문.
+        read: 변경 추출이 읽은 모양. 질문이 '그래프'처럼 모양을 정하지 않았을 때 쓴다.
+
+    Returns:
+        그리지 못한 이유. 그렸거나 요청이 없으면 None.
+    """
     said = chart_shape(question)
     shape = said if said not in (None, "chart") else read or said
     if not (res.get("chart") and shape):

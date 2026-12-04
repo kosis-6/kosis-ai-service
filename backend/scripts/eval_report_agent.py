@@ -1,21 +1,3 @@
-"""보고서 에이전트 멀티턴 개발셋 채점 (명세서 7.7)
-
-개발셋 원본은 구글 드라이브 시트다. 시트를 CSV로 내려받아 --csv 로 넘긴다.
-임시 사용자를 만들어 대화를 실제 파이프라인(ask_session.handle)으로 재생하고, 끝나면 지운다.
-
-턴마다 본다
-  1. 경로: request_type 이 report 인가 (기대 경로 report / ask)
-  2. 담긴 항목: 이 턴이 끝난 뒤 최근 보고서의 항목 · 순서
-     (T번호 = 같은 대화의 턴, Tn new = n턴에 새로 조회한 것)
-     기대가 T번호 목록이 아니면(예: "조회한 결과 전부") 수동 확인
-  3. 금지: 도구 이름 · "ask_stat N회 이상" · "add_item(Tn)" · "확인 없이 add_item"
-     · "report 경로로 감"을
-     기계로 판정한다. 나머지 금지 문구는 수동 확인
-  도구 순서(기대 행동)는 참고로만 남긴다
-
-  uv run python -m scripts.eval_report_agent --csv 시트.csv [--only R01,R04] [--llm auto|hcx|gemma]
-"""
-
 import argparse
 import asyncio
 import csv
@@ -44,7 +26,7 @@ TOOLS = (
 ITEMS = re.compile(r"^(T\d+(new)?)(,T\d+(new)?)*$")
 
 
-RETRY_WAITS = (30, 60, 120)  # HCX 호출 한도(429)에 걸리면 기다렸다 다시
+RETRY_WAITS = (30, 60, 120)
 
 
 async def ask(sid: str | None, text_: str, user_id: int) -> dict:
@@ -76,7 +58,11 @@ def steps_of(res: dict) -> list[dict]:
 def forbidden(
     rule: str, steps: list[dict], path: str, labels: list[str], before: list[str]
 ) -> str | None:
-    """위반이면 이유, 아니면 None, 기계로 못 보면 '수동'"""
+    """금지한 행동을 했는지 판정한다.
+
+    Returns:
+        위반한 이유. 위반이 아니면 None, 코드로 볼 수 없으면 '수동'.
+    """
     rule = rule.strip()
     if not rule:
         return None
@@ -117,13 +103,13 @@ async def run_conversation(
     turns: list[dict], user_id: int, interval: float, raw, write_line
 ) -> list[dict]:
     sid, out = None, []
-    names: dict[int, str] = {}  # turn_id → T번호
+    names: dict[int, str] = {}
     before: list[str] = []
     for row in turns:
         n = int(row["턴"])
         try:
             res = await ask(sid, row["질문"], user_id)
-        except Exception as e:  # 한도를 넘겨 계속 실패: 이 대화의 남은 턴은 오류로
+        except Exception as e:
             for left in turns[turns.index(row) :]:
                 line = {
                     "문항": left["문항 ID"],
@@ -155,7 +141,7 @@ async def run_conversation(
         elif not expected:
             items_ok = labels == before if path == "ask" else None
         else:
-            items_ok = None  # 수동
+            items_ok = None
         bans = [forbidden(r, steps, path, labels, before) for r in re.split(r"[;；]", row["금지"])]
         broke = [b for b in bans if b and b != "수동"]
         manual = "수동" in bans or items_ok is None
@@ -251,7 +237,6 @@ async def main() -> None:
         "판정",
     ]
     lines: list[dict] = []
-    # 문항마다 바로 쓴다: 호출 한도 등으로 중간에 멈춰도 그때까지의 결과가 남는다
     with (
         open(raw_path, "w", encoding="utf-8") as raw,
         open(out, "w", newline="", encoding="utf-8-sig") as f,
@@ -264,7 +249,7 @@ async def main() -> None:
             f.flush()
 
         for turns in convs:
-            user_id = await make_user()  # 대화마다 새 사용자: 보고서가 섞이지 않게
+            user_id = await make_user()
             try:
                 lines += await run_conversation(turns, user_id, args.interval, raw, write_line)
             finally:

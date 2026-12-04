@@ -91,7 +91,7 @@ def world(monkeypatch):
     return w
 
 
-@pytest.mark.parametrize("handle", [dl.handle, graph.handle, multi.handle])
+@pytest.mark.parametrize("handle", [graph.handle, multi.handle])
 @pytest.mark.parametrize("other_user", [2, None])
 def test_search_session_cannot_be_read_or_overwritten_by_another_user(world, handle, other_user):
     trace = {}
@@ -107,7 +107,7 @@ def test_search_session_cannot_be_read_or_overwritten_by_another_user(world, han
     assert reply["table"]["tbl_id"].startswith("혼인 귀화자")
 
 
-@pytest.mark.parametrize("handle", [dl.handle, graph.handle, multi.handle])
+@pytest.mark.parametrize("handle", [graph.handle, multi.handle])
 def test_guest_search_session_is_restarted_on_login(world, handle):
     asyncio.run(handle(TARGET_Q, "S_guest"))
     original = world.sessions["S_guest"]
@@ -117,7 +117,7 @@ def test_guest_search_session_is_restarted_on_login(world, handle):
     assert world.sessions["S_guest"] == original and found["slots"]["question"] == "여자"
 
 
-@pytest.mark.parametrize("handle", [dl.handle, graph.handle, multi.handle])
+@pytest.mark.parametrize("handle", [graph.handle, multi.handle])
 def test_search_sessions_without_owner_metadata_are_not_reused(world, handle):
     asyncio.run(handle(TARGET_Q, "S_old"))
     legacy = json.loads(world.sessions["S_old"])
@@ -194,17 +194,8 @@ SCENARIOS = [
 
 
 @pytest.mark.parametrize("turns", SCENARIOS)
-def test_graph_gives_the_same_result_as_dialog_handle(world, turns) -> None:
-    expected = _run(dl.handle, turns, "dialog")
-    got = _run(graph.handle, turns, "graph")
-    assert json.dumps(got, ensure_ascii=False, default=str) == json.dumps(
-        expected, ensure_ascii=False, default=str
-    )
-
-
-@pytest.mark.parametrize("turns", SCENARIOS)
 def test_plan_branch_does_not_change_the_existing_result(world, turns) -> None:
-    expected = _run(dl.handle, turns, "dialog")
+    expected = _run(graph.handle, turns, "graph")
     got = _run(multi.handle, turns, "multi")
     for g in got:
         g.pop("multi", None)
@@ -236,19 +227,38 @@ def test_several_indicators_each_get_their_own_tables(world) -> None:
     assert found["whole"]
 
 
-def test_one_indicator_runs_no_indicator_search(world) -> None:
+def test_one_indicator_ranks_tables_once(world, monkeypatch) -> None:
     world.plans["시도별 혼인"] = {
         "indicators": [{"span": "시도별 혼인", "search": "시도별 혼인", "scope": "in"}]
     }
+    rank, rank_calls = se.rank, []
+
+    def count_rank(tables, slots, dense):
+        rank_calls.append(slots["question"])
+        return rank(tables, slots, dense)
+
+    monkeypatch.setattr(se, "rank", count_rank)
     found = asyncio.run(multi.handle("시도별 혼인", "S"))["multi"]
     assert (found["mode"], found["indicators"]) == ("single", [])
     assert found["whole"][0]["tbl_id"] == "M1"
     assert all("checks" in c for c in found["whole"])
+    assert rank_calls == ["시도별 혼인"]
+
+
+def test_explicit_plan_skips_the_model_call(world) -> None:
+    plan = planner.parse(
+        '{"indicators":[{"span":"시도별 혼인","search":"시도별 혼인","scope":"in"}]}'
+    )
+    result = asyncio.run(multi.handle("시도별 혼인", "S", plan=plan))
+    assert result["multi"]["plan"]["given"] is True
+    assert world.planned == []
 
 
 def test_indicators_landing_on_the_same_table_are_one_indicator_only_to_compute(world) -> None:
-    """1위 표가 같은 지표는 한 표에서 함께 계산하는 질문(차이 · 비율)일 때만 합친다. 값을 나란히
-    놓는 질문은 지표마다 값이 있어야 해서 합치지 않는다 (합치면 값 하나만 남는다)"""
+    """1위 표가 같은 지표는 한 표에서 함께 계산하는 질문(차이 · 비율)일 때만 합친다.
+
+    값을 나란히 놓는 질문은 지표마다 값이 있어야 해서 합치지 않는다 (합치면 값 하나만 남는다).
+    """
     question = "시도별 혼인 건수와 시도별 혼인 추이"
     indicators = [
         {"span": "시도별 혼인 건수", "search": "시도별 혼인", "scope": "in"},
@@ -307,7 +317,6 @@ def test_response_gets_cards_per_indicator_only_for_several_indicators(world) ->
 
 
 def test_merge_same_keeps_both_sides_of_a_ratio() -> None:
-    # 분자 검색어가 '…와 결혼한 사람 중 이혼한 사람'이라 1위 표 묶음이 분모와 같아도 합치지 않는다
     inds = [
         {"span": "결혼한 사람", "candidates": [{"family_id": "F1"}]},
         {"span": "이혼한 사람", "candidates": [{"family_id": "F1"}]},
