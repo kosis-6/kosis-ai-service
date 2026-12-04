@@ -9,9 +9,9 @@ import pytest
 
 from app import main
 from app.core import db
-from app.services import log_redaction as redaction
-from app.services import log_retention, search_log, user_logs
-from app.services.log_redaction import mask, redact
+from app.services.observability import log_redaction as redaction
+from app.services.observability import log_retention, search_log, user_logs
+from app.services.observability.log_redaction import mask, redact
 
 
 @pytest.mark.parametrize(
