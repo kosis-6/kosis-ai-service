@@ -8,7 +8,10 @@ from fastapi.testclient import TestClient
 from app import main
 from app.core import stats_db
 from app.services import ask_session as s
-from app.services import dynamic_indicator, indicators, lookup, qa, table_guide
+from app.services import dynamic_indicator, indicators, lookup, qa
+from app.services.ask import chart_views, periods
+from app.services.ask import conditions as ask_conditions
+from app.services.retrieval import table_guide
 from tests.conftest import memory_turn_writer
 
 BASE = {
@@ -81,24 +84,26 @@ def names(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_add_region_keeps_trend_for_each_region() -> None:
-    c, changed = s.apply_changes(BASE, {"regions": {"op": "add", "value": "서울"}})
+    c, changed = ask_conditions.apply_changes(BASE, {"regions": {"op": "add", "value": "서울"}})
     assert c["regions"] == ["부산", "서울"] and c["type"] == "trend" and changed == {"regions"}
     assert (c["start_year"], c["end_year"]) == (2020, 2024)
     assert BASE["regions"] == ["부산"]
-    again, _ = s.apply_changes(c, {"regions": {"op": "add", "value": ["서울특별시"]}})
+    again, _ = ask_conditions.apply_changes(c, {"regions": {"op": "add", "value": ["서울특별시"]}})
     assert again["regions"] == ["부산", "서울"]
 
 
 def test_set_and_remove_region() -> None:
-    c, _ = s.apply_changes(BASE, {"regions": {"op": "set", "value": ["대구"]}})
+    c, _ = ask_conditions.apply_changes(BASE, {"regions": {"op": "set", "value": ["대구"]}})
     assert c["regions"] == ["대구"] and c["type"] == "trend"
-    two, _ = s.apply_changes(BASE, {"regions": {"op": "add", "value": ["서울"]}})
-    back, _ = s.apply_changes(two, {"regions": {"op": "remove", "value": ["부산광역시"]}})
+    two, _ = ask_conditions.apply_changes(BASE, {"regions": {"op": "add", "value": ["서울"]}})
+    back, _ = ask_conditions.apply_changes(
+        two, {"regions": {"op": "remove", "value": ["부산광역시"]}}
+    )
     assert back["regions"] == ["서울"] and back["type"] == "trend"
 
 
 def test_single_year_turns_trend_into_value_and_span_back() -> None:
-    one, changed = s.apply_changes(BASE, {"year": 2022})
+    one, changed = ask_conditions.apply_changes(BASE, {"year": 2022})
     assert (one["type"], one["year"], one["start_year"], one["end_year"]) == (
         "value",
         2022,
@@ -106,21 +111,21 @@ def test_single_year_turns_trend_into_value_and_span_back() -> None:
         None,
     )
     assert changed == {"period"}
-    span, _ = s.apply_changes(one, {"start_year": 2015})
+    span, _ = ask_conditions.apply_changes(one, {"start_year": 2015})
     assert (span["type"], span["start_year"], span["end_year"]) == ("trend", 2015, 2022)
 
 
 def test_rank_keeps_type_for_order_and_year_but_not_for_region() -> None:
     rank = {**BASE, "type": "rank", "regions": [], "start_year": None, "end_year": None, "top": 5}
-    c, changed = s.apply_changes(rank, {"ascending": True, "top": 3})
+    c, changed = ask_conditions.apply_changes(rank, {"ascending": True, "top": 3})
     assert (c["type"], c["ascending"], c["top"]) == ("rank", True, 3) and changed == {"view"}
-    assert s.apply_changes(rank, {"year": 2020})[0]["type"] == "rank"
-    there, _ = s.apply_changes(rank, {"regions": {"op": "set", "value": ["세종"]}})
+    assert ask_conditions.apply_changes(rank, {"year": 2020})[0]["type"] == "rank"
+    there, _ = ask_conditions.apply_changes(rank, {"regions": {"op": "set", "value": ["세종"]}})
     assert there["type"] == "value"
 
 
 def test_explicit_type_and_indicator_change() -> None:
-    c, changed = s.apply_changes(
+    c, changed = ask_conditions.apply_changes(
         {**BASE, "ages": [[20, 29]]}, {"indicator": "사망자 수", "type": "rank"}
     )
     assert c["indicator"] == "사망자 수" and c["type"] == "rank" and "ages" not in c
@@ -135,16 +140,19 @@ def test_bad_values_are_ignored() -> None:
         "type": "pie",
         "regions": {"op": "add", "value": []},
     }
-    c, changed = s.apply_changes(BASE, bad)
+    c, changed = ask_conditions.apply_changes(BASE, bad)
     assert c == BASE and changed == set()
 
 
 def test_sources_of_question() -> None:
     parsed = {**BASE, "sex": "계"}
-    assert s.sources_of("최근 5년 부산 출생아 수", parsed)["period"] == "user"
-    assert s.sources_of("부산 출생아 수", parsed)["period"] == "default"
-    assert s.sources_of("전국 합계출산율", {**parsed, "regions": []})["regions"] == "default"
-    assert s.sources_of("부산 여자 인구", {**parsed, "sex": "여"})["sex"] == "user"
+    assert ask_conditions.sources_of("최근 5년 부산 출생아 수", parsed)["period"] == "user"
+    assert ask_conditions.sources_of("부산 출생아 수", parsed)["period"] == "default"
+    assert (
+        ask_conditions.sources_of("전국 합계출산율", {**parsed, "regions": []})["regions"]
+        == "default"
+    )
+    assert ask_conditions.sources_of("부산 여자 인구", {**parsed, "sex": "여"})["sex"] == "user"
 
 
 def test_new_question_inherits_region_and_same_kind_period() -> None:
@@ -154,7 +162,8 @@ def test_new_question_inherits_region_and_same_kind_period() -> None:
     assert p["regions"] == ["부산"] and (p["start_year"], p["end_year"]) == (2020, 2024)
     assert src["regions"] == "inherited" and src["period"] == "inherited"
     assert (
-        s.inherited_notice(p, src) == "앞 질문의 조건을 이어받았습니다: 지역 부산, 기간 2020~2024년"
+        ask_conditions.inherited_notice(p, src)
+        == "앞 질문의 조건을 이어받았습니다: 지역 부산, 기간 2020~2024년"
     )
 
     value = {**new, "type": "value", "year": 2025, "start_year": None, "end_year": None}
@@ -204,17 +213,20 @@ def test_conditions_keep_the_period_actually_answered() -> None:
         "corrections": [],
     }
     series = [{"year": y, "value": 1} for y in range(2021, 2026)]
-    c = s.effective(parsed, {"status": "ok", "series": series})
+    c = ask_conditions.effective(parsed, {"status": "ok", "series": series})
     assert (c["start_year"], c["end_year"], c["year"]) == (2021, 2025, 2025)
     assert "asked" not in c and "corrections" not in c
-    assert s.effective({**BASE, "type": "value"}, {"status": "ok", "year": 2023})["year"] == 2023
-    failed = s.effective(parsed, {"status": "out_of_range"})
+    assert (
+        ask_conditions.effective({**BASE, "type": "value"}, {"status": "ok", "year": 2023})["year"]
+        == 2023
+    )
+    failed = ask_conditions.effective(parsed, {"status": "out_of_range"})
     assert failed["start_year"] == 2019 and failed["asked"] == {"recent": 5}
 
 
 def test_period_only_followup_keeps_an_implicit_national_value() -> None:
     previous = {**BASE, "type": "value", "regions": [], "ages": [[35, 39]], "year": 2025}
-    updated, changed = s.apply_changes(previous, {"year": 2024})
+    updated, changed = ask_conditions.apply_changes(previous, {"year": 2024})
     assert changed == {"period"}
     assert (updated["type"], updated["regions"], updated["ages"], updated["year"]) == (
         "value", [], [[35, 39]], 2024,
@@ -224,19 +236,19 @@ def test_period_only_followup_keeps_an_implicit_national_value() -> None:
 def test_applied_shows_both_years_of_regional_change() -> None:
     parsed = {**BASE, "type": "rank", "year": 2024, "regions": [], "sido": "경기도"}
     result = {"status": "ok", "year": 2024, "change_from": 2023, "ranking": []}
-    applied = s.applied(s.effective(parsed, result), USER)
+    applied = ask_conditions.applied(ask_conditions.effective(parsed, result), USER)
     assert next(row["value"] for row in applied if row["name"] == "기간") == "2023년 → 2024년"
 
 
 def test_applied_shows_conditions_with_source() -> None:
-    rows = s.applied(BASE, {**USER, "period": "inherited"})
+    rows = ask_conditions.applied(BASE, {**USER, "period": "inherited"})
     assert rows == [
         {"name": "지표", "value": "출생아 수", "source": "user"},
         {"name": "지역", "value": "부산", "source": "user"},
         {"name": "기간", "value": "2020~2024년", "source": "inherited"},
         {"name": "성별", "value": "계", "source": "default"},
     ]
-    assert s.applied({"type": "other"}, {}) == []
+    assert ask_conditions.applied({"type": "other"}, {}) == []
 
 
 def test_pick_region_reply() -> None:
@@ -246,7 +258,7 @@ def test_pick_region_reply() -> None:
     assert s.pick_region("2번", options) == "경기도 광주시"
     assert s.pick_region("광주", options) is None
     assert s.pick_region("서울 인구 알려줘", options) is None
-    c = s.replace_region({**BASE, "regions": ["서울", "광주"]}, "광주", "광주광역시")
+    c = ask_conditions.replace_region({**BASE, "regions": ["서울", "광주"]}, "광주", "광주광역시")
     assert c["regions"] == ["서울", "광주광역시"]
 
 
@@ -297,26 +309,29 @@ def test_pick_region_reply() -> None:
     ],
 )
 def test_chart_request(question, view) -> None:
-    assert s.chart_request(question) == view
+    assert chart_views.chart_request(question) == view
 
 
 def test_chart_shape_is_read_with_a_condition_change() -> None:
-    assert s.chart_shape("남자만 막대그래프로 보여줘") == "bar"
-    assert s.chart_shape("65세 이상만 표로") == "table"
-    assert s.chart_shape("남자만 보여줘") is None
+    assert chart_views.chart_shape("남자만 막대그래프로 보여줘") == "bar"
+    assert chart_views.chart_shape("65세 이상만 표로") == "table"
+    assert chart_views.chart_shape("남자만 보여줘") is None
 
 
 def test_crowded_line_chart_is_not_said_to_be_bars() -> None:
     """지역이 6개를 넘는 추이는 화면이 막대 없이 지역별 꺾은선으로 그린다: 막대로 바꿨다고
     답하면 화면과 어긋났다 (11/26 리뷰)"""
     seven = {"type": "line", "rows": [], "series": [f"지역{i}" for i in range(7)]}
-    chart, said = s.redraw(seven, "bar", "ok")
+    chart, said = chart_views.redraw(seven, "bar", "ok")
     assert chart["view"] == "line"
     assert said == (
         "7개 지역을 막대로 그리면 겹쳐 읽기 어렵습니다. 지역별 꺾은선 그래프로 보여 드립니다."
     )
     six = {**seven, "series": seven["series"][:6]}
-    assert s.redraw(six, "bar", "ok") == ({**six, "view": "bar"}, "막대그래프로 바꿨습니다.")
+    assert chart_views.redraw(six, "bar", "ok") == (
+        {**six, "view": "bar"},
+        "막대그래프로 바꿨습니다.",
+    )
 
 
 @pytest.mark.parametrize(
@@ -375,17 +390,20 @@ def test_crowded_line_chart_is_not_said_to_be_bars() -> None:
     ],
 )
 def test_redraw_shows_a_drawable_view(kind, view, shown, text) -> None:
-    chart, said = s.redraw({"type": kind, "rows": [], "view": "table"}, view, "ok")
+    chart, said = chart_views.redraw({"type": kind, "rows": [], "view": "table"}, view, "ok")
     assert chart["view"] == shown and said == text
 
 
 def test_chart_view_and_summary() -> None:
-    chart, said = s.redraw(None, "bar", "ok")
+    chart, said = chart_views.redraw(None, "bar", "ok")
     assert chart is None and said.startswith("직전 답은 값이 하나라 그래프로 그릴 수 없습니다.")
     # 지표마다 나눈 답에 차트가 없으면 단위나 모양이 다른 지표다. 표를 달라면 표로 말한다
-    _, said = s.redraw(None, "table", "ok", "indicator")
+    _, said = chart_views.redraw(None, "table", "ok", "indicator")
     assert "단위나 모양" in said and "한 표로" in said
-    assert s.redraw(None, "chart", "tables") == (None, "직전 답에는 그래프로 그릴 수치가 없습니다.")
+    assert chart_views.redraw(None, "chart", "tables") == (
+        None,
+        "직전 답에는 그래프로 그릴 수치가 없습니다.",
+    )
     assert s.summary_request("요약해줘") and s.summary_request("한 줄로 정리해 줘")
     for said in (
         "요약",
@@ -466,7 +484,7 @@ class Talk:
             }
         else:
             result = {"status": "ok", "value": 1}
-        text = f"{parsed.get('type')} {regions} {s.period_text(parsed)}"
+        text = f"{parsed.get('type')} {regions} {ask_conditions.period_text(parsed)}"
         return {
             "status": result["status"],
             "answer": f"{text}\n\n- 수치 목록",
@@ -723,10 +741,13 @@ def test_adding_a_province_keeps_its_district(monkeypatch: pytest.MonkeyPatch) -
     )
     before = {"indicator": "총인구", "regions": ["서울 마포구"], "year": 2023, "type": "value"}
     add = lambda *names: {"regions": {"op": "add", "value": list(names)}}  # noqa: E731
-    assert s.apply_changes(before, add("서울"))[0]["regions"] == ["서울 마포구", "서울"]
-    assert s.apply_changes(before, add("마포구"))[0]["regions"] == ["서울 마포구"]
+    assert ask_conditions.apply_changes(before, add("서울"))[0]["regions"] == [
+        "서울 마포구",
+        "서울",
+    ]
+    assert ask_conditions.apply_changes(before, add("마포구"))[0]["regions"] == ["서울 마포구"]
     seoul = {**before, "regions": ["서울"]}
-    assert s.apply_changes(seoul, add("서울특별시"))[0]["regions"] == ["서울"]
+    assert ask_conditions.apply_changes(seoul, add("서울특별시"))[0]["regions"] == ["서울"]
     # '서울 평균이랑 견줘 봐': 비교로 바꾸며 말한 지역을 변경 추출이 빠뜨리면 더한다
     added = s.compare_region_changes("서울 평균이랑 견줘 봐", before, {"type": "compare"})
     assert added == {"type": "compare", **add("서울")}
@@ -772,12 +793,12 @@ def test_latest_after_a_prediction_drops_the_prediction() -> None:
         "start_year": 2026,
         "end_year": 2035,
     }
-    after, changed = s.apply_changes(before, {"latest": True})
+    after, changed = ask_conditions.apply_changes(before, {"latest": True})
     assert "prediction" not in after and after["type"] == "value" and changed == {"period"}
     assert after["year"] is None and after["start_year"] is None and after["end_year"] is None
     assert after["regions"] == ["서울"] and after["indicator"] == "혼인 건수"
     out_of_range = {"indicator": "혼인 건수", "regions": ["서울"], "type": "value", "year": 2031}
-    assert s.apply_changes(out_of_range, {"latest": True})[0]["year"] is None
+    assert ask_conditions.apply_changes(out_of_range, {"latest": True})[0]["year"] is None
 
 
 def test_latest_after_a_prediction_keeps_place_without_llm(talk: Talk) -> None:
@@ -825,9 +846,9 @@ def test_new_indicator_after_a_why_question_is_a_value() -> None:
     """'요즘 왜 결혼을 늦게 해?'(원인 질문, 거절) 뒤 '그럼 혼인 건수라도': 원인 유형이 남아 다시
     거절했다"""
     before = {"indicator": "", "type": "causal", "regions": []}
-    after, _ = s.apply_changes(before, {"indicator": "출생아 수"})
+    after, _ = ask_conditions.apply_changes(before, {"indicator": "출생아 수"})
     assert after["type"] == "value" and after["indicator"] == "출생아 수"
-    trend = s.apply_changes(before, {"indicator": "출생아 수", "type": "trend"})[0]
+    trend = ask_conditions.apply_changes(before, {"indicator": "출생아 수", "type": "trend"})[0]
     assert trend["type"] == "trend"
 
 
@@ -847,12 +868,12 @@ def test_age_change_after_a_split_by_sex_keeps_both_sexes() -> None:
             "총인구": {"indicator": "총인구", "term": "총인구"},
         },
     }
-    after, changed = s.apply_changes(before, {"ages": [[65, None]]})
+    after, changed = ask_conditions.apply_changes(before, {"ages": [[65, None]]})
     assert after["split_sex"] is True and after["ages"] == [[65, None]] and changed == {"ages"}
     assert list(after["measure_conditions"]) == ["총인구"] and after["indicators"] == ["총인구"]
     assert s.measure_questions(after) == []
     # 나눠 보기가 아니면 성별 이름의 지표도 그대로 둔다
-    kept = s.apply_changes({**before, "split_sex": None}, {"ages": [[65, None]]})[0]
+    kept = ask_conditions.apply_changes({**before, "split_sex": None}, {"ages": [[65, None]]})[0]
     assert list(kept["measure_conditions"]) == ["남녀", "총인구"]
 
 
@@ -908,7 +929,7 @@ def test_there_after_a_ranking_keeps_rank_numbers_ties_and_trend() -> None:
 
 def test_age_change_is_applied_like_inheritance() -> None:
     before = {"indicator": "총인구", "term": "총인구", "type": "trend", "age_group": "고령"}
-    after, changed = s.apply_changes(before, {"ages": [[65, None]]})
+    after, changed = ask_conditions.apply_changes(before, {"ages": [[65, None]]})
     assert after["ages"] == [[65, None]] and "age_group" not in after
     assert after["term"] == "총인구" and after["type"] == "trend" and changed == {"ages"}
 
@@ -1036,7 +1057,7 @@ def test_new_question_with_a_chart_shape_keeps_the_shape(
     ],
 )
 def test_condition_part_drops_only_the_chart_words(said: str, condition: str) -> None:
-    assert s.condition_part(said) == condition
+    assert chart_views.condition_part(said) == condition
 
 
 def test_parse_delta_moves_a_chart_shape_out_of_the_changes() -> None:
@@ -1302,7 +1323,7 @@ def test_chart_request_after_a_table_path_answer(talk: Talk, said: str, view: st
     asked = len(talk.asked)
     res = talk.say(said)
     assert res["request_type"] == s.CHART and len(talk.asked) == asked and talk.extracted == []
-    expected_chart, expected_text = s.redraw(first.get("chart"), view, "ok")
+    expected_chart, expected_text = chart_views.redraw(first.get("chart"), view, "ok")
     assert res["status"] == "ok" and res["answer"] == expected_text
     assert res["chart"] == expected_chart
 
@@ -1599,15 +1620,19 @@ def test_new_question_without_indicator_inherits_it() -> None:
         "year": 2024,
     }
     question = "2015년부터 추이로 보여줘"
-    p, src = s.inherit(parsed, s.sources_of(question, parsed), prev, prev_sources, question)
+    p, src = s.inherit(
+        parsed, ask_conditions.sources_of(question, parsed), prev, prev_sources, question
+    )
     assert p["indicator"] == "고령인구 비율" and src["indicator"] == "inherited"
     assert p["regions"] == ["서울", "부산"] and p["start_year"] == 2015
     pets = {**parsed, "term": "반려동물", "indicator": "반려동물 가구"}
     q2 = "반려동물 키우는 집 추이"
-    p2, src2 = s.inherit(pets, s.sources_of(q2, pets), prev, prev_sources, q2)
+    p2, src2 = s.inherit(pets, ask_conditions.sources_of(q2, pets), prev, prev_sources, q2)
     assert p2["indicator"] == "반려동물 가구" and src2["indicator"] == "user"
     guessed = {**parsed, "indicator": "총인구", "term": None}
-    p3, _ = s.inherit(guessed, s.sources_of(question, guessed), prev, prev_sources, question)
+    p3, _ = s.inherit(
+        guessed, ask_conditions.sources_of(question, guessed), prev, prev_sources, question
+    )
     assert p3["indicator"] == "고령인구 비율"
 
 
@@ -1634,18 +1659,22 @@ def test_follow_year(question, year) -> None:
     from datetime import date
 
     value = {**BASE, "type": "value", "year": 2020, "start_year": None, "end_year": None}
-    assert s.follow_year(question, value, today=date(2026, 11, 12)) == year
+    assert periods.follow_year(question, value, today=date(2026, 11, 12)) == year
 
 
 def test_relative_year_overrides_hcx(talk: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(s, "follow_year", lambda q, c, today=None: 2025 if "작년" in q else None)
+    monkeypatch.setattr(
+        periods, "follow_year", lambda q, c, today=None: 2025 if "작년" in q else None
+    )
     talk.say("2020년 부산 출생아 수")
     res = talk.say("작년은?", request_type="change", changes={"year": 2021})
     assert res["parsed"]["year"] == 2025 and res["request_type"] == "change"
 
 
 def test_relative_year_keeps_hcx_new_question(talk: Talk, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(s, "follow_year", lambda q, c, today=None: 2025 if "작년" in q else None)
+    monkeypatch.setattr(
+        periods, "follow_year", lambda q, c, today=None: 2025 if "작년" in q else None
+    )
     talk.say("2020년 부산 출생아 수")
     res = talk.say("작년 대구에서 새로 생긴 아기네 집 몇 곳이야?", request_type="new")
     assert res["request_type"] == "new"
@@ -2054,13 +2083,13 @@ def test_follow_up_unit_word_with_one_province_is_a_ranking_inside_it() -> None:
     seoul = {"regions": {"op": "set", "value": ["서울"]}, "level": "구"}
     got = s.unit_scope_changes(seoul, rank)
     assert got == {"level": "시군구", "type": "rank", "sido": "서울", "within": None}
-    c, changed = s.apply_changes(rank, got)
+    c, changed = ask_conditions.apply_changes(rank, got)
     assert (c["type"], c["level"], c["sido"], c["regions"]) == ("rank", "시군구", "서울", [])
     # 값 하나를 본 뒤에 말해도 같다: 앞 질문의 지역은 지우고 순위로
     value = {**BASE, "type": "value"}
     got = s.unit_scope_changes({**seoul, "level": "구별"}, value)
     assert got["regions"] == {"op": "remove", "value": ["부산"]}
-    c, _ = s.apply_changes(value, got)
+    c, _ = ask_conditions.apply_changes(value, got)
     assert (c["type"], c["level"], c["sido"], c["regions"]) == ("rank", "시군구", "서울", [])
     # 단위만 말했거나 지역을 더한 변경은 단위만 표준 값으로 고친다
     assert s.unit_scope_changes({"level": "구"}, rank) == {"level": "시군구"}
@@ -2074,7 +2103,7 @@ def test_follow_up_unit_word_with_one_province_is_a_ranking_inside_it() -> None:
     for kind in ("trend", "value", "compare"):
         got = s.unit_scope_changes({**seoul, "type": kind}, value)
         assert got == {**seoul, "level": "시군구", "type": kind}
-        c, _ = s.apply_changes(value, got)
+        c, _ = ask_conditions.apply_changes(value, got)
         assert (c["type"], c["regions"], c.get("sido")) == (kind, ["서울"], None)
     assert s.unit_scope_changes({"level": "구", "type": "trend"}, rank, "서울 구별 추이") == {
         "level": "시군구",
@@ -2110,7 +2139,7 @@ def test_follow_up_rules_for_region_order_scope_and_period() -> None:
         ("그럼 5년으로 줄여줘", 5),
         ("7년치로", 7),
     ):
-        assert s.period_length_reply(said) and s.recent_years(said) == n, said
+        assert s.period_length_reply(said) and periods.recent_years(said) == n, said
     # 기간을 말하는 낱말이 없으면 줄여 말한 연도일 수 있다 ('24년으로 바꿔줘'는 2024년)
     for said in (
         "2015년으로",
@@ -2121,7 +2150,7 @@ def test_follow_up_rules_for_region_order_scope_and_period() -> None:
         "그럼 7년으로",
     ):
         assert not s.period_length_reply(said), said
-        assert s.recent_years(said) is None, said
+        assert periods.recent_years(said) is None, said
     for said, word in (("혼인도 알려줘", "혼인"), ("그럼 이혼은?", "이혼"), ("사망자도", "사망자")):
         assert s.said_other_subject(said) == word, said
     for said in (
@@ -2377,16 +2406,16 @@ def test_why_question_says_no_cause_and_repeats_the_summary(talk: Talk) -> None:
 
 def test_sex_that_the_data_does_not_split_is_told() -> None:
     result = {"status": "ok", "sex": "계", "value": 1}
-    assert s.sex_not_split({"sex": "남"}, result)
-    assert s.effective({"sex": "남", "type": "value"}, result)["sex"] == "계"
-    assert not s.sex_not_split({"sex": "남"}, {**result, "sex": "남"})
-    assert not s.sex_not_split({"sex": "계"}, result)
-    assert not s.sex_not_split({"sex": "남"}, {"status": "out_of_range"})
+    assert ask_conditions.sex_not_split({"sex": "남"}, result)
+    assert ask_conditions.effective({"sex": "남", "type": "value"}, result)["sex"] == "계"
+    assert not ask_conditions.sex_not_split({"sex": "남"}, {**result, "sex": "남"})
+    assert not ask_conditions.sex_not_split({"sex": "계"}, result)
+    assert not ask_conditions.sex_not_split({"sex": "남"}, {"status": "out_of_range"})
     split = {
         "status": "ok",
         "split": [{"status": "ok", "sex": "계"}, {"status": "ok", "sex": "남"}],
     }
-    assert not s.sex_not_split({"sex": "남"}, split)
+    assert not ask_conditions.sex_not_split({"sex": "남"}, split)
 
 
 def test_composition_view_request_changes_the_view_without_hcx(talk: Talk) -> None:
@@ -3046,7 +3075,7 @@ def test_table_search_uses_inherited_conditions(talk: Talk) -> None:
 
 
 def test_off_domain_question_is_refused_before_asking_region(talk: Talk, monkeypatch) -> None:
-    from app.services import search
+    from app.services.retrieval import search
 
     async def no_tables():
         return []
@@ -3061,8 +3090,8 @@ def test_sex_ratio_is_not_reported_as_unsplit_sex() -> None:
     spec = {"kind": "ratio", "fixed": {"sex": "여", "ages": None}}
     parsed = {"sex": "여", "dynamic_spec": spec}
     result = {"status": "ok", "value": 53.19, "sex": "계"}
-    assert not s.sex_not_split(parsed, result)
-    assert s.sex_not_split({"sex": "여"}, result)
+    assert not ask_conditions.sex_not_split(parsed, result)
+    assert ask_conditions.sex_not_split({"sex": "여"}, result)
 
 
 def test_changed_conditions_search_with_rebuilt_question(talk: Talk) -> None:
@@ -3142,9 +3171,9 @@ def test_with_demographics(term, conditions, expected):
 @pytest.mark.parametrize("term", ["남성 1인 가구", "남성1인가구"])
 def test_switching_to_all_sexes_removes_stale_filter_from_search(term):
     prev = {**ONE_PERSON, "term": term, "sex": "남"}
-    changed, _ = s.apply_changes(prev, {"sex": "계"})
+    changed, _ = ask_conditions.apply_changes(prev, {"sex": "계"})
     assert "남성" not in s.inherited_question(changed)
-    changed, _ = s.apply_changes(prev, {"sex": "여"})
+    changed, _ = ask_conditions.apply_changes(prev, {"sex": "여"})
     assert "남성" not in s.inherited_question(changed)
     assert "여성" in s.inherited_question(changed)
 
@@ -3196,7 +3225,9 @@ def test_age_only_follow_up_keeps_the_indicator(question, term) -> None:
         "grounded": None,
     }
     assert not s.names_indicator(question, parsed)
-    p, src = s.inherit(parsed, s.sources_of(question, parsed), prev, {**USER}, question)
+    p, src = s.inherit(
+        parsed, ask_conditions.sources_of(question, parsed), prev, {**USER}, question
+    )
     assert p["indicator"] == "미혼 비율" and src["indicator"] == "inherited"
     assert p["ages"] == [[20, 24]] and "age_group" not in p and p["term"] == "미혼 비율"
     assert p["regions"] == ["서울"] and p["grounded"] is True
@@ -3212,12 +3243,12 @@ def test_term_with_age_and_other_words_still_names_an_indicator() -> None:
 def test_recent_years_follow_up_is_counted_by_code() -> None:
     """이어 묻는 "최근 5년간 어떻게 변했어?"도 새 질문 경로처럼 자료 마지막 해를 포함한 N개 해
     (11/24 S-44, 전에는 HCX 변경 추출의 기본 기간 6개 해로 답했다)"""
-    assert s.recent_years("최근 5년간 어떻게 변했어?") == 5
-    assert s.recent_years("10년 동안은?") == 10
-    assert s.recent_years("2020년부터 5년간") is None  # 숫자 연도를 말했다
-    assert s.recent_years("작년은?") is None  # 한 해는 follow_year가 맡는다
+    assert periods.recent_years("최근 5년간 어떻게 변했어?") == 5
+    assert periods.recent_years("10년 동안은?") == 10
+    assert periods.recent_years("2020년부터 5년간") is None  # 숫자 연도를 말했다
+    assert periods.recent_years("작년은?") is None  # 한 해는 follow_year가 맡는다
     before = {**BASE, "type": "value", "asked": {"survey": "인구총조사"}}
-    c, changed = s.with_recent(before, set(), 5)
+    c, changed = ask_conditions.with_recent(before, set(), 5)
     assert c["type"] == "trend" and c["asked"] == {"survey": "인구총조사", "recent": 5}
     assert c["start_year"] is None and c["end_year"] is None and changed == {"period"}
     assert before["asked"] == {"survey": "인구총조사"}  # 앞 조건은 그대로
@@ -3274,7 +3305,7 @@ def test_verify_restate_falls_back_and_checks_indicator_and_period() -> None:
 
 def test_verify_restate_replaces_llm_year_with_code_relative_year(monkeypatch) -> None:
     # "작년은?"의 연도는 코드가 센다: LLM이 적은 2022년을 버리고 follow_year 의 값으로
-    monkeypatch.setattr(s, "follow_year", lambda q, c: 2025)
+    monkeypatch.setattr(periods, "follow_year", lambda q, c: 2025)
     cond = {"type": "value", "indicator": "혼인 건수", "regions": ["서울특별시"], "year": 2023}
     assert s.verify_restate(
         {"relation": "followup", "question": "2022년 서울 혼인 건수는?"}, cond, "작년은?"
@@ -3286,7 +3317,7 @@ def test_verify_restate_replaces_llm_year_with_code_relative_year(monkeypatch) -
 
 def test_verify_restate_keeps_recent_years_for_code(monkeypatch) -> None:
     # "최근 5년은?"의 기간은 코드가 센다: LLM이 적은 연도를 지우고 '최근 5년'을 앞에
-    monkeypatch.setattr(s, "recent_years", lambda q: 5)
+    monkeypatch.setattr(periods, "recent_years", lambda q: 5)
     cond = {"type": "value", "indicator": "고령인구 비율", "regions": ["전국"], "year": 2024}
     rel, q, note = s.verify_restate(
         {"relation": "followup", "question": "2023년부터 2020년까지 전국 고령인구 비율은?"},
@@ -3606,7 +3637,7 @@ def test_follow_up_keeps_user_specified_end_year(talk: Talk, monkeypatch, questi
 
 def test_verify_restate_does_not_repeat_recent_years(monkeypatch) -> None:
     # LLM이 이미 '최근 10년간'을 썼으면 앞에 다시 붙인 '최근 10년'과 겹치지 않게 지운다
-    monkeypatch.setattr(s, "recent_years", lambda q: 10)
+    monkeypatch.setattr(periods, "recent_years", lambda q: 10)
     cond = {"type": "trend", "indicator": "출생아 수", "regions": ["서울"]}
     rel, q, _ = s.verify_restate(
         {"relation": "followup", "question": "최근 10년간 서울 출생아 수 추이는?"},
@@ -3719,7 +3750,7 @@ def test_logged_in_talk_summary_is_text_not_report(
 
 
 def test_scatter_notice_when_last_result_has_no_chart() -> None:
-    chart, answer = s.redraw(None, "scatter", "ok")
+    chart, answer = chart_views.redraw(None, "scatter", "ok")
     assert chart is None
     assert answer.startswith("산점도는 여러 지역(4곳 이상)의 두 지표를 함께 본 결과에만 씁니다.")
     assert "값이 하나" in answer and "최근 5년 추이" in answer
@@ -4186,7 +4217,7 @@ def test_measure_question_does_not_inherit_the_previous_indicator() -> None:
     prev = {**BASE, "type": "value", "indicator": "출생아 수"}
     parsed = {"type": "value", "indicator": None, "term": None, "regions": [], "year": None}
     question = "개 키우는 가구 수"
-    sources = s.sources_of(question, parsed)
+    sources = ask_conditions.sources_of(question, parsed)
     p, _ = s.inherit(parsed, sources, prev, USER, question)
     assert p["indicator"] == "출생아 수"
     p, src = s.inherit(parsed, sources, prev, USER, question, subject="개 키우는 가구 수")
@@ -4242,7 +4273,7 @@ def test_inherited_question_names_every_split_indicator() -> None:
 def test_level_change_clears_the_old_scope(before, changes, within, sido) -> None:
     """'수원시 구별 …' → '시도별로는?': 앞 범위가 남아 수원시 구 순위가 다시 나왔다 (11/29 #261)"""
     base = {"type": "rank", "indicator": "총인구", "regions": [], "within": None, "sido": None}
-    out, _ = s.apply_changes({**base, **before}, changes)
+    out, _ = ask_conditions.apply_changes({**base, **before}, changes)
     assert (out["level"], out["within"], out["sido"]) == (changes["level"], within, sido)
 
 
@@ -4260,9 +4291,11 @@ def test_report_agent_state_survives_a_refusal_turn() -> None:
 def test_follow_up_keeps_the_year_a_latest_annual_answer_used() -> None:
     """'최신'을 그해 연간 값으로 답했으면 이어 묻는 말도 그해로 (월 값으로 답했으면 최신 그대로)"""
     latest = {**BASE, "type": "rank", "year": None, "asked": {"latest": True}}
-    annual = s.effective(latest, {"status": "ok", "year": 2025, "ranking": []})
+    annual = ask_conditions.effective(latest, {"status": "ok", "year": 2025, "ranking": []})
     assert annual["year"] == 2025 and annual["asked"]["latest"] is False
-    monthly = s.effective(latest, {"status": "ok", "year": 2026, "as_of": "2026년 10월 말"})
+    monthly = ask_conditions.effective(
+        latest, {"status": "ok", "year": 2026, "as_of": "2026년 10월 말"}
+    )
     assert monthly["asked"]["latest"] is True
 
 
@@ -4368,23 +4401,23 @@ def test_follow_up_naming_an_indicator_keeps_the_month(talk: Talk) -> None:
 def test_month_reply_changes_the_month_like_a_year_reply() -> None:
     """'12월은?' · '2026년 12월은?' · '상반기는?'은 달(과 연도)만 바꾸는 말이다. 다른 말이 섞이면
     규칙이 잡지 않는다 (변경 추출로)"""
-    assert s.month_reply("12월은?") == {"months_each": [[12, 12]]}
-    assert s.month_reply("2026년 12월은?") == {"months_each": [[12, 12]], "year": 2026}
-    assert s.month_reply("상반기로 보여줘") == {"months_each": [[1, 6]]}
-    assert s.month_reply("8~10월은?") == {"months_each": [[8, 10]]}
-    assert s.month_reply("부산 12월은?") is None
-    assert s.month_reply("2020년은?") is None
+    assert periods.month_reply("12월은?") == {"months_each": [[12, 12]]}
+    assert periods.month_reply("2026년 12월은?") == {"months_each": [[12, 12]], "year": 2026}
+    assert periods.month_reply("상반기로 보여줘") == {"months_each": [[1, 6]]}
+    assert periods.month_reply("8~10월은?") == {"months_each": [[8, 10]]}
+    assert periods.month_reply("부산 12월은?") is None
+    assert periods.month_reply("2020년은?") is None
     value = {**BASE, "type": "value", "start_year": None, "end_year": None, "year": 2026}
-    c, changed = s.apply_changes(
+    c, changed = ask_conditions.apply_changes(
         {**value, "months_each": [[9, 9]], "asked": {"latest": True}},
         {"months_each": [[12, 12]]},
     )
     assert c["months_each"] == [[12, 12]] and c["year"] == 2026 and "period" in changed
-    assert s.period_text(c) == "2026년 12월"
+    assert ask_conditions.period_text(c) == "2026년 12월"
     # 연월 범위('2024년 1월부터 2025년 3월까지') 뒤 '6월은?': 추이가 아니라 끝 연도의 6월
     dated = {**value, "type": "value", "start_year": 2024, "end_year": 2025, "year": 2025,
              "months": [1, 3], "dated_months": True}  # fmt: skip
-    c, _ = s.apply_changes(dated, {"months_each": [[6, 6]]})
+    c, _ = ask_conditions.apply_changes(dated, {"months_each": [[6, 6]]})
     assert c["type"] == "value" and (c["start_year"], c["end_year"], c["year"]) == (
         None,
         None,
@@ -4403,14 +4436,17 @@ def test_pairs_keep_through_follow_ups_that_do_not_change_region_or_period() -> 
         "regions": ["서울", "부산"],
         "pairs": [["서울", 2020], ["부산", 2025]],
     }
-    assert s.period_text(pairs) == "2020년(서울) · 2025년(부산)"
-    assert s.apply_changes(pairs, {"sex": "남"})[0]["pairs"] == pairs["pairs"]
-    assert "pairs" not in s.apply_changes(pairs, {"year": 2023})[0]
-    assert "pairs" not in s.apply_changes(pairs, {"regions": {"op": "set", "value": ["대구"]}})[0]
+    assert ask_conditions.period_text(pairs) == "2020년(서울) · 2025년(부산)"
+    assert ask_conditions.apply_changes(pairs, {"sex": "남"})[0]["pairs"] == pairs["pairs"]
+    assert "pairs" not in ask_conditions.apply_changes(pairs, {"year": 2023})[0]
+    assert (
+        "pairs"
+        not in ask_conditions.apply_changes(pairs, {"regions": {"op": "set", "value": ["대구"]}})[0]
+    )
     # 지역을 빼거나 더하면 남은 지역은 제 해를 지킨다 (더한 지역은 묶음의 가장 최근 해)
-    left = s.apply_changes(pairs, {"regions": {"op": "remove", "value": ["부산"]}})[0]
+    left = ask_conditions.apply_changes(pairs, {"regions": {"op": "remove", "value": ["부산"]}})[0]
     assert left["regions"] == ["서울"] and left["year"] == 2020 and "pairs" not in left
-    more = s.apply_changes(pairs, {"regions": {"op": "add", "value": ["대구"]}})[0]
+    more = ask_conditions.apply_changes(pairs, {"regions": {"op": "add", "value": ["대구"]}})[0]
     assert more["pairs"] == [["서울", 2020], ["부산", 2025], ["대구", 2025]]
     new = {**pairs, "indicator": "사망자 수", "regions": [], "year": None, "pairs": None}
     plain = {"indicator": "user", "regions": "default", "period": "default", "sex": "default"}
@@ -4429,9 +4465,11 @@ def test_removing_a_region_preserves_different_months_of_the_same_year() -> None
         "regions": ["서울", "부산", "대구"],
         "pairs": pairs,
     }
-    out, _ = s.apply_changes(conditions, {"regions": {"op": "remove", "value": ["대구"]}})
+    out, _ = ask_conditions.apply_changes(
+        conditions, {"regions": {"op": "remove", "value": ["대구"]}}
+    )
     assert out["year"] == 2024 and out["pairs"] == pairs[:2]
-    assert s.period_text(out) == "2024년 3월(서울) · 2024년 5월(부산)"
+    assert ask_conditions.period_text(out) == "2024년 3월(서울) · 2024년 5월(부산)"
 
 
 def test_full_ascending_rank_preserves_order_when_rebuilding_the_question() -> None:
@@ -4456,11 +4494,11 @@ def test_rank_or_trend_follow_up_does_not_take_the_pairs(kind: str) -> None:
     plain = {"indicator": "user", "regions": "default", "period": "default", "sex": "default"}
     p, _ = s.inherit(asked, plain, pairs, USER)
     assert p["type"] == kind and not p.get("pairs")
-    changed, _ = s.apply_changes(pairs, {"type": kind})
+    changed, _ = ask_conditions.apply_changes(pairs, {"type": kind})
     assert changed["type"] == kind and "pairs" not in changed
-    assert "pairs" not in s.with_recent(pairs, set(), 5)[0]
+    assert "pairs" not in ask_conditions.with_recent(pairs, set(), 5)[0]
     # 바꾸는 말이 유형 없이 지역 단위만 바꿔도('시도별 출생아 수') 묶음은 맞지 않는다
-    changed, _ = s.apply_changes(pairs, {"indicator": "출생아 수", "level": "시군구"})
+    changed, _ = ask_conditions.apply_changes(pairs, {"indicator": "출생아 수", "level": "시군구"})
     assert "pairs" not in changed
 
 
@@ -4468,7 +4506,7 @@ def test_age_change_drops_the_birth_year() -> None:
     """'1990년생 서울 인구' → '20대는?': 출생 연도가 남아 33세로 다시 계산했다 (11/29 #250)"""
     born = {"expr": "1990년생", "spans": [[1990, 1990]]}
     base = {"type": "value", "indicator": "총인구", "ages": [[33, 33]], "born": born}
-    out, changed = s.apply_changes(base, {"ages": [[20, 29]]})
+    out, changed = ask_conditions.apply_changes(base, {"ages": [[20, 29]]})
     assert out["ages"] == [[20, 29]] and "born" not in out and "ages" in changed
 
 
@@ -4620,7 +4658,7 @@ def test_unknown_town_goes_on_to_table_search() -> None:
     ],
 )
 def test_chart_request_tells_bar_kinds_apart(question, view) -> None:
-    assert s.chart_request(question) == view
+    assert chart_views.chart_request(question) == view
 
 
 def _pair_tables(monkeypatch: pytest.MonkeyPatch) -> list:
