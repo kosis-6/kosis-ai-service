@@ -47,7 +47,14 @@ TOUCH = text(
 
 
 async def touch(session_id: str, user_id: int, question: str, conn=None) -> None:
-    """대화 목록에 올리거나 갱신. conn이 있으면 그 트랜잭션 안에서 (한 턴의 저장을 함께 묶는다)"""
+    """대화 목록에 올리거나 갱신한다.
+
+    Args:
+        session_id: 대화 세션 ID.
+        user_id: 로그인한 사용자 ID.
+        question: 이번 질문.
+        conn: 한 턴의 저장을 묶는 트랜잭션. 없으면 새로 연다.
+    """
     params = {"sid": session_id, "uid": user_id, "title": title_of(question)}
     if conn is not None:
         await conn.execute(TOUCH, params)
@@ -124,7 +131,6 @@ async def detail(user_id: int, session_id: str) -> dict[str, Any] | None:
     for t in turns:
         response = t["response"] or {"answer": t["answer"]}
         if response.get("reportable") or response.get("chart"):
-            # 다시 연 답에서도 보고서에 담거나 차트 보기를 저장할 수 있게 한다
             response = {**response, "turn_id": t["id"]}
         items.append(
             {
@@ -164,7 +170,6 @@ async def chart_view(user_id: int, session_id: str, turn_no: int, last: dict) ->
         query += " and id = :tid"
         params["tid"] = turn_id
     else:
-        # 턴 ID를 기록하기 전의 대화는 보기 설정을 뺀 차트로 원본 턴을 찾는다.
         params.update(turn_no=turn_no, chart=json.dumps(redact(last["chart"]), ensure_ascii=False))
         query += (
             " and turn_no <= :turn_no"
@@ -176,9 +181,13 @@ async def chart_view(user_id: int, session_id: str, turn_no: int, last: dict) ->
 
 
 async def set_chart_view(user_id: int, session_id: str, turn_id: int, view: str) -> str:
-    """화면에서 바꾼 차트 모양(꺾은선 · 막대 · 표)을 그 답에 남긴다 → "ok" · "missing" · "unfit".
-    보고서는 이 답(chat_turns.response)을 복사해 만들어서, 남기지 않으면 말로 만든 보고서
-    ('보고서 만들어줘' · 제안 칩 · '보고서로 정리해줘')와 다시 연 대화가 처음 모양으로 돌아갔다"""
+    """화면에서 바꾼 차트 모양을 그 답에 저장한다.
+
+    보고서와 다시 연 대화가 저장한 답을 쓰므로, 남기지 않으면 처음 모양으로 돌아간다.
+
+    Returns:
+        "ok", "missing"(답이 없음), "unfit"(그 모양으로 그릴 수 없음) 중 하나.
+    """
     from app.core.db import engine
     from app.services.presentation import charts
 

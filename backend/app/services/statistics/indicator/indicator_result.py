@@ -15,7 +15,10 @@ from app.services.statistics.indicator import (
 
 
 def times_text(name: str, value) -> str:
-    """100명당 지표의 배수 문장 (INDICATORS 의 times). 없으면 빈 문자열"""
+    """100명당 지표의 배수 문장 (INDICATORS 의 times).
+
+    없으면 빈 문자열.
+    """
     times = indicators.INDICATORS.get(name, {}).get("times")
     if not times or value is None:
         return ""
@@ -114,7 +117,6 @@ def _display(reg):
     if reg["kind"] in ("전국", "시도") or not reg.get("sido_name"):
         return name
     if name == indicator_regions._base_name(reg["sido_name"]):
-        # 시도와 이름이 같은 기초 단위(세종특별자치시 36110)는 한 번만
         return name
     if reg["kind"] == "일반구":
         city = indicators._rows(
@@ -196,9 +198,6 @@ def _check(name, ind, reg, y0, y1, *, monthly_available=None):
             reason=indicators._out_of_range_reason(lo, hi, ind),
             available_years=[lo, hi],
         )
-        # 장래추계 대안은 끝만 미래로 넘을 때만: 시작이 수록 기간보다 앞서면('2000년부터 지금까지')
-        # 미래 값이 물은 것이 아니라 그 앞 해가 없는 것이다. 그때는 대안을 붙이지 않아 앞 해가 있는
-        # 통계표를 찾게 둔다 (11/30 #291 S-21: '2000년과 최근'이 2026년 장래추계로 답했다)
         projected = indicator_groups.projection_code(name, ind) is not None
         if y1 > hi and y0 >= lo and reg["kind"] in ("전국", "시도") and projected:
             proj = indicators.projection(name, reg["region_code"], y1)

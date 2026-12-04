@@ -12,8 +12,10 @@ from app.services.statistics import indicators
 
 
 def _allowed_numbers(title: str, purpose: str | None, items: list[dict], cmp: dict) -> set[str]:
-    """문장에 직접 써도 되는 숫자: 결과의 이름 · 조건 · 비교 뜻에 있는 숫자. 제목 · 목적은 연도만
-    (제목의 숫자로 LLM 문장의 같은 숫자가 통과하지 않게)"""
+    """문장에 직접 써도 되는 숫자: 결과의 이름 · 조건 · 비교 뜻에 있는 숫자.
+
+    제목 · 목적은 연도만 (제목의 숫자로 LLM 문장의 같은 숫자가 통과하지 않게).
+    """
     words = [" ".join(report_writer.YEAR_ONLY.findall(f"{title} {purpose or ''}"))]
     for it in items:
         f = it["figure"]
@@ -39,9 +41,10 @@ def _num(value: float, unit: str) -> str:
 
 
 def _series_statement(it: dict, d: dict) -> dict | None:
-    """추이 결과 하나: 처음 → 끝 증감과 시점별 값.
-    대표 값({rN.value})은 마지막 시점 값뿐이다. LLM이 '처음~끝 구간의 값'처럼 쓰지 않게
-    코드가 쓴다"""
+    """추이 하나의 처음과 끝 증감, 시점별 값을 문장으로 쓴다.
+
+    대표 값은 마지막 시점의 값뿐이라 구간 설명은 LLM이 아니라 코드가 쓴다.
+    """
     f = it["figure"]
     unit = f.get("unit") or ""
     rows = [r for r in f.get("rows") or [] if r.get("value") is not None]
@@ -65,8 +68,10 @@ def _series_statement(it: dict, d: dict) -> dict | None:
 
 
 def _gap_statement(by_id: dict, d: dict) -> dict:
-    """지역 · 성별 하나만 다른 두 결과의 차이: 어느 쪽이 큰지와 두 값을 코드가 쓴다
-    ('2024년 총인구는 서울특별시가 부산광역시보다 6,097,447명 많습니다 (서울특별시 …, 부산 …)')"""
+    """지역이나 성별 하나만 다른 두 결과의 차이를 문장으로 쓴다.
+
+    '2024년 총인구는 서울특별시가 부산광역시보다 6,097,447명 많습니다'처럼 큰 쪽과 두 값을 적는다.
+    """
     a, b = (by_id[i] for i in d["of"])
     ca, cb = a["figure"].get("conditions") or {}, b["figure"].get("conditions") or {}
     key = "region" if ca.get("region") != cb.get("region") else "sex"
@@ -76,7 +81,7 @@ def _gap_statement(by_id: dict, d: dict) -> dict:
 
     when, rows = ca.get("period"), a["figure"].get("rows") or []
     if a["figure"].get("kind") == "series" and rows:
-        when = rows[-1]["label"]  # 추이끼리는 마지막 시점의 값을 견준 것이다
+        when = rows[-1]["label"]
     common = figure_mod.name_of(
         when,
         None if key == "region" else ca.get("region"),
@@ -105,7 +110,10 @@ def _gap_statement(by_id: dict, d: dict) -> dict:
 
 
 def _change_statements(items: list[dict], cmp: dict) -> dict[str, dict]:
-    """두 시점과 해당 수치, 증감 방향을 한 단위로 렌더링한다. 추이 결과 하나의 변화도 같다"""
+    """두 시점과 해당 수치, 증감 방향을 한 단위로 렌더링한다.
+
+    추이 결과 하나의 변화도 같다.
+    """
     figures = {it["id"]: it["figure"] for it in items}
     by_id = {it["id"]: it for it in items}
     statements = {}
@@ -142,7 +150,11 @@ def _change_statements(items: list[dict], cmp: dict) -> dict[str, dict]:
 def check(
     out: dict | None, items: list[dict], cmp: dict, allowed: set[str]
 ) -> tuple[dict[str, list[dict]], list[str], list[dict]]:
-    """(쓸 문장, 다시 쓰게 할 문제, 버린 문장)"""
+    """LLM이 쓴 문장을 결과와 견줘 쓸 것과 버릴 것을 가른다.
+
+    Returns:
+        구역마다의 쓸 문장, 다시 쓰게 할 문제, 버린 문장.
+    """
     if not isinstance(out, dict):
         return {section: [] for section in report_writer.SECTIONS}, ["JSON을 읽지 못했습니다."], []
     by_id = {it["id"]: it for it in items}
@@ -157,16 +169,12 @@ def check(
     }
     statements = _change_statements(items, cmp)
     change_pairs = {d["id"]: set(d["of"]) for d in cmp["derived"] if d["kind"] == "change"}
-    # 추이 결과의 값({rN.value})은 마지막 시점 값뿐이다.
-    # 그 결과를 근거로 단 문장은 코드 추이 문장으로 바꾼다
     series_of = {
         d["of"][0]: d["id"]
         for d in cmp["derived"]
         if d["kind"] == "series_change" and d["id"] in statements
     }
     used_statements: set[str] = set()
-    # 값이 여럿인 결과(순위 · 비교 · 구성비)의 문장도 코드가 쓴다: 모델은 값을 받지 않아
-    # '순위 결과입니다'처럼 내용 없는 문장만 쓴다
     insides = {
         i: text
         for i, it in by_id.items()
@@ -198,7 +206,6 @@ def check(
                 refs & statements.keys()
             )
             statement_ids.update(key for key, pair in change_pairs.items() if pair <= refs)
-            # 추이 결과를 근거로 단 문장 (지역 · 성별 차이(gap)를 함께 단 문장은 원래 검사로)
             gaps = {d["id"] for d in cmp["derived"] if d["kind"] == "gap"}
             if not refs & (known - set(by_id) - (statements.keys() - gaps)):
                 statement_ids.update(series_of[r] for r in refs if r in series_of)
@@ -207,7 +214,6 @@ def check(
                     bad(text, "한 문장에는 확인된 시점 비교 {cN.statement} 하나만 쓰세요.")
                     continue
                 (key,) = statement_ids
-                # 시점 비교를 특정할 수 있으면 모델이 쓴 문장 전체를 계산 결과로 교체한다.
                 if key not in used_statements:
                     kept[section].append(statements[key])
                     used_statements.add(key)
@@ -273,7 +279,6 @@ def check(
                 continue
             kept[section].append({"text": text, "refs": sorted(refs)})
     told = {u for x in kept["summary"] for u in report_writer.PLACEHOLDER.findall(x["text"])}
-    # 요약에서 값을 말한 결과 하나를 분석에서 다시 소개하는 문장은 뺀다
     kept["analysis"] = [
         x for x in kept["analysis"] if len(x["refs"]) > 1 or not set(x["refs"]) <= told
     ]
@@ -309,8 +314,11 @@ def _named_regions(text: str) -> set[str]:
 
 
 def _other_result(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | None:
-    """{rN.value}를 쓴 문장이 그 결과가 아닌 다른 결과의 연도 · 지역을 말하는가
-    (r1이 '2025년 서울'인데 '2020년 부산 인구는 {r1.value}')"""
+    """값을 쓴 문장이 그 결과가 아닌 다른 결과의 연도나 지역을 말하는지 본다.
+
+    Returns:
+        잘못 말한 연도나 지역. 없으면 None.
+    """
     used = {u for u in report_writer.PLACEHOLDER.findall(text) if u in by_id}
     if not used:
         return None
@@ -348,10 +356,13 @@ def _other_result(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | No
 
 
 def _misbound(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | None:
-    """결과가 둘 이상 걸린 문장에서 값마다 그 결과의 시점 · 지역을 붙였는가. 글로 쓴 지역 · 연도는
-    어느 값의 것인지 코드가 알 수 없어 ('서울 {r2.value}, 부산 {r1.value}') 쓰지 않고,
-    값은 같은 번호의 주어 자리표시자 뒤에 쓴다 ('{r1.subject}는 {r1.value}, {r2.subject}는
-    {r2.value}'). 결과가 하나뿐인 문장은 _other_result 가 그 결과의 지역 · 연도인지 본다"""
+    """결과가 둘 이상 걸린 문장에서 값마다 그 결과의 시점 · 지역을 붙였는가.
+
+    글로 쓴 지역 · 연도는 어느 값의 것인지 코드가 알 수 없어 ('서울 {r2.value}, 부산 {r1.value}')
+    쓰지 않고, 값은 같은 번호의 주어 자리표시자 뒤에 쓴다 ('{r1.subject}는 {r1.value},
+    {r2.subject}는 {r2.value}'). 결과가 하나뿐인 문장은 _other_result 가 그 결과의 지역 · 연도인지
+    본다.
+    """
     of = {d["id"]: set(d["of"]) for d in cmp["derived"]}
     results = {r for r in refs if r in by_id} | {r for c in refs & of.keys() for r in of[c]}
     if len(results) < 2 or not report_writer.PLACEHOLDER.search(text):
@@ -379,7 +390,7 @@ def _misbound(text: str, refs: set[str], by_id: dict, cmp: dict) -> str | None:
 
 
 def _wrong_direction(text: str, refs: set[str], cmp: dict) -> str | None:
-    """추이 결과의 방향과 반대 말을 썼으면 그 id"""
+    """추이 결과의 방향과 반대 말을 썼으면 그 id."""
     plain = report_writer.PLACEHOLDER.sub("", text)
     up, down = bool(report_writer.UP.search(plain)), bool(report_writer.DOWN.search(plain))
     for d in cmp["derived"]:
@@ -393,7 +404,7 @@ def _wrong_direction(text: str, refs: set[str], cmp: dict) -> str | None:
 
 
 def unvalued(kept: dict[str, list[dict]], items: list[dict]) -> list[str]:
-    """값이 있는데 어느 문장에도 그 값({rN.value})이 나오지 않은 결과"""
+    """값이 있는데 어느 문장에도 그 값({rN.value})이 나오지 않은 결과."""
     shown = {
         u
         for sec in kept.values()

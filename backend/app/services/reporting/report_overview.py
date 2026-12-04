@@ -1,4 +1,4 @@
-"""보고서 전체를 묶는 내용: 제목 · 개요 · 전체 요약 · 비교 그래프
+"""보고서 전체를 묶는 내용: 제목 · 개요 · 전체 요약 · 비교 그래프.
 
 결과마다의 문장은 report_writer가 쓴다. 여기서는 담긴 결과를 함께 놓고 볼 때 알 수 있는 것
 (무엇을 다뤘는지, 무엇이 늘고 줄었는지, 어디가 크고 작은지)을 계산된 값만으로 쓴다.
@@ -11,10 +11,9 @@ from app.services.language.josa import josa, ro
 from app.services.presentation import charts, figure
 from app.services.reporting import report_compare
 
-DEFAULT_TITLE = "통계 분석 보고서"  # 사용자가 제목을 정하지 않은 보고서
+DEFAULT_TITLE = "통계 분석 보고서"
 YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
-SHOWN = 3  # 이름을 다 적는 개수 (넘으면 '외 N개')
-# 많고 적음으로 말하는 단위 (그 밖은 높고 낮음)
+SHOWN = 3
 COUNT_UNITS = ("명", "가구", "건", "개", "곳", "세대", "호", "쌍", "천명", "만명")
 
 
@@ -39,7 +38,7 @@ def _and(names: list[str]) -> str:
 
 
 def _indicator(it: dict) -> str:
-    """성별 · 연령까지 넣은 지표 이름 ('여성 1인 가구')"""
+    """성별 · 연령까지 넣은 지표 이름 ('여성 1인 가구')."""
     c = _cond(it)
     return figure.name_of(
         None, None, c.get("sex"), c.get("ages"), it["figure"].get("indicator") or ""
@@ -60,7 +59,7 @@ def _regions(items: list[dict]) -> list[str]:
             out.append(region)
     out = _unique(out)
     if "전국" in out:
-        out = [r for r in out if not r.startswith("전국 ")]  # '전국'과 '전국 시도'는 같은 범위다
+        out = [r for r in out if not r.startswith("전국 ")]
     return out
 
 
@@ -75,7 +74,7 @@ def _years(items: list[dict]) -> str:
 
 
 def title_of(items: list[dict]) -> str:
-    """담긴 결과에서 정한 제목 ('서울특별시 총인구와 합계출산율 통계 보고서')"""
+    """담긴 결과에서 정한 제목 ('서울특별시 총인구와 합계출산율 통계 보고서')."""
     names = _unique([_indicator(it) for it in items])
     if not names:
         return DEFAULT_TITLE
@@ -84,13 +83,12 @@ def title_of(items: list[dict]) -> str:
         what = _and(names)
     else:
         what = " · ".join(names) if len(names) <= SHOWN else f"{names[0]} 등 {len(names)}개 지표"
-    # 지역도 지표도 여럿이면 지표만 말한다 (지역은 개요에 있다)
     where = " · ".join(regions) if len(regions) <= (SHOWN if len(names) <= 2 else 1) else ""
     return f"{where} {what} 통계 보고서".strip()
 
 
 def scope_of(items: list[dict]) -> list[dict[str, str]]:
-    """개요: 이 보고서가 다룬 지역 · 기간 · 지표 · 자료"""
+    """개요: 이 보고서가 다룬 지역 · 기간 · 지표 · 자료."""
     sources = _unique([s.get("name") for it in items for s in it["snapshot"].get("sources") or []])
     rows = [
         ("대상 지역", _listed(_regions(items), "곳")),
@@ -102,7 +100,7 @@ def scope_of(items: list[dict]) -> list[dict[str, str]]:
 
 
 def _points(items: list[dict]) -> list[dict]:
-    """결과마다 한 시점의 값: 값 하나면 그 값, 추이면 마지막 해의 값"""
+    """결과마다 한 시점의 값: 값 하나면 그 값, 추이면 마지막 해의 값."""
     out = []
     for it in items:
         f, c = it["figure"], _cond(it)
@@ -119,17 +117,17 @@ def _text(it: dict, value: float) -> str:
 
 
 def _more(unit: str | None, big: bool) -> str:
-    """'많' · '적' · '높' · '낮': 뒤에 '고' · '습니다'를 붙인다"""
+    """'많' · '적' · '높' · '낮': 뒤에 '고' · '습니다'를 붙인다."""
     if (unit or "") in COUNT_UNITS:
         return "많" if big else "적"
     return "높" if big else "낮"
 
 
-# ---- 변화 ---------------------------------------------------------------------------------
-
-
 def _changes(items: list[dict], cmp: dict) -> list[dict]:
-    """추이 · 두 시점의 변화. 같은 지표 · 지역의 시점이 여럿이면 처음과 끝만 본다"""
+    """추이 · 두 시점의 변화.
+
+    같은 지표 · 지역의 시점이 여럿이면 처음과 끝만 본다.
+    """
     by_id = {it["id"]: it for it in items}
     found: dict[tuple, dict] = {}
     for d in cmp["derived"]:
@@ -239,11 +237,8 @@ def _line(text: str, found: list[dict]) -> dict:
     return {"text": text, "refs": list(dict.fromkeys(refs))}
 
 
-# ---- 지역끼리 -------------------------------------------------------------------------------
-
-
 def _places(points: list[dict]) -> tuple[list[dict], set[str]]:
-    """같은 지표 · 같은 시점의 값을 지역끼리 견준 문장과, 그 문장이 값을 말한 결과"""
+    """같은 지표 · 같은 시점의 값을 지역끼리 견준 문장과, 그 문장이 값을 말한 결과."""
     groups: dict[tuple, dict[str, dict]] = {}
     for p in points:
         if p["region"]:
@@ -288,11 +283,8 @@ def _places(points: list[dict]) -> tuple[list[dict], set[str]]:
     return lines, said
 
 
-# ---- 결과 하나가 여러 값을 담은 것 -------------------------------------------------------------
-
-
 def inside(it: dict) -> str | None:
-    """지역 비교 · 순위 · 구성비처럼 값이 여럿인 결과에서 가장 큰 것과 작은 것"""
+    """지역 비교 · 순위 · 구성비처럼 값이 여럿인 결과에서 가장 큰 것과 작은 것."""
     f = it["figure"]
     rows = [r for r in f.get("rows") or [] if r.get("value") is not None]
     if f.get("kind") not in ("compare", "ranking", "parts") or len(rows) < 2:
@@ -302,7 +294,7 @@ def inside(it: dict) -> str | None:
     top, low = max(rows, key=lambda r: r["value"]), min(rows, key=lambda r: r["value"])
     over = None if f["kind"] == "ranking" and not f.get("axis") else c.get("region")
     if over and all(r["label"] in over for r in rows):
-        over = None  # 견준 지역 이름을 이어 붙인 것
+        over = None
     lead = " ".join(x for x in (c.get("period"), over) if x)
     name = f"{lead} {name}".strip()
 
@@ -314,7 +306,6 @@ def inside(it: dict) -> str | None:
     if f["kind"] == "ranking":
         first = rows[0]
         what = f.get("axis") or "곳"
-        # 순위에는 앞의 몇 곳만 있을 수 있어 1위만 말한다
         how = _more(unit, first["value"] >= rows[-1]["value"])
         how = {"많": "많은", "적": "적은", "높": "높은", "낮": "낮은"}[how]
         return f"{josa(name, '이가')} 가장 {how} {josa(what, '은는')} {side(first)}입니다."
@@ -332,7 +323,10 @@ def inside(it: dict) -> str | None:
 
 
 def overview(items: list[dict], cmp: dict) -> list[dict]:
-    """전체 요약 문단의 문장들: 다룬 범위 → 변화 → 지역 차이 → 결과 안의 특징 → 남은 값"""
+    """보고서 전체 요약 문단의 문장을 만든다.
+
+    다룬 범위, 변화, 지역 차이, 결과 안의 특징, 남은 값 순으로 쓴다.
+    """
     names = _unique([_indicator(it) for it in items])
     regions = _regions(items)
     when = _years(items)
@@ -356,7 +350,6 @@ def overview(items: list[dict], cmp: dict) -> list[dict]:
         if text := inside(it):
             lines.append({"text": text, "refs": [it["id"]]})
             told.add(it["id"])
-    # 변화 문장이 여럿을 묶어 말하면 값은 적지 않는다. 그 값은 결과별 내용에 있다
     told |= {i for c in changes for i in c["d"]["of"]}
     rest = [it for it in items if it["id"] not in told and it["figure"].get("value") is not None]
     for at in range(0, len(rest), SHOWN):
@@ -370,12 +363,11 @@ def overview(items: list[dict], cmp: dict) -> list[dict]:
     return lines
 
 
-# ---- 비교 그래프 ----------------------------------------------------------------------------
-
-
 def comparison_charts(items: list[dict]) -> list[dict[str, Any]]:
     """따로 물은 결과를 한 그래프에 모은 것: 같은 지표를 지역 · 성별 · 시점만 바꿔 물었을 때.
-    값 하나씩이면 막대, 추이끼리면 겹친 꺾은선"""
+
+    값 하나씩이면 막대, 추이끼리면 겹친 꺾은선.
+    """
     groups: dict[tuple, list[dict]] = {}
     for it in items:
         f = it["figure"]
@@ -441,7 +433,7 @@ def _lines(group: list[dict], labels: list[str], title: str) -> dict | None:
         for r in it["figure"].get("rows") or []:
             year = YEAR.findall(r["label"])
             if len(year) != 1 or year[0] in found:
-                return None  # 달 단위처럼 해로 맞출 수 없는 추이
+                return None
             found[year[0]] = r.get("value")
         series.append(found)
     years = sorted({y for s in series for y in s})

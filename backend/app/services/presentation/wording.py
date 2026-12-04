@@ -49,7 +49,6 @@ def _value_text(r):
     meaning = _meaning(r["indicator"], r["value"])
     value = _val(r["value"], unit, full=not meaning)
     if inline := r.get("formula_inline"):
-        # 물은 말로 이름 붙인 비율: 무엇을 나눴는지 값 바로 뒤에 (multi_indicator._two)
         value = f"{value}({inline})"
     text = f"{_when(r)} {r['region']}의 {_josa(name, '은는')} {value}입니다." + meaning
     if stage := r.get("stage"):
@@ -64,7 +63,6 @@ def _value_text(r):
 
 def _projection_text(r):
     if "values" in r:
-        # 여러 지역의 추계값 비교 (indicators._with_projection_compare)
         return (
             f"{_compare_text(r)} 장래인구추계({r['scenario']}) 값으로, "
             "실제 통계가 아닌 추계값입니다."
@@ -88,7 +86,10 @@ COUNTED_IN = ("명", "건", "가구", "세대", "쌍")
 
 
 def _is_count(r):
-    """많고 적음으로 말할 값인가. 단위가 '명'이어도 평균(세대당 인구)은 높고 낮음으로 말한다"""
+    """많고 적음으로 말할 값인가.
+
+    단위가 '명'이어도 평균(세대당 인구)은 높고 낮음으로 말한다.
+    """
     return r.get("unit") in COUNTED_IN and r.get("kind", "count") == "count"
 
 
@@ -131,12 +132,12 @@ def _compare_text(r):
 
 
 def cond_before(cond: str) -> str:
-    """조건 글을 지역 앞에 붙는 꼴로 ('30% 이상' → '30% 이상인', '전국보다 높은'은 그대로)"""
+    """조건 글을 지역 앞에 붙는 꼴로 바꾼다('30% 이상'은 '30% 이상인')."""
     return cond if cond.endswith(("은", "는")) else f"{cond}인"
 
 
 def _filtered_text(r):
-    """복합 질문의 조건 걸러내기 결과: 순위가 아니라 조건을 만족하는 지역 목록"""
+    """복합 질문의 조건 걸러내기 결과: 순위가 아니라 조건을 만족하는 지역 목록."""
     f, unit = r["filtered"], r.get("unit", "")
     head = f"{_when(r)} {_josa(_subject(r), '이가')} {cond_before(f['cond'])} {r['level']}"
     if not r["ranking"]:
@@ -147,7 +148,7 @@ def _filtered_text(r):
 
 
 def _listed_text(r):
-    """복합 질문에서 앞 단계가 고른 지역들의 값: 순위가 아니라 그 지역들의 값 목록"""
+    """복합 질문에서 앞 단계가 고른 지역들의 값: 순위가 아니라 그 지역들의 값 목록."""
     unit = r.get("unit", "")
     listed = ", ".join(f"{x['region']}({_val(x['value'], unit)})" for x in r["ranking"][:25])
     return f"{_when(r)} {r['listed']['by']}의 {josa(_subject(r), '은는')} {listed}입니다."
@@ -184,7 +185,6 @@ def _rank_text(r):
             f"{target['rank']}위입니다."
         )
     if len(items) > 1 and len({x.get("rank") for x in items}) == 1:
-        # 모두 같은 순위(공동 1위): "가장 높은 시도 2곳은"이 아니라 공동 1위로 말한다
         return f"{_josa(head, '은는')} {listed}로 {len(items)}곳이 공동 1위입니다."
     if 1 < len(items) < r["total_regions"]:
         return f"{head} {len(items)}곳은 {listed}입니다."
@@ -268,7 +268,10 @@ def _refusal_text(r):
 
 
 def _age_sexes(r):
-    """연령대별 남녀 인구(indicators.age_sex)의 (남, 여) 구성 결과. 아니면 None"""
+    """연령대별 남녀 인구(indicators.age_sex)의 (남, 여) 구성 결과.
+
+    아니면 None.
+    """
     parts = r.get("split") or []
     if len(parts) != 2 or [p.get("sex") for p in parts] != ["남", "여"]:
         return None
@@ -296,7 +299,6 @@ def _split_text(r):
     if pair := _age_sexes(r):
         return _age_sex_text(*pair)
     if lead := substitute.shared_lead(parts):
-        # 값마다 같은 대안 답변(같은 연도로 바꿈): 바꾼 사실은 맨 앞에 한 번만
         text = " ".join(summary({**p, "lead": None}) for p in parts)
         return lead + "\n" + text + _split_tail(r, parts)
     text = " ".join(summary(p) for p in parts)
@@ -304,7 +306,7 @@ def _split_text(r):
 
 
 def _split_tail(r, parts):
-    """나눈 값들 뒤에 붙는 말: 지역별 추이의 끝 · 두 값의 차이"""
+    """나눈 값들 뒤에 붙는 말: 지역별 추이의 끝 · 두 값의 차이."""
     text = ""
     if r.get("split_by") == "region":
         return text + trend_wording._region_trend_end(r)
@@ -381,7 +383,6 @@ def _source_result(result):
             dict.fromkeys(n for p in indicator_values._leaves(result) for n in p.get("notes") or [])
         )
         extra = list(first.get("extra_sources") or [])
-        # 성별마다 표가 따로면 남 · 여 값의 표가 다르다
         if (
             result.get("split_by") == "indicator"
             or len({p.get("sex") for p in result["split"]}) > 1

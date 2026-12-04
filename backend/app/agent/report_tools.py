@@ -1,12 +1,3 @@
-"""보고서 에이전트의 도구 (명세서 7.3)
-
-에이전트(LLM)는 다음 행동만 고르고, 검사는 모두 여기 코드가 한다.
-  - 담을 수 있는 답(reportable) · 본인 답만 담긴다 (reports 서비스가 다시 확인)
-  - 이번 요청에서 새로 조회했거나(ask_stat) 다른 대화에서 찾은(find_turns all) 답은
-    사용자가 확인하기 전에는 담지 못한다: ask_user 로 물은 뒤 다음 요청에서만 담긴다
-  - ask_stat 은 한 요청에 MAX_ASK_STAT 번까지
-"""
-
 from __future__ import annotations
 
 import math
@@ -19,8 +10,6 @@ from app.services.llm.hcx_client import HcxError
 MAX_ASK_STAT = 3
 
 
-# 사용자 말에 이런 요청이 있어야 그 도구가 움직인다
-# (LLM이 시키지 않은 일을 하지 않게)
 ASKS_WRITE = re.compile(r"만들|써|쓰|작성|정리|생성|뽑|(?:보고서|리포트|레포트|pdf)로", re.I)
 
 
@@ -42,8 +31,15 @@ CANCEL_CONFIRMATION = re.compile(
 
 
 def carried_write(saved: dict, question: str) -> bool:
-    """앞 요청의 '만들어 달라'를 되묻기 너머로 이어받았나: 되물었고(pending) 그 요청이 만들기
-    였으며(wants_write) 지금 답이 거절("괜찮아요" · "아니")이 아닐 때"""
+    """앞 요청의 '만들어 달라'를 되묻기 뒤에도 이어받는지 본다.
+
+    Args:
+        saved: 앞 요청에서 저장한 에이전트 상태.
+        question: 되물은 말에 대한 사용자의 답.
+
+    Returns:
+        앞 요청이 만들기였고 지금 답이 거절이 아니면 True.
+    """
     from app.agent.report_router import NO
 
     return bool(saved.get("pending") and saved.get("wants_write")) and not NO.search(question)
@@ -52,7 +48,6 @@ def carried_write(saved: dict, question: str) -> bool:
 ASKS_REVISE = re.compile(
     r"짧게|간단|간결|간략|축약|길게|자세|요약|문체|말투|어투|표현|다듬|줄여|늘려"
     r"|다시\s*(?:써|쓰|정리|작성)"
-    # "결론부터 나오게 해줘"는 담은 결과의 순서가 아니라 문장 고치기
     r"|(?:결론|요점|핵심)(?:을|이|만)?\s*(?:부터|먼저|앞)"
 )
 
@@ -62,7 +57,6 @@ ASKS_SHORTER = re.compile(
 )
 
 
-# 만든 보고서에 담을 때 묻는 두 선택지 (11/29 세진 '다': 기존 보고서에 더할지 새 보고서로 만들지)
 WHERE_EXISTING, WHERE_NEW = "기존 보고서에 더하기", "새 보고서로 만들기"
 
 
@@ -76,7 +70,11 @@ PICKS_NEW = re.compile(r"새\s*보고서|새로|따로|새\s*거|별도")
 
 
 def where_choice(question: str) -> str | None:
-    """'기존 보고서에 더하기' · '새 보고서로 만들기'(또는 그런 뜻의 말) → existing · new"""
+    """기존 보고서에 더할지 새로 만들지 고른 말을 읽는다.
+
+    Returns:
+        existing이나 new. 고른 말이 아니면 None.
+    """
     q = " ".join(question.split())
     new, old = bool(PICKS_NEW.search(q)), bool(PICKS_EXISTING.search(q))
     if new and not old:
@@ -86,22 +84,18 @@ def where_choice(question: str) -> str | None:
     return None
 
 
-# "아니 서울 거" · "부산 말고 서울"은 바꿔 담으라는 말
 ASKS_ADD = re.compile(r"담|넣|추가|포함|만들|써|작성|정리|보고서로|^\s*아니|말고")
 
 
-# "그거 · 이거"는 바로 앞 답 하나. "다 · 모두 · 전부"가 있으면 여럿
 ONE_POINTED = re.compile(r"(그거|이거|그것|이것|저거)(?!들)")
 
 
-# 바로 앞에 담은 것을 고치는 말: 새로 담으면 앞에서 담은 것은 뺀다 (바꿔 담기)
 CORRECTION = re.compile(r"^\s*아니|말고")
 
 
 ASKS_REMOVE = re.compile(r"빼(?!고)|지워|삭제|제거")
 
 
-# '서울이랑 부산만 남겨줘': 남길 대상 ('서울', '부산')
 KEEP_ONLY = re.compile(r"(?P<keep>.+?)만\s*(?:남겨|남기|놔둬|놔두)")
 
 
@@ -159,8 +153,6 @@ async def ask_stat(ctx: report_tool_context.Ctx, question: str = "") -> dict:
     except HcxError as e:
         if not e.is_rate_limit:
             raise
-        # handle 은 호출 제한으로 못 낸 답을 429 로 알린다 (/ask 가 잠시 뒤 다시 묻게).
-        # 에이전트에게는 이 질문만 못 가져온 결과다: 턴 전체를 실패로 끝내지 않는다
         wait = f" (약 {math.ceil(e.retry_after)}초 뒤)" if e.retry_after else ""
         return {
             "error": f"호출 제한으로 통계를 가져오지 못했습니다{wait}."
@@ -200,7 +192,6 @@ TOOLS = {
 }
 
 
-# 이 행동을 고르면 이번 요청이 끝난다 (사용자에게 말을 돌려준다)
 ENDINGS = {"finish", "ask_user", "refuse"}
 
 _MOVED = {

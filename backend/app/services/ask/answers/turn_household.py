@@ -1,5 +1,3 @@
-"""거주지와 연령 기준에 맞춰 가구 비율 또는 성별 표를 조회한다."""
-
 from __future__ import annotations
 
 import re
@@ -18,8 +16,13 @@ from app.services.table_binding import dynamic_indicator
 
 
 async def _other_sex_table(conditions: dict, trace: dict) -> dict | None:
-    """성별마다 표가 따로인 통계('…(남)' · '…(여)')에서 성별만 바꿔 물음: 짝이 되는 표의 같은 칸으로
-    답한다. 표를 다시 찾으면 이름이 비슷한 다른 통계가 잡힌다. 짝이 없으면 None"""
+    """성별마다 표가 따로인 통계에서 짝이 되는 표의 같은 칸으로 답한다.
+
+    표를 다시 찾으면 이름이 비슷한 다른 통계가 잡힌다.
+
+    Returns:
+        성별을 바꾼 답. 짝이 되는 표가 없으면 None.
+    """
     spec = conditions.get("dynamic_spec") or {}
     if len(spec.get("sources") or []) != 1 or qa._dynamic_fits(conditions):
         return None
@@ -49,7 +52,6 @@ async def _other_sex_table(conditions: dict, trace: dict) -> dict | None:
         **dynamic_indicator.table_scope(entry, scope),
     }
     trace.setdefault("dynamic", [])
-    # 읽을 칸은 정해져 있다: 지표 이름('… 중 기타')의 글자로 다른 칸을 고르지 않게 이름을 비운다
     q = {**conditions, "dynamic_spec": None, "indicator": "", "term": ""}
     try:
         res, _ = await dynamic_indicator._try(

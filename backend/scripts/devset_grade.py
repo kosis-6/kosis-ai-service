@@ -8,12 +8,9 @@ from scripts.evaluation import devset_conditions, devset_numbers
 ANSWER, CLARIFY, REFUSE = "답변", "되묻기", "답변 불가"
 
 
-# 대안 답변: 조건 하나를 가까운 것으로 바꿔 값을 줌 (docs/clarify_refusal_spec_2026-11-27.md)
 ALTERNATIVE = "대안 답변"
 
 
-# 응답이 대안 답변임을 알리는 필드. 이름은 명세에서 아직 미정이라 후보를 모두 본다.
-# 필드가 없으면 첫 문단에서 바꾼 조건을 밝혔는지(CHANGE_TOLD)로 판정한다.
 ALTERNATIVE_FIELDS = ("changed_condition", "alternative_answer")
 
 
@@ -39,7 +36,7 @@ REFUSAL_GROUPS = {
     "prediction_question": "원인·예측·평가 질문",
     "not_statistics": "통계 질문이 아님",
     "chat": "통계 질문이 아님",
-    "not_collected_item": "집계되지 않는 값",  # 파생값(평균의 평균 · 코호트 출산율 등). 11/24 추가
+    "not_collected_item": "집계되지 않는 값",
 }
 
 
@@ -100,12 +97,12 @@ def action_error(expected: str, actual: str) -> str:
 
 
 def change_told(res: dict) -> bool:
-    """첫 문단에서 무엇을 바꿨는지 밝혔는가 (대안 답변 규칙 1)"""
+    """첫 문단에서 무엇을 바꿨는지 밝혔는가 (대안 답변 규칙 1)."""
     return bool(CHANGE_TOLD.search(devset_conditions.lead(res)))
 
 
 def golden_condition(cell: str) -> str:
-    """정답 조건에서 '바꾼 조건:' 줄을 뺀다 (그 줄의 원래 연도 · 지역을 정답으로 읽지 않게)"""
+    """정답 조건에서 '바꾼 조건:' 줄을 뺀다 (그 줄의 원래 연도 · 지역을 정답으로 읽지 않게)."""
     return "\n".join(line for line in cell.splitlines() if not line.strip().startswith("바꾼 조건"))
 
 
@@ -140,7 +137,7 @@ def grade(row: dict[str, str], first: dict, final: dict | None = None) -> Grade:
     expected = row["기대 행동"]
     actual = action_of(first)
     if expected == ALTERNATIVE and actual == ANSWER and change_told(first):
-        actual = ALTERNATIVE  # 전용 필드가 생기기 전까지는 문장으로 판정
+        actual = ALTERNATIVE
     g = Grade(
         id=row["문항 ID"],
         set_name=SETS.get(row["문항 ID"][:1], ""),

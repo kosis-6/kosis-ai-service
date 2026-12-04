@@ -81,12 +81,21 @@ async def find_tables(
     user_id: int | None,
     plan: dict[str, Any] | None = None,
 ) -> dict:
-    """통계표 찾기 한 턴. 되묻기 중이면 이어서 처리한다.
-    plan: 이미 확정한 계획이 있으면 그 계획의 지표를 찾는다.
+    """통계표 찾기 한 턴을 처리한다. 되묻기 중이면 이어서 처리한다.
 
-    /search와 같은 검색 흐름(app/agent/graph.py)을 사용한다.
-    새 질문이면 계획이 질문을 지표로 나누고, 지표가 여럿이면 지표마다 찾은 표를
-    응답의 multi에 덧붙인다 (SEARCH_PLAN=false면 계획 없이 기존과 같은 결과만)"""
+    /search와 같은 검색 흐름(app/agent/graph.py)을 쓴다. 지표가 여럿이면 지표마다 찾은 표를 multi에
+    덧붙인다.
+
+    Args:
+        question: 사용자 질문.
+        session_id: 검색 세션 ID.
+        selections: 되묻기에서 고른 값.
+        user_id: 로그인한 사용자 ID.
+        plan: 이미 확정한 계획. 있으면 그 계획의 지표를 찾는다.
+
+    Returns:
+        검색 결과.
+    """
     progress.now(progress.FIND_TABLE)
     trace: dict = {}
     result, response, error = None, None, None
@@ -165,7 +174,7 @@ def indicator_tables(multi_result: dict | None, tables: list[dict]) -> dict | No
 
 
 def year_missing(found: dict) -> str | None:
-    """첫 통계표가 물은 대상은 맞는데 물은 해만 없으면 어느 해까지 있는지 알리는 문장"""
+    """첫 통계표가 물은 대상은 맞는데 물은 해만 없으면 어느 해까지 있는지 알리는 문장."""
     first = next(iter(found.get("recommendations") or []), None) or {}
     checks = first.get("checks") or {}
     cond = ((found.get("handoff") or {}).get("understanding") or {}).get("conditions") or {}
@@ -239,7 +248,7 @@ def out_of_scope_text(word: str, question: str) -> str:
         return f"{text} 인구 · 가구 · 출생 · 사망 · 혼인 · 인구 이동 통계로 질문해 주세요."
     try:
         region = next(iter(indicators.find_regions(question)), "서울")
-    except Exception:  # noqa: BLE001 - 지역 목록을 못 읽어도 안내는 한다
+    except Exception:  # noqa: BLE001
         region = "서울"
     instead = GROUP_INSTEAD[group]
     told = josa(f"'{instead}'", "은는")
@@ -382,7 +391,6 @@ YEAR_SAID = re.compile(r"(?:19|20)\d{2}(?!\d|\s*세대)")
 REVIEW_COVERS = ("exact", "partial")
 
 
-# 계획이 지표를 나눠 계산하는 방법. 질문 전체를 바로 주는 표가 없어도 지표마다 표가 있으면 계산한다
 SPLIT_OPS = ("ratio", "diff", "sum", "compare", "which_larger")
 
 _MOVED = {

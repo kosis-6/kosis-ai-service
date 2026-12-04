@@ -113,7 +113,6 @@ def apply_answer(slots: dict[str, Any], picked: dict[str, Any], last_turn: bool)
         slots["edition"] = picked["edition"]
         years = [int(y) for y in timeref.BARE_YEAR.findall(picked["edition"])]
         if c.get("year") is None and years:
-            # 고른 연도는 표를 고르는 것이면서 볼 기간이다 (질문에 연도가 있으면 그 연도를 따른다)
             c["year"], c["year_end"] = _period(years[0], years[-1])
     if "recent" in picked:
         c["recent"] = picked["recent"]

@@ -1,4 +1,4 @@
-"""표 경로 지표 이름: 규칙(끝말 · 합계 칸)과 HCX-DASH-002 다시 짓기 (11/30 시험)"""
+"""통계표에서 계산한 지표의 이름 규칙과 LLM으로 다시 짓기를 확인한다."""
 
 import asyncio
 
@@ -49,9 +49,9 @@ def test_llm_name_is_used_only_when_it_fits(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(cell_name, "_chat", chat)
     got = asyncio.run(cell_name.name("표1", "칸1", "전출지별", "명", "규칙 이름", "부산"))
-    assert got == "강원특별자치도로 옮겨 간 이동자 수"  # 분류 이름은 뺀다
+    assert got == "강원특별자치도로 옮겨 간 이동자 수"
     bad = asyncio.run(cell_name.name("표2", "칸2", "전출지별", "명", "규칙 이름", "서울"))
-    assert bad == "규칙 이름"  # 연도 · 지역 이름이 들어가면 규칙 이름
+    assert bad == "규칙 이름"
 
 
 def test_llm_is_asked_only_for_joined_names_or_role_axes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -66,7 +66,7 @@ AGES = {"T1": "남편의 연령-총계", "T2": "20 - 24세", "T3": "25 - 29세",
 
 @pytest.fixture
 def no_region_lookup(monkeypatch):
-    """이름 짓기가 지표 말이 지역 이름인지 보는 조회(지역 마스터 DB)를 빈 결과로"""
+    """이름 짓기가 지표 말이 지역 이름인지 보는 조회(지역 마스터 DB)를 빈 결과로."""
     monkeypatch.setattr(d.indicators, "find_regions", lambda *a, **k: [])
 
 
@@ -88,8 +88,6 @@ def _divorce_name(nat_name: str, question: str) -> str:
 
 @pytest.mark.usefixtures("no_region_lookup")
 def test_age_total_is_not_a_condition_and_the_asked_axis_names_the_total() -> None:
-    # 연령 축의 '-총계'는 모든 연령: 이름에 '남편의 연령'이 남지 않는다.
-    # 질문의 말이 든 축('외국인 남편의 국적별')의 '계'는 그 축이 말하는 대상을 이름에 넣는다
     assert (
         _divorce_name("외국인 남편의 국적별", "외국인 남편과의 이혼 건수")
         == "외국인 남편 이혼 건수"

@@ -101,10 +101,10 @@ def reusable_forced(
 
 
 async def _remember(parsed: dict, tbl_id: str, forced: dict, res: dict, words=()) -> None:
-    """계산 방법을 바로 저장하지 않고 답 판정이 통과할 때까지 보류한다.
+    """계산 방법을 바로 저장하지 않고 처리 기록에 후보로 남긴다.
 
-    status=ok 은 표에서 숫자를 계산했다는 뜻일 뿐, 질문한 지표·조건을 맞게 골랐다는 뜻은 아니다.
-    바로 저장하면 답 판정이 틀렸다고 찾아낸 표·칸도 다음 질문에서 재사용된다.
+    status가 ok라는 것은 표에서 숫자를 계산했다는 뜻일 뿐, 질문한 지표와 조건을 맞게 골랐다는 뜻은
+    아니다. 저장할지는 finish_plan_cache가 정한다.
     """
     spec = (res.get("parsed") or {}).get("dynamic_spec")
     from app.core.config import get_settings
@@ -131,9 +131,11 @@ async def _remember(parsed: dict, tbl_id: str, forced: dict, res: dict, words=()
 
 
 async def finish_plan_cache(res: dict, verdict: str | None) -> None:
-    """최종 답 판정에 따라 보류한 계산 방법을 저장하거나, 틀린 캐시 항목을 폐기한다.
+    """답의 확인 결과에 따라 보류한 계산 방법을 저장하거나 버린다.
 
-    verdict=None 은 판정 불가/미실행: 새 항목은 저장하지 않고 기존 검증 항목도 유지한다.
+    Args:
+        res: 최종 답.
+        verdict: 확인 결과. None이면 새 항목은 저장하지 않고 기존 항목은 유지한다.
     """
     trace = res.get("trace") or {}
     candidates = trace.pop("plan_cache_candidates", [])
@@ -157,8 +159,6 @@ async def finish_plan_cache(res: dict, verdict: str | None) -> None:
                     f"{candidate['tbl_id']} · {candidate['term']}",
                 )
         elif hit_id is not None:
-            # 판정기가 캐시 경로의 답을 틀렸다고 판단했다. 저장 경로 자체를 지워 다음번에
-            # 같은 잘못된 표·칸을 다시 내지 않게 하고, 일반 표 검색/재계획으로 보낸다.
             removed = await plan_cache.drop(hit_id)
             flow.add(
                 "계산 방법 캐시",

@@ -57,8 +57,9 @@ def _lines(result: dict) -> dict | None:
 
 def _keep_ends(rows: list[dict], limit: int = MAX_BARS) -> list[dict]:
     """limit개로 줄이되 가장 높은 곳 · 가장 낮은 곳은 남긴다 (답 문장이 둘을 말한다).
-    남녀 묶음 막대는 남녀마다 따로 말하므로 남녀마다 남긴다"""
-    # 비교 본문과 같은 순서로 동률을 처리한다. 최댓값은 앞, 최솟값은 뒤의 지역을 보존한다.
+
+    남녀 묶음 막대는 남녀마다 따로 말하므로 남녀마다 남긴다.
+    """
     ordered = range(len(rows))
     ends = set()
     for sizes in zip(*(r.get("values") or [r["value"]] for r in rows), strict=True):
@@ -68,10 +69,14 @@ def _keep_ends(rows: list[dict], limit: int = MAX_BARS) -> list[dict]:
 
 
 def _named_below(result: dict, items: list[dict]) -> tuple[int, str] | None:
-    """순위 답 문장이 말하는 지역 가운데 위에서 MAX_BARS개 밖에 있는 것 → (막대 위치, 안내 말).
-    qa 순위 요약과 같은 조건: 특정 지역의 순위를 물었으면 그 지역('세종은 17위'),
-    전체 지역의 순위면 마지막 지역('가장 낮은 곳은 세종'). 값이 있어야 막대로 남길 수 있다"""
-    drawn = [x for x in items if charts._number(x.get("value"))]  # 막대로 그리는 순서 그대로
+    """순위 답이 말하는 지역이 막대 개수 밖에 있으면 찾는다.
+
+    특정 지역의 순위를 물었으면 그 지역, 전체 순위면 마지막 지역을 본다.
+
+    Returns:
+        막대 위치와 안내 말. 막대로 남길 지역이 없으면 None.
+    """
+    drawn = [x for x in items if charts._number(x.get("value"))]
     if target := result.get("target"):
         name = target.get("region")
     elif len(items) == result.get("total_regions") and charts._number(items[-1].get("value")):
@@ -102,8 +107,6 @@ def _bar(
         )
         rows = _keep_ends(rows)
     elif len(rows) > MAX_BARS and (named := _named_below(result, items)):
-        # 답 문장이 말한 지역이 위에서 자른 막대에 없으면 ('가장 낮은 곳은 세종', '17위')
-        # 위에서 하나 덜 그리고 그 지역을 붙인다
         at, said = named
         note = f"전체 {len(rows)}개 지역 중 위에서 {MAX_BARS - 1}개와 {said}만 그렸습니다."
         rows = rows[: MAX_BARS - 1] + [rows[at]]
@@ -124,7 +127,7 @@ def _bar(
 
 
 def _age_bands(result: dict) -> dict | None:
-    """연령대별 인구: 나이 순서의 막대"""
+    """연령대별 인구: 나이 순서의 막대."""
     rows = [{"label": p["label"], "value": p["count"]} for p in result["parts"]]
     if len(rows) < 2:
         return None
@@ -149,8 +152,6 @@ def _parts(result: dict) -> dict | None:
         return None
     year = charts._when(result)
     notes = []
-    # 화면의 나뉜 막대는 항목 합을 막대 전체로 놓고 나눈다. 합이 100%가 아니면 (일부 항목만 ·
-    # 겹치는 항목 · 빠진 항목) 비율이 실제와 다르게 보이므로 비율 길이 그대로인 막대로 그린다
     total = sum(r["value"] for r in rows)
     whole = abs(total - 100) <= charts.PARTS_SUM_TOLERANCE
     if not whole:
@@ -161,7 +162,6 @@ def _parts(result: dict) -> dict | None:
     pie = None
     if len(rows) > charts.MAX_PARTS or not whole:
         pie = chart_breakdowns._slices(rows) if whole else None
-        # 항목이 많으면 비율이 큰 순서의 막대. 지역 막대처럼 MAX_BARS개까지만 그린다
         rows = sorted(rows, key=lambda r: -r["value"])
         if len(rows) > MAX_BARS:
             notes.append(f"전체 {len(rows)}개 항목 중 비율이 큰 {MAX_BARS}개만 그렸습니다.")
@@ -182,7 +182,9 @@ def _parts(result: dict) -> dict | None:
 
 def _categories(result: dict) -> dict | None:
     """한 분류의 칸끼리 견준 값(연령대 · 국적 순위, 남녀 비교, 칸 목록)의 막대.
-    나이처럼 차례가 있는 칸은 표 순서대로, 그 밖의 순위는 값이 큰(작은) 순서로 그린다"""
+
+    나이처럼 차례가 있는 칸은 표 순서대로, 그 밖의 순위는 값이 큰(작은) 순서로 그린다.
+    """
     op = result.get("parts_op") or {}
     if op.get("op") not in ("rank", "compare", "list"):
         return None
@@ -211,8 +213,11 @@ def _categories(result: dict) -> dict | None:
 
 
 def _pairs(result: dict) -> dict | None:
-    """묶음마다 지역 · 연도가 다른 값 ('2020년 서울' · '2025년 부산')을 막대로. 막대 이름의 시점은
-    그 값의 기준 시점이다 ('2026년 10월 말 부산': 연간 값과 섞여 보이지 않게)"""
+    """묶음마다 지역과 연도가 다른 값을 막대로 만든다.
+
+    '2020년 서울'과 '2025년 부산'처럼 막대 이름에 그 값의 기준 시점을 적는다. 월별 값은 '2026년 10월
+    말 부산'처럼 적어 연간 값과 섞여 보이지 않게 한다.
+    """
     parts = result["split"]
     rows = [
         {"label": charts._title(charts._when(p), p.get("region")), "value": p["value"]}
@@ -243,8 +248,10 @@ def _by_region(part: dict) -> dict[str, float]:
 
 
 def _scatter(result: dict) -> dict | None:
-    """두 지표를 여러 지역에서 함께 본 답 ('시도별 고령인구 비율과 합계출산율')을 점으로: 가로축은
-    첫 지표, 세로축은 둘째 지표. 단위가 달라도 축이 따로라 한 그래프에 놓을 수 있다"""
+    """두 지표를 여러 지역에서 함께 본 답을 산점도로 만든다.
+
+    가로축은 첫 지표, 세로축은 둘째 지표라 단위가 달라도 함께 그릴 수 있다.
+    """
     parts = result["split"]
     if len(parts) != 2 or any(p.get("split") or p.get("series") for p in parts):
         return None

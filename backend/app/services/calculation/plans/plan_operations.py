@@ -22,7 +22,7 @@ def _change_value(a: float | None, b: float | None, how: str) -> float | None:
         return _round(b - a)
     if how == "rate":
         return None if a == 0 else _round((b - a) / a * 100)
-    return None if a == 0 else _round(b / a)  # ratio
+    return None if a == 0 else _round(b / a)
 
 
 def change(
@@ -33,11 +33,9 @@ def change(
     rows = {r: {label: _change_value(v.get(p0), v.get(p1), how)} for r, v in t.rows.items()}
     unit = {"diff": "%p" if t.unit == "%" else t.unit, "rate": "%", "ratio": "배"}[how]
     how_ko = {"diff": "변화", "rate": "증감률", "ratio": "배"}[how]
-    # 두 시점은 결과의 시점(period)이 말한다: 이름에 또 넣으면 '2016년→2025년 인구 2016→2025 증감률'
     out = plan_validation.Table(
         rows, t.indicator, unit, f"{t.label or t.indicator or ''} {how_ko}".strip()
     )
-    # 답에 "41.36% → 45.83% (+4.47%p)"처럼 전 · 후 값을 같이 보이도록 남긴다
     out.meta["from_to"] = {r: (v.get(p0), v.get(p1)) for r, v in t.rows.items()}
     out.meta["from_to_unit"] = t.unit
     return out
@@ -50,7 +48,7 @@ def _combine_value(a: float | None, b: float | None, how: str, scale: float) -> 
         return _round(a + b)
     if how == "ratio":
         return None if b == 0 else _round(a / b * scale)
-    return _round(a - b)  # diff · which_larger
+    return _round(a - b)
 
 
 TOTAL_CELL = re.compile(r"(?:^|\s)(?:계|합계|총계|소계|전체)$")
@@ -59,9 +57,14 @@ TOTAL_CELL = re.compile(r"(?:^|\s)(?:계|합계|총계|소계|전체)$")
 def _total_and_part(
     a: plan_validation.Table, b: plan_validation.Table
 ) -> tuple[plan_validation.Table, dict[str, str]] | None:
-    """더하려는 두 값이 같은 항목 칸을 두고 한 분류만 다르고 한쪽이 그 분류의 계 칸이면 (계 쪽 표,
-    무엇을 뺐는지). 계에 다른 쪽이 이미 들어 있다 ('국제결혼이주자, 성별 계' + '국제결혼이주자, 성별
-    자녀' → '성별 계'만). 같은 조사의 판이 달라 표 ID가 달라도 칸 구성이 같으면 같다"""
+    """더하려는 두 값 중 한쪽이 다른 쪽을 포함하는 합계 칸인지 본다.
+
+    항목이 같고 한 분류만 다르며 한쪽이 그 분류의 계 칸이면 이미 들어 있는 값이다. 표 ID가 달라도 칸
+    구성이 같으면 같은 표로 본다.
+
+    Returns:
+        합계 쪽 표와 무엇을 뺐는지의 설명. 포함 관계가 아니면 None.
+    """
     ca, cb = a.meta.get("cells") or {}, b.meta.get("cells") or {}
     if not ca.get("cells") or not cb.get("cells"):
         return None
@@ -90,8 +93,11 @@ def combine(
     *,
     rhs_factor: float | None = None,
 ) -> plan_validation.Table:
-    """같은 지역 · 같은 시점끼리. 한쪽이 시점 하나뿐이면 그 값을 모든 시점에 쓴다.
-    두 결과가 모두 값 하나(모은 값 · 순위 1곳)이고 지역이 다르면 그 두 값끼리"""
+    """두 표를 같은 지역과 시점끼리 계산한다.
+
+    한쪽이 시점 하나뿐이면 그 값을 모든 시점에 쓴다. 두 결과가 모두 값 하나이고 지역이 다르면 그 두
+    값끼리 계산한다.
+    """
     if how == "sum" and (found := _total_and_part(a, b)) is not None:
         whole, kept = found
         rows = {r: dict(v) for r, v in whole.rows.items()}
@@ -117,7 +123,6 @@ def combine(
             va = ra.get(p, next(iter(ra.values())) if len(ra) == 1 else None)
             vb = rb.get(p, next(iter(rb.values())) if len(rb) == 1 else None)
             if rhs_factor is not None and va is not None and vb is not None:
-                # 십진수 배수의 경계에서 110 < 1.1 × 100 처럼 틀리지 않게 한다.
                 row[p] = float(Decimal(str(va)) - Decimal(str(rhs_factor)) * Decimal(str(vb)))
             else:
                 row[p] = _combine_value(va, vb, how, scale)
@@ -151,7 +156,7 @@ def combine(
 def _combine_scalars(
     a: plan_validation.Table, b: plan_validation.Table, how: str, scale: float
 ) -> plan_validation.Table:
-    """'상위 3곳 평균'과 '최하위 세종'처럼 지역이 다른 값 하나끼리"""
+    """'상위 3곳 평균'과 '최하위 세종'처럼 지역이 다른 값 하나끼리."""
     (ra, va), (rb, vb) = (next(iter(t.rows.items())) for t in (a, b))
     pa, pb = (sorted(row, key=plan_validation._period_key)[-1] for row in (va, vb))
     x, y = va[pa], vb[pb]
@@ -160,7 +165,7 @@ def _combine_scalars(
     key = f"{ra} {sign} {rb}"
     unit = ("%" if scale == 100 else "배") if how == "ratio" else a.unit
     if how == "diff" and a.unit == b.unit == "%":
-        unit = "%p"  # 비율끼리의 차이는 %p (combine 과 같게)
+        unit = "%p"
     label = f"{a.indicator or a.label or ''} {how_ko}".strip()
     out = plan_validation.Table({key: {pa: _combine_value(x, y, how, scale)}}, None, unit, label)
     out.meta["scalar"] = {"a": (ra, x), "b": (rb, y), "unit": a.unit, "how": how}
@@ -178,11 +183,20 @@ def _agg(how: str, xs: list[float]) -> float:
 def aggregate(
     t: plan_validation.Table, how: str, over: str = "regions", asked: list[str] | None = None
 ) -> plan_validation.Table:
-    """값 여럿을 하나로. regions: 지역들(전국 빼고)의 값을 하나로 → 행 하나.
-    years: 지역마다 시점들을 하나로 → 시점 이름 '첫해~끝해' (한 해라도 비면 그 지역은 값 없음).
-    asked: 모으려고 가져온 지역이 정해져 있을 때(이름을 댄 지역 · 앞 step 이 고른 지역) 그 목록.
-    그중 하나라도 값이 없으면 모으지 않는다 ('서울 · 부산 합'에 서울 값만 내지 않는다).
-    전체 지역("all")을 모을 때는 값이 없는 지역을 빼고 모으되 뺀 지역을 meta 에 남긴다"""
+    """여러 지역이나 시점의 값을 하나로 모은다.
+
+    이름을 댄 지역은 하나라도 값이 없으면 모으지 않는다. 전체 지역을 모을 때는 값이 없는 지역을 빼고
+    meta에 남긴다.
+
+    Args:
+        t: 지역과 시점의 값 표.
+        how: 모으는 방법(합, 평균 등).
+        over: regions면 전국을 뺀 지역을, years면 지역마다 시점을 모은다.
+        asked: 모으려고 가져온 지역 목록. 정해지지 않았으면 None.
+
+    Returns:
+        모은 값 표. 시점을 모으면 시점 이름이 '첫해~끝해'가 된다.
+    """
     if over == "years":
         ps = t.periods()
         if len(ps) < 2:
@@ -192,9 +206,7 @@ def aggregate(
         for r, row in t.rows.items():
             xs = [v for p in ps if (v := row.get(p)) is not None]
             rows[r] = {span: _round(_agg(how, xs)) if len(xs) == len(ps) else None}
-        label = (
-            f"{t.label or t.indicator or ''} {plan_exec.AGG_KO[how]}".strip()
-        )  # 기간은 시점 이름에
+        label = f"{t.label or t.indicator or ''} {plan_exec.AGG_KO[how]}".strip()
         out = plan_validation.Table(rows, t.indicator, t.unit, label, order=t.order)
         out.meta["agg"] = {"how": how, "over": over, "periods": ps}
         return out
@@ -210,15 +222,11 @@ def aggregate(
                 f"{'·'.join(absent)} 자료가 없어 {plan_exec.AGG_KO[how]}을 낼 수 없음",
             )
     skipped = [r for r in t.regions() if r != plan_exec.NATION and r not in members]
-    # 가져올 때부터 값이 없어 줄이 없는 지역 (get 이 남긴 것)
     skipped += [r for r in t.meta.get("no_data") or [] if r not in t.rows and r not in skipped]
     if len(members) == 1 and len(t.rows) == 1 and not skipped:
-        # 지역이 하나면 모을 것이 없다: 그 값 · 이름 · 칸 기록 그대로 ('경상남도 합의 …'처럼 이름에
-        # '합'이 붙지 않게). 모은 기록은 남긴다
         out = plan_validation.Table(dict(t.rows), t.indicator, t.unit, t.label, order=t.order)
         out.meta = {**t.meta, "agg": {"how": how, "over": over, "members": members, "single": True}}
         return out
-    # 셋까지는 이름을, 그보다 많으면 개수만 ('17곳 평균'): 이름이 길어 문장이 읽히지 않는다
     shown = "·".join(members) if len(members) <= 3 else f"{len(members)}곳"
     key = f"{shown} {plan_exec.AGG_KO[how]}"
     value = _round(_agg(how, [t.single(r) for r in members]))
@@ -244,7 +252,6 @@ def rank(
     scored.sort(key=lambda x: (x[1], x[0]), reverse=not ascending)
     n = top if top is not None else max(1, math.ceil(len(scored) * float(top_pct) / 100))
     chosen = scored[:n]
-    # 끝자리와 값이 같은 지역은 공동 순위로 함께 남긴다 (남녀 격차 2.71세 두 곳 중 하나만 내지 않게)
     chosen += [x for x in scored[n:] if x[1] == chosen[-1][1]]
     rows = {r: {t.last_period(): v} for r, v in chosen}
     out = plan_validation.Table(rows, t.indicator, t.unit, t.label, order=[r for r, _ in chosen])
@@ -268,8 +275,17 @@ def filter_(
     every: bool = False,
     base_table: plan_validation.Table | None = None,
 ) -> plan_validation.Table:
-    """every: 모든 시점이 조건을 만족하는 지역만 (매년). base_table: above · below 의 기준이
-    앞 step 의 값 하나일 때 (지역 평균 등)"""
+    """조건을 만족하는 지역만 남긴다.
+
+    Args:
+        t: 지역과 시점의 값 표.
+        cond: 거를 조건.
+        every: True면 모든 시점이 조건을 만족하는 지역만 남긴다.
+        base_table: above나 below의 기준이 앞 단계의 값 하나일 때 그 표.
+
+    Returns:
+        거른 값 표.
+    """
     key, arg = next(iter(cond.items()))
     values = {r: t.single(r) for r in t.regions() if t.single(r) is not None}
     if every and key in ("ge", "gt", "le", "lt"):
@@ -327,8 +343,8 @@ def filter_(
     out = plan_validation.Table(rows, t.indicator, t.unit, t.label, order=keep)
     out.meta["cond"] = cond
     if key in ("above", "below"):
-        out.meta["base"] = (base_region, base)  # 기준 지역과 그 값 ('전국(20.3%)보다 높은')
-    out.meta["period"] = t.periods()[-1] if t.periods() else None  # 0곳이어도 시점은 남긴다
+        out.meta["base"] = (base_region, base)
+    out.meta["period"] = t.periods()[-1] if t.periods() else None
     out.meta["total_regions"] = len([r for r in values if r != plan_exec.NATION])
     return out
 

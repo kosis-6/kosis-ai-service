@@ -19,7 +19,6 @@ from app.services.table_binding.dynamic.columns import (
     dynamic_sexes,
 )
 
-# '통근·통학 안함' · '일하지 않았음' 칸은 하지 않는다고 말한 질문에만 고른다
 NOT_DOING_CELL = re.compile(r"(?:안함|못함|않(?:음|았음|은사람|는다))$")
 
 
@@ -27,7 +26,7 @@ NOT_DOING_SAID = re.compile(r"안\s*(?:하|해|한|함)|않|못|없|아닌|아�
 
 
 def _not_asked(question: str, name: str) -> bool:
-    """질문은 하는 쪽을 말했는데 하지 않는 쪽의 칸인가"""
+    """질문은 하는 쪽을 말했는데 하지 않는 쪽의 칸인가."""
     cell = dynamic_schema.TOTAL_SUFFIX.sub("", dynamic_schema._norm(name))
     return bool(NOT_DOING_CELL.search(cell)) and not NOT_DOING_SAID.search(question)
 
@@ -37,8 +36,6 @@ def _text_hits(
 ) -> dict[int, list[str]]:
     q = dynamic_places.table_words(question)
     spans = []
-    # 표가 세는 대상의 이름으로만 잡은 칸 ('…유형별가구' 표의 '가구-계'를 '가구 수'의 '가구'로):
-    # 무엇을 세는지 말했을 뿐이라, 다른 말이 이 분류의 칸을 가리키면 버린다 (아래)
     counted = dynamic_schema._norm(dynamic_ratio_values.table_subject(subject))
     weak: set[tuple[int, str]] = set()
     for d in dims:
@@ -51,7 +48,7 @@ def _text_hits(
             bare = dynamic_schema.TOTAL_SUFFIX.sub("", n)
             words = {n, bare} if len(bare) >= 2 else {n}
             if len(bare) > 2 and bare.endswith("함") and not NOT_DOING_SAID.search(question):
-                words.add(bare[:-1])  # '통근·통학' ↔ '통근·통학함-계'
+                words.add(bare[:-1])
             for word in words:
                 found = [
                     (m.start(), m.end(), d.no, code)
@@ -73,11 +70,9 @@ def _text_hits(
     for no, codes in list(hits.items()):
         d = next(x for x in dims if x.no == no)
         if (strong := [c for c in codes if (no, c) not in weak]) and len(strong) < len(codes):
-            hits[no] = strong  # 칸 이름을 그대로 말했다 ('단일 고양이 가구 수')
+            hits[no] = strong
         elif not strong and _points_inside(question, d, set(codes), counted):
-            hits.pop(no)  # 다른 말이 칸을 가리킨다 ('고양이 키우는 가구 수')
-    # 항목 이름의 일부로만 걸린 낱말이 다른 분류의 칸 이름 그대로면 그 칸을 말한 것이다
-    # ('통근' ↔ 통근·통학여부의 '통근', 이용 교통수단의 '통근·통학차량'이 아님)
+            hits.pop(no)
     named = {dynamic_schema._norm(d.codes[c]) for d in dims if d.no for c in hits.get(d.no, [])}
     for d in dims:
         if d.no in skip or d.no in hits:
@@ -97,7 +92,7 @@ def _text_hits(
             hits[no] = codes
     for no, (codes, _) in dynamic_count_axes._order_cells(question, dims, skip).items():
         if codes and no not in hits:
-            hits[no] = codes  # '둘째' ↔ '2아': 글자로는 맞지 않는 출산 순위 칸
+            hits[no] = codes
     return hits
 
 
@@ -109,8 +104,6 @@ GENERIC_WORDS = {
 }  # fmt: skip
 
 
-# 칸 묶음(같은 낱말을 가진 칸들의 합)을 가리키지 못하는 말: 세는 대상 · 범위 · 합계를 뜻한다.
-# '기타'는 갈래 이름이라 묶음을 가리킬 수 있다 ('단일-기타' · '복합-개+기타')
 CATEGORY_GENERIC = GENERIC_WORDS - {"기타"}
 
 
@@ -123,12 +116,13 @@ NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 
 def _same_numbers(word: str, name: str) -> bool:
-    """낱말의 숫자가 칸 이름에 같은 수로 있다. 앞뒤 글자만 견주면 숫자가 쪼개져 맞는다
-    ('2024년'의 '20' · '4년' → '20∼24년')"""
+    """낱말의 숫자가 칸 이름에 같은 수로 있는지 본다.
+
+    앞뒤 글자만 견주면 '2024년'의 '20'과 '4년'이 '20∼24년'에 맞아 버린다.
+    """
     return set(NUMBER.findall(word)) <= set(NUMBER.findall(name))
 
 
-# 칸 이름에서 그 칸에 없는 것을 적은 괄호 ('전세(월세 없음)'은 월세가 아니다)
 DENIED = re.compile(r"\([^()]*(?:없음|제외)\s*\)")
 
 
@@ -139,16 +133,21 @@ def _held(label: str) -> str:
 def _word_hits(
     question: str, d: dynamic_schema.Dim, subject: str = "", named: Collection[str] = frozenset()
 ) -> list[str]:
-    """질문 낱말이 칸 이름에 들어 있으면 그 칸을 말한 것으로 본다.
-    표 이름(subject)에도 있는 낱말은 표의 주제다. 그런 낱말은 다음일 때 칸을 고른 말로 보지 않는다
-    - 칸 여러 개에 걸림: 주제를 말한 것 ('한국' → '중국(한국계)' · '러시아(한국계)',
-      '통근' → '통근·통학 인구' · '통근·통학버스'). 칸 이름과 똑같은 칸만 남긴다
-    - 분류 칸에서 더 긴 낱말의 일부로만 걸림: 주제와 다른 하위 분류다
-      ('외국인' → '외국인근로자', '주민' → '주민등록인구', '국적' → '무국적', '연령' → '연령미상')
-    분류 칸 이름에 낱말 그대로 있거나('혼인' → '미혼→혼인 변화') 지역 칸이면('인천' → '인천광역시',
-    지역 규칙이 맡음) 센다. 항목(0번)은 '주제 + 단위' 이름이 흔해 하나에만 걸리면 센다
-    ('이혼' → '이혼건수', '다문화가구' → '다문화가구 현황')
-    named: 다른 분류의 칸 이름으로 이미 쓴 낱말 (이 분류에서는 보지 않음)"""
+    """질문 낱말이 이름에 들어 있는 칸을 찾는다.
+
+    표 이름에도 있는 낱말은 표의 주제일 수 있어, 여러 칸에 걸리면 이름이 똑같은 칸만 남기고 더 긴
+    낱말의 일부로만 걸리면('외국인'과 '외국인근로자') 세지 않는다. 낱말 그대로 있거나 지역 칸이면
+    센다. 항목은 '주제 + 단위' 이름이 흔해 하나에만 걸리면 센다.
+
+    Args:
+        question: 사용자 질문.
+        d: 칸을 찾을 분류.
+        subject: 표 이름.
+        named: 다른 분류의 칸 이름으로 이미 쓴 낱말. 이 분류에서는 보지 않는다.
+
+    Returns:
+        칸 코드 목록.
+    """
     topic = dynamic_schema._norm(subject)
     words = []
     for token in question.split():
@@ -191,8 +190,11 @@ CELL_TOKEN = re.compile(r"[0-9A-Za-z가-힣]+")
 
 
 def _cell_words(question: str, counted: str) -> list[str]:
-    """칸 이름과 견줄 질문 낱말: 조사를 뗀 말과 그대로의 말 ('고양이'의 '이'는 조사가 아니다),
-    일상어는 표의 말로. 표가 세는 대상('가구')과 세는 말('몇 개'의 '개')은 뺀다"""
+    """칸 이름과 견줄 질문 낱말을 고른다.
+
+    조사를 뗀 말과 그대로의 말을 모두 쓰고 일상어는 표의 말로 바꾼다. 표가 세는 대상('가구')과 세는
+    말('몇 개'의 '개')은 뺀다.
+    """
     tokens = question.split()
     words = []
     for i, token in enumerate(tokens):
@@ -202,7 +204,7 @@ def _cell_words(question: str, counted: str) -> list[str]:
         n = dynamic_schema._norm(token)
         said = [n, dynamic_schema._norm(JOSA_TAIL.sub("", token))]
         if len(n) > 1 and n.endswith(OR_TAIL):
-            said.append(n[:-1])  # '고양이나'는 '고양이' + '나' ('이나'를 떼면 '고양')
+            said.append(n[:-1])
         for w in said:
             w = dynamic_schema.SAME_WORDS.get(w, w)
             if w and w != counted and not w.isdigit():
@@ -211,9 +213,10 @@ def _cell_words(question: str, counted: str) -> list[str]:
 
 
 def _points_inside(question: str, d: dynamic_schema.Dim, totals: set[str], counted: str) -> bool:
-    """질문 낱말이 이 분류의 합계(totals) 아닌 칸 이름에 들어 있나 ('고양이' → '단일-고양이' ·
-    '복합-개+고양이'). 칸 하나로 정하지 못해도(여럿) 합계가 아닌 칸을 가리킨 것이다.
-    칸 이름의 낱말과 똑같으면 한 글자도 센다 ('개' → '단일-개')"""
+    """질문 낱말이 이 분류의 합계가 아닌 칸을 가리키는지 본다.
+
+    칸 하나로 정하지 못해도 된다. 칸 이름의 낱말과 똑같으면 한 글자도 센다('개'와 '단일-개').
+    """
     cells = [n for c, n in d.codes.items() if c not in totals and c != d.total()]
     names = [dynamic_schema._norm(n) for n in cells]
     tokens = {t for n in cells for t in CELL_TOKEN.findall(n)}
@@ -223,7 +226,7 @@ def _points_inside(question: str, d: dynamic_schema.Dim, totals: set[str], count
     return False
 
 
-OR_TAIL = "나"  # '강아지나' · '개나' · '고양이나' (조사 '(이)나')
+OR_TAIL = "나"
 
 
 OR_WORDS = {"또는", "혹은", "아니면"}
@@ -231,17 +234,19 @@ OR_WORDS = {"또는", "혹은", "아니면"}
 
 def _or_joined(question: str) -> set[str]:
     """'A나 B' · 'A 또는 B'로 뒤 말과 이어진 낱말 A (일상어는 표의 말로).
+
     '얼마나'처럼 조사가 아닌 '나'도 걸리지만, 쓰는 쪽(_category_words)이 칸에 걸린 낱말만 보므로
-    칸이 없는 말은 상관없다"""
+    칸이 없는 말은 상관없다.
+    """
     tokens = question.split()
     out: set[str] = set()
     for i, token in enumerate(tokens[:-1]):
         n = dynamic_schema._norm(token)
         said: set[str] = set()
         if len(n) > 1 and n.endswith(OR_TAIL):
-            said = {n[:-1]}  # '고양이나'는 '고양이' + '나', '강아지나'도 같다
+            said = {n[:-1]}
             if n.endswith("이" + OR_TAIL) and len(n) > 2:
-                said.add(n[:-2])  # '사람이나' 같은 '이나'
+                said.add(n[:-2])
         elif tokens[i + 1] in OR_WORDS:
             said = {n, dynamic_schema._norm(JOSA_TAIL.sub("", token))}
         out |= {dynamic_schema.SAME_WORDS.get(w, w) for w in said if w}
@@ -251,10 +256,14 @@ def _or_joined(question: str) -> set[str]:
 def _category_words(
     question: str, dims: list[dynamic_schema.Dim], skip: set[int], tbl_nm: str = ""
 ) -> tuple[int, list[str], list[str]] | None:
-    """질문 낱말을 낱말 그대로 가진 한 분류의 끝 칸들 → (분류, 칸들, 쓴 낱말들).
-    낱말 하나가 칸 여럿에 걸려야 한다 ('개' → 단일-개 · 복합-개+고양이 · …).
-    'A나 B'로 이어진 다른 낱말이 같은 분류의 칸에 걸리면 그 칸도 합친다 (합집합: '강아지나 고양이
-    키우는 집' → 개가 든 칸 + 고양이가 든 칸, 둘 다 든 칸은 한 번)"""
+    """질문 낱말을 낱말 그대로 가진 끝 칸들을 한 분류에서 찾는다.
+
+    낱말 하나가 칸 여럿에 걸려야 한다. 'A나 B'로 이어진 낱말이 같은 분류에 걸리면 합치고 겹치는 칸은
+    한 번만 센다.
+
+    Returns:
+        (분류 번호, 칸 코드 목록, 쓴 낱말 목록). 없으면 None.
+    """
     words = _cell_words(question, dynamic_schema._norm(dynamic_ratio_values.table_subject(tbl_nm)))
     either = _or_joined(question)
     for d in dims:
@@ -267,7 +276,7 @@ def _category_words(
 
         for w in words:
             if w in CATEGORY_GENERIC:
-                continue  # '낮 인구가 밤 인구의 몇 배'의 '인구'는 칸을 고른 말이 아니다
+                continue
             codes = having(w)
             if len(codes) < 2:
                 continue
@@ -284,10 +293,11 @@ def _category_words(
 
 
 def _points_fewer(question: str, word: str, names: list[str]) -> bool:
-    """질문 글이 낱말보다 길게 겹치는 칸이 그 낱말의 칸 중 일부뿐인가.
-    '외국인 아내와의 이혼'의 '외국인'은 '외국인 아내의 이혼' · '외국인 남편의 이혼' 두 칸에 있지만
-    질문은 '외국인 아내'(5자)까지 겹치는 앞 칸만 가리킨다: 두 칸을 더하면 안 된다 (11/30 세진).
-    '강아지나 고양이'의 '고양이'처럼 겹침이 낱말뿐이면 그 칸들을 모두 가리킨다"""
+    """질문 글과 더 길게 겹치는 칸이 그 낱말의 칸 중 일부뿐인지 본다.
+
+    '외국인 아내와의 이혼'은 '외국인'이 든 두 칸 중 '외국인 아내의 이혼'만 가리키므로 더하면 안
+    된다. 겹침이 낱말뿐이면 그 칸들을 모두 가리킨다.
+    """
     text = dynamic_schema._norm(question)
 
     def overlap(name: str) -> int:
@@ -306,32 +316,29 @@ def _points_fewer(question: str, word: str, names: list[str]) -> bool:
 def _category_sum(
     question: str, dims: list[dynamic_schema.Dim], skip: set[int], tbl_nm: str = ""
 ) -> tuple | None:
-    """질문 낱말이 한 분류의 끝 칸 여럿에 낱말 그대로 들어 있으면 그 칸들의 합
-    → ((분류, 칸들, "sum"), 그 낱말).
-    '개 키우는 가구'의 개 → 단일-개 + 복합-개+고양이 + 복합-개+기타 + 복합-개+고양이+기타:
-    여러 마리를 함께 키우는 가구를 따로 나눈 표라, 그 말을 가진 칸을 모두 더해야 그 대상 전체다.
-    'A나 B'면 두 말의 칸을 합친다 (_category_words). 끝 칸(합계 · 소계가 아닌 칸)끼리 겹치지
-    않는지는 _leaves_overlap 이 자료로 확인한다"""
+    """질문 낱말이 든 끝 칸들을 더하는 조건을 만든다.
+
+    '개 키우는 가구'는 '단일-개'와 '복합-개+고양이'처럼 나뉜 칸을 모두 더해야 전체가 된다. 칸끼리
+    겹치지 않는지는 _leaves_overlap이 확인한다.
+
+    Returns:
+        ((분류 번호, 칸 코드 목록, "sum"), 쓴 낱말). 없으면 None.
+    """
     if (found := _category_words(question, dims, skip, tbl_nm)) is None:
         return None
     no, codes, used = found
     d = next((x for x in dims if x.no == no), None)
     if d is not None and dynamic_schema._group_total(d, list(codes)):
-        # (12/01) 그 말을 가진 칸이 한 묶음의 전부이고 묶음의 계 칸이 있다: 더하지 않는다
         return None
     if d is not None and set(codes) == set(d.sex_codes().values()):
-        # (12/01) 그 말을 가진 칸이 남 · 여 둘뿐이다: 여러 갈래를 더할 대상이 아니라 성별로
-        # 나뉜 한 대상이다. 합으로 만들지 않고 성별 처리(계 칸 또는 남 · 여)에 맡긴다. 부분 합은
-        # 연령 조건을 싣지 못해 '65세 이상'을 물어도 전체 값이 나갔다
         return None
     if d is not None and dynamic_sexes._sex_split(d, list(codes)):
-        # 한 값과 그 남 · 여 칸 ('기대수명' · '기대수명 - 남'): _sex_split_cells 가 고른다
         return None
     return (no, codes, "sum"), " 또는 ".join(used)
 
 
 def term_variants(term: str) -> list[str]:
-    """지표 이름과 그 동의어 바꿈 ('외국인 신부' → '외국인 아내')"""
+    """지표 이름과 동의어로 바꾼 이름을 모은다('외국인 신부'와 '외국인 아내')."""
     from app.services.retrieval import synonyms
 
     out = [term]
@@ -351,19 +358,20 @@ def _term_in(term: str, texts: list[str]) -> bool:
 
 
 def term_in_title(term: str, tbl_nm: str) -> bool:
-    """지표 이름(동의어 포함)이 표 제목에 그대로 있는가
-    ('외국인 신랑' → '…외국인 남편의 국적별 혼인')"""
+    """지표 이름이나 동의어가 표 제목에 그대로 있는지 본다."""
     return _term_in(term, [tbl_nm])
 
 
 def term_in_axis(term: str, dims: list[dynamic_schema.Dim]) -> bool:
-    """지표 이름(동의어 포함)이 분류 이름에 그대로 있는가 ('외국인 신부' → '외국인 아내의 국적별').
-    그 분류의 계 칸이 곧 그 대상 전체라, 칸 이름에 그 말이 없어도 그 표로 답한다"""
+    """지표 이름이나 동의어가 분류 이름에 그대로 있는지 본다.
+
+    있으면 그 분류의 계 칸이 그 대상 전체라, 칸 이름에 그 말이 없어도 그 표로 답한다.
+    """
     return _term_in(term, [d.name for d in dims if d.no != 0])
 
 
 def settled_options(plan: dynamic_schema.Plan, dims: list[dynamic_schema.Dim]) -> list[dict]:
-    """합계로 둔 분류와 후보 칸 (결과 · 판정 · 후보 칸 다시 계산용)"""
+    """합계로 둔 분류와 그 후보 칸을 모은다."""
     by_no = {d.no: d for d in dims}
     return [
         {
@@ -379,16 +387,21 @@ def settled_options(plan: dynamic_schema.Plan, dims: list[dynamic_schema.Dim]) -
 
 
 def _unsettled(d: dynamic_schema.Dim, codes: list[str]) -> str:
-    """칸을 정하지 못했을 때의 이유. 후보가 적으면 이름을 적어 답변 불가 안내에 쓴다"""
+    """칸을 정하지 못했을 때의 이유.
+
+    후보가 적으면 이름을 적어 답변 불가 안내에 쓴다.
+    """
     if 1 < len(codes) <= dynamic_selection.MAX_ASK_OPTIONS:
         return f"{d.name}에서 칸을 고르지 못함 (후보: {', '.join(d.codes[c] for c in codes)})"
     return f"{d.name}에서 칸을 고르지 못함"
 
 
 def _or_links(question: str, d: dynamic_schema.Dim, codes: list[str]) -> bool:
-    """'또는 · (이)나 · -거나'가 고른 칸을 잇는가: 그 말 앞의 낱말(움직씨면 그 앞 낱말까지)이 고른
-    칸 이름에 있어야 한다. '걸어서 가거나 자전거로'의 '걸어서'는 잇고, '농사짓거나 어업 하는 남자가
-    외국 여자랑'의 '농사짓'은 고른 칸('농림어업종사자' · '외국인 아내')을 잇지 않는다"""
+    """'또는', '이나', '-거나'가 고른 칸들을 잇는지 본다.
+
+    그 말 앞의 낱말이 고른 칸 이름에 있어야 한다. '농사짓거나 어업 하는 남자'는 '외국인 아내' 칸을
+    잇지 않는다.
+    """
     names = [dynamic_schema._norm(d.codes[c]) for c in codes]
     tokens = question.split()
     for i, token in enumerate(tokens):
@@ -397,7 +410,7 @@ def _or_links(question: str, d: dynamic_schema.Dim, codes: list[str]) -> bool:
             continue
         said = [dynamic_selection.OR_TOKEN.sub("", token) if not joined else token]
         if i and token.endswith("거나"):
-            said.append(tokens[i - 1])  # '걸어서 가거나'
+            said.append(tokens[i - 1])
         for w in said:
             w = dynamic_schema._norm(JOSA_TAIL.sub("", w)) or dynamic_schema._norm(w)
             w = dynamic_schema.SAME_WORDS.get(w, w)
@@ -407,9 +420,14 @@ def _or_links(question: str, d: dynamic_schema.Dim, codes: list[str]) -> bool:
 
 
 def _subject_part(d: dynamic_schema.Dim, codes: list[str], tbl_nm: str) -> str | None:
-    """항목에서 표가 세는 대상 칸('농림어업종사자와 외국인 아내와의 혼인'의 '농림어업종사자')과
-    다른 칸('외국인 아내') 둘이 걸렸으면 다른 칸: 대상 칸은 표 주제를 말했을 뿐이고 질문은 대상을
-    그 칸으로 좁혔다. 그 칸이 대상 안의 값인지는 build 가 자료로 확인한다 (Plan.part_of)"""
+    """표가 세는 대상 칸과 다른 칸이 함께 걸렸으면 다른 칸을 고른다.
+
+    대상 칸은 표 주제를 말했을 뿐이고 질문은 다른 칸으로 좁혔다. 그 칸이 대상 안의 값인지는 build가
+    자료로 확인한다.
+
+    Returns:
+        다른 칸의 코드. 그런 짝이 아니면 None.
+    """
     if d.no != 0 or len(codes) != 2:
         return None
     whole = dynamic_ratio_values._item_whole(d, tbl_nm)
@@ -419,13 +437,15 @@ def _subject_part(d: dynamic_schema.Dim, codes: list[str], tbl_nm: str) -> str |
 def _settle(
     plan: dynamic_schema.Plan, d: dynamic_schema.Dim, codes: list[str], tbl_nm: str, household_table
 ) -> str | None:
-    """질문 말에 칸 여럿이 걸렸는데 더하기 · 비교 뜻이 없을 때. 사용자에게 묻지 않는다:
-    합계 칸이 있으면 합계로 답하고 그렇게 했다고 안내, 없으면 고르지 못한 이유(답변 불가)"""
+    """질문 말에 칸 여럿이 걸렸는데 더하기 · 비교 뜻이 없을 때.
+
+    사용자에게 묻지 않는다: 합계 칸이 있으면 합계로 답하고 그렇게 했다고 안내, 없으면 고르지 못한
+    이유(답변 불가).
+    """
     total = d.total() or (dynamic_ratio_values._item_whole(d, tbl_nm) if household_table else None)
     names = " · ".join(d.codes[c] for c in codes[: dynamic_selection.MAX_ASK_OPTIONS])
     plan.settled[d.no] = [(c, d.codes[c]) for c in codes]
     if total is None:
-        # 합계 칸이 없어도 표를 버리지 않는다: 첫 후보로 답하고 후보를 남겨 판정이
         plan.pick[d.no] = codes[0]
         plan.defaults.append(
             f"{d.name}: {d.codes[codes[0]]} (질문의 '{names}' 중 하나를 정하지 못해 첫 후보)"
@@ -458,8 +478,13 @@ def llm_groups(
 def drop_unasked_picks(
     question: str, picked: cell_pick.Picked, groups: list[cell_pick.Group], tbl_nm: str
 ) -> list[str]:
-    """질문의 낱말을 표 이름과 다른 칸이 이미 다 담았는데 LLM 이 한 분류를 더 좁혀 골랐으면
-    그 분류의 합계 칸으로 되돌린다 ('통학 인구'에 교통수단 '복합수단'). 되돌린 칸 이름을 준다"""
+    """질문이 말하지 않은 분류를 LLM이 좁혔으면 합계 칸으로 되돌린다.
+
+    질문의 낱말을 표 이름과 다른 칸이 이미 다 담은 경우다.
+
+    Returns:
+        되돌린 칸 이름 목록.
+    """
     words = [dynamic_schema._norm(JOSA_TAIL.sub("", w)) for w in re.findall(r"[가-힣]+", question)]
     words = [w for w in words if len(w) >= 2 and w not in GENERIC_WORDS]
     words = [w for w in words if not indicators.find_regions(w)]

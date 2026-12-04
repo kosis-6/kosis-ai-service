@@ -42,7 +42,21 @@ def _source_info(src):
 
 
 def _trend_series(spec, regs, start_year, end_year, sex, ages, out_of_range, whole=None):
-    """whole: 한 지역처럼 묶어 계산할 지역들 (RegionSet)"""
+    """지역마다 연도별 값을 계산한다.
+
+    Args:
+        spec: 지표 정의.
+        regs: 지역 목록.
+        start_year: 시작 연도.
+        end_year: 끝 연도.
+        sex: 성별.
+        ages: 연령 구간.
+        out_of_range: 자료가 없는 기간일 때 쓸 결과.
+        whole: 한 지역처럼 묶어 계산할 지역들(RegionSet).
+
+    Returns:
+        연도별 값을 담은 결과.
+    """
     spans = _spans(spec, lookup_prepare._level(regs), start_year, end_year, sex)
     codes = [r["region_code"] for r in regs]
     if len(spans) < 2:

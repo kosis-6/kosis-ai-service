@@ -78,9 +78,11 @@ TARGET_MIN = 3
 
 
 def ground_target(slots: dict[str, Any], tables: list[dict[str, Any]]) -> dict[str, Any]:
-    """질문에 통계표 묶음의 대상 이름이 그대로 있는데 조건 뽑기가 놓쳤으면 채운다.
-    대상이 비면 그 대상을 담지 않은 표도 조건에 맞는 표가 된다
-    ('기타 외국인 남자 수' → 외국인 전체를 센 표)"""
+    """조건 뽑기가 놓친 통계표 묶음의 대상 이름을 질문에서 채운다.
+
+    대상이 비면 그 대상을 담지 않은 표도 조건에 맞는 표가 된다. '기타 외국인 남자 수'에 외국인
+    전체를 센 표가 맞는 경우다.
+    """
     if slots.get("target") or slots.get("exclude"):
         return slots
     names = {t["target"] for t in tables if t.get("target")} - {"전체"}
@@ -196,8 +198,6 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
         if not ok and (y := search.YEAR_ITEM.match(key)):
             ok = search_catalog.has_year_value(t, y[1])
         if not ok and (axes := band.defined_axes([item])):
-            # 정의어 조건('고령 산모')은 그 축('모의 연령')이 있는 표에서 칸으로 만든다
-            # (칸으로 실제 만들 수 있는지는 동적 계산이 표 칸으로 다시 본다)
             ok = any(search_terms.norm(a) in n for a in axes for n in (t["name_n"], *t["class_n"]))
         if not ok and (a := agegroup.span(item)) and t["age_cov"] is not None:
             lo, hi = t["age_cov"]
@@ -221,8 +221,6 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
     if slots.get("projection"):
         out["projection"] = bool(search.PROJECTION_TABLE.search(t["survey_name"] + t["name_n"]))
     if slots.get("spouse"):
-        # 표 이름에 없어도 칸에 있으면 그 칸으로 셀 수 있다
-        # ('외국인과의 이혼' 표의 '외국인 아내의 이혼' 칸)
         key = search_terms.norm(slots["spouse"])
         out["spouse"] = key in t["name_n"] or search_terms.has_value(t, key)
     if slots.get("exclude"):

@@ -21,17 +21,20 @@ from app.services.table_binding.dynamic.columns import (
 def _child_count_cells(
     question: str, dims: list[dynamic_schema.Dim], skip: set, subject: str
 ) -> dict[int, tuple[list[str], bool]]:
-    """질문의 자녀 수(하나)를 담은 칸: 자녀 수 분류마다 (칸들, 범위를 나눠 덮은 칸들인가).
-    그 수와 같은 칸이 있으면 그 칸, 없으면 그 범위를 빈틈없이 나눠 덮는 칸들
-    ('3명 이상' → 3명 · 4명 · 5명 이상). 자녀 수 분류가 둘 이상 맞으면(추가 계획 자녀 · 출생 자녀)
-    질문이 말한 쪽만 남긴다 ('낳은' → 출생 자녀). 못 맞춘 분류는 빈 목록"""
+    """질문의 자녀 수를 담은 칸을 자녀 수 분류마다 찾는다.
+
+    그 수와 같은 칸이 있으면 그 칸, 없으면 그 범위를 빈틈없이 나눠 덮는 칸들이다. 자녀 수 분류가 둘
+    이상 맞으면(추가 계획 자녀, 출생 자녀) 질문이 말한 쪽만 남긴다.
+
+    Returns:
+        분류마다의 칸들과, 범위를 나눠 덮은 칸들인지 여부. 맞추지 못한 분류는 빈 목록.
+    """
     asked_counts = agegroup.child_counts(question)
     if len(asked_counts) != 1:
         return {}
     asked = next(iter(asked_counts))
     out: dict[int, tuple[list[str], bool]] = {}
     for d in dims:
-        # 건너뛰는 분류(이미 구간으로 이은 분류)도 어느 분류를 말했는지 가릴 때는 본다
         if not _child_count_axis(d, subject):
             continue
         exact = [
@@ -59,8 +62,16 @@ def _cell_orders(label: str) -> set[tuple[int, int | None]]:
 
 
 def _count_tiles(d: dynamic_schema.Dim, asked: tuple[int, int | None], spans_of) -> list[str]:
-    """수 범위(asked: 자녀 수 · 출산 순위)를 겹치지 않고 빈틈없이 나눠 덮는 끝 칸들.
-    spans_of: 칸 이름 → 범위. 못 덮으면 빈 목록"""
+    """수 범위를 겹치지 않고 빈틈없이 덮는 끝 칸들을 찾는다.
+
+    Args:
+        d: 자녀 수나 출산 순위로 나뉜 분류.
+        asked: 질문이 말한 수 범위.
+        spans_of: 칸 이름에서 범위를 읽는 함수.
+
+    Returns:
+        칸 코드 목록. 덮지 못하면 빈 목록.
+    """
     lo, hi = asked
     inside: list[tuple[tuple[int, int | None], str]] = []
     for code in dynamic_selection._leaf_codes(d):
@@ -88,9 +99,13 @@ def _order_axis(d: dynamic_schema.Dim) -> bool:
 def _order_cells(
     question: str, dims: list[dynamic_schema.Dim], skip: set
 ) -> dict[int, tuple[list[str], bool]]:
-    """질문의 출산 순위(하나)를 담은 칸: 출산 순위 분류마다 (칸들, 범위를 나눠 덮은 칸들인가).
-    '둘째' → '2아' · '둘째아', '둘째 이상' → 2아 + 3아 + … + 8아이상
-    (칸 이름은 '1아' · '첫째아' 꼴)"""
+    """질문의 출산 순위를 담은 칸을 출산 순위 분류마다 찾는다.
+
+    '둘째'는 '2아'나 '둘째아' 칸이고 '둘째 이상'은 2아부터 끝까지의 칸들이다.
+
+    Returns:
+        분류마다의 칸들과, 범위를 나눠 덮은 칸들인지 여부.
+    """
     asked_set = agegroup.birth_orders(question)
     if len(asked_set) != 1:
         return {}
@@ -114,7 +129,7 @@ def _order_label(asked: tuple[int, int | None]) -> str:
 
 
 def _order_covered(item: str, plan: dynamic_schema.Plan, dims: list[dynamic_schema.Dim]) -> bool:
-    """조건 말('둘째 이상')의 출산 순위를 고른 칸(구간 합 포함)이 정확히 덮나"""
+    """조건 말('둘째 이상')의 출산 순위를 고른 칸(구간 합 포함)이 정확히 덮나."""
     asked = agegroup.birth_orders(item)
     if len(asked) != 1:
         return False
@@ -132,8 +147,11 @@ def _order_covered(item: str, plan: dynamic_schema.Plan, dims: list[dynamic_sche
 
 
 def _count_axis_said(question: str, d: dynamic_schema.Dim, codes: list[str]) -> bool:
-    """자녀 수 분류(이름 · 고른 칸)의 말을 질문이 했나. 자녀 · 수 말은 빼고 본다
-    ('추가 계획 자녀 3명이상'의 '추가' · '계획', '출생자녀 수별'의 '출생' ↔ '낳은')"""
+    """자녀 수 분류(이름 · 고른 칸)의 말을 질문이 했나.
+
+    자녀 · 수 말은 빼고 본다 ('추가 계획 자녀 3명이상'의 '추가' · '계획', '출생자녀 수별'의 '출생' ↔
+    '낳은').
+    """
     text = " ".join([d.name, *(d.codes[c] for c in codes)])
     if agegroup.BIRTH.search(question) and agegroup.BIRTH.search(text):
         return True
@@ -151,7 +169,7 @@ def _count_axis_said(question: str, d: dynamic_schema.Dim, codes: list[str]) -> 
 
 
 def _count_axis_total(d: dynamic_schema.Dim, tbl_nm: str) -> str | None:
-    """질문이 고르지 않은 자녀 수 분류의 합계: 칸이 '…-계' 하나와 자녀 수 칸들뿐이면 그 '…-계'"""
+    """질문이 고르지 않은 자녀 수 분류의 합계: 칸이 '…-계' 하나와 자녀 수 칸들뿐이면 그 '…-계'."""
     if not _child_count_axis(d, tbl_nm):
         return None
     totals = [c for c, n in d.codes.items() if dynamic_selection.is_subtotal(n)]
@@ -230,7 +248,7 @@ def _picked_child_counts(plan, dims, region_dim, tbl_nm) -> set[tuple[int, int |
         if plan.multi and plan.multi[0] == d.no:
             codes = plan.multi[1]
         elif d.no in plan.bands:
-            codes = plan.bands[d.no][0]  # 자녀 수 범위를 나눠 덮은 칸들 ('3명 이상')
+            codes = plan.bands[d.no][0]
         else:
             codes = [plan.pick[d.no]]
         child_axis = _child_count_axis(d, tbl_nm)
@@ -267,7 +285,6 @@ def _words_in_cells(item: str, names: list[str]) -> bool:
     words = [w for w in words if w and w not in dynamic_labels.GENERIC_WORDS]
     if len(words) < 2:
         return False
-    # 활용형은 이어도 숫자를 줄이거나 단위를 떼면 다른 분류를 뜻한다.
     parts = [
         f"(?:{re.escape(w)}|{re.escape(w[:-1])})"
         if len(w) >= 2 and not any(c.isdigit() for c in w)
@@ -289,7 +306,6 @@ def _item_left(
     word = dynamic_schema._norm(item)
     if not word:
         return False
-    # 칸 이름과는 표의 말로도 견준다 ('강아지' 조건 → '단일-개' 칸)
     said = {word, dynamic_places._table_said(word)}
     if any(w in n or n in w for w in said for n in names if len(n) >= 2):
         return False
@@ -299,7 +315,6 @@ def _item_left(
     if any(word in r or r in word for r in read):
         return False
     is_age = lookup.parse_age(item) or qa.extract_ages(item)
-    # 연령은 연령 분류나, 연령 구간이 항목 칸인 표의 항목 칸 묶음(_item_age_band)이 담았다
     item_ages = 0 in plan.bands and lookup.parse_age(plan.bands[0][1])
     if is_age and parsed.get("ages") and (plan.age_dim is not None or item_ages):
         return False
@@ -358,7 +373,7 @@ def _filters(
     }
     for d in dims:
         if d.no in plan.bands and d.no not in (0, region_dim):
-            out[d.col] = list(plan.bands[d.no][0])  # 칸 여러 개 → lookup 이 더한다
+            out[d.col] = list(plan.bands[d.no][0])
     return out
 
 

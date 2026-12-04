@@ -36,7 +36,7 @@ async def _items(conn, report_id: int) -> list[dict]:
 
 
 async def _touch(conn, report_id: int) -> None:
-    """항목이 바뀌면 이전 생성 결과는 더 이상 맞지 않는다"""
+    """항목이 바뀌면 이전 생성 결과는 더 이상 맞지 않는다."""
     await conn.execute(
         text(
             "update app.reports set updated_at = now(), content = null, status = 'draft'"
@@ -71,7 +71,7 @@ async def _turn(conn, user_id: int, turn_id: int) -> dict:
 async def _add(
     conn, user_id: int, report_id: int, turn_id: int, chart_view: str | None = None
 ) -> bool:
-    """담았으면 True, 이미 있으면 False"""
+    """담았으면 True, 이미 있으면 False."""
     have = await conn.execute(
         text(
             "select count(*) as n, coalesce(max(sort_order), -1) as last,"
@@ -87,7 +87,6 @@ async def _add(
             reports.FULL, f"보고서에는 결과를 {reports.MAX_ITEMS}개까지 담을 수 있습니다."
         )
     turn = await _turn(conn, user_id, turn_id)
-    # 한도는 담긴 수치 수로 센다: 지표 여럿을 함께 물은 답은 지표마다 하나 (11/29)
     held = await conn.execute(
         text("select snapshot from app.report_items where report_id = :rid"), {"rid": report_id}
     )
@@ -118,7 +117,9 @@ async def _add(
 
 async def _redrawn_view(conn, user_id: int, turn: dict) -> str | None:
     """이 답의 그래프를 뒤에서 말로 다시 그렸으면('원그래프로 보여줘') 마지막에 그린 모양.
-    표로 본 것은 그래프를 빼 달라는 말이 아니다: 값은 보고서의 표에 늘 있다"""
+
+    표로 본 것은 그래프를 빼 달라는 말이 아니다: 값은 보고서의 표에 늘 있다.
+    """
     if not (turn["response"] or {}).get("chart"):
         return None
     return await conn.scalar(
@@ -136,7 +137,9 @@ async def _redrawn_view(conn, user_id: int, turn: dict) -> str | None:
 
 async def _same_talk(conn, report_id: int, session_id: str) -> None:
     """보고서는 한 대화의 답으로만 만든다: 대화창의 [보고서]에서 그 대화의 답을 골라 만든다.
-    보고서의 대화는 담긴 답에서 정해진다 (아직 없으면 이 답의 대화로)"""
+
+    보고서의 대화는 담긴 답에서 정해진다 (아직 없으면 이 답의 대화로).
+    """
     row = await conn.execute(
         text("select session_id from app.reports where id = :rid"), {"rid": report_id}
     )
@@ -151,7 +154,10 @@ async def _same_talk(conn, report_id: int, session_id: str) -> None:
 
 
 def _talk_of(turns: list[dict], asked: str | None) -> str | None:
-    """고른 답들의 대화. 여러 대화가 섞였거나 화면이 보낸 대화와 다르면 거절한다"""
+    """고른 답들의 대화.
+
+    여러 대화가 섞였거나 화면이 보낸 대화와 다르면 거절한다.
+    """
     talks = {t["session_id"] for t in turns}
     if len(talks) > 1 or (asked and talks and asked not in talks):
         raise reports.ReportError(reports.OTHER_TALK, "보고서에는 한 대화의 답만 담을 수 있습니다.")
@@ -169,5 +175,8 @@ async def _full(conn, user_id: int, report_id: int) -> dict:
 
 
 def _shown_title(title: str, made: str | None) -> str:
-    """사용자가 정한 제목. 정하지 않았으면 만든 보고서가 내용에서 정한 제목"""
+    """사용자가 정한 제목.
+
+    정하지 않았으면 만든 보고서가 내용에서 정한 제목.
+    """
     return made if made and title == DEFAULT_TITLE else title

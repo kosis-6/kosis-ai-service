@@ -13,14 +13,12 @@ from app.services.table_binding import dynamic_indicator
 RATE_WORDS = re.compile(r"비율|비중|%|퍼센트|몇\s*프로")
 
 
-# '이혼률 · 이혼율'처럼 -률/-율로 물은 비율 (조사가 붙어도). '몇 배'를 물으면 배로 둔다
 RATE_PARTICLE = r"(?:은|는|이|가|을|를|도|만|의|과|와|로)?"
 
 
 RATE_SUFFIX = re.compile(rf"(?P<word>[가-힣]+(?:률|율)){RATE_PARTICLE}(?![가-힣])")
 
 
-# -률/-율로 끝나도 비율이 아닌 낱말
 NOT_RATE = ("법률", "효율", "자율", "규율", "환율", "확률", "선율", "음률", "운율", "계율")
 
 
@@ -28,30 +26,32 @@ TIMES_ASKED = re.compile(r"몇\s*배")
 
 
 def rate_word(text: str) -> bool:
-    """'-률/-율'로 비율을 말했나 (법률 · 환율 같은 낱말은 빼고)"""
+    """'-률'이나 '-율'로 비율을 말했는지 본다.
+
+    '법률', '환율' 같은 낱말은 뺀다.
+    """
     return any(not m.group("word").endswith(NOT_RATE) for m in RATE_SUFFIX.finditer(text or ""))
 
 
 def asks_rate(question: str) -> bool:
-    """분자 ÷ 분모를 %로 낼까: 비율 · 비중 · % 를 말했거나 '-률/-율'로 물었다 ('몇 배'는 배)"""
+    """분자를 분모로 나눈 값을 %로 낼지 정한다.
+
+    비율, 비중, %, '-률', '-율'로 물으면 %이고 '몇 배'로 물으면 배다.
+    """
     if RATE_WORDS.search(question):
         return True
     return rate_word(question) and not TIMES_ASKED.search(question)
 
 
-# 검색어 앞의 분류 낱말 ('시도별 외국인 아내 이혼 건수' → '외국인 아내 이혼 건수')
 AXIS_WORD = re.compile(r"^(?:\S+별\s+)+")
 
 
-# 출처 글 '기관, 표 이름 (표 ID)' 의 표 이름
 SOURCE_TABLE = re.compile(r",\s*(?P<name>[^,]+?)\s*\([A-Za-z0-9_]+\)\s*$")
 
 
-# 질문 구절 끝의 '-률/-율' (조사가 붙어도: '… 중의 이혼률은' → '… 중의 이혼 비율')
 RATE_TAIL = re.compile(rf"(?P<stem>[가-힣]+)(?P<suffix>률|율){RATE_PARTICLE}\s*$")
 
 
-# 구절 끝의 '비율 · 비중' 뒤 조사 ('노인 비율은' → '노인 비율')
 RATE_WORD_TAIL = re.compile(r"(비율|비중)(?:은|는|이|가|을|를|도|만|의)\s*$")
 
 
@@ -60,9 +60,11 @@ def _search_name(target: dict) -> str:
 
 
 def _table_name(target: dict, value: dict) -> str:
-    """값을 실제로 읽은 표로 만든 이름
-    ('시도/시군구/외국인 아내의 국적별 이혼' → '외국인 아내의 이혼 건수'):
-    마지막 '/' 뒤 표 제목에서 분류 낱말 '…별'을 빼고 단위에 맞는 말을 붙인다"""
+    """값을 실제로 읽은 표 제목으로 지표 이름을 만든다.
+
+    마지막 '/' 뒤의 제목에서 '…별'을 빼고 단위에 맞는 말을 붙인다. '외국인 아내의 국적별 이혼'은
+    '외국인 아내의 이혼 건수'가 된다.
+    """
     tbl_id = value.get("tbl_id")
     name = next(
         (c.get("tbl_nm") for c in target.get("candidates") or [] if c.get("tbl_id") == tbl_id),
@@ -80,7 +82,7 @@ def _table_name(target: dict, value: dict) -> str:
 
 
 def rate_title(span: str) -> str:
-    """비율 답의 제목: 질문의 말에서 끝말만 '비율'로 ('… 중의 이혼률' → '… 중의 이혼 비율')"""
+    """질문의 말에서 끝말만 '비율'로 바꿔 비율 답의 제목을 만든다."""
     span = span.strip()
     if RATE_WORDS.search(span):
         return RATE_WORD_TAIL.sub(r"\1", span)
@@ -92,12 +94,13 @@ def rate_title(span: str) -> str:
 
 def event_ratio_note(num_name: str, den_name: str, num: dict, den: dict) -> str | None:
     """다른 사건의 건수끼리 나눈 비율의 정의 주석 (둘 다 '건'일 때).
-    같은 해 이혼 ÷ 같은 해 혼인은 혼인한 사람을 따라가 센 이혼 비율이 아니다"""
+
+    같은 해 이혼 ÷ 같은 해 혼인은 혼인한 사람을 따라가 센 이혼 비율이 아니다.
+    """
     if num.get("unit") != "건" or den.get("unit") != "건":
         return None
     ny, dy = num.get("year"), den.get("year")
     if ny and dy and ny != dy:
-        # 두 연도의 값을 나눈 비율(#292)은 '같은 해'가 아니다: 실제 연도를 적는다
         head = f"{ny}년 {josa(num_name, '을를')} {dy}년 {ro(den_name)} 나눈 값으로"
     else:
         head = f"같은 해 {josa(num_name, '을를')} 같은 해 {ro(den_name)} 나눈 값으로"
@@ -107,15 +110,14 @@ def event_ratio_note(num_name: str, den_name: str, num: dict, den: dict) -> str 
 
 
 def ratio_names(tn: dict, td: dict, num: dict, den: dict) -> tuple[str, str, bool]:
-    """비율 답에 쓸 분자 · 분모 이름. 보통은 질문 구절(span) 그대로다
-    ('1인 가구 중 노인 1인 가구 비율'처럼 분자가 분모를 품는 것은 정상이다).
-    구절이 꼬이면 값을 읽은 표 이름으로 바꾼다 (표 이름을 못 만들면 계획의 검색어):
-    - 분자 구절이 '분모 + 중'을 품을 때 ('미혼 남성 중 취업자' → '미혼 남성 중 미혼 남성 중 취업자')
-    - 분자 구절이 비율 말(-률 · 비율)이라 건수의 이름이 아닐 때
-      ('외국인 여성과 결혼한 사람들 중의 이혼률': '… 사람들 중 … 사람들 중의 이혼률 비율'이 되고,
-      답 판정이 '이혼률 5,743건'을 보고 계산식이 틀렸다고 거절했다).
-    계획의 검색어는 LLM 이 쓴 말이라 '혼인자 중 이혼자 수'처럼 값보다 센 말이 될 수 있어
-    표 이름이 먼저다"""
+    """비율 답에 쓸 분자와 분모 이름을 정한다.
+
+    보통은 질문 구절(span)을 그대로 쓴다. 다음 경우에는 값을 읽은 표 이름으로 바꾸고, 표 이름을
+    만들지 못하면 계획의 검색어를 쓴다. 검색어는 LLM이 쓴 말이라 값보다 센 말이 될 수 있다.
+
+    - 분자 구절이 '분모 + 중'을 품은 경우('미혼 남성 중 취업자')
+    - 분자 구절이 비율 말이라 건수의 이름이 아닌 경우('… 사람들 중의 이혼률')
+    """
     n, d = indicator_comparison._span(tn), indicator_comparison._span(td)
     nested = bool(d) and d != n and re.search(re.escape(d) + r"\s*중", n) is not None
     if not (nested or rate_word(n) or RATE_WORDS.search(n)):
@@ -163,13 +165,11 @@ def _two(op: str, question: str, parsed: dict, ok, trace: dict, combine=None) ->
             and cell == den.get("source_cell")
             and indicator_comparison._span(tn) != indicator_comparison._span(td)
         ):
-            # 다른 대상을 물었는데 분자와 분모가 같은 원자료를 읽으면 조건이 빠진 계산이다.
             trace.setdefault("multi", {})["ratio_skip"] = "분자와 분모가 같은 원자료 항목을 사용함"
             return None
         num_name, den_name, renamed = ratio_names(tn, td, num, den)
         if renamed:
             trace.setdefault("multi", {})["ratio_names"] = [num_name, den_name]
-        # 이름을 바꾼 비율은 '중 … 비율'(부분 ÷ 전체)로 단정하지 않고 '대비'로 쓴다
         form = "within" if scale == 100 and not renamed else "versus"
         c = cross_indicator.Cross(num_name, den_name, scale, form)
     c.units = {c.num: num.get("unit"), c.den: den.get("unit")}
@@ -184,12 +184,9 @@ def _two(op: str, question: str, parsed: dict, ok, trace: dict, combine=None) ->
         return None
     result["method"] = "multi"
     if renamed and c.scale == 100:
-        # 제목은 물은 말에서 끝말만 '비율'로, 무엇을 나눴는지는 값 뒤 괄호에 ('… 중의 이혼 비율은
-        # 39.13%(외국인 아내의 이혼 건수 ÷ 외국인 아내의 혼인 건수 × 100)입니다')
         result["indicator"] = rate_title(indicator_comparison._span(tn))
         result["formula_inline"] = c.formula
     if op == "ratio" and (note := event_ratio_note(c.num, c.den, num, den)):
-        # 건 ÷ 건이면 이름을 바꾸지 않았어도 늘 붙인다 (11/30 세진: 지연님 방식 + 항상)
         result["notes"] = [note, *(result.get("notes") or [])]
     return indicator_comparison._response(parsed, result, trace, names=[c.num, c.den])
 
@@ -258,11 +255,15 @@ def no_joint_lead(names: list[str]) -> str:
 def each_instead(
     question: str, parsed: dict, answers: list[tuple[str, dict]], trace: dict, names: list[str]
 ) -> dict | None:
-    """두 조건을 함께 가진 수를 집계한 표가 없을 때 거절 대신 조건마다의 값을 나란히 보인다.
-    첫 문장에 함께 가진 수는 알 수 없다고 밝힌다 (밝힌 대안이라 답 판정에 넘기지 않는다:
-    result.no_joint_each). 모든 조건을 지표 사전의 지표로 계산했을 때만 보인다: 표에서 바로
-    계산한 값은 조건만으로 칸을 잘못 잡을 수 있는데, 판정을 받지 않으니 거절 그대로 둔다 (None)"""
-    answers = [(span, res or {}) for span, res in answers]  # 계산하지 못한 조건은 None
+    """두 조건을 함께 센 표가 없을 때 조건마다의 값을 나란히 보인다.
+
+    첫 문장에 함께 가진 수는 알 수 없다고 밝힌다. 표에서 바로 계산한 값은 조건만으로 칸을 잘못 잡을
+    수 있어, 모든 조건을 사전 지표로 계산했을 때만 보인다.
+
+    Returns:
+        나란히 놓은 답. 보일 수 없으면 None.
+    """
+    answers = [(span, res or {}) for span, res in answers]
     if not all(multi_indicator._dictionary_value(res) for _, res in answers):
         return None
     done = multi_indicator.side_by_side(question, parsed, answers, trace)
@@ -276,8 +277,6 @@ def each_instead(
 async def _intersect(question, parsed, found, targets, trace) -> dict | None:
     names = [indicator_comparison._span(t) for t in targets]
     if not multi_indicator.REGION_FILTER.search(question) and parsed.get("type") != "rank":
-        # 일부 자연어 질문은 조건을 지표 두 개로 잘못 분해한다. 같은 표에 두 분류 축이
-        # 함께 있으면 원 질문 전체를 그 표에서 계산해 본 뒤에만 "공동 집계 표 없음"으로 끝낸다.
         if candidates := joint_candidates(found.get("handoff") or {}, targets):
             if result := await _one_table_intersection(question, parsed, found, candidates, trace):
                 return result
@@ -323,7 +322,6 @@ async def _intersect(question, parsed, found, targets, trace) -> dict | None:
         part = dict(r["result"])
         part["ranking"] = (part.get("ranking") or [])[:top]
         parts.append(part)
-    # joined: 결론(둘 다 상위 N곳인 곳)이 값 목록에 없어 보고서에 담지 않는다 (figure.figures_of)
     result = {"status": "ok", "split": parts, "split_by": "indicator", "joined": "intersect"}
     result.update({k: parts[0][k] for k in ("source", "basis", "tbl_id", "url") if k in parts[0]})
     out = indicator_comparison._response(parsed, result, trace, names=names)
@@ -358,20 +356,19 @@ async def _one_table_intersection(question, parsed, found, candidates, trace):
     return result if indicator_comparison._ok(result) else None
 
 
-JOINT_MAX = 3  # 한 표 비율로 시도할 표 수
+JOINT_MAX = 3
 
 
 def joint_candidates(h: dict, targets: list[dict]) -> list[dict]:
-    """비율의 분자 · 분모(또는 함께 만족할 조건들)를 한 표에서 낼 후보: 모든 지표의 후보에 있는
-    표 + 질문 전체 상위 표 (조건 확인에 ✘가 없는 것). 탐색이 고른 표가 앞에 온다"""
+    """비율의 분자와 분모를 한 표에서 낼 수 있는 후보 표를 모은다.
+
+    모든 지표의 후보에 있는 표와, 조건에 어긋나지 않은 질문 전체의 상위 표다. 탐색이 고른 표를 앞에
+    둔다.
+    """
     if len(targets) < 2:
         return []
-    # 모든 지표의 후보에 있는 표: 지표가 셋이면 셋 다 (앞 둘만 보면 '농업 종사 남자' · '어업 종사
-    # 남자'처럼 후보가 같은 두 지표의 표가 질문 전체 상위 표를 밀어낸다)
     per = [{c.get("tbl_id"): c for c in t.get("candidates") or []} for t in targets]
     both = [per[0][i] for i in per[0] if all(i in other for other in per[1:])]
-    # 항목 조건(item:) ✘는 보지 않는다: 칸에 반영했는지는 계산이 확인한다
-    # (dynamic_indicator.skip_reason 과 같은 기준, '농업'을 '농림어업종사자' 칸으로)
     whole = [
         c
         for c in h.get("whole") or []
@@ -389,15 +386,20 @@ def joint_candidates(h: dict, targets: list[dict]) -> list[dict]:
         out[0] = {
             **out[0],
             "picked": True,
-        }  # 첫 표는 검토가 고른 표처럼 잇기 · 칸 고르기 LLM 을 쓴다
+        }
     return out[:JOINT_MAX]
 
 
 async def _one_table_ratio(
     question: str, parsed: dict, found: dict, cands: list[dict], trace: dict
 ):
-    """한 표에서 분자 ÷ 분모: 원래 질문 문장으로 dynamic_indicator 를 부른다 (표 안의 비율 계산은
-    질문에 비율 · 비중 · % 가 있을 때 돈다). 비율 값이 나오면 그 답, 아니면 None"""
+    """한 표에서 분자를 분모로 나눈 비율을 계산한다.
+
+    표 안의 비율 계산은 질문에 비율, 비중, %가 있을 때 돌아 원래 질문을 그대로 쓴다.
+
+    Returns:
+        비율 답. 비율 값이 나오지 않으면 None.
+    """
     target = {"span": question, "question": question, "conditions": {}, "candidates": cands}
     sub: dict = {"dynamic": []}
     try:
@@ -412,7 +414,6 @@ async def _one_table_ratio(
     }
     trace.setdefault("dynamic", []).extend(sub.get("dynamic") or [])
     r = (res or {}).get("result") or {}
-    # 한 분류의 두 칸을 견준 답('주간 인구가 상주인구보다 … 많습니다 (3.48배)')도 몇 배를 담았다
     times = "times" in (r.get("parts_op") or {})
     if (
         res

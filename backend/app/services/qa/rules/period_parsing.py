@@ -15,7 +15,7 @@ from app.services.statistics import indicators
 
 
 def _word_years(parsed):
-    """_apply_time 이 푼 낱말 시점(작년 · 재작년 …)의 연도들 (중복 없이)"""
+    """_apply_time 이 푼 낱말 시점(작년 · 재작년 …)의 연도들 (중복 없이)."""
     return {
         r["year"]
         for r in parsed.get("time_refs") or []
@@ -24,16 +24,16 @@ def _word_years(parsed):
 
 
 def _apply_time(question, parsed, fix, today):
-    """상대 기간은 코드가 질문에서 직접 알아보고(timeref.find: 표현 · 종류 · N) 연도도
-    규칙표(timeref.period)가 센다. LLM은 오늘이 언제인지 모르고 산수도 틀린다:
-    "2020년이랑 작년"의 작년을 2024로, "10년 동안"의 끝을 2024로, '최근 5년'을 6개 해로 적었다.
-    여기서 고치는 것은 지금까지 코드가 풀지 못한 모양뿐이다.
-      기간(최근 N년 · N년 동안 · N년 전보다 · ○년부터 N년 동안 · 지금까지): 시작 · 끝
-      숫자 연도 + 낱말 시점인 추이("2018년이랑 작년"): 두 해를 시작 · 끝으로
-      낱말 시점 둘("작년이랑 재작년"): 두 해를 시작 · 끝으로 (추이 2점)
-      N년 뒤: 그 해
-    작년 · N년 전 한 시점은 아래 timeref.resolve 가 지금처럼 푼다.
-    상대 기간을 풀었는데 질문에 숫자 연도가 없으면, HCX가 직접 채운 시작 · 끝은 버린다"""
+    """질문의 상대 기간을 코드가 읽어 시작과 끝 연도를 정한다.
+
+    LLM은 오늘이 언제인지 모르고 연도 계산도 틀리므로 timeref의 규칙으로 센다. 상대 기간을 풀었는데
+    질문에 숫자 연도가 없으면 질문 이해가 채운 시작과 끝은 버린다.
+
+    - 기간('최근 N년', '○년부터 N년 동안'): 시작과 끝
+    - 숫자 연도와 낱말 시점의 추이('2018년이랑 작년'): 두 해를 시작과 끝으로
+    - 낱말 시점 둘('작년이랑 재작년'): 두 해를 시작과 끝으로
+    - N년 뒤: 그 해
+    """
     refs = timeref.find(question)
     if not refs:
         parsed.pop("time_refs", None)
@@ -72,12 +72,11 @@ def _apply_time(question, parsed, fix, today):
             put("year", got["year"], f"{why} = {got['year']}년 (올해 {today.year} 기준)")
     words = sorted({r["year"] for r in resolved if r.get("kind") == "word" and r.get("year")})
     if len(words) >= 2 and not said:
-        # "작년이랑 재작년 비교": 낱말 시점이 둘이면 두 해를 시작 · 끝으로 (추이 2점)
         put("start_year", words[0], f"낱말 시점 {len(words)}개 = {words[0]}년부터")
         put("end_year", words[-1], f"낱말 시점 {len(words)}개 = {words[-1]}년까지")
         if kind_now == "value":
             fix("type", "trend", "두 시점을 견줌")
-    if not said and not slots.short_years(question):  # "22년"처럼 두 자리로 말한 연도는 둔다
+    if not said and not slots.short_years(question):
         keys = ["start_year", "end_year"]
         if kind_now == "trend" and any(r["kind"] in PERIOD_KINDS for r in refs):
             keys.append("year")
@@ -89,11 +88,14 @@ def _apply_time(question, parsed, fix, today):
 
 
 def _year_vs_now(question, parsed, fix, today) -> set[str]:
-    """'2000년과 최근 서울 인구 비교': 숫자 연도 하나와 지금을 견준다. '2000년부터 지금까지'
-    (timeref until_now)와 같게 시작은 그 해, 끝은 비워 가장 최근 자료까지 본다. 그래야 올해 월별
-    최신 달(2026년 10월 말)까지 들고, '2025년과 최근'처럼 연간 자료 마지막 해를 물어도 두 번째
-    시점이 남는다. 끝이 없으면 '질문에 없는 연도'로 지워져 그 한 해 값으로 답했다 (11/30 S-21,
-    #291 리뷰). 고친 칸 이름을 돌려준다"""
+    """숫자 연도 하나와 지금을 견주는 질문의 기간을 정한다.
+
+    '2000년과 최근 비교'의 시작은 그 해로 하고, 끝은 비워 가장 최근 자료까지 본다. 끝을 연간 자료의
+    마지막 해로 채우면 올해 월별 자료가 빠진다.
+
+    Returns:
+        고친 칸 이름. 고치지 않았으면 빈 집합.
+    """
     said = sorted({int(y) for y in YEAR.findall(question)})
     if len(said) != 1 or not (m := YEAR_VS_NOW.search(question)):
         return set()

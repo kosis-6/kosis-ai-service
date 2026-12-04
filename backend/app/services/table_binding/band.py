@@ -1,12 +1,11 @@
-"""숫자 구간 축의 '구간 합'.
+"""숫자 구간으로 나뉜 분류에서 질문의 범위를 덮는 칸들을 모은다.
 
-연령은 lookup._age_codes 가 "35세 이상 → 35-39 + 40-44 + …"처럼 구간 여러 개를 합친다. 체중 ·
-결혼생활기간 · 동거기간처럼 단위가 있는 다른 구간 축도 "2.5kg 미만"
-(1.5미만 + 1.5-1.9 + 2.0-2.4)처럼 합쳐야 한다. 여기서 칸 이름을 숫자 범위로 읽고, 질문의 범위가 덮는
-칸들을 모아 준다.
+연령은 lookup._age_codes가 '35세 이상'을 35-39, 40-44 같은 칸들로 합친다. 체중, 결혼생활기간,
+동거기간처럼 단위가 있는 다른 분류도 같은 방식으로 칸 이름을 숫자 범위로 읽어 합친다.
 
-정의어(catalog_notes.toml [[band_words]]): "고령산모 = 모의 연령 35세 이상", "저체중아 = 출생시 체중
-2.5kg 미만"처럼 통계 표준 정의가 있는 말은 숫자 범위로 바꿔 같은 방식으로 잇는다."""
+catalog_notes.toml의 band_words에 적은 정의어는 숫자 범위로 바꿔 잇는다. '고령산모'는 모의 연령 35세
+이상, '저체중아'는 출생시 체중 2.5kg 미만이다.
+"""
 
 from __future__ import annotations
 
@@ -43,17 +42,13 @@ def _norm(text: str) -> str:
 
 @dataclass(frozen=True)
 class Band:
-    lo: float | None  # 포함
-    hi: (
-        float | None
-    )  # 포함 (칸 "2.0 - 2.4㎏" 은 2.4, 질문 "2.5kg 미만" 은 2.5 미만을 뜻하므로 open_hi)
+    lo: float | None
+    hi: float | None
     unit: str
-    open_hi: bool = False  # hi 를 포함하지 않음 (미만)
-    open_lo: bool = False  # lo 를 포함하지 않음 (초과)
+    open_hi: bool = False
+    open_lo: bool = False
 
 
-# 칸 이름 → 구간. "1.5㎏미만" · "1.5 - 1.9㎏" · "4.5㎏이상" · "20년이상" · "10~14년" · "0∼4년" ·
-# "~23주"(23주까지) · "42주~"(42주부터)
 LABEL_PATTERNS = [
     (
         re.compile(
@@ -92,7 +87,6 @@ LABEL_PATTERNS = [
 ]
 
 
-# 질문의 범위. "2.5kg 미만" · "3kg 이상" · "2.5~3.9kg" · "20년 이상" · "4kg 초과"
 ASK_PATTERNS = [
     (
         re.compile(
@@ -116,7 +110,6 @@ ASK_PATTERNS = [
         re.compile(rf"{band_patterns.NUM}\s*{band_patterns.UNIT}\s*(?:이상|넘는|넘게)"),
         lambda m: Band(float(m[1]), None, UNITS[m[2]]),
     ),
-    # 임신 주수의 'N주 전(에)' = N주 미만. 년 · 개월의 'N년 전'은 그만큼 앞선 때라 주에만 쓴다
     (
         re.compile(rf"{band_patterns.NUM}\s*(주)\s*이?전(?=에|의|[^가-힣]|$)"),
         lambda m: Band(None, float(m[1]), UNITS[m[2]], open_hi=True),
@@ -133,7 +126,11 @@ def parse_label(name: str) -> Band | None:
 
 
 def parse_ask(text: str) -> list[tuple[Band, str]]:
-    """질문 글에서 단위 있는 범위를 모두 찾는다 → [(구간, 질문의 표현)]"""
+    """질문에서 단위 있는 범위를 모두 찾는다.
+
+    Returns:
+        (구간, 질문의 표현) 목록.
+    """
     out = []
     norm = unicodedata.normalize("NFKC", text)
     for pattern, make in ASK_PATTERNS:
@@ -158,7 +155,7 @@ def _within(band: Band, ask: Band) -> bool:
 
 
 def _straddles(band: Band, ask: Band) -> bool:
-    """칸이 질문 범위의 경계를 걸침 (예: 2.5kg 미만을 물었는데 2.0-2.9㎏ 칸)"""
+    """칸이 질문 범위의 경계를 걸침 (예: 2.5kg 미만을 물었는데 2.0-2.9㎏ 칸)."""
     lo = band.lo if band.lo is not None else float("-inf")
     hi = band.hi if band.hi is not None else float("inf")
     if ask.hi is not None and lo < ask.hi < hi:
@@ -167,8 +164,10 @@ def _straddles(band: Band, ask: Band) -> bool:
 
 
 def _contains(outer: Band, inner: Band) -> bool:
-    """outer 가 inner 를 통째로 품는가. 열린 끝('1년 미만'의 1년)은 품지 않는다: '1년 미만'은
-    '1년' 칸을 품지 않는다"""
+    """한 구간이 다른 구간을 통째로 품는지 본다.
+
+    열린 끝은 품지 않는다. '1년 미만'은 '1년' 칸을 품지 않는다.
+    """
     lo_ok = outer.lo is None or (
         inner.lo is not None
         and (inner.lo > outer.lo or (inner.lo == outer.lo and (not outer.open_lo or inner.open_lo)))
@@ -181,7 +180,6 @@ def _contains(outer: Band, inner: Band) -> bool:
 
 
 def _covers_complement(ask: Band, cells: list[tuple[Band, str]]) -> bool:
-    # 표가 표시한 단위에서 연속인지 본다. '2.5~2.9kg' 다음 '3.0~3.4kg'는 이어진다.
     labels = [label for _, label in cells]
     labels.extend(f"{v:g}" for v in (ask.lo, ask.hi) if v is not None)
     places = max((len(f) for label in labels for f in re.findall(r"\.(\d+)", label)), default=0)
@@ -207,8 +205,11 @@ def _covers_complement(ask: Band, cells: list[tuple[Band, str]]) -> bool:
 def union_codes(
     dim: Dim, ask: Band, *, age: bool = False, complement: bool = False
 ) -> list[str] | None:
-    """질문 범위가 덮는 칸 코드들. 칸이 경계를 걸치거나 덮는 칸이 없으면 None.
-    겹치는 칸(동거기간 '20년이상'과 '20~24년')이 있으면 넓은 칸 하나를 우선한다"""
+    """질문 범위가 덮는 칸 코드들.
+
+    칸이 경계를 걸치거나 덮는 칸이 없으면 None. 겹치는 칸(동거기간 '20년이상'과 '20~24년')이 있으면
+    넓은 칸 하나를 우선한다.
+    """
     bands: dict[str, Band] = {}
     for code, name in dim.codes.items():
         if code == dim.total():
@@ -226,7 +227,6 @@ def union_codes(
             bands[code] = b
     if not bands:
         return None
-    # 다른 칸을 통째로 품는 넓은 칸("20년이상"이 "20∼24년"을 품음)은 경계 걸침 검사에서 뺀다
     aggregate = {
         c for c, b in bands.items() if any(_contains(b, o) for o in bands.values() if o != b)
     }
@@ -243,14 +243,11 @@ def union_codes(
     if exact:
         return exact[:1]
 
-    # 겹치는 칸 제거: 다른 선택 칸을 통째로 품는 넓은 칸이 있으면 좁은 칸들을 뺀다
     codes = [c for c, b in inside.items() if not any(_contains(o, b) for o in inside.values())]
     codes.sort(key=lambda c: inside[c].lo if inside[c].lo is not None else -1)
     if complement and not _covers_complement(ask, [(inside[c], dim.codes[c]) for c in codes]):
         return None
     if ask.hi is None and all(inside[c].hi is not None for c in codes):
-        # 위가 열린 구간('35세 이상')은 맨 위 칸도 열려 있어야 다 덮는다: '45-49세'에서 끝나는
-        # 칸들을 더하면 50세 이상을 뺀 값이 된다
         return None
     return codes
 
@@ -262,15 +259,23 @@ def _step(dim: Dim, cells: dict[str, Band]) -> float:
 
 
 def _ends(b: Band, step: float) -> tuple[float, float]:
-    """칸 이름의 구간 → 반열린 구간 [a, z). '3.0 - 3.4㎏'은 [3.0, 3.5), '7년'은 [7, 8)"""
+    """칸 이름의 구간을 반열린 구간 [a, z)로 바꾼다.
+
+    '3.0 - 3.4㎏'은 [3.0, 3.5), '7년'은 [7, 8)이 된다.
+    """
     a = -math.inf if b.lo is None else b.lo + (step if b.open_lo else 0)
     z = math.inf if b.hi is None else b.hi + (0 if b.open_hi else step)
     return round(a, 6), round(z, 6)
 
 
 def _ask_ends(ask: Band, step: float, first: float, last: float) -> tuple[float, float, bool]:
-    """질문 조건 → (a, z, 한 점인가). 끝이 열린 조건('3kg 이상')은 표의 맨 끝까지. 칸 단위보다
-    잘게 말한 한 점('7년 6개월')은 길이 없는 점"""
+    """질문의 구간 조건을 시작과 끝으로 바꾼다.
+
+    끝이 열린 조건('3kg 이상')은 표의 맨 끝까지 본다.
+
+    Returns:
+        (시작, 끝, 한 점인지). 칸 단위보다 잘게 말한 '7년 6개월'은 한 점이다.
+    """
     whole = ask.lo is not None and math.isclose(ask.lo / step, round(ask.lo / step))
     if ask.lo is not None and ask.lo == ask.hi and not whole:
         return ask.lo, ask.lo, True
@@ -293,10 +298,19 @@ def _spans(dim: Dim, ask: Band):
 
 
 def nearest_cover(dim: Dim, ask: Band, single: bool = False) -> tuple[list[str], str] | None:
-    """질문 구간을 칸으로 정확히 덮을 수 없을 때 가장 가까운 이어진 칸 묶음 → (칸 코드, 이름).
-    아래 · 위 경계 차이의 합이 가장 작은 묶음. 같으면 한쪽 끝만 말한 구간('1년 6개월 이내')은
-    질문 구간을 다 품는 묶음, 양 끝을 말한 구간('30~35주')은 질문 구간 안쪽의 묶음(바깥 칸을 더하지
-    않는다), 그다음 칸이 적은 묶음. single: 칸 하나만 (더할 수 없는 비율 · 평균 칸)"""
+    """질문 구간에 가장 가까운 이어진 칸 묶음을 찾는다.
+
+    양쪽 경계 차이의 합이 가장 작은 묶음을 고른다. 같으면 한쪽 끝만 말한 구간은 질문 구간을 다 품는
+    묶음, 양 끝을 말한 구간은 안쪽 묶음, 그다음 칸이 적은 묶음 순이다.
+
+    Args:
+        dim: 구간으로 나뉜 분류.
+        ask: 질문의 구간.
+        single: 칸 하나만 고를지 여부. 더할 수 없는 비율과 평균 칸에 쓴다.
+
+    Returns:
+        칸 코드와 이름. 고를 칸이 없으면 None.
+    """
     if (moved := band_constraints.axis_ask(dim, ask)) is None:
         return None
     spans, step = _spans(dim, moved)
@@ -325,7 +339,7 @@ def nearest_cover(dim: Dim, ask: Band, single: bool = False) -> tuple[list[str],
 
 
 def cover_label(dim: Dim, codes: list[str], unit: str) -> str:
-    """칸 묶음의 이름: 칸 하나면 그 칸 이름, 여럿이면 '3.0kg 이상' · '2년 미만' · '28~35주'"""
+    """칸 묶음의 이름: 칸 하나면 그 칸 이름, 여럿이면 '3.0kg 이상' · '2년 미만' · '28~35주'."""
     cells = band_constraints.axis_cells(dim, unit)
     step = _step(dim, cells)
     places = max(0, -round(math.log10(step)))
@@ -344,14 +358,17 @@ def cover_label(dim: Dim, codes: list[str], unit: str) -> str:
 
 @dataclass(frozen=True)
 class Fit:
-    exact: bool  # 고른 칸 묶음이 물은 구간과 같다
-    overlaps: bool  # 물은 구간과 겹친다 (한 점이면 그 점을 담는다)
-    gap: float  # 아래 · 위 경계 차이의 합 (nearest_cover 와 같은 잣대)
+    exact: bool
+    overlaps: bool
+    gap: float
 
 
 def cover_fit(dim: Dim, ask: Band, codes: list[str]) -> Fit | None:
-    """고른 칸들이 질문 구간과 얼마나 맞는가. 이 분류가 그 구간 축이 아니면 None.
-    칸 이름은 표의 자릿수만큼의 구간이다: '1년' 칸은 [1, 2)라 '1년 6개월 미만'과 같지 않다"""
+    """고른 칸들이 질문 구간과 얼마나 맞는가.
+
+    이 분류가 그 구간 축이 아니면 None. 칸 이름은 표의 자릿수만큼의 구간이다: '1년' 칸은 [1, 2)라
+    '1년 6개월 미만'과 같지 않다.
+    """
     if (moved := band_constraints.axis_ask(dim, ask)) is None:
         return None
     spans, step = _spans(dim, moved)
@@ -360,7 +377,7 @@ def cover_fit(dim: Dim, ask: Band, codes: list[str]) -> Fit | None:
         return Fit(False, False, math.inf)
     ends = sorted(_ends(b, step) for b in bands if b is not None)
     if any(z != a for (_, z), (a, _) in pairwise(ends)):
-        return Fit(False, False, math.inf)  # 이어지지 않는 칸들
+        return Fit(False, False, math.inf)
     a, z = ends[0][0], ends[-1][1]
     lo, hi, point = _ask_ends(moved, step, spans[0][1], spans[-1][2])
     hit = (a <= lo < z) if point else min(z, hi) > max(a, lo)

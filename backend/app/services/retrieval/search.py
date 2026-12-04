@@ -161,7 +161,6 @@ MALE_VALUES = frozenset({"남자", "남성", "남편"})
 FEMALE_VALUES = frozenset({"여자", "여성", "아내"})
 
 
-# 한 값을 성별로 나눈 칸의 끝 ('기대수명(출생시 기대여명) - 남'): 한 글자라 위 낱말로 잡히지 않는다
 SEX_TAIL_VALUE = re.compile(r"[_\-]\s*(남|여)\s*$")
 
 
@@ -183,7 +182,6 @@ _tables: list[dict[str, Any]] | None = None
 _vectors: Any = None
 
 
-# '입국연도가 2024년'의 항목 '2024년'. 입국연도별 표는 칸 이름이 '2024'라 글자로는 맞지 않는다
 YEAR_ITEM = re.compile(r"^((?:19|20)\d{2})년?$")
 
 
@@ -237,8 +235,11 @@ async def _catalog_changed() -> bool:
 
 
 async def _read_tables(order: list[str]) -> None:
-    """표 정보와 벡터를 읽어 한꺼번에 바꾼다. 읽던 표는 앞 순서를 지켜, 바꾸기 전에 매긴
-    임베딩 점수(표 순서대로인 목록)가 다른 표에 붙지 않게 한다"""
+    """표 정보와 벡터를 읽어 한꺼번에 바꾼다.
+
+    읽던 표는 앞 순서를 지켜, 바꾸기 전에 매긴 임베딩 점수(표 순서대로인 목록)가 다른 표에 붙지 않게
+    한다.
+    """
     global _tables, _vectors, _catalog_version
     from app.core.db import engine
 
@@ -419,8 +420,6 @@ def find(
             ]  # fmt: skip
             return {**result, "status": "ambiguous", "reason": search_catalog.REGION_ASK}
     if len(asked) > 1 and top["score"] - asked[1]["score"] < gap:
-        # 점수가 거의 같은 묶음은 사용자에게 거기서 거기로 보여 되묻지 않는다.
-        # 조건 ✘가 적고 ✔가 많은 묶음을 고르고, 같으면 점수 순 (= 원래 1위)
         close = [f for f in asked if top["score"] - f["score"] < gap]
         best = max(close, key=search_refinement._condition_fit)
         result["close_families"] = [

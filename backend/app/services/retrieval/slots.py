@@ -255,7 +255,6 @@ def empty_slots(question: str) -> dict[str, Any]:
     }
 
 
-# 다시 물을 때 같은 값이면 같은 답이 나와서 올림
 TEMPERATURES = (0.1, 0.5)
 
 
@@ -293,7 +292,13 @@ def _json_object(text: str) -> dict[str, Any] | None:
 
 
 async def _ask(question: str) -> tuple[dict[str, Any] | None, list[str]]:
-    """LLM 이 낸 JSON(못 읽으면 None)과 원문들. 처음 온도로 못 읽으면 다음 온도로 한 번 더"""
+    """LLM에 검색 조건을 묻고 JSON을 읽는다.
+
+    처음 온도로 읽지 못하면 다음 온도로 한 번 더 묻는다.
+
+    Returns:
+        읽은 JSON과 원문들. 읽지 못하면 JSON은 None.
+    """
     raws: list[str] = []
     parsed = None
     try:
@@ -308,8 +313,10 @@ async def _ask(question: str) -> tuple[dict[str, Any] | None, list[str]]:
 
 
 def begin(question: str) -> None:
-    """질문 이해(HCX)와 함께 슬롯 추출을 미리 시작한다 (prefetch). 뽑은 JSON 이 없으면 받는
-    곳이 직접 다시 부른다"""
+    """질문 이해(HCX)와 함께 슬롯 추출을 미리 시작한다 (prefetch).
+
+    뽑은 JSON 이 없으면 받는 곳이 직접 다시 부른다.
+    """
 
     async def ask() -> tuple[dict[str, Any], list[str]] | None:
         parsed, raws = await _ask(question)

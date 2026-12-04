@@ -8,7 +8,6 @@ from app.services.calculation import composite, plan_exec
 from app.services.calculation.plan_exec import Table
 from app.services.language.josa import josa
 
-# ---------------------------------------------------------------- 답 모양
 COND_WORDS = {
     "ge": "{v} 이상", "gt": "{v} 초과", "le": "{v} 이하", "lt": "{v} 미만",
     "above": "{v}보다 높은", "below": "{v}보다 낮은",
@@ -21,7 +20,7 @@ def _cond_text(cond: dict, unit: str | None, base: tuple | None = None, every: b
 
     key, val = next(iter(cond.items()))
     if key in ("ge", "gt", "le", "lt"):
-        val = qa._val(float(val), unit or "")  # 답의 값과 같은 꼴 (단위 · 자릿수)
+        val = qa._val(float(val), unit or "")
     elif key in ("above", "below") and base and base[1] is not None:
         val = f"{base[0]}({_num(base[1], unit)})"
     text = COND_WORDS.get(key, "{v}").format(v=val)
@@ -29,7 +28,7 @@ def _cond_text(cond: dict, unit: str | None, base: tuple | None = None, every: b
 
 
 def _assumed(steps: list[dict], tables: list[Table]) -> list[str]:
-    """'많은 편 · 적은 축'처럼 기준 숫자가 없어 계획이 정한 기준을 밝히는 문장"""
+    """'많은 편 · 적은 축'처럼 기준 숫자가 없어 계획이 정한 기준을 밝히는 문장."""
     out = []
     for step, t in zip(steps, tables, strict=False):
         if step.get("op") != "rank" or not step.get("assumed"):
@@ -48,7 +47,10 @@ def _is_sido(name: str) -> bool:
 
 
 def up_region(name: str) -> str | None:
-    """지역이 속한 시도 이름 (시도면 그대로, 모르면 None). plan_exec 의 parent 연산이 쓴다"""
+    """지역이 속한 시도 이름 (시도면 그대로, 모르면 None).
+
+    plan_exec 의 parent 연산이 쓴다.
+    """
     from app.services.statistics import indicators
 
     r = indicators.resolve_region(name)
@@ -58,8 +60,10 @@ def up_region(name: str) -> str | None:
 
 
 def _listed(steps: list[dict], k: Any) -> dict | None:
-    """답 step 이 앞 step 이 고른 지역들의 값(get regions from_step)이면 무엇으로 고른 지역인지.
-    순위로 보이면 판정이 "값을 물었는데 순위로 답함"으로 건다"""
+    """앞 단계가 고른 지역들의 값이면 무엇으로 고른 지역인지 찾는다.
+
+    답 단계가 regions에 from_step을 쓴 get일 때다. 값을 물은 질문의 답이 순위로 보이지 않게 한다.
+    """
     if not isinstance(k, int) or not (0 <= k < len(steps)):
         k = len(steps) - 1
     s = steps[k]
@@ -74,7 +78,7 @@ def _listed(steps: list[dict], k: Any) -> dict | None:
 
 
 def _parents(tables: list[Table]) -> list[str]:
-    """parent 연산이 묶은 시군구 → 시도 ('속한 시도: 경기도(화성시 · 평택시)')"""
+    """시군구를 속한 시도로 묶은 내용을 문장으로 만든다."""
     out = []
     for t in tables:
         if members := t.meta.get("parent"):
@@ -84,7 +88,7 @@ def _parents(tables: list[Table]) -> list[str]:
 
 
 def _times(tables: list[Table]) -> list[str]:
-    """시점 맞추기 안내 (plan_exec 의 meta aligned · mixed)"""
+    """시점 맞추기 안내 (plan_exec 의 meta aligned · mixed)."""
     out = []
     for t in tables:
         if a := t.meta.get("aligned"):
@@ -100,7 +104,10 @@ def _times(tables: list[Table]) -> list[str]:
 
 
 def _years(years) -> list[str]:
-    """계획의 years (구간 "2016~2020" 은 그 사이 해로). 틀린 구간은 검증이 따로 잡는다"""
+    """계획의 years (구간 "2016~2020" 은 그 사이 해로).
+
+    틀린 구간은 검증이 따로 잡는다.
+    """
     try:
         return plan_exec.expand_years(list(years or []))
     except ValueError:
@@ -116,7 +123,6 @@ def _result(table: Table, getter: composite.Getter, level: str) -> dict:
         "indicator": table.label or table.indicator or "",
         "unit": table.unit or "",
         "year": int(period) if period.isdigit() else None,
-        # 기존 답 문장은 as_of 또는 year 로 시점을 적는다 ("2020→2025" 같은 구간은 as_of 로)
         "as_of": None if period.isdigit() else period.replace("→", "년→") + "년",
         "kind": "composite",
         "notes": [],
@@ -128,7 +134,6 @@ def _result(table: Table, getter: composite.Getter, level: str) -> dict:
     ]
     regions = table.regions()
     if table.meta.get("every") and len(ps := table.periods()) > 1:
-        # 매년 조건: 한 해 값만 보이면 판정이 "한 해만 봤다"고 건다. 기간과 해마다 값을 보인다
         base["year"], base["as_of"] = None, f"{ps[0]}~{ps[-1]}년"
         base["notes"].append(
             "해마다 값: "
@@ -138,9 +143,6 @@ def _result(table: Table, getter: composite.Getter, level: str) -> dict:
             )
         )
     if (cond := table.meta.get("cond")) is not None:
-        # 조건 걸러내기 결과 (filter): 순위가 아니다 (순위로 실으면 판정이 "걸러야 하는데 상위
-        # N곳 순위로 답함"으로 거절하고, 0곳이면 "순위를 매길 자료가 없습니다"가 된다).
-        # 문장은 뒤에 LLM 이 맡을 것이라 표시(filtered)와 조건 · 개수만 싣는다
         regions = sorted(regions, key=lambda r: (table.single(r) is None, -(table.single(r) or 0)))
         return {
             **base,
@@ -157,7 +159,6 @@ def _result(table: Table, getter: composite.Getter, level: str) -> dict:
             "total_regions": table.meta.get("total_regions") or len(regions),
         }
     if (pair := table.meta.get("scalar")) is not None:
-        # 값 하나끼리 계산 ('상위 3곳 평균 − 최하위'): 두 값을 함께 밝힌다
         unit = pair.get("unit")
         base["notes"].append(
             " · ".join(f"{name} {_num(v, unit)}" for name, v in (pair["a"], pair["b"]))
@@ -166,15 +167,12 @@ def _result(table: Table, getter: composite.Getter, level: str) -> dict:
         members = agg.get("members") or []
         base["notes"].append(f"{plan_exec.AGG_KO[agg['how']]}을 낸 지역: {', '.join(members)}")
         if skipped := agg.get("skipped"):
-            # 전체 지역을 모을 때 그해 값이 없는 지역(출범 전 등)은 빼고 모았다는 것을 밝힌다
             base["notes"].append(f"자료가 없어 빼고 계산한 지역: {', '.join(skipped)}")
     if len(regions) == 1 and table.order is None:
         r = regions[0]
         return {**base, "region": r, "value": table.single(r)}
     if table.order is None:
-        # 순위 step 이 아닌 결과(여러 지역의 변화 · 비율)는 값이 큰 순으로 보여 준다
         regions = sorted(regions, key=lambda r: (table.single(r) is None, -(table.single(r) or 0)))
-    # 값이 없는 지역(두 지표의 차이에서 한쪽이 없음)은 순위를 매길 수 없다: 순위에 넣지 않고 따로
     unranked = [r for r in regions if table.single(r) is None]
     items = _ranked(
         [r for r in regions if r not in unranked], table, bool(table.meta.get("ascending"))
@@ -192,7 +190,10 @@ def _result(table: Table, getter: composite.Getter, level: str) -> dict:
 
 
 def _ranked(regions: list[str], table: Table, ascending: bool) -> list[dict]:
-    """순위 목록. 값이 같은 지역은 같은 순위(공동)로: 격차 2.71세 두 곳이 1 · 2위로 갈리지 않게"""
+    """순위 목록.
+
+    값이 같은 지역은 같은 순위(공동)로: 격차 2.71세 두 곳이 1 · 2위로 갈리지 않게.
+    """
     items = []
     for r in regions:
         v = table.single(r)
@@ -212,7 +213,7 @@ def _lead(all_tables: list[Table], steps: list[dict], with_: list[int]) -> list[
         t, s = all_tables[k], steps[k]
         regs = t.regions()
         if not regs or t.meta.get("parent"):
-            continue  # parent 는 값이 없다: 묶인 시군구는 _parents 가 밝힌다
+            continue
         what = plan_exec.describe_step(s, t)
         shown = ", ".join(f"{r}({_cell(t, r)})" for r in regs[:10])
         out.append(f"{what}: {shown}")
@@ -227,7 +228,10 @@ def _num(v: float | None, unit: str | None) -> str:
 
 
 def _cell(t: Table, region: str) -> str:
-    """지역 값 한 칸. 변화 표면 '전 → 후 (+변화)'까지"""
+    """지역 값 한 칸을 글로 만든다.
+
+    변화 표면 앞 값, 뒤 값, 변화를 함께 적는다.
+    """
     v = t.single(region)
     if (ft := t.meta.get("from_to", {}).get(region)) and v is not None:
         a, b = ft

@@ -18,8 +18,6 @@ export function splitAnswer(answer: string): { lead: string; detail: string } {
   return { lead, detail };
 }
 
-/** 답 글에서 '※'로 시작하는 줄(기준 · 정의 · 자료 시점 안내)을 떼어 낸다. 본문과 같은 글자로
- *  이어 붙이면 답과 안내가 섞여 읽혔다 */
 export function splitNotes(text: string): { body: string; notes: string[] } {
   const body: string[] = [];
   const notes: string[] = [];
@@ -48,17 +46,12 @@ function Linked({ text }: { text: string }) {
   );
 }
 
-/** 단위가 붙은 수치 ('14,446명' · '-3.02%' · '1.2%p'). 연도 · 나이 · 순위('2021년' · '65세' · '3위')는
- *  조건이라 빼고, '1명당'처럼 기준을 말하는 수도 뺀다 */
 const VALUE = String.raw`[+-]?\d[\d,]*(?:\.\d+)?\s?(?:천명|만명|명|건|가구|세대|%p|%|배|개|쌍|호|원|㎢)(?!당)`;
 const HAS_VALUE = new RegExp(VALUE);
 const VALUE_PARTS = new RegExp(`(${VALUE})`, "g");
-// 문장 끝: '~다.' · '~요.' · '(증감률 -3.02%).' 뒤의 빈칸. 소수점('3.02')은 뒤에 빈칸이 없어 나뉘지 않는다
 const SENTENCE_END = /(?<=[다요)]\.)\s+/;
 const POINT = /^[-•·]\s+(.*)$/;
 
-/** 답 본문을 핵심 한 문장 · 나머지 문장(들여쓴 목록)으로 나눈다. 핵심은 수치가 처음 나오는
- *  문장이고, 그 앞 문장('표에 33~38세 구간이 없어 …로 답합니다.')은 앞 안내로 둔다 */
 export function answerParts(text: string): { preface: string[]; lead: string; points: string[] } {
   const items: { text: string; point: boolean }[] = [];
   for (const raw of text.split("\n")) {
@@ -78,7 +71,6 @@ export function answerParts(text: string): { preface: string[]; lead: string; po
   };
 }
 
-/** 수치에 형광펜. 주소가 든 줄은 링크로만 그린다 */
 function Marked({ text }: { text: string }) {
   if (/https?:\/\//.test(text)) return <Linked text={text} />;
   return (
@@ -96,8 +88,6 @@ function Marked({ text }: { text: string }) {
   );
 }
 
-/** 본문 아래에 ※ 안내를 구분선 · 작은 글자로 따로 둔다. structured: 답 말풍선의 본문을
- *  핵심 문장 + 들여쓴 목록 + 수치 강조로 그린다 (답 글 자체는 그대로 · 보고서 · 판정도 같은 글을 쓴다) */
 function AnswerText({ text, structured = false }: { text: string; structured?: boolean }) {
   const { body, notes } = splitNotes(text);
   const parts = structured && body ? answerParts(body) : null;
@@ -161,9 +151,7 @@ function Conditions({ applied }: { applied: Applied[] }) {
 type Props = {
   data: AskResponse;
   busy: boolean;
-  /** 대화창 [보고서] 시트를 연다 (로그인 · 저장된 대화일 때만 넘어온다) */
   onReport?: () => void;
-  /** 보고서 에이전트가 만든 보고서를 앱 안에서 본다 */
   onShowReport?: (report: Report) => void;
   onChartViewChange?: (view: ChartView) => void;
   onSend: Send;
@@ -171,8 +159,6 @@ type Props = {
   onAskAgain: () => void;
 };
 
-/** "지금까지 본 ○○ 통계로 보고서를 만들까요?" 칩. [만들기]는 말로 보내 보고서 에이전트가,
- * [고르기]는 대화창 [보고서] 시트가 맡는다 */
 function ReportOffer({ data, busy, onReport, onSend }: { data: AskResponse; busy: boolean; onReport?: () => void; onSend: Send }) {
   const [closed, setClosed] = useState(false);
   const offer = data.report_offer;

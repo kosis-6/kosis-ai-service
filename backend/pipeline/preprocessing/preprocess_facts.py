@@ -184,13 +184,9 @@ def build_facts(con):
         left join region_code_map m
                on m.tbl_id = r.tbl_id
               and m.src_code = {src_code}
-              -- 그 연도에 유효한 코드만 (예: 부천 원미구 2015년 → 41195, 2024년 → 41192)
-              -- 장래추계는 추계 당시(2022년) 행정구역 기준이라 예외 (예: 광주광역시 2030년 추계)
               and (r.tbl_id in ({proj_list}) or (
                    (m.valid_from is null or r.period::int >= m.valid_from)
                    and (m.valid_to is null or r.period::int <= m.valid_to)))
-        -- 연 단위 자료만 (월·분기 자료가 섞이면 같은 year에 값이 여러 개 생김,
-        -- lookup.py의 YEARLY와 같은 기준)
         where r.prd_se in ('A', 'F')
     """)
     con.unregister("unit_df")

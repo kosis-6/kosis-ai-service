@@ -10,7 +10,6 @@ _HAP = r"합(?!계\s*출[산생])"
 
 SUM_WORDS = re.compile(
     r"합계(?!\s*출[산생])|합친|합쳐|합하면|합치면|합산|총\s*몇|더하면|총합|총\s*인원"
-    # '인구의 합' · '인구 합은'
     r"|(?<=[의\s])합(?=$|[은는이가을를도]|\s)"
     rf"|(?:모두|전부)\s*(?:몇|더|해서|{_HAP})|(?<![가-힣])다\s*(?:해서|더해|{_HAP})|통틀|누적"
 )
@@ -20,9 +19,6 @@ COUNT_ASK = re.compile(r"몇\s*(명|건|가구|곳|개)|인구는|인구가|인�
 PCT_ASK = re.compile(r"%|퍼센트|비율|비중|몇\s*프로")
 
 
-# 기준 N명(가구 · 세대)마다의 값을 묻는 말: '인구 100명당' · '주민 1천 명당' · '일하는 연령 100명이
-# 부양하는 노인 몇 명' · '여성 100명에 남성 몇 명꼴'. 건수가 아니라 기준에 견준 값이다.
-# 1명당(평균)은 뜻이 달라 넣지 않는다
 PER_BASE_NUMBER = r"(?:\d[\d,]*\d\s*(?:십|백|천|만)?|\d\s*(?:십|백|천|만)|십|백|천|만)"
 
 PER_BASE = re.compile(rf"(?<![\d,]){PER_BASE_NUMBER}\s*(?:명|가구|세대)\s*(?:당|마다)")
@@ -32,7 +28,6 @@ PER_BASE_ASK = re.compile(rf"(?<![\d,]){PER_BASE_NUMBER}\s*명\s*(?:이(?!상|�
 PER_BASE_ANY = re.compile(f"{PER_BASE.pattern}|{PER_BASE_ASK.pattern}")
 
 
-# 'A에서 B가 차지하는 (몫)': 전체 가운데 부분의 비중을 묻는다
 SHARE_ASK = re.compile(r"차지하")
 
 
@@ -44,7 +39,11 @@ BASE_UNITS = {"십": 10, "백": 100, "천": 1000, "만": 10000}
 
 
 def asked_base(question: str) -> int | None:
-    """물은 기준 N ('인구 10만 명당' → 100000, '1천 명이' → 1000). 없으면 None"""
+    """물은 기준 N을 읽는다('인구 10만 명당'이면 100000).
+
+    Returns:
+        기준 수. 없으면 None.
+    """
     m = PER_BASE_ANY.search(question)
     if not m:
         return None
@@ -57,7 +56,7 @@ def asked_base(question: str) -> int | None:
 
 
 def asks_rate(question: str) -> bool:
-    """건수가 아니라 비율 · 비중 · 기준 N명당 값을 묻는가"""
+    """건수가 아니라 비율 · 비중 · 기준 N명당 값을 묻는가."""
     return bool(PCT_ASK.search(question) or SHARE_ASK.search(question)) or asks_per_base(question)
 
 
@@ -174,7 +173,6 @@ MALE_BIRTH_WORDS = r"남아|남자|아들"
 FEMALE_BIRTH_WORDS = r"여아|여자|딸"
 
 
-# 태어난 아이의 성별은 '아들 · 딸 · 남아 · 여아'로도 말한다
 BIRTH_GENDER_WORDS = {
     "여": re.compile(rf"여성|{FEMALE_BIRTH_WORDS}"),
     "남": re.compile(rf"남성|{MALE_BIRTH_WORDS}"),
@@ -191,7 +189,6 @@ _SINO_DIGIT = f"[{''.join(SINO_DIGITS)}]"
 _COEF = rf"(?:\d+|{_SINO_DIGIT})"
 
 
-# 만 아래 한 덩어리: 1,000 · 이천오백 · 2천5백 · 2천 5백 · 2천 오백 (띄어 쓰기는 단위 뒤에만)
 _CHUNK = (
     r"(?:\d{1,3}(?:,\d{3})+"
     rf"|(?:{_COEF}?천\s*)?(?:{_COEF}?백\s*)?(?:{_COEF}?십\s*)?{_COEF}?)"
@@ -200,8 +197,6 @@ _CHUNK = (
 _NUMBER_CHARS = f"\\d,{''.join(SINO_DIGITS)}{''.join(SMALL_UNITS)}{''.join(BIG_UNITS)}"
 
 
-# 1,000 · 2천 · 이백오십 · 1억 5천만 · 삼조
-# 숫자나 십 · 백 · 천 · 만 · 억 · 조 중 하나는 있어야 한다 ('이' 한 글자는 조사일 수 있음)
 KOREAN_NUMBER = (
     rf"(?=[{_NUMBER_CHARS}\s]*[\d{''.join(SMALL_UNITS)}{''.join(BIG_UNITS)}])"
     + "".join(rf"(?:{_CHUNK}\s*{unit}\s*)?" for unit in reversed(BIG_UNITS))
@@ -220,7 +215,6 @@ BIRTH_RATIO_COUNT = rf"[+-]?{KOREAN_NUMBER}|{NATIVE_NUMBER}"
 
 BIRTH_RATIO_REFERENCE = re.compile(
     rf"(?<![가-힣])(?P<sex>{MALE_BIRTH_WORDS}|{FEMALE_BIRTH_WORDS})"
-    # 조사 '이'는 수를 먼저 읽어 본 뒤에만 뗀다 ('남아 이백 명'의 '이'는 이백의 이)
     rf"\s*(?P<child>아기|아이|애기|애)?\s*[이가]??\s*(?P<count>{BIRTH_RATIO_COUNT})\s*명\s*"
     r"(?:당|[을를]?\s*기준(?:으로)?|[이가]?\s*(?:정도\s*)?"
     r"(?:태어날\s*(?:때|경우)|태어나면|출생할\s*(?:때|경우)|출생하면))"
@@ -240,7 +234,6 @@ MORE_SPECIFIC = {
     "혼인 외 출생아 수": {"출생아 수"},
     "조출생률": {"출생아 수"},
     "셋째 이상 출생아 수": {"출생아 수"},
-    # '첫째 말고 둘째부터'의 '첫째'는 출산순위별 출생 구성(별칭 '첫째')을 물은 것이 아니다
     "둘째 이상 출생아 수": {"출생아 수", "출산순위별 출생 구성"},
     "삼태아 이상 출생아 수": {"출생아 수"},
     "다문화 출생아 수": {"출생아 수"},

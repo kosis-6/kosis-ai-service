@@ -1,4 +1,4 @@
-"""보고서 전체를 묶는 내용: 제목 · 개요 · 전체 요약 · 비교 그래프"""
+"""보고서 전체를 묶는 내용: 제목 · 개요 · 전체 요약 · 비교 그래프."""
 
 from app.services.reporting import report_compare as rc
 from app.services.reporting import report_overview as ro

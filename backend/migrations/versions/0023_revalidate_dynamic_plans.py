@@ -1,7 +1,7 @@
-"""재검증되지 않은 계산 방법 캐시를 비운다.
+"""검증하지 않은 계산 방법 캐시를 비운다.
 
-기존 dynamic_plans 는 status=ok 만으로 저장되어 질문과 지표·칸이 맞는지 검증되지 않았다.
-캐시는 재생성 가능한 계산 경로이므로, 새 검증 흐름을 적용할 때 기존 항목을 폐기한다.
+기존 dynamic_plans는 status가 ok라는 것만 보고 저장돼 질문과 지표, 칸이 맞는지 검증되지 않았다. 다시
+만들 수 있는 캐시이므로 기존 항목을 버린다.
 """
 
 from collections.abc import Sequence
@@ -19,5 +19,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # 삭제된 계산 경로는 안전하게 복원할 수 없다.
     pass

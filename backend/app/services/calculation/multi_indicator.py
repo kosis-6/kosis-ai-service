@@ -33,14 +33,16 @@ SEX_WORD = re.compile(r"남녀|남자|여자|남성|여성|[()\s]|의(?=\s|$)")
 
 
 def same_but_sex(question: str, targets: list[dict]) -> bool:
-    """한 통계를 남녀로만 나눈 두 지표인가 ('기대수명의 남녀 차이')"""
+    """한 통계를 남녀로만 나눈 두 지표인가 ('기대수명의 남녀 차이')."""
     names = {SEX_WORD.sub("", indicator_comparison._span(t)) for t in targets}
     return len(targets) == 2 and len(names) == 1 and bool(qa.SEX_SPLIT.search(question))
 
 
 async def _both_sexes(question: str, parsed: dict, found: dict, targets: list[dict], trace: dict):
-    """남녀를 한 표의 남 · 여 칸으로 견준다. 지표 둘로 나눠 빼면 무엇에서 무엇을 뺐는지 이름으로
-    알 수 없다"""
+    """남녀를 한 표의 남 · 여 칸으로 견준다.
+
+    지표 둘로 나눠 빼면 무엇에서 무엇을 뺐는지 이름으로 알 수 없다.
+    """
     seen: set = set()
     cands = [c for t in targets for c in t.get("candidates") or []]
     cands = [c for c in cands if not (c.get("tbl_id") in seen or seen.add(c.get("tbl_id")))]
@@ -74,9 +76,6 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     ):
         op = trace["multi"]["op"] = "filter_then_lookup"
     if op == "filter_then_lookup" and not indicator_comparison.PICK_ONE.search(question):
-        # 거르는 지표 1위 지역의 값을 내는 계산인데 질문에 '가장 · 제일' 같은 고르는 말이 없다.
-        # 계획이 대상의 조건('…가 함께 사는 가구의')을 거르는 지표로 나눈 것이라, 하면 질문한
-        # 지역을 버리고 다른 지역 순위로 답한다: 이 계산을 하지 않는다
         trace["multi"]["skip"] = "고르는 말이 없는 filter_then_lookup"
         return None
     if op == "filter_then_lookup" and len(targets) >= 2:
@@ -97,9 +96,6 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
             for t in targets
         ]
         if not operand_years and (joint := indicator_ratio.joint_candidates(h, targets)):
-            # 분자 · 분모가 한 표에 다 있으면 그 표에서 원래 질문 그대로 분자 ÷ 분모:
-            # 지표마다 다시 쓴 문장("시도별 1인 가구")에는 '비율'이 없고, 질문 전체 1위 표는
-            # 지표별 후보에 없을 수 있다 ("전체 가구 중 혼자 사는 집 비율")
             if one := await indicator_ratio._one_table_ratio(question, parsed, found, joint, trace):
                 return one
     request = parsed
@@ -135,11 +131,9 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         ):
             return combined
         if trace["multi"].get("ratio_skip"):
-            return None  # 분자가 조건을 잃었다: 같은 값 둘을 나란히 보여 주지 않는다
+            return None
         notes.append("두 값의 단위나 기준이 달라 직접 계산하지 않고 나란히 보여 드립니다")
     if op == "sum" and not failed and not gap:
-        # 더하기 (재계획): 같은 시점 · 같은 단위의 건수만. 사전 경로의 합계와 같은 모양
-        # (members 가 있어 답 판정 요약에 "합계 — A, B를 더한 값"으로 보인다)
         rows = [r["result"] for _, r in ok]
         if operand_years and tuple(r.get("year") for r in rows) == operand_years:
             pairs = [[r.get("region"), y] for r, y in zip(rows, operand_years, strict=True)]
@@ -158,12 +152,9 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         and (line := indicator_comparison._compare_line(ok))
     ):
         notes.append(line)
-        # (12/01) compare 도 큰 쪽 · 차이 · 몇 배를 첫 줄에 낸다: 두 값을 나란히만 적고 차이는
-        # 끝의 ※ 줄에, 몇 배는 없던 답이 '어느 쪽이 더 많아'에 대한 답으로 읽히지 않았다
         verdict = indicator_comparison._larger(ok)
     out = indicator_comparison._side_by_side(parsed, ok, failed, trace, notes)
     if verdict:
-        # 큰 쪽 판정: 결과에 남겨 답 판정이 "비교해야 함"으로 보지 않게 하고, 답 첫 줄로 올린다
         out["result"]["verdict"] = verdict
         out["answer"] = f"{verdict['line']}\n{out['answer']}"
     if gap:

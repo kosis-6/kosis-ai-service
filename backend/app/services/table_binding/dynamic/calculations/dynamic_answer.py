@@ -62,8 +62,6 @@ LAST_YEAR_KINDS = ("value", "compare", "rank", "composition")
 MAX_TABLES = 3
 
 
-# 칸 고르기 LLM 이 한 분류의 칸 여럿을 고른 계산: 저장해 둘 칸 하나(forced)로는 다시 만들 수 없어
-# 계산 방법 캐시에 남기지 않는다
 TOGETHER_BY = "cell_llm_together"
 
 

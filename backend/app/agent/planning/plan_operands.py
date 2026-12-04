@@ -1,5 +1,3 @@
-"""계산 계획의 분자·분모와 같은 지표의 조건을 정리한다."""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +21,7 @@ SCALAR_OPERATIONS = {
 
 
 def _bare_span(span: str) -> str:
-    """구절에서 연도와 앞의 범위 말(전국 · 시도별 …)을 뗀 측정 구절 ('2016년 인구' → '인구')"""
+    """구절에서 연도와 앞의 범위 말을 뗀다('2016년 인구'면 '인구')."""
     return _LEVEL_PREFIX.sub("", YEAR_WORDS.sub("", span or "").strip()).strip()
 
 
@@ -46,7 +44,9 @@ SEX_HEAD = re.compile(r"^\s*(?:남성|여성|남자|여자)\s+")
 
 def merge_sexes(question: str, p: plan.Plan) -> list[tuple]:
     """'남녀 ○○'를 '남성 ○○' · '여성 ○○' 두 지표로 나눈 계획을 ○○ 한 지표로 합친다.
-    둘로 두면 성별마다 따로 표를 찾아 서로 다른 통계의 값이 섞인다"""
+
+    둘로 두면 성별마다 따로 표를 찾아 서로 다른 통계의 값이 섞인다.
+    """
     inds = p.get("indicators") or []
     if (p.get("combine") or {}).get("op") not in (None, "none") or not slot_parser.BOTH_SEX.search(
         question
@@ -71,21 +71,19 @@ def merge_sexes(question: str, p: plan.Plan) -> list[tuple]:
 
 
 def merge_same_measure(question: str, p: plan.Plan) -> list[tuple]:
-    """연도나 범위(전국 · 시도별)만 달리해 같은 구절을 나눈 지표는 한 지표다 ('2016년 인구' ·
-    '2025년 인구', '전국 고령인구 비율' · '시도별 고령인구 비율'). 둘로 두면 계산 단계가 지표 둘로
-    읽어 두 시점의 변화나 전국과의 비교를 한 지표 안에서 하지 못한다: 한 지표로 합치고 연도는 그
-    범위로 둔다. 연령 · 성별 · 지역은 구절에 남으므로('노인 인구' · '어린이 인구') 구절이 다르면
-    합치지 않는다"""
+    """연도나 범위만 달리해 나눈 같은 측정을 한 지표로 합친다.
+
+    '2016년 인구'와 '2025년 인구'를 지표 둘로 두면 두 시점의 변화나 전국과의 비교를 한 지표 안에서
+    계산하지 못한다. 연령, 성별, 지역은 구절에 남으므로 다르면 합치지 않는다.
+    """
     op = (p.get("combine") or {}).get("op")
     if (
         isinstance(op, str)
         and (explicit := SCALAR_OPERATIONS.get(op))
         and explicit.search(question)
     ):
-        # '두 시점의 몇 배'처럼 별도 값에 적용할 연산을 물으면 두 관측값을 남긴다.
         return []
     if op == "which_larger":
-        # 큰 쪽 비교는 견줄 것(pair: 성별 · 시점)을 남겨야 해 재계획의 _collapse_split 이 맡는다
         return []
     shared = p.get("shared") or {}
     inds = p.get("indicators") or []
@@ -131,8 +129,10 @@ SHARE_ASKED = re.compile(
 
 
 def count_within_whole(question: str, p: plan.Plan) -> list[tuple]:
-    """'1인가구 중 월세로 사는 가구 수'는 비율이 아니라 조건이 둘인 건수 하나다. 나눗셈 계획이면
-    분모를 조건으로 되돌려 한 지표로 둔다 (그대로 두면 0.45배로 답한다)"""
+    """'1인가구 중 월세로 사는 가구 수'는 비율이 아니라 조건이 둘인 건수 하나다.
+
+    나눗셈 계획이면 분모를 조건으로 되돌려 한 지표로 둔다 (그대로 두면 0.45배로 답한다).
+    """
     combine = p.get("combine") or {}
     num, den = combine.get("num"), combine.get("den")
     if combine.get("op") != "ratio" or not (num and den) or len(p.get("indicators") or []) != 2:
@@ -149,8 +149,6 @@ def count_within_whole(question: str, p: plan.Plan) -> list[tuple]:
     return [("나눗셈을 건수로", [num, den], whole[0])]
 
 
-# search 앞의 지역 단위 말과 분류 축 말 ("시도별 노년부양비", "국적별 결혼이민자 수"): 사전 이름을
-# 찾을 때 뗀다
 _LEVEL_PREFIX = re.compile(
     r"^(?:전국|지역별|시도별|시군구별|읍면동별|행정구역별/?|시도|시군구|구별|시별)\s*"
 )
@@ -160,8 +158,14 @@ _AXIS_PREFIX = re.compile(r"^[가-힣]{2,6}별\s+")
 
 
 def dict_name(text: str | None) -> str | None:
-    """search · span → 사전 지표 이름. 글자 그대로, 지역 단위 말을 뗀 것, 괄호 밖 · 안, 분류 축 말을
-    뗀 것 순으로 맞춘다. 포함 매칭은 하지 않는다 ("다문화가정 출생아 수"가 출생아 수로 붙는 위험)"""
+    """검색어나 구절을 사전 지표 이름으로 바꾼다.
+
+    글자 그대로, 지역 단위 말을 뗀 것, 괄호 밖과 안, 분류 축 말을 뗀 것 순으로 맞춘다. "다문화가정
+    출생아 수"가 출생아 수로 붙지 않게 포함 매칭은 하지 않는다.
+
+    Returns:
+        사전 지표 이름. 맞는 것이 없으면 None.
+    """
     from app.services.statistics import indicators
 
     if not text:
@@ -177,8 +181,10 @@ def dict_name(text: str | None) -> str | None:
 
 def fill_dict(p: plan.Plan) -> None:
     """지표마다 search · span이 지표 사전의 이름 · 별칭이면 dict 칸에 사전 이름을 적는다.
-    사전 목록을 프롬프트에 넣는 대신 코드가 맞춘다.
-    받는 쪽(multi_indicator._one)은 dict가 있으면 사전으로 바로 계산한다"""
+
+    사전 목록을 프롬프트에 넣는 대신 코드가 맞춘다. 받는 쪽(multi_indicator._one)은 dict가 있으면
+    사전으로 바로 계산한다.
+    """
     for ind in p.get("indicators") or []:
         if ind.get("dict"):
             continue

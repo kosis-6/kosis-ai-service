@@ -19,7 +19,10 @@ async def dense_scores(question: str) -> list[float] | None:
 
 
 def mean_scores(a: list[float], b: list[float]) -> list[float]:
-    """두 점수의 평균. 그사이 목록에 표가 늘었으면 둘 다 점수가 있는 앞쪽 표까지"""
+    """두 점수의 평균.
+
+    그사이 목록에 표가 늘었으면 둘 다 점수가 있는 앞쪽 표까지.
+    """
     return [(x + y) / 2 for x, y in zip(a, b, strict=False)]
 
 
@@ -164,7 +167,6 @@ def rank(
     said_n = search_terms.norm(said)
     ranked = []
     for i, (t, kw) in enumerate(zip(tables, keywords, strict=True)):
-        # 점수를 매긴 뒤 목록에 들어온 표는 점수가 없다 (_read_tables)
         d = (dense[i] if i < len(dense) else 0.0) if dense else None
         if kw == 0 and (d is None or d < cut):
             continue
@@ -195,10 +197,9 @@ def fold(ranked: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def table_area(target: str | None) -> str | None:
-    """표의 대상이 지역이면 그 이름 ('서울·인천·경기'): 합계가 전국이 아니라 그 지역의 값이다"""
+    """표의 대상이 지역이면 그 이름 ('서울·인천·경기'): 합계가 전국이 아니라 그 지역의 값이다."""
     parts = [p for p in search_terms.TARGET_PARTS.split(target or "") if p.strip()]
     found = [indicators.resolve_region(p) for p in parts]
-    # '전체'도 전국의 다른 이름으로 찾아진다: 지역을 좁힌 표가 아니다
     narrowed = all(r.get("status") == "ok" and r.get("kind") != "전국" for r in found)
     return target if found and narrowed else None
 
@@ -208,7 +209,9 @@ TABLES_WANTED = re.compile(r"통계|자료|데이터|현황")
 
 def unasked_area(table: dict[str, Any], slots: dict[str, Any]) -> bool:
     """수를 묻는 질문이 지역을 말하지 않았는데 일부 지역만 담은 표인가.
-    통계표를 찾는 질문이면 지역마다 나눈 표도 후보다"""
+
+    통계표를 찾는 질문이면 지역마다 나눈 표도 후보다.
+    """
     question = slots.get("question") or ""
     if not table.get("target") or slots["conditions"].get("region") or slots.get("target"):
         return False
@@ -247,7 +250,6 @@ def choose(
         named = {n for n in named if not (n and any(v in search_terms.norm(n) for v in excluded))}
         match = [r for r in rows if r["target"] in named]
         if slots.get("target_picked"):
-            # 되묻기에서 고른 이름 그대로: 동의어로 풀면 '강원'을 골라도 '강원도' 표가 잡힌다
             match = [r for r in rows if r["target"] == slots["target"]] or match
         if slots.get("target") == "전체":
             match = [r for r in rows if r["target"] == "전체"]

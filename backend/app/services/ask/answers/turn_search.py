@@ -1,5 +1,3 @@
-"""통계표 후보를 찾아 계산 또는 표 안내 경로로 연결한다."""
-
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +17,7 @@ from app.services.table_binding import dynamic_indicator
 
 
 async def _off_domain(question: str) -> dict | None:
-    """인구 통계에 없는 주제면 표를 찾지 않고 바로 답한 거절"""
+    """인구 통계에 없는 주제면 표를 찾지 않고 바로 답한 거절."""
     if refused := await table_guide.off_domain_early(question):
         why = "인구 통계에 없는 주제 (질문 이해 전에 거절)"
         flow.add("범위 검사", refused.get("status"), why)
@@ -28,7 +26,7 @@ async def _off_domain(question: str) -> dict | None:
 
 
 def _says_statistics(question: str) -> bool:
-    """볼 통계를 스스로 분명히 말했나"""
+    """볼 통계를 스스로 분명히 말했나."""
     return rephrase.plain(question) or turn_subject.wants_other_statistics(question)
 
 
@@ -134,7 +132,9 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
 
 async def _share_from_tables(res: dict, asked: str, user_id: int | None) -> bool:
     """사전에 없는 대상이 한 지역에서 차지하는 비중: 통계표에서 지역마다 수를 내어 나눈다.
-    내지 못하면 False (하던 대로 표를 찾는다)"""
+
+    내지 못하면 False (하던 대로 표를 찾는다).
+    """
     parsed = res.get("parsed") or {}
     plain = await asyncio.to_thread(region_share.as_count, asked, parsed)
     if plain is None:
@@ -159,7 +159,6 @@ async def _share_from_tables(res: dict, asked: str, user_id: int | None) -> bool
     answer = f"{qa.summary(shared)}\n\n{qa.render(shared)}".strip()
     shown = dict(computed.get("parsed") or counted)
     if len(names := shown.get("indicators") or []) > (at := of.index(shared)):
-        # 같은 수를 지역마다 따로 낸 계획이다: 이어 묻기에는 쓴 수 하나의 조건만 남긴다
         shown = dict((shown.get("measure_conditions") or {}).get(names[at]) or shown)
         shown["indicators"] = None
     shown["region_share"] = share
@@ -173,8 +172,10 @@ async def _share_from_tables(res: dict, asked: str, user_id: int | None) -> bool
 
 
 def _tables_first(res: dict) -> bool:
-    """사전의 연도 대안(수록 기간 전 → 첫해) · 연령 구간 대안인데 통계표에서 물은 조건을 먼저
-    찾아볼 답"""
+    """사전의 대안 답보다 통계표를 먼저 찾아볼 답인지 본다.
+
+    연도 대안(수록 기간 전이라 첫해로 답함)이나 연령 구간 대안이 해당한다.
+    """
     cc = substitute.common_change(res.get("result")) or {}
     return bool(cc.get("tables_first")) and res.get("request_type") in (
         turn_request_kinds.NEW,
@@ -185,12 +186,14 @@ def _tables_first(res: dict) -> bool:
 async def _table_for_asked_year(
     res: dict, state: dict | None, asked: str, user_id: int | None, searched: str | None = None
 ) -> bool:
-    """물은 해 · 연령 구간의 값을 통계표에서 계산하면 그 답으로 바꾼다. 못 하면 사전 대안을 그대로
-    둔다 (통계표 목록 안내로 바꾸지 않는다: 값으로 답할 수 있으면 값이 낫다)"""
+    """물은 해 · 연령 구간의 값을 통계표에서 계산하면 그 답으로 바꾼다.
+
+    못 하면 사전 대안을 그대로 둔다 (통계표 목록 안내로 바꾸지 않는다: 값으로 답할 수 있으면 값이
+    낫다).
+    """
     sid = (state or {}).get("search_session") or table_guide.new_search_session()
     trace = res.setdefault("trace", {})
     cc = substitute.common_change(res.get("result")) or {}
-    # 응답의 parsed 에는 대안이 바꾼 조건이 덮여 있다: 물은 조건으로 되돌려 찾는다
     parsed = {**(res.get("parsed") or {}), **(cc.get("asked") or {})}
     try:
         found = await table_guide.find_tables(searched or asked, sid, None, user_id)
@@ -204,7 +207,6 @@ async def _table_for_asked_year(
         flow.add("대안 답변", "표 먼저", f"{cc.get('from')} 값을 통계표에서 못 냄 → 대안 그대로")
         return False
     if other := _other_dictionary_indicator(parsed.get("indicator"), computed):
-        # 물은 해 · 연령의 값이라도 다른 지표를 센 칸이면 답이 아니다 ('출생아 수' ↔ '인구 수')
         flow.add("대안 답변", "표 먼저", f"통계표 값이 다른 지표({other}) → 대안 그대로")
         return False
     flow.add("대안 답변", "표 먼저", f"{cc.get('from')} 값이 있는 통계표로 답함 (대안 버림)")
@@ -245,7 +247,6 @@ def searchable_after(res: dict) -> bool:
         and kind in (turn_request_kinds.NEW, turn_request_kinds.REPLY)
         and _asks_town(res)
     ):
-        # 지역 목록에 없는 읍면동이다: 읍면동 표가 있을 수 있어 거절 전에 통계표 찾기까지 간다
         return True
     return (
         status in table_guide.SEARCH_AFTER
@@ -258,7 +259,7 @@ TOWN_NAME = re.compile(r"^[가-힣0-9]{1,8}(?:읍|면|동|가)$")
 
 
 def _asks_town(res: dict) -> bool:
-    """질문의 지역이 읍면동 이름 꼴인가 ('조치원읍' · '역삼1동')"""
+    """질문의 지역이 읍면동 이름 꼴인가 ('조치원읍' · '역삼1동')."""
     regions = (res.get("parsed") or {}).get("regions") or []
     return any(TOWN_NAME.match(str(r).split()[-1]) for r in regions if r)
 
@@ -281,8 +282,6 @@ def _year_found_elsewhere(res: dict, found: dict, asked: str = "") -> str | None
     if not picked or (picked.get("checks") or {}).get("year") is not True:
         return None
     if asked and dynamic_indicator.other_population(asked, picked.get("tbl_id") or ""):
-        # 그해가 있어도 집계 대상이 다른 조사의 표다 (외국인주민 수 ↔ 인구총조사 외국인):
-        # '그해 자료는 아래 표에 있다'고 하지 않고 기간 밖 안내를 둔다
         return None
     name = (res.get("parsed") or {}).get("indicator") or result.get("indicator")
     span = result.get("available_years") or []
@@ -296,7 +295,9 @@ def _year_found_elsewhere(res: dict, found: dict, asked: str = "") -> str | None
 
 def _other_dictionary_indicator(asked: str | None, computed: dict) -> str | None:
     """통계표로 계산한 답의 이름이 물은 사전 지표와 다른 사전 지표를 가리키면 그 이름.
-    이름이 사전에 없으면(표의 칸 이름) 다르다고 볼 근거가 없어 None"""
+
+    이름이 사전에 없으면(표의 칸 이름) 다르다고 볼 근거가 없어 None.
+    """
     want = indicators.canonical_name(asked or "")
     got = str((computed.get("result") or {}).get("indicator") or "")
     named = {name for *_, name in indicators.find_in_text(got)}

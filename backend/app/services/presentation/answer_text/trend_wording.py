@@ -47,7 +47,7 @@ def _trend_text(r):
 
 
 def meaning_text(r):
-    """지표의 뜻을 물은 말의 답: 사전의 정의 한 문장"""
+    """지표의 뜻을 물은 말의 답: 사전의 정의 한 문장."""
     if not (r.get("asked") or {}).get("meaning"):
         return ""
     definition = (indicators.spec(r.get("indicator") or "") or {}).get("definition")
@@ -55,7 +55,7 @@ def meaning_text(r):
 
 
 def _year_text(r):
-    """어느 해인지 묻는 말의 답: 찾은 해를 첫 문장으로"""
+    """어느 해인지 묻는 말의 답: 찾은 해를 첫 문장으로."""
     if (r.get("asked") or {}).get("extreme"):
         return _extreme_text(r)
     f = which_year.found(r)
@@ -98,7 +98,7 @@ def _year_text(r):
 
 
 def _extreme_text(r):
-    """값이 가장 컸던(작았던) 해"""
+    """값이 가장 컸던(작았던) 해."""
     asked, unit, name = r["asked"], r.get("unit", ""), _subject(r)
     low = asked["extreme"] == "min"
     rows = (r.get("lowest_years" if low else "highest_years") or [])[: asked.get("top") or 1]

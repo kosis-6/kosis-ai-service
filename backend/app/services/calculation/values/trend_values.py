@@ -14,7 +14,6 @@ from app.services.statistics import indicators, lookup
 def _rank_by_change(q, hi):
     year = q.get("year") or hi
     n = (q.get("asked") or {}).get("recent") or 0
-    # 질문의 시작 해('2015년 대비 2024년')가 있으면 그 해부터
     asked_start = q.get("start_year") if (q.get("start_year") or year) < year else None
     start = q.get("change_from") or asked_start or year - (n - 1 if n > 1 else 1)
     base = {**q, "rank_by": None, "top": None, "type": "rank", "start_year": None, "end_year": None}
@@ -38,7 +37,6 @@ def _rank_by_change(q, hi):
         for r in now.get("ranking") or []
         if r.get("value") is not None and prev.get(r["region"]) is not None
     ]
-    # 두 해 중 한 해 값이 없는 지역은 순위에서 빼되 말없이 빼지 않는다 (세종의 2010년 등)
     kept = {r["region"] for r in rows}
     left = [
         name
@@ -47,7 +45,6 @@ def _rank_by_change(q, hi):
     ]
     decrease = q["rank_by"] == "decrease"
     rows.sort(key=lambda r: r["value"], reverse=not decrease)
-    # 두 해를 직접 물은 지역별 비교('2020년과 2024년 … 시군별')는 모든 지역
     top = q.get("top") or (len(rows) if q.get("change_from") else 3)
     out = {k: v for k, v in now.items() if k not in ("ranking", "notes")}
     out.update(
@@ -56,11 +53,9 @@ def _rank_by_change(q, hi):
         rank_by=q["rank_by"],
         change_from=start,
         order="감소 폭이 큰 순" if decrease else "증가 폭이 큰 순",
-        # 제목 · 차트에 두 해를 보인다 ('2024년 총인구 변화량'이 아니라 '2020년 → 2024년')
         period_label=f"{start}년 → {year}년" if q.get("change_from") else now.get("period_label"),
         base_indicator=now.get("indicator"),
         indicator=f"{now.get('indicator')} 변화량",
-        # 변화량의 단위는 지표의 차이 단위 (비율이면 %p). 두 해의 값은 원래 단위로 보인다
         unit=indicator_values._change_unit(q, now),
         value_unit=now.get("unit", ""),
         notes=[
@@ -91,9 +86,7 @@ def _lookup_trend(q, sp, region, year, sex, ages):
         start = lo
     said_end = q.get("end_year") or q.get("year")
     past_end = bool(said_end and said_end > hi and not asked.get("recent"))
-    # 물은 기간이 자료 끝 해 뒤로 넘는다: 남은 해를 올해 월별 값 · 장래추계로 채우거나 잘라 내고
-    # 밝힌다 (_period_tail). 출생 연도 묶음 · 여러 해 합계는 전처럼 자료 끝 해까지만 본다
-    grouped = isinstance(region, indicators.RegionSet)  # 묶음은 연간 자료 끝 해까지만 더한다
+    grouped = isinstance(region, indicators.RegionSet)
     tail = past_end and not q.get("born") and q.get("aggregate") != "sum" and not grouped
     if q.get("born"):
         result = _cohort_trend(
@@ -114,7 +107,7 @@ def _lookup_trend(q, sp, region, year, sex, ages):
 
 
 def _years_text(years):
-    """[2026, 2027] → '2026~2027년', [2024, 2026] → '2024 · 2026년'"""
+    """연도 목록을 '2026~2027년'이나 '2024 · 2026년'으로 적는다."""
     years = sorted(years)
     if len(years) == 1:
         return f"{years[0]}년"
@@ -124,12 +117,14 @@ def _years_text(years):
 
 
 def _period_tail(result, sp, region, start, said_end, sex, ages):
-    """물은 기간의 끝(said_end)이 연간 자료 끝 해보다 뒤인 추이 (11/30). 남은 해를 셋으로 나눈다
-      올해 전의 해 → 다른 통계표에 있을 수 있다: 잘라 낸 대안으로 답하되 통계표를 먼저 찾는다
-      올해        → 건수 지표면 월별 자료의 1월~최신 달 합을 따로 한 줄로 (전년 같은 기간과 견줌)
-      올해 뒤     → 실적은 어디에도 없다. 장래추계 출처가 있으면 추계값을 실적이 아니라고 밝혀
-                    따로 적고, 없으면 표를 찾지 않고 바로 잘라 낸 대안으로 답한다
-    전체 변화 · 전년 대비는 연간 실적만으로 계산한다 (올해 몇 달 합 · 추계와 섞지 않는다)"""
+    """물은 기간의 끝이 연간 자료보다 뒤인 추이에 남은 해를 채운다.
+
+    전체 변화와 전년 대비는 연간 실적만으로 계산한다.
+
+    - 올해 전: 다른 통계표를 먼저 찾고, 없으면 자료가 있는 기간으로 답한다.
+    - 올해: 건수 지표면 1월부터 최신 달까지의 합을 따로 적는다.
+    - 올해 뒤: 장래추계가 있으면 추계임을 밝혀 따로 적고, 없으면 자료가 있는 기간으로 답한다.
+    """
     name = sp["name"]
     hi = result["series"][-1]["year"]
     this = date.today().year
@@ -196,8 +191,6 @@ def _period_tail(result, sp, region, start, said_end, sex, ages):
             "because": "out_of_range",
         }
         if min(missing) <= this:
-            # 지난해 · 올해 값은 다른 통계표에 있을 수 있다: 대안을 내기 전에 표를 먼저 찾는다
-            # (ask_session._table_for_asked_year). 미래 해는 어느 표에도 실적이 없어 빼고 찾는다
             result["changed_condition"]["tables_first"] = True
             result["changed_condition"]["asked"] = {"end_year": min(said_end, this)}
     else:

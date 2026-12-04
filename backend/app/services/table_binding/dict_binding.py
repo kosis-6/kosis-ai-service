@@ -39,7 +39,6 @@ MONTHLY = re.compile(r"월\s*말|월별")
 FROM_TO = re.compile(r"\S+에서\s*\S+?(?:으로|로)\s*(?:이사|이동|옮|간|가|온|오|빠져)")
 
 
-# '다른 시도에서 경기도로 이사 오는 사람'은 특정 경로가 아니라 전입자 수(밖에서 들어온 사람 전체)다
 GENERIC_ORIGIN = re.compile(
     r"(?:다른|타|여타|외부|딴)\s*(?:시도|지역|시군구|도시|곳|데)\s*에서|밖에서"
 )
@@ -103,7 +102,6 @@ def _source(
             decided[int(m[1])] = set(codes)
             if len(codes) == 1:
                 forced[int(m[1])] = codes[0]
-    # 남녀로도 나눈 구성(인구 피라미드)은 남 · 여 결과가 같은 분류를 쓴다
     return (
         tbl_id,
         forced,
@@ -127,7 +125,6 @@ COMPOSITION_SAID = re.compile(
 )
 
 
-# 나눈 항목 가운데 1등을 묻는 말 ('가장 많은 연령대는')
 TOP_OF = re.compile(
     r"(?:가장|제일)\s*(?:많|적|높|낮|큰|크|작)[가-힣]*\s+([가-힣]{2,}?)(?:은|는|이|가)?(?=[\s?.!]|$)"
 )
@@ -152,7 +149,6 @@ def judge(
         return None
     cond = dict(u.get("conditions") or {})
     cond["classes"] = [c for c in cond.get("classes") or [] if not SEX_CLASS.match(c)]
-    # 지역은 질문 이해가 지역 칸으로 본다: 항목으로 나뉜 지역 이름을 표의 항목 칸에서 찾지 않는다
     cond["items"] = [i for i in cond.get("items") or [] if not _is_region(i)]
     age_changed = (result.get("changed_condition") or {}).get("name") == "연령"
     if age_changed:
@@ -177,7 +173,6 @@ def judge(
     reasons = dict_binding_terms._unbound_reasons(
         b, parsed, words, split, decided
     ) + dict_binding_terms._ignored(b, tbl_id, decided, words, split)
-    # 나눠 보인 구성이면 '연령별' · '구성비'는 답이 담은 말이다
     leaves = qa._leaves(result)
     said = question
     if all(r.get("by") == "age" for r in leaves):
@@ -246,8 +241,10 @@ async def same_meaning(
     question: str, understanding: dict[str, Any], spec: dict[str, Any] | None
 ) -> dict[str, Any] | None:
     """사전 지름길의 뜻 대조: 질문이 묻는 대상과 사전 지표가 같은 통계인가 (Gemma 1회).
+
     문지기는 조건(지역 · 연도 · 성별 · 구분)만 보므로 '귀화 허가 건수 ↔ 귀화자 수'처럼 뜻이 다른
-    지표는 여기서 가른다. 판단을 못 받으면 None (유지)"""
+    지표는 여기서 가른다. 판단을 못 받으면 None (유지).
+    """
     if not spec:
         return None
     text = dict_meaning.user_text(
@@ -268,10 +265,11 @@ async def same_meaning(
 
 
 async def shadow_each(question: str, parsed: dict, result: dict) -> dict[str, Any] | None:
-    """지표 여럿을 지표마다 계산한 사전 답(split_by indicator): 물은 대상마다 그 대상의 조건을 그
-    지표의 표에 견준다. 질문 전체를 첫 표 하나에 견주면 다른 지표 이름('1인 가구')이 출생아 수 표의
-    칸으로 읽혀 계산한 값을 버렸다 (11/29 보고서 개발셋 R11 · R19).
-    무엇을 몇 개 물었는지는 질문 분해(services/qa/asked.py)가 정한다"""
+    """지표마다 계산한 사전 답을 각 지표의 표와 조건으로 검사한다.
+
+    질문 전체를 첫 표 하나에 견주면 다른 지표의 이름을 그 표의 칸으로 잘못 읽는다. 무엇을 몇 개
+    물었는지는 services/qa/asked.py가 정한다.
+    """
     from app.services import qa
     from app.services.qa import asked
 
@@ -296,7 +294,6 @@ async def shadow_each(question: str, parsed: dict, result: dict) -> dict[str, An
         "each": parts,
         "asked": want,
         "plan": bool(p),
-        # 물었는데 사전 답에 없는 대상 · 범위 밖 대상 (다음 단계에서 대상마다 따로 계산한다)
         "missing": [t["span"] for t in missing],
         "out_of_scope": [t["span"] for t in want if t["scope"] == "out"],
         "reasons": reasons,

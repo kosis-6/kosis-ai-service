@@ -24,37 +24,12 @@ class Settings(BaseSettings):
     question_cache: bool = True
     plan_cache: bool = False
     understand_merged: Literal["off", "gemma"] = "off"
-    # 표 경로 지표 이름: 칸 이름을 이어 붙인 이름이 뜻이 어긋나기 쉬우면 HCX-DASH-002 가 다시
-    # 짓는다 (app/services/table_binding/cell_name.py, 11/30 시험). 끄면 규칙 이름만
     cell_name_llm: bool = False
-    # 질문 분해가 찾은 '빠진 대상'을 통계표로 채울 때 한 질문에 계산하는 최대 개수 (대상마다
-    # 표 찾기 · LLM 호출이 든다). 3이면 지표 3개까지 물은 질문은 사전 답이 모두 놓쳐도 다 채운다.
-    # 넘친 대상은 계산하지 않고 답 끝에 알린다 (ASKED_FILL_MAX)
     asked_fill_max: int = 3
-    # 질문 분해가 물은 대상과 답한 지표를 맞출 때, 글자 · 사전 이름 · 규칙(asked.same_target)으로
-    # 못 맞춘 짝을 Gemma 에게 뜻으로 한 번 더 묻는다 (asked.match_by_meaning). 물은 대상은 사용자의
-    # 말이고 답의 지표는 시스템 이름이라, 끄면 규칙이 못 잡는 말을 빠진 대상으로 세어 다른 표 값을
-    # 덧붙인다. Gemma 를 못 쓰면 묻지 않는다 (ASKED_SAME_LLM=false 로 끔)
     asked_same_llm: bool = True
-    # 이어 묻는 말 판단을 LLM이 먼저: 직전 질문 · 조건 · 답을 주고
-    # followup / new / unclear 와 혼자 서는 완전한 질문 한 문장을 받아 새 질문 경로에 넣는다.
-    # 되묻기 답과 차트·요약 같은 표시 요청은 코드가 처리한다. 복원 모델이 없거나 실패하면
-    # 기존 규칙과 변경 추출을 쓴다. FOLLOW_RESTATE=false 로 기존 경로와 비교할 수 있다.
     follow_restate: bool = True
-    # FOLLOW_RESTATE=true 와 함께 켤 때만: 확실한 코드 규칙
-    # (비율 후속 · 지역만 바꾸기 · 구별로)이 잡는 말은 LLM 복원 없이 그 규칙으로 처리하고,
-    # 나머지만 LLM 복원으로 보낸다. 직전 답이 정상(ok)일 때만 규칙을 쓴다 (거절된 조건을
-    # 이어받지 않게). 기본은 끔 (FOLLOW_SURE_RULES=true 로 켠다)
     follow_sure_rules: bool = False
-    # 이어 묻기 복원(FOLLOW_RESTATE)에 쓸 LLM. gemma 는 GEMMA_BASE_URL 필요.
-    # gemma 가 실패해도 HCX 로 넘기지 않는다 (비교 실험이 섞이지 않게): 복원은 기존 경로로
-    # 가고 흐름에 "실패"가 남는다. 기본은 gemma
     follow_llm: Literal["hcx", "gemma"] = "gemma"
-    # 조건 → 칸 잇기 1단계 (app/services/table_binding/binding.py).
-    # 설계는 docs/cell_binding_design_2026-11-23.md 참고.
-    # true: 바로 계산이 표 하나를 계산할 때 같은 표로 잇기를 돌려 처리 기록에만 남긴다
-    # (답은 그대로).
-    # 평가할 때 BINDING_SHADOW=true로 켜고 scripts/binding_compare.py로 견준다
     binding_shadow: bool = False
     binding_use: bool = True
     binding_dict_shadow: bool = False
@@ -66,9 +41,6 @@ class Settings(BaseSettings):
     gemma_api_key: str = ""
     gemma_model: str = "gemma-4-31b"
     gemma_timeout: float = 30.0
-    # 보고서 에이전트 · 보고서 문장을 쓰는 LLM과 생성 전체 시간 제한
-    # (넘으면 504, 보고서는 그대로 draft).
-    # auto: Gemma 를 먼저 쓰고, 닿지 않거나 오류면 HCX-007 (GEMMA_BASE_URL 이 없으면 HCX-007)
     report_llm: Literal["auto", "hcx", "gemma"] = "auto"
     report_timeout: float = 30.0
 
@@ -98,8 +70,6 @@ class Settings(BaseSettings):
     llm_pick_together: bool = False
     search_plan: bool = True
     handoff_alternatives: bool = False
-    # 대안 답변: 답변 불가 대신 조건 하나(연도 · 연령 구간 · 지역 단위)를 가장 가까운 것으로 바꿔
-    # 값을 주고 첫 문장에 바꾼 것을 밝힌다 (docs/clarify_refusal_spec_2026-11-27.md)
     alternative_answer: bool = True
     handoff_cell_llm: bool = True
 

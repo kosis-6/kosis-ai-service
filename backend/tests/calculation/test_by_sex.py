@@ -1,4 +1,4 @@
-"""남녀로 나눈 답: 지역별 순위 · 연령대별 인구(인구 피라미드)와 그렇게 바꾸는 이어 묻기"""
+"""남녀로 나눈 답: 지역별 순위 · 연령대별 인구(인구 피라미드)와 그렇게 바꾸는 이어 묻기."""
 
 import pytest
 
@@ -97,12 +97,12 @@ def test_split_by_sex_recomputes_the_last_answer(question) -> None:
 @pytest.mark.parametrize(
     ("question", "state"),
     [
-        ("남녀로 나눠줘", _answered({"type": "group", "rows": []})),  # 이미 나눔
+        ("남녀로 나눠줘", _answered({"type": "group", "rows": []})),
         ("남녀로 나눠줘", _answered(split_sex=True)),
-        ("남녀로 나눠줘", _answered(indicator="성비")),  # 남녀로 나눌 수 없는 지표
-        ("남녀로 나눠줘", _answered(indicator="사망자 수")),  # 사전 표에 성별 구분이 없음
+        ("남녀로 나눠줘", _answered(indicator="성비")),
+        ("남녀로 나눠줘", _answered(indicator="사망자 수")),
         ("남자만 보여줘", _answered()),
-        ("2020년 남녀로 나눠줘", _answered()),  # 다른 조건이 있으면 변경 추출이 읽는다
+        ("2020년 남녀로 나눠줘", _answered()),
         ("인구 피라미드로 보여줘", _answered(indicator="출생아 수")),
         ("인구 피라미드로 보여줘", _answered({"type": "pyramid", "rows": []})),
     ],
@@ -158,7 +158,7 @@ def test_one_sex_after_a_split_drops_the_split() -> None:
     conditions, _ = ask_conditions.apply_changes(pyramid, {"sex": "남"})
     assert (conditions["by"], conditions["sex"], conditions["age_step"]) == ("age", "남", 5)
     conditions, _ = ask_conditions.apply_changes(conditions, {"type": "composition"})
-    assert "age_step" not in conditions  # '구성비로 보여줘'는 세 연령층의 비중
+    assert "age_step" not in conditions
 
 
 @pytest.mark.parametrize(
@@ -169,12 +169,12 @@ def test_one_sex_after_a_split_drops_the_split() -> None:
             {"indicator": "사망자 수", "type": "value", "regions": ["서울특별시"]},
             "2025년 서울특별시 남녀 사망자 수",
         ),
-        ({"indicator": "총인구"}, None),  # 사전으로 나눌 수 있으면 조건만 바꾼다
+        ({"indicator": "총인구"}, None),
         ({"indicator": "성비"}, None),
     ],
 )
 def test_split_without_sexes_in_the_dictionary_asks_the_whole_question(conditions, asked) -> None:
-    """앞 조건 없이 '남녀로 나눠줘'만 새 질문으로 넘기면 엉뚱한 통계를 찾는다"""
+    """앞 조건 없이 '남녀로 나눠줘'만 새 질문으로 넘기면 엉뚱한 통계를 찾는다."""
     assert s.sex_split_question("남녀로 나눠줘", _answered(**conditions)) == asked
 
 
@@ -205,7 +205,7 @@ DEATHS = {
 
 
 def test_table_cells_with_sexes_are_split_too() -> None:
-    """사전 표에는 성별이 없고 찾은 통계표에 있는 지표"""
+    """사전 표에는 성별이 없고 찾은 통계표에 있는 지표."""
     state = _answered(indicator="사망자 수", dynamic_spec=DEATHS, level="시도")
     assert s.sex_view_changes("남녀로 나눠줘", state) == {"split_sex": True}
     whole = qa.compute(state["conditions"])

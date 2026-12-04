@@ -12,9 +12,14 @@ from app.services.table_binding.dynamic.columns import dynamic_selection
 
 
 def _leaves_overlap(src: dict, d: dynamic_schema.Dim, tbl_nm: str) -> str | None:
-    """한 낱말을 가진 끝 칸들을 더해도 되는가: 끝 칸 전부의 합이 이 분류의 합계를 넘지 않아야
-    끝 칸끼리 겹치지 않는다 (복수응답처럼 한 대상이 여러 칸에 들어가면 넘는다).
-    합계 칸이 없으면 확인할 수 없어 더하지 않는다"""
+    """한 낱말을 가진 끝 칸들을 더해도 되는지 자료로 확인한다.
+
+    끝 칸 전부의 합이 분류의 합계를 넘으면 복수응답처럼 한 대상이 여러 칸에 들어간 것이다. 합계 칸이
+    없으면 확인할 수 없어 더하지 않는다.
+
+    Returns:
+        더할 수 없는 이유. 더해도 되면 None.
+    """
     counted = dynamic_schema._norm(table_subject(tbl_nm))
     whole = d.total() or next(
         (
@@ -33,16 +38,21 @@ def _leaves_overlap(src: dict, d: dynamic_schema.Dim, tbl_nm: str) -> str | None
 
 
 def table_subject(tbl_nm: str) -> str:
-    """표가 세는 대상 ('거처의종류별/반려동물보유유형별가구-시도' → '가구')"""
+    """표 이름에서 세는 대상을 찾는다.
+
+    '거처의종류별/반려동물보유유형별가구-시도'는 '가구'다.
+    """
     return re.sub(r"\(.*$|-[^-]*$", "", (tbl_nm or "").split("별")[-1]).strip()
 
 
 def _measure_item(
     d: dynamic_schema.Dim, plan: dynamic_schema.Plan, parsed: dict, src: dict
 ) -> str | None:
-    """항목 축 구간('35-39세' · '40-44세')의 전체. 합계 표시('-계')가 없는 항목 축의 비율 분모.
-    물은 측정과 이름이 같은 항목 칸('출생아 수' → '출생아수(명)')이 먼저고, 없으면 구간 칸이 아닌
-    칸 가운데 구간 칸을 모두 품는 칸(값으로 확인)이 하나뿐일 때 그 칸"""
+    """항목이 구간('35-39세')인 표에서 비율의 분모로 쓸 칸을 찾는다.
+
+    합계 표시('-계')가 없는 표에 쓴다. 물은 측정과 이름이 같은 칸('출생아수(명)')이 먼저고, 없으면
+    구간 칸을 모두 품는 칸이 하나뿐일 때 그 칸이다. 품는지는 값으로 확인한다.
+    """
     if d.no != 0 or 0 not in plan.bands:
         return None
     said = {dynamic_schema._norm(x) for x in (parsed.get("indicator"), parsed.get("term")) if x}
@@ -86,7 +96,6 @@ def _item_whole(d: dynamic_schema.Dim, tbl_nm: str) -> str | None:
     return code if marked == [code] else None
 
 
-# 평균 값을 묻는 말 ('평균 연령'). '전국 평균보다 많은'처럼 견줄 기준으로 쓴 평균은 아니다
 AVERAGE_ASK = re.compile(r"평균(?!\s*(?:보다|이상|이하|미만|초과|대비|치|과|와|을|를|에|의))")
 
 
@@ -98,7 +107,6 @@ PER_AVERAGE = re.compile(
 MEMBER_CELL = re.compile(r"^(.*?)_?(가구원|세대원)(_?계)?$")
 
 
-# 표가 평균을 공표한 칸 ('가구당 평균인원수'): 나누지 않고 그 칸을 쓴다
 PUBLISHED_AVERAGE = re.compile(r"^(가구|세대)당평균(인원수|가구원수|세대원수)$")
 
 
@@ -143,7 +151,7 @@ def _per_average(
         if den is None and prefix.endswith(household):
             den = names.get(prefix)
         if den is None and not prefix:
-            den = names.get(f"일반{household}")  # '가구원' ÷ '일반가구' (일반가구 표)
+            den = names.get(f"일반{household}")
         if den and (pair is None or prefix.startswith("일반")):
             pair = (code, den, dims[0].codes[code], dims[0].codes[den])
     if pair is None:
@@ -198,8 +206,11 @@ CHECKS = MemoryCache("dynamic_checks", maxsize=1024, ttl=86400)
 
 
 def _rounding_slack(num: float, den: float, cells: int, summed: int) -> float:
-    """더한 칸의 합이 합계를 넘어도 되는 크기. 가중값으로 낸 표본 조사의 건수는 칸마다 따로 반올림해
-    값 하나가 0.5까지 어긋난다 (6칸과 합계면 3.5). 소수 값은 반올림 단위를 몰라 0.5만 둔다"""
+    """더한 칸의 합이 합계를 넘어도 되는 크기.
+
+    가중값으로 낸 표본 조사의 건수는 칸마다 따로 반올림해 값 하나가 0.5까지 어긋난다 (6칸과 합계면
+    3.5). 소수 값은 반올림 단위를 몰라 0.5만 둔다.
+    """
     if cells > 1 and float(num).is_integer() and float(den).is_integer():
         return 0.5 * max(summed, cells + 1)
     return 0.5
@@ -239,7 +250,11 @@ def part_within_whole(src: dict, col: str, num: list[str], den: str | list[str])
 
 
 def _part_rows(tbl_id, col, num, den, fixed, item) -> list[tuple]:
-    """지역·연도마다 (분자 합, 분모 합, 더한 값의 수)"""
+    """지역과 연도마다 분자와 분모의 합을 읽는다.
+
+    Returns:
+        (분자 합, 분모 합, 더한 값의 수) 목록.
+    """
     dim_no = lookup._dim_no(col)
     column = "v.item_key" if dim_no == 0 else f"v.c{dim_no}"
     known = lookup._codes(tbl_id, dim_no)

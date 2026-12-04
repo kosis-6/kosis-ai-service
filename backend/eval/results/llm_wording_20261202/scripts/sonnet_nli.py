@@ -1,4 +1,4 @@
-"""규칙 통과한 Sonnet 문장을 실제 nli_gate.score 로 판정 (템플릿과 다른 것만)"""
+"""규칙을 통과한 Sonnet 문장 가운데 템플릿과 다른 것을 NLI로 판정한다."""
 
 import json
 import sys

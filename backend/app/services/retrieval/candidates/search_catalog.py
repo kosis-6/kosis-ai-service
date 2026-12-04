@@ -13,7 +13,9 @@ from app.services.retrieval.candidates import search_terms
 
 def has_year_value(t: dict[str, Any], year: str) -> bool:
     """표가 그 해를 분류 값(입국연도 · 귀화연도 같은 칸)으로 가졌는가.
-    이름이 정확히 그 해인 칸만 본다"""
+
+    이름이 정확히 그 해인 칸만 본다.
+    """
     names = {search_terms.norm(i["name"]) for i in t.get("items") or []}
     values = t.get("values_n", ())
     return any(k in names or k in values for k in (year, f"{year}년"))
@@ -30,7 +32,7 @@ def _set_family_last_year(tables: list[dict[str, Any]]) -> None:
 
 
 def _set_sex_tables(tables: list[dict[str, Any]]) -> None:
-    """성별마다 표가 따로인 통계: 같은 대상 · 같은 판의 성별 → 표 (남 · 여가 다 있을 때만)"""
+    """성별마다 표가 따로인 통계에서 같은 대상과 판의 남녀 표를 짝짓는다."""
     groups: dict[tuple, dict[str, str]] = {}
     for t in tables:
         if t.get("sex"):

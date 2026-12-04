@@ -100,22 +100,23 @@ async def understand(question, trace=None):
     result = await run_in_threadpool(correction.correct, question, parsed)
     flow.add("질문 이해", llm, _understood(result))
     if use_cache:
-        # 질문 해석만 성공해도 정답인 것은 아니다. 최종 답 판정이 통과한 요청에서만
-        # finish_understand_cache()가 저장하도록 후보로 보류한다.
         if trace is not None:
             candidate = {
                 "key": key,
                 "value": {"raw": text, "parsed": copy.deepcopy(result)},
             }
             trace["understand_candidate"] = candidate
-            # 표 계산으로 res/trace 객체가 교체돼도 최종 판정까지 후보를 보존한다.
-            # ContextVar 는 동시에 처리되는 요청마다 분리된다.
             _UNDERSTAND_CACHE_CANDIDATE.set(candidate)
     return result
 
 
 def finish_understand_cache(res: dict, accepted: bool | None) -> None:
-    """최종 답 판정을 통과한 질문 해석만 캐시에 저장한다. 미검증 후보는 요청 종료 때 버린다."""
+    """요청을 마칠 때 질문 해석 캐시의 후보를 저장하거나 버린다.
+
+    Args:
+        res: 최종 답.
+        accepted: 답이 맞다고 확인됐는지 여부. True일 때만 저장하고, False면 쓴 항목을 지운다.
+    """
     trace = res.setdefault("trace", {})
     if hit := _UNDERSTAND_CACHE_HIT.get():
         trace["understand_cached"] = True
@@ -127,8 +128,6 @@ def finish_understand_cache(res: dict, accepted: bool | None) -> None:
     _UNDERSTAND_CACHE_CANDIDATE.set(None)
     if not accepted or not candidate or not get_settings().question_cache:
         return
-    # 판정은 최종 답에 대한 것이다. 표 검색이나 조건 대안으로 해석이 바뀌었으면 최초 해석을
-    # 승인한 것이 아니다. 풀이 과정에 붙는 기록만 빼고 두 해석이 같은지 확인한다.
     diagnostics = {"corrections", "raw", "gate_reasons", "dictionary_shortcut"}
     before, after = candidate["value"]["parsed"], res.get("parsed") or {}
     if {k: v for k, v in before.items() if k not in diagnostics} != {

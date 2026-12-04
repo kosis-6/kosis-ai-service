@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from typing import Any
 
 SLOTS = "slots"
-PLAN = "plan"  # 질문 분해 (services/qa/asked.py): 무엇을 몇 개 물었나
+PLAN = "plan"
 
 _tasks: ContextVar[dict[tuple[str, str], asyncio.Task] | None] = ContextVar(
     "prefetch_tasks", default=None
@@ -42,7 +42,10 @@ def usable() -> bool:
 
 
 def begin(kind: str, question: str, make: Callable[[], Awaitable[Any]]) -> None:
-    """kind 호출을 미리 시작한다. 요청 범위 밖이거나 이미 시작했으면 그대로"""
+    """질문 이해와 함께 쓸 호출을 미리 시작한다.
+
+    요청 범위 밖이거나 같은 종류(kind)를 이미 시작했으면 아무것도 하지 않는다.
+    """
     tasks = _tasks.get()
     if tasks is None or (kind, _key(question)) in tasks:
         return
@@ -50,16 +53,18 @@ def begin(kind: str, question: str, make: Callable[[], Awaitable[Any]]) -> None:
     async def run() -> Any:
         try:
             return await make()
-        except Exception:  # 받는 곳이 직접 다시 부른다
+        except Exception:
             return None
 
     tasks[(kind, _key(question))] = asyncio.create_task(run())
 
 
 async def take(kind: str, question: str) -> Any:
-    """미리 시작한 kind 호출의 결과 (없거나 실패했으면 None). 받는 곳마다 따로 고칠 수 있게 복사"""
+    """미리 시작한 kind 호출의 결과 (없거나 실패했으면 None).
+
+    받는 곳마다 따로 고칠 수 있게 복사.
+    """
     task = (_tasks.get() or {}).get((kind, _key(question)))
     if task is None or task.cancelled():
         return None
-    # shield: 받는 쪽 하나가 취소돼도(시간 제한 등) 미리 한 호출은 다른 받는 곳을 위해 계속 돈다
     return copy.deepcopy(await asyncio.shield(task))

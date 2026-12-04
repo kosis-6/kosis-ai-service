@@ -1,5 +1,3 @@
-"""LLM의 후속 질문 분류와 재작성 결과를 사용한다."""
-
 from __future__ import annotations
 
 import asyncio
@@ -41,9 +39,6 @@ def parse_delta(raw: str) -> dict:
     if kind == ask_session.STANDALONE:
         return {"request_type": kind, "changes": {}, "chart": None, "unclear": None}
     chart = data.get("chart") if data.get("chart") in ask_session.CHART_VIEWS else None
-    # HCX가 그림 모양을 조건에 넣기도 한다 ("type": "bar" · "chart": "table"). 맞지 않는 type이
-    # 남으면 apply_changes가 보는 방식을 다시 맞추는 단계(_retype)를 건너뛴다.
-    # type 에 글자 대신 객체({"from": ..., "to": ...})를 넣기도 해서 글자일 때만 TYPES 와 비교한다
     changes = dict(changes)
     for key in ("type", "chart"):
         value = changes.get(key)
@@ -81,8 +76,16 @@ RELATIVE_WORD = re.compile(r"(?:작년|지난해|재작년|올해|금년)(?:에|
 
 
 async def restate(state: dict, question: str, trace: dict) -> dict:
-    """이어 묻기 LLM 복원 (FOLLOW_RESTATE): 직전 질문 · 조건 · 답을 주고 relation 과
-    혼자 서는 완전한 질문을 받는다 → {"relation", "question", "why"}. 못 읽으면 relation 은 빈 글"""
+    """직전 대화를 보고 이어 묻는 말을 혼자 서는 질문으로 복원한다.
+
+    Args:
+        state: 직전 질문, 조건, 답을 담은 대화 상태.
+        question: 이어 묻는 말.
+        trace: LLM 원문을 남길 dict.
+
+    Returns:
+        relation, question, why를 담은 dict. 읽지 못하면 relation은 빈 문자열.
+    """
     recent = state.get("recent") or []
     system = (
         RESTATE_SYSTEM.replace("{PREV_QUESTION}", recent[-1] if recent else "(없음)")
@@ -107,7 +110,10 @@ def parse_restate(raw: str) -> dict:
 
 
 def verify_restate(r: dict, conditions: dict, question: str) -> tuple[str, str, str]:
-    """독립 질문에는 원문을 쓴다. 이어 묻기에서는 명시 조건과 복원한 기간을 확인한다."""
+    """독립 질문에는 원문을 쓴다.
+
+    이어 묻기에서는 명시 조건과 복원한 기간을 확인한다.
+    """
     relation, restored = r.get("relation") or "", r.get("question") or ""
     if relation == "unclear":
         return relation, "", ""
@@ -142,16 +148,11 @@ def verify_restate(r: dict, conditions: dict, question: str) -> tuple[str, str, 
     ):
         return "unclear", "", f"복원 문장에 직전 지표({prev})가 없음"
     if (n := periods.recent_years(question)) and not turn_subject.names_indicator(question, {}):
-        # "최근 5년은?"의 기간도 코드가 센다: HCX가 "2023년부터 2020년까지"처럼 거꾸로 적기도 한다.
-        # 숫자 연도를 지우고 '최근 N년'을 앞에 두면 새 질문 경로가 자료 마지막 해까지 N개 해로 푼다
         bare = re.sub(r"\d{4}\s*년\s*(?:부터|에서|~|까지|과|와|이랑|에)?\s*", "", restored)
-        # LLM이 이미 쓴 '최근 N년(간)'도 지운다: 앞에 다시 붙이면 '최근 10년 최근 10년간'이 된다
         bare = re.sub(r"최근\s*\d{1,2}\s*년\s*(?:간|동안|치)?\s*", "", bare)
         bare = re.sub(r"\s{2,}", " ", bare).strip()
         return relation, f"최근 {n}년 {bare}", f"상대 기간은 코드로 최근 {n}년"
     if year := periods.follow_year(question, conditions):
-        # 새 말의 상대 시점("작년은?")은 코드가 오늘 기준으로 센다 (상대 연도 원칙). HCX는 직전
-        # 연도에서 1을 빼 쓰기도 한다
         if re.search(r"\d{4}\s*년", restored):
             restored = re.sub(r"\d{4}(\s*년)", lambda m: f"{year}{m[1]}", restored, count=1)
         else:
@@ -166,20 +167,23 @@ def verify_restate(r: dict, conditions: dict, question: str) -> tuple[str, str, 
     return relation, restored, ""
 
 
-# unclear 일 때 사용자에게 보이는 문장. LLM 의 why 는 판단 메모라 화면에 내지 않고 기록에만 둔다
 RESTATE_UNCLEAR = "앞 대화에서 무엇을 가리키는지 알 수 없습니다."
 
 
 def restate_outcome(r: dict, raw: str | None) -> str:
-    """복원 결과를 어떻게 쓸까 → "ok" · "unclear" · "failed".
-    · failed: 호출 실패 · JSON 이 없음 · 문장은 있는데 relation 이 셋 중 하나가 아님 → 기존 경로로
-    · unclear: JSON 은 읽혔는데 문장을 채우지 못함 → 되묻기. LLM 이 무엇을 가리키는지 못 찾은 것이다
-      ("거기는 작년에?")"""
+    """복원 결과를 어떻게 쓸지 정한다.
+
+    Args:
+        r: 읽은 복원 결과.
+        raw: LLM이 낸 원문.
+
+    Returns:
+        "ok", "unclear", "failed" 중 하나나 보고서 요청. unclear는 가리키는 대상을 찾지 못해 되물을
+        때, failed는 호출에 실패했거나 형식이 틀려 기존 경로로 갈 때다.
+    """
     if not qa._json_objects(raw or ""):
         return "failed"
-    if (
-        r.get("relation") == turn_request_kinds.REPORT
-    ):  # 지금까지의 답을 묶어 달라는 말: 문장이 없는 게 정상
+    if r.get("relation") == turn_request_kinds.REPORT:
         return turn_request_kinds.REPORT
     if r.get("relation") == "new":
         return "ok"
@@ -189,12 +193,14 @@ def restate_outcome(r: dict, raw: str | None) -> str:
 
 
 async def _sure_rule(state: dict, question: str) -> str | None:
-    """LLM 복원보다 먼저 쓸 '확실한' 코드 규칙이 이 말을 잡는가 → 규칙 이름 (아니면 None).
-    확실한 규칙: 비율 후속 · 지역만 · 구별로. 구성비로는 규칙이 틀릴 수 있어 넣지 않는다.
-    기존 경로가 구성비로를 먼저 보므로 그 말이면 규칙으로 보내지 않는다. 직전 답이 정상(ok)이
-    아니면(거절 · 표 안내 뒤) 쓰지 않는다: 거절된 조건을 이어받지 않게.
-    develop 의 후속 질문 규칙(출생성비 반대로 · N명 기준 · 연도만 · 끝 연도를 정한 기간)도
-    기존 경로가 코드로 처리하므로 같은 조건에서 복원보다 먼저 본다. 판정은 기존 경로와 같은 식"""
+    """LLM 복원보다 먼저 쓸 확실한 코드 규칙이 이 말을 잡는지 본다.
+
+    비율 후속, 지역만 바꾸기, 구별로와 연도만 바꾸기 같은 규칙을 기존 경로와 같은 조건으로 본다.
+    구성비로는 틀릴 수 있어 넣지 않는다. 거절된 조건을 이어받지 않게 직전 답이 정상일 때만 쓴다.
+
+    Returns:
+        규칙 이름. 잡는 규칙이 없으면 None.
+    """
     if (state.get("last") or {}).get("status") != "ok" or turn_region_changes.composition_request(
         question
     ):
@@ -226,9 +232,12 @@ async def _sure_rule(state: dict, question: str) -> str | None:
 
 
 async def _restated(state: dict, question: str) -> tuple[dict, dict, str | None] | None:
-    """FOLLOW_RESTATE: LLM 복원 → 코드 확인 → 복원 문장을 새 질문 경로로.
-    복원을 쓸 수 없으면 None: 호출한 _turn 이 기존 경로(코드 규칙 + 변경 추출)로 이어 간다.
-    새 말만 새 질문으로 보내면 직전 대화를 잃는다 ("2020년은?")"""
+    """이어 묻는 말을 LLM으로 복원하고 확인한 뒤 새 질문으로 처리한다.
+
+    Returns:
+        답, 조건 출처, 안내 문장. 복원을 쓸 수 없으면 None이고, 부른 쪽이 기존 규칙과 변경 추출로
+        이어 간다.
+    """
     trace: dict = {}
     try:
         r = await ask_session.restate(state, question, trace)
@@ -237,7 +246,6 @@ async def _restated(state: dict, question: str) -> tuple[dict, dict, str | None]
         r = {"relation": "", "question": "", "why": "호출 실패"}
     outcome = restate_outcome(r, trace.get("restate_raw"))
     if outcome == "failed":
-        # LLM 이 실제로 무엇을 냈는지 기록에 남긴다 (다음 경로의 trace 에는 restate 가 붙지 않는다)
         raw = trace.get("restate_raw")
         said = f"원문: {raw}" if raw else r.get("why") or "응답 없음"
         flow.add("이어 묻기 판단", "실패", f"{said} → 기존 경로")

@@ -8,26 +8,24 @@ from typing import Any
 from app.services.presentation.chart import chart_breakdowns, chart_series
 from app.services.statistics import indicators
 
-MAX_PAIRS = 17  # 남녀 묶음 막대의 지역 수: 시도는 모두 그린다 (지도 보기가 없다)
+MAX_PAIRS = 17
 
 
 MAX_PARTS = 6
 
 
-MAX_LINES = 6  # 겹쳐 그리는 꺾은선 수 (화면의 선 색 수와 같다)
+MAX_LINES = 6
 
 
-PARTS_SUM_TOLERANCE = 0.5  # 구성비 합이 100%에서 이만큼(%p)까지 벗어나도 반올림으로 본다
+PARTS_SUM_TOLERANCE = 0.5
 
 
-MIN_MAP_REGIONS = 3  # 지도로 볼 만한 지역 수
+MIN_MAP_REGIONS = 3
 
 
-MIN_SCATTER_POINTS = 4  # 두 지표의 관계를 점으로 볼 만한 지역 수
+MIN_SCATTER_POINTS = 4
 
 
-# 보기: 꺾은선 · 막대 · 표 · 원그래프(구성비) · 증감 막대(추이의 늘고 준 값)
-# · 산점도(지역별 두 지표) · 지도(시도 · 시군구별 값) · 누적 막대(남녀를 쌓음) · 인구 피라미드
 VIEWS = ("line", "bar", "table", "pie", "change", "scatter", "map", "stack", "pyramid")
 
 
@@ -37,7 +35,7 @@ NATION = "전국"
 SEXES = {"남": "남자", "여": "여자"}
 
 
-ORDERED_LABEL = re.compile(r"\s*\d")  # 차례가 있는 칸: 나이 · 구간 ('25~29세' · '3인')
+ORDERED_LABEL = re.compile(r"\s*\d")
 
 
 SEX_IN_NAME = re.compile(r"(.+)\(([가-힣]+)\)")
@@ -52,24 +50,29 @@ SIDO_NAMES = frozenset(
 )  # fmt: skip
 
 
-SEJONG = "세종특별자치시"  # 시군구가 없어 시군구 단위 결과에도 시도 이름 그대로 나온다
+SEJONG = "세종특별자치시"
 
 
 def crowded(chart: dict) -> bool:
     """겹쳐 그리기엔 선이 많은 꺾은선: 지역별 작은 꺾은선으로 그리고 막대 보기는 없다.
+
     서버가 여기서 정해 차트에 싣고(crowded) 화면은 그 값을 따른다. 값이 없는 차트(이 값이 생기기
-    전에 저장된 대화)는 같은 기준으로 센다"""
+    전에 저장된 대화)는 같은 기준으로 센다.
+    """
     if "crowded" in chart:
         return bool(chart["crowded"])
     return chart.get("type") == "line" and len(chart.get("series") or []) > MAX_LINES
 
 
 def views(chart: dict) -> list[str]:
-    """이 차트를 그릴 수 있는 보기. 첫 번째가 기본 보기다. 화면의 보기 버튼도 이 목록을 따른다.
-    구성비는 나뉜 막대(bar)나 원그래프(pie)로, 꺾은선은 해마다 늘고 준 값(change)으로도 그린다.
-    항목이 많은 구성비의 원그래프는 작은 항목을 묶은 조각(chart의 pie)으로 그린다.
-    지역별 꺾은선이 많으면 막대 보기가 없다. 지도는 시도 · 시군구 값이 있는 막대만 (map).
-    남녀 묶음 막대는 남녀를 더한 수(행의 value)가 있을 때만 쌓는다. 비율은 더하면 뜻이 없다"""
+    """이 차트를 그릴 수 있는 보기.
+
+    첫 번째가 기본 보기다. 화면의 보기 버튼도 이 목록을 따른다. 구성비는 나뉜 막대(bar)나
+    원그래프(pie)로, 꺾은선은 해마다 늘고 준 값(change)으로도 그린다. 항목이 많은 구성비의
+    원그래프는 작은 항목을 묶은 조각(chart의 pie)으로 그린다. 지역별 꺾은선이 많으면 막대 보기가
+    없다. 지도는 시도 · 시군구 값이 있는 막대만 (map). 남녀 묶음 막대는 남녀를 더한 수(행의 value)가
+    있을 때만 쌓는다. 비율은 더하면 뜻이 없다.
+    """
     kind = chart.get("type")
     if kind == "pyramid":
         return ["pyramid", "bar", "stack", "table"]
@@ -88,7 +91,7 @@ def views(chart: dict) -> list[str]:
 
 
 def view_fits(chart: dict, view: str) -> bool:
-    """화면에서 고른 보기로 이 차트를 그릴 수 있는가"""
+    """화면에서 고른 보기로 이 차트를 그릴 수 있는가."""
     return view in views(chart)
 
 
@@ -97,8 +100,11 @@ def default_view(chart: dict) -> str:
 
 
 def map_level(labels: list[str]) -> str | None:
-    """막대 이름이 모두 시도면 '시도', 모두 시군구('경기도 수원시' · 세종)면 '시군구'. 지역이 아닌
-    이름(연도 · 항목 · 지표)이 섞이거나 일반구('경기도 수원시 장안구')면 지도로 그리지 않는다"""
+    """막대 이름이 모두 시도면 '시도', 모두 시군구('경기도 수원시' · 세종)면 '시군구'.
+
+    지역이 아닌 이름(연도 · 항목 · 지표)이 섞이거나 일반구('경기도 수원시 장안구')면 지도로 그리지
+    않는다.
+    """
     names = [n for n in labels if n != NATION]
     if len(names) < MIN_MAP_REGIONS:
         return None
@@ -113,7 +119,7 @@ def map_level(labels: list[str]) -> str | None:
 
 
 def _map(items: list[dict]) -> dict | None:
-    """지역별 값 전체 (막대는 MAX_BARS개로 잘라도 지도는 모든 지역을 칠한다)"""
+    """지역별 값 전체 (막대는 MAX_BARS개로 잘라도 지도는 모든 지역을 칠한다)."""
     rows = [
         {"label": i["region"], "value": i["value"]}
         for i in items
@@ -190,7 +196,6 @@ def build(result: dict | None) -> dict | None:
     elif result.get("values"):
         chart = chart_series._bar(result, result["values"])
     elif result.get("ranking") and result.get("filtered"):
-        # 조건 거르기 결과도 지역 목록을 ranking 에 싣지만 순위가 아니다 ('N위' 안내 없이)
         chart = chart_series._bar(result, result["ranking"], result.get("order"))
     elif result.get("ranking"):
         chart = chart_series._bar(result, result["ranking"], result.get("order"), ranked=True)

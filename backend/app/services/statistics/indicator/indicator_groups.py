@@ -76,7 +76,6 @@ def composition(region, year, by="age", sex="계"):
     return indicators._mark_monthly(out, total_comp.get("as_of"), year)
 
 
-# 답이 보이는 값은 비중이 아니라 사람 수다
 AGE_BANDS = "연령대별 인구"
 
 
@@ -86,11 +85,11 @@ AGE_BANDS_SPEC = {
 }
 
 
-OLDEST = 100  # 주민등록인구 표의 마지막 나이 칸 (100세 이상)
+OLDEST = 100
 
 
 def _ages_of(code, year, sex):
-    """한 지역 · 한 성별의 1세별 인구와 기준 시점 (연간 자료면 None)"""
+    """한 지역 · 한 성별의 1세별 인구와 기준 시점 (연간 자료면 None)."""
     if month := indicator_periods._month_comps([code], sex, year, year).get((year, code)):
         return month.get("ages") or {}, f"{month['year']}년 {month['month']}월 말"
     rows = indicators._rows(
@@ -102,8 +101,11 @@ def _ages_of(code, year, sex):
 
 
 def age_bands(region, year, sexes=("계",), step=5):
-    """연령대별 인구 → [성별마다 하나]. 남 · 여를 주면 인구 피라미드.
-    계산할 수 없으면 그 이유를 담은 결과 하나"""
+    """연령대별 인구를 계산한다. 남녀를 주면 인구 피라미드가 된다.
+
+    Returns:
+        성별마다의 결과 목록. 계산할 수 없으면 이유를 담은 결과 하나.
+    """
     name, ind, regs, err = indicators._prepare("총인구", [region], year)
     if err:
         return [err]
@@ -145,7 +147,13 @@ def age_bands(region, year, sexes=("계",), step=5):
 
 
 def districts(region):
-    """일반구가 있는 시면 그 일반구들(행정구역 코드: 시 코드 앞 4자리가 같은 '일반구'), 아니면 []"""
+    """일반구가 있는 시의 일반구를 찾는다.
+
+    행정구역 코드의 앞 4자리가 시와 같은 일반구다.
+
+    Returns:
+        일반구 목록. 일반구가 없으면 빈 목록.
+    """
     reg = indicators.resolve_region(region) if isinstance(region, str) else region
     if reg.get("status") != "ok" or reg.get("kind") != "시군구":
         return []
@@ -156,8 +164,6 @@ def districts(region):
     )
 
 
-# 시도 가운데 한 종류만 보는 순위 단위: 이름 끝으로 고른다 ('도' = 도 · 특별자치도, 특별시 ·
-# 광역시 · 특별자치시는 빠진다). '시' 단위(전국 시군구 가운데 시)와 같은 방식이다
 SIDO_KINDS = {"도": "%도", "광역시": "%광역시"}
 
 
@@ -165,19 +171,21 @@ RANK_LEVELS = ("시도", "시군구", "시", *SIDO_KINDS)
 
 
 def sido_level(level) -> bool:
-    """순위 대상이 시도인가 (시도 전체 또는 그 가운데 도 · 광역시)"""
+    """순위 대상이 시도인가 (시도 전체 또는 그 가운데 도 · 광역시)."""
     return level == "시도" or level in SIDO_KINDS
 
 
 def rank_level(level) -> str:
-    """순위 결과에 적을 단위 이름. 모르는 값은 실제로 순위를 매긴 단위(시군구)로 적는다:
-    받은 값을 그대로 적으면 시군구 순위를 '도 순위'라고 말하게 된다"""
+    """순위 결과에 적을 단위 이름.
+
+    모르는 값은 실제로 순위를 매긴 단위(시군구)로 적는다: 받은 값을 그대로 적으면 시군구 순위를 '도
+    순위'라고 말하게 된다.
+    """
     return level if level in RANK_LEVELS else "시군구"
 
 
 def rank_where(level, sido=None, within=None):
     if within:
-        # 시 안의 일반구 목록 ('수원시 구별'): 범위를 그 시로 좁힌다
         w = indicators.resolve_region(within)
         if w["status"] != "ok":
             return w
@@ -312,7 +320,7 @@ def rank(
         notes=notes,
     )
     if missing:
-        out["missing_regions"] = missing  # 값이 없어 순위에서 빠진 지역 (복합 계산의 합계 안내)
+        out["missing_regions"] = missing
     if target:
         t = indicators.resolve_region(target, year)
         if t["status"] == "ok":
@@ -327,9 +335,11 @@ def rank(
 
 
 def projection_code(name, ind):
-    """장래추계 표(PROJ_TABLE)에서 이 지표의 칸(c3). 코드의 지표 정의에 없으면 지표 사전이 적어 둔
-    장래인구추계 출처(alt_sources)의 칸을 쓴다 (노년부양비 · 성비 · 중위연령도 미래 연도를
-    추계값으로 답하게: 추계 칸은 사전 한 곳에서 관리)"""
+    """장래추계 표(PROJ_TABLE)에서 이 지표의 칸(c3).
+
+    코드의 지표 정의에 없으면 지표 사전이 적어 둔 장래인구추계 출처(alt_sources)의 칸을 쓴다
+    (노년부양비 · 성비 · 중위연령도 미래 연도를 추계값으로 답하게: 추계 칸은 사전 한 곳에서 관리).
+    """
     if code := ind.get("projection_c3"):
         return code
     for alt in (indicators.spec(name) or {}).get("alt_sources") or []:

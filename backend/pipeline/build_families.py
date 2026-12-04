@@ -1,54 +1,36 @@
-"""통계표 패밀리 묶기: table_meta → table_families, family_axes
+"""통계표를 패밀리로 묶는다(table_meta에서 table_families와 family_axes).
 
-실전 2 기능 정의서 F-19 ③④ (검색 규칙 1장). 표를 합치지 않고 패밀리 → 멤버 → 판 관계만 기록한다.
-검색은 표 단위로 하고, 결과를 패밀리로 접은 뒤 멤버·판을 고를 때(F-18) 이 테이블을 쓴다.
+표를 합치지 않고 패밀리, 멤버, 판의 관계만 기록한다. 검색은 표 단위로 하고, 결과를 패밀리로 접은 뒤
+멤버와 판을 고를 때 이 테이블을 쓴다.
 
-묶는 규칙
-  판      같은 조사 + 이름 속 연도·신구 표기를 지운 표명이 같은 표.
-          '시도별 외국인주민 현황(2007~2015)' / '(2006)' / 연도 없는 표 → 판 3개.
-          띄어쓰기·기호만 다른 표명도 같은 표로 본다 (name_key, 팀원 검색 실험 10/31).
-          '성별 외국인 - 시군구' / '성별 외국인-시군구', '통근ㆍ통학' / '통근 통학' (52묶음).
-          '및'·'의'·'별'만 다른 표명도 같은 표다 (규칙 1.1 ②, scripts/family_check.py R1).
-          '성, 연령 및 직업별 인구'(2010) / '성별/연령별/직업별 인구'(2020)
-          단, 이름이 같아도 수록 기간이 똑같고 분류 구성이 다른 표는 판이 아니라 다른 표로 나눈다
-          ('시도/산업,직업/성별 취업자' / '시도/산업/직업/성별 취업자', 둘 다 1975)
-          보여 줄 이름은 최신 판의 표기를 쓴다
-          수록 기간으로 구분하고, edition_order 1이 기본 판이다
-          (가장 최신 연도를 담은 판 → 그중 기간이 긴 판, 규칙 2.4)
-  멤버    표명 끝의 (계)/(남)/(여)로 성별 멤버, 그 앞의 '-대상'으로 대상 멤버를 나눈다.
-          '한국국적을 취득한 자-혼인 귀화자(남)' → 패밀리 '한국국적을 취득한 자',
-          대상 '혼인 귀화자', 성별 '남'. '-대상'이 없으면 대상 '전체'.
-  대상 분할  성별 표기가 없어도 같은 조사 + 같은 분류명 구성 + '-' 앞부분이 같은 표가 둘 이상이면
-          '-' 뒤를 대상으로 본다 (규칙 1.2 ②, scripts/family_check.py R2).
-          '차별 받은 경험 - 병원 및 복지기관' / '- 가게 및 식당' → 패밀리 '차별 받은 경험'
-          '-' 뒤가 지역 단위(시도·시군구·읍면동)면 대상이 아니다
-  지역 분할  같은 조사 + 같은 폴더 + 같은 수록 기간 + 같은 분류명·항목명 구성이고 표명이 시도 이름만
-          다르면 지역 멤버로 본다 (규칙 1.2 ①, family_check.py R3). 지역 이름은 target에 넣는다.
-          '통근통학 인구(서울, 인천, 경기)-시군구' / '(강원)-시군구'
-            → 대상 '서울·인천·경기' / '강원'
-          같은 폴더·구조라도 이름이 시도 이름 말고 다르면('혼인상태별' / '교육정도별') 묶지 않는다
-  '-시도'·'-시군구'처럼 지역 수준만 다른 표는 다른 패밀리로 둔다 (table_meta.region_levels로 판정)
-  후속판  이름이 바뀌어 이어지는 표. 표 ID가 옛 표 ID + '_A'이고 같은 조사, 분류 ID 구성이
-          같으면 옛 표의 멤버에 판으로 붙인다. 대상 이름은 최신 표 기준.
-          'TX_11025_A017 한국국적을 취득한 자(계)(2006~2015)'
-            → 'TX_11025_A017_A 이전국적별 한국국적을 취득한 자(계)(2015~2024)'
-          'TX_11025_A008 …-국제결혼 이주자(계)' → 'TX_11025_A008_A …-결혼이민자(계)'
-          ID는 맞는데 분류 구성이 다른 표는 붙이지 않고 보고에 '확인 필요'로 남긴다
-          인구총조사 표본의 2025년 표는 2020년 표와 번호가 같아 번호로 잇는다
-          'DT_1PA2003 성별/연령별/이용 교통 수단별 통근 통학 인구(12세 이상)-시군구'
-            → 'DT_1PA2503 성별/연령별/통근·통학별/이용 교통수단별 인구(12세 이상)-시군구'
-          축의 수나 집계 나이('15세이상' → '19~49세')가 바뀐 표는 잇지 않는다
+묶는 규칙:
 
-출력
-  table_families  표마다 family_id, family_name, target, sex, edition_order, edition,
-                  renamed_from(후속판이면 이름이 바뀌기 전 표 ID)
-  family_axes     패밀리를 가르는 축(target / sex / edition)과 선택지. 선택지가 2개 이상인 축만
-                  (F-14가 질문에 없는 축만 골라 되묻는다)
-  두 테이블 모두 table_meta에서 다시 만들 수 있으므로 실행할 때마다 새로 만든다.
+- 판: 같은 조사에서 연도와 신구 표기를 지운 표명이 같은 표다. 띄어쓰기, 기호,
+  '및', '의', '별'만 다른 표명도 같다고 본다. 수록 기간이 똑같고 분류 구성이 다르면
+  다른 표로 나눈다. edition_order 1은 가장 최신 연도를 담은 판이다.
+- 멤버: 표명 끝의 (계), (남), (여)로 성별을, 그 앞의 '-대상'으로 대상을 나눈다.
+- 대상 분할: 성별 표기가 없어도 같은 조사, 같은 분류 구성, 같은 '-' 앞부분인 표가
+  둘 이상이면 '-' 뒤를 대상으로 본다. '-' 뒤가 지역 단위면 대상이 아니다.
+- 지역 분할: 같은 조사, 폴더, 수록 기간, 분류와 항목 구성에서 시도 이름만 다르면
+  지역 멤버로 보고 지역 이름을 target에 넣는다.
+- 후속판: 표 ID가 옛 표 ID에 '_A'를 붙인 것이고 조사와 분류 ID 구성이 같으면 옛 표의
+  멤버에 판으로 붙인다. 인구총조사 표본의 2025년 표는 2020년 표와 번호로 잇는다.
+  분류 구성이나 집계 나이가 바뀐 표는 잇지 않는다.
 
-실행 (table_meta 적재 후, 서버 컨테이너 안)
-  docker compose exec api python -m pipeline.build_families            # 묶기 + 보고
-  docker compose exec api python -m pipeline.build_families --dry-run  # DB 없이 카탈로그로 보고만
+'-시도'와 '-시군구'처럼 지역 수준만 다른 표는 다른 패밀리로 둔다.
+
+만드는 테이블:
+
+- table_families: 표마다 family_id, family_name, target, sex, edition_order, edition,
+  renamed_from(이름이 바뀌기 전 표 ID)을 담는다.
+- family_axes: 패밀리를 가르는 축(target, sex, edition)과 선택지를 담는다. 선택지가
+  둘 이상인 축만 둔다.
+
+두 테이블 모두 table_meta에서 다시 만들 수 있으므로 실행할 때마다 새로 만든다.
+
+Examples:
+    docker compose exec api python -m pipeline.build_families
+    docker compose exec api python -m pipeline.build_families --dry-run
 """
 
 import argparse
@@ -72,7 +54,6 @@ SEX_MEMBER = re.compile(r"\((계|남|여)\)")
 SUCCESSOR_ID = re.compile(r"(.+)_A")
 
 
-# 인구총조사 표본 표: 2025년 표는 2020년 표와 글자·끝 두 자리 번호가 같다 (DT_1PA2003 → DT_1PA2503)
 CENSUS_2025_ID = re.compile(r"(DT_1P[A-Z])25(\d\d)")
 
 
@@ -115,7 +96,6 @@ WITH options AS (
     SELECT family_id, 'sex', sex, min(edition_order)
     FROM catalog.table_families WHERE sex IS NOT NULL GROUP BY family_id, sex
     UNION ALL
-    -- 판은 최신 연도를 담은 판 → 기간이 긴 판 순
     SELECT f.family_id, 'edition', f.edition, min(s.start_year - s.end_year * 10000)
     FROM catalog.table_families f JOIN catalog.table_meta s USING (tbl_id)
     GROUP BY f.family_id, f.edition
@@ -175,7 +155,10 @@ def load(rows: list[dict[str, Any]], url: str) -> int:
 
 
 def keep_ids(rows: list[dict[str, Any]], old: dict[str, str]) -> None:
-    """이미 있던 패밀리는 저장된 번호를 그대로 쓴다. 되묻기 중인 대화가 번호로 패밀리를 찾는다"""
+    """이미 있던 패밀리는 저장된 번호를 그대로 쓴다.
+
+    되묻기 중인 대화가 번호로 패밀리를 찾는다.
+    """
     members: dict[str, list[str]] = defaultdict(list)
     for r in rows:
         members[r["family_id"]].append(r["tbl_id"])
@@ -199,7 +182,10 @@ def keep_ids(rows: list[dict[str, Any]], old: dict[str, str]) -> None:
 
 
 def update(conn: Any, rows: list[dict[str, Any]]) -> int:
-    """테이블을 새로 만들지 않고 바뀐 줄만 고친다. 서버가 읽는 중에도 잠그지 않는다"""
+    """테이블을 새로 만들지 않고 바뀐 줄만 고친다.
+
+    서버가 읽는 중에도 잠그지 않는다.
+    """
     old = dict(conn.execute("SELECT tbl_id, family_id FROM catalog.table_families").fetchall())
     keep_ids(rows, old)
     cols = ", ".join(FAMILY_COLUMNS)

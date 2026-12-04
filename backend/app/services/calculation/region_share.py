@@ -1,5 +1,8 @@
-"""한 지역의 수가 그 지역을 담은 더 큰 지역에서 차지하는 비중
-('서울 인구가 전국에서 차지하는 비율' · '수도권 인구 중 서울 비중' · '시도별 인구 비중')"""
+"""한 지역의 수가 더 큰 지역에서 차지하는 비중을 계산한다.
+
+'서울 인구가 전국에서 차지하는 비율', '수도권 인구 중 서울 비중', '시도별 인구 비중' 같은 질문에
+쓴다.
+"""
 
 import re
 
@@ -9,24 +12,23 @@ from app.services.statistics import indicators, lookup
 
 NATION = {"label": "전국", "members": ["전국"]}
 TYPES = ("value", "compare", "trend", "composition", "rank")
-# 비율이 아니라 변화를 물은 말 ('전국 대비 몇 % 늘었어'). '비중이 늘었어'는 비중이다
 CHANGED = re.compile(r"늘|줄|증가|감소|증감|변화율|성장")
 SHARE_WORD = re.compile(r"비중|비율|차지|점유|구성비")
-# 지역을 말하지 않고 전체라고만 한 말 ('경기도 인구는 전체의 몇 프로야')
 OF_WHOLE = re.compile(r"전체\s*(?:인구\s*)?(?:의|에서|중|가운데|대비)")
-# 사람 수 ÷ 총인구인 지표를 '고령인구가 … 차지하는 비율'처럼 사람 수로 물은 때의 연령
 AGE_RATIOS = {
     "고령인구 비율": [65, None],
     "유소년인구 비율": [0, 14],
     "생산연령인구 비율": [15, 64],
 }
-# 여러 지역을 견준 답에만 있는 것: 지역 하나의 수에는 없다
 NOT_OF_ONE = ("values", "highest", "lowest", "gap", "gap_unit", "ratio", "operands")
 DROPPED = ("unsupported", "ungrounded_by", "groups", "aggregate", "by", "age_step")
 
 
 def read(question: str, parsed: dict, fix) -> None:
-    """질문이 지역의 비중을 물었으면 parsed["region_share"] = {"base": 묶음, "parts": [묶음]}"""
+    """질문이 지역의 비중을 물었으면 전체와 부분을 읽는다.
+
+    parsed["region_share"]에 base(전체 지역 묶음)와 parts(비중을 볼 묶음들)를 담는다.
+    """
     kind = parsed.get("type")
     if kind not in TYPES or not patterns.PCT_ASK.search(question) and not _takes_up(question):
         return
@@ -71,28 +73,26 @@ def _many(unit: dict) -> bool:
 
 
 def _counted(question: str, parsed: dict) -> tuple[str, list | None] | None:
-    """비중을 낼 건수 지표와 연령. 지표가 그 자체로 비율이면 None"""
+    """비중을 낼 건수 지표와 연령.
+
+    지표가 그 자체로 비율이면 None.
+    """
     name = indicators.canonical_name(parsed.get("indicator") or "")
     if indicators.spec(name or "") is None:
-        # 질문 이해가 물은 말 전체('수도권의 전국 총인구 대비 비중')를 지표 이름으로 적었다
         said = {n for *_, n in indicators.find_in_text(question)}
         if len(said) != 1:
             return None
         name = said.pop()
     counts = {n for *_, n in indicators.find_in_text(question) if _is_count(n)}
     if parsed.get("grounded") is False and not (parsed.get("unsupported") or counts - {"총인구"}):
-        return None  # 사전 지표가 담지 못하는 대상('장애인 인구')
+        return None
     if counts == {"총인구"} and measures.population_modifier(question):
         return None
     if not _is_count(name) and len(own := counts - {"총인구"}) == 1:
-        # '전국 외국인주민 수 대비 서울 외국인주민 수 비율', '전국 출생아 중 서울 아이들 비중'을
-        # 비율 지표로 읽었다
         name = own.pop()
     if name in AGE_RATIOS:
         people = name.split()[0]
-        of_people = (
-            rf"{people}\s*(?:대비|중|가운데|에서)"  # '전국 고령인구 대비 서울 고령인구 비율'
-        )
+        of_people = rf"{people}\s*(?:대비|중|가운데|에서)"
         its_ratio = rf"{people}\s*(?:비율|비중|구성비|%)"
         if re.search(its_ratio, question) and not re.search(of_people, question):
             return None
@@ -101,13 +101,17 @@ def _counted(question: str, parsed: dict) -> tuple[str, list | None] | None:
 
 
 def _is_count(name: str | None) -> bool:
-    """지역끼리 더해 전체가 되는 건수 지표인가 (순이동은 전국이 0이라 나눌 수 없다)"""
+    """지역끼리 더해 전체가 되는 건수 지표인가 (순이동은 전국이 0이라 나눌 수 없다)."""
     sp = indicators.spec(name or "")
     return bool(sp and lookup.kind_of(sp) == "count" and sp.get("national", True))
 
 
 def _places(question: str, kind: str, parsed: dict) -> tuple[dict | None, list[dict]]:
-    """(전체가 되는 지역, 비중을 볼 지역들). 비중을 볼 지역이 없는 '시도별 비중'은 빈 목록"""
+    """전체가 되는 지역과 비중을 볼 지역들을 읽는다.
+
+    Returns:
+        (전체, 부분들). 비중을 볼 지역이 없는 '시도별 비중'은 부분이 빈 목록.
+    """
     said = grounding.said_groups(question)
     rest = question
     for word, _ in said:
@@ -136,8 +140,11 @@ def _places(question: str, kind: str, parsed: dict) -> tuple[dict | None, list[d
 
 
 def _by_region(places: list[dict], parsed: dict) -> tuple[dict | None, list[dict]]:
-    """'시도별 인구 비중' → 전국에서, '서울 구별 인구 비중' → 서울에서. 성별 · 연령을 나눈 비율
-    ('시도별 여자 비율')은 지역의 비중이 아니다"""
+    """지역 단위로 물은 비중의 기준 지역과 대상 지역을 정한다.
+
+    '시도별 인구 비중'은 전국에서, '서울 구별 인구 비중'은 서울에서 차지하는 비중이다. 성별이나
+    연령을 나눈 비율은 다루지 않는다.
+    """
     if parsed.get("sex") in ("남", "여") or parsed.get("ages") or parsed.get("age_group"):
         return None, []
     if parsed.get("type") not in ("rank", "composition") or len(places) > 1:
@@ -150,7 +157,7 @@ def _codes(unit: dict) -> list[dict]:
 
 
 def _inside(part: dict, base: dict) -> bool:
-    """part의 지역이 모두 base 안에 있다 (같은 곳은 아니다)"""
+    """part의 지역이 모두 base 안에 있다 (같은 곳은 아니다)."""
     outer = {r.get("region_code") for r in _codes(base)}
     inner = _codes(part)
     if {r.get("region_code") for r in inner} == outer:
@@ -159,7 +166,10 @@ def _inside(part: dict, base: dict) -> bool:
 
 
 def _whole_of(question: str, base: dict, parts: list[dict]) -> bool:
-    """base를 전체로 말했나: '서울 인구 중 …', '서울에서 차지하는'. '서울 강남구의'는 꾸미는 말"""
+    """base를 전체로 말했나: '서울 인구 중 …', '서울에서 차지하는'.
+
+    '서울 강남구의'는 꾸미는 말.
+    """
     others = "|".join(re.escape(p["label"]) for p in parts)
     gap = rf"(?:(?!{others})[가-힣\s]){{0,14}}?"
     return bool(
@@ -172,7 +182,7 @@ def _whole_of(question: str, base: dict, parts: list[dict]) -> bool:
 
 
 def _covers_nation(places: list[dict]) -> bool:
-    """함께 든 묶음이 전국을 나눈 것인가 ('수도권과 비수도권 인구 비율')"""
+    """함께 든 묶음이 전국을 나눈 것인가 ('수도권과 비수도권 인구 비율')."""
     codes = [r.get("region_code") for p in places for r in _codes(p)]
     groups = patterns.REGION_GROUPS
     every = _codes({"members": [*groups["수도권"], *groups["비수도권"]]})
@@ -180,8 +190,10 @@ def _covers_nation(places: list[dict]) -> bool:
 
 
 def compute(q: dict, run) -> dict | None:
-    """지역의 값 ÷ 전체 지역의 값 × 100. 두 값은 같은 지표를 같은 조건으로 낸다.
-    값 · 추이 하나씩이 아닌 결과(남녀로 나뉨 등)면 None"""
+    """지역의 값 ÷ 전체 지역의 값 × 100.
+
+    두 값은 같은 지표를 같은 조건으로 낸다. 값 · 추이 하나씩이 아닌 결과(남녀로 나뉨 등)면 None.
+    """
     share, kind = q["region_share"], q.get("type")
     base, parts = share["base"], share["parts"]
     plain = {**q, "region_share": None, "group": None, "groups": None, "aggregate": None}
@@ -253,8 +265,11 @@ def _divided(whole: dict, inner: list[dict]) -> dict | None:
 
 
 def as_count(question: str, parsed: dict) -> tuple[str, dict, dict] | None:
-    """사전에 없는 대상의 비중('서울 장애인 인구가 전국에서 차지하는 비율')을 통계표에서 찾을 수로
-    바꾼다 → (수를 묻는 질문, 그 조건, {"base", "parts"})"""
+    """사전에 없는 대상의 비중을 통계표에서 찾을 수를 묻는 질문으로 바꾼다.
+
+    Returns:
+        수를 묻는 질문, 그 조건, 기준 지역과 대상 지역. 바꿀 수 없으면 None.
+    """
     if not patterns.PCT_ASK.search(question) and not _takes_up(question):
         return None
     if CHANGED.search(question) and not SHARE_WORD.search(question):
@@ -275,7 +290,10 @@ def as_count(question: str, parsed: dict) -> tuple[str, dict, dict] | None:
 
 
 def _subject(question: str, parsed: dict) -> str | None:
-    """비중을 물은 대상의 이름. 질문에 있는 말이어야 한다"""
+    """비중을 물은 대상의 이름.
+
+    질문에 있는 말이어야 한다.
+    """
     said = re.sub(r"\s", "", question)
     word = measures.population_modifier(question)
     for name in (parsed.get("term"), parsed.get("indicator"), word and f"{word} 인구"):
@@ -286,7 +304,10 @@ def _subject(question: str, parsed: dict) -> str | None:
 
 
 def of_values(result: dict, share: dict) -> dict | None:
-    """지역마다의 수로 낸 비중. 한 지역이라도 값이 없으면 None"""
+    """지역마다의 수로 낸 비중.
+
+    한 지역이라도 값이 없으면 None.
+    """
     values = {v["region"]: v["value"] for v in result.get("values") or []}
     if result.get("status") != "ok" or result.get("kind", "count") != "count":
         return None
@@ -302,7 +323,7 @@ def of_values(result: dict, share: dict) -> dict | None:
 
 
 def _level(base: dict) -> dict:
-    """시도별 순위인가, 한 시도 안의 시군구 순위인가"""
+    """시도별 순위인지, 한 시도 안의 시군구 순위인지 정한다."""
     if base is NATION or base["label"] == "전국":
         return {"type": "rank", "level": "시도", "sido": None}
     return {"type": "rank", "level": "시군구", "sido": _codes(base)[0].get("region_name")}

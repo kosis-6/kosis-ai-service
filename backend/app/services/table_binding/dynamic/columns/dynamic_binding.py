@@ -62,8 +62,6 @@ def build(
     if dynamic_places._is_group(group) and dynamic_schema._norm(group) in dynamic_schema._norm(
         question
     ):
-        # 질문이 표의 대상을 그대로 말했다: 고른 표와 같고, 대상 이름의 낱말로 칸을 고르지 않는다
-        # ('기타 외국인' 표의 국적 '기타')
         chosen = True
         question = re.sub(r"\s*".join(map(re.escape, dynamic_schema._norm(group))), " ", question)
     if agegroup.child_counts(question):
@@ -124,8 +122,6 @@ def build(
     quiet = (slots or {}).get("binding_quiet")
     answers = None
     if (chosen or named) and multi is None:
-        # 표 · 조사 이름의 말은 표를 찾은 말이라 칸을 고르지 않는다
-        # ('기관 및 시설 이용 여부'의 '시설' ↔ '입소 시설', '사할린동포'실태조사 ↔ '사할린')
         found_by = dynamic_schema._norm(
             f"{tbl_nm} {indicators._survey_of(tbl_id) or ''} 통계표 자료 조사"
         )
@@ -142,29 +138,24 @@ def build(
             multi = None
         if quiet is not None:
             quiet = {no: value for no, value in quiet.items() if no != entry_dim}
-    # 숫자 구간 축의 구간 합: "2.5kg 미만" · "고령산모(35세 이상)"가 덮는 칸들을 그 축에 잇는다
     items = list(((slots or {}).get("conditions") or {}).get("items") or [])
-    # 세대구성 일상어('부부와 결혼 안 한 형제자매' · '부부만')는 이름이 같은 칸 하나로 정한다:
-    # '부부'가 든 칸을 모두 더하거나 '세대구성별 계'로 두지 않게 (칸 잇기와 같은 규칙)
     from app.services.table_binding import binding
 
     comp = binding._composition_cell(question, dims, {region_dim, *(forced or {})})
     if comp is not None:
         forced = {**(forced or {}), comp[0]: comp[1]}
-    # 칸 이름이 글자로 있으면 그 매칭이 맡는다
     literal = dynamic_labels._text_hits(question, dims, {region_dim}, tbl_nm)
     category = None
     settled_dims = {region_dim} | ({comp[0]} if comp else set())
     summed = dynamic_labels._category_sum(question, dims, settled_dims | set(literal), tbl_nm)
     if summed is None and literal and dynamic_selection._asks_one_count(question, parsed):
-        # 글자로 걸린 칸이 한 낱말을 가진 칸 전부다 ('월세' → 보증금 있는 · 없는 월세): 더할 칸이다
         same = dynamic_labels._category_sum(question, dims, settled_dims, tbl_nm)
         if same and set(literal.get(same[0][0], ())) == set(same[0][1]):
             summed = same
     if multi is None and summed:
         multi, category = summed
     elif multi and summed and summed[0][0] == multi[0] and set(summed[0][1]) == set(multi[1]):
-        category = summed[1]  # 칸 잇기가 같은 칸 묶음을 이었다: 답 이름은 그 낱말로
+        category = summed[1]
     share_total = None
     if multi is None and parsed.get("type") == "composition":
         from app.services.table_binding import shares
@@ -179,8 +170,6 @@ def build(
         else dynamic_sexes._sex_split_cells(question, dims, {region_dim, *literal}, tbl_nm)
     )
     if split and split[0] not in (forced or {}):
-        # 한 값을 남 · 여로 나눈 칸들 ('기대수명' · '기대수명 - 남' · '기대수명 - 여'): 남녀를
-        # 견주면 남 · 여 칸, 한 성별이면 그 칸, 말하지 않았으면 그 값의 칸
         no, whole, sexes = split
         sex = parsed.get("sex") or "계"
         if dynamic_sexes._both_sexes_compared(question, parsed):
@@ -188,40 +177,32 @@ def build(
         else:
             forced = {**(forced or {}), no: sexes.get(sex, whole)}
             if sex in sexes:
-                choose_parsed = {**parsed, "sex": "계"}  # 성별은 고른 칸이 담았다
-    # 같은 칸을 가리키면 구간으로 둔다 ('20년 이상' → '20년이상' 칸): 칸 이름만으로는 무엇의
-    # 구간인지 몰라 답 이름이 '20년이상 수'가 된다. 정의어 구간은 글자 매칭보다 먼저다: 항목 축에
-    # 연령 칸이 있는 표('35-39세(명)')에서 '출생아 수'는 측정을 말한 것이고 조건은 '고령산모'다
+                choose_parsed = {**parsed, "sex": "계"}
     bands = {
         u.dim_no: (list(u.codes), u.label)
         for u in band.find([question, *items], dims, region_dim, tbl_nm)
         if u.defined
         or u.dim_no not in literal
         or set(literal[u.dim_no]) == set(u.codes)
-        # 구간 말의 경계 수만 칸 이름과 맞았다 ('37주 미만'의 '37주' 칸): 구간 밖 칸이다
         or not set(literal[u.dim_no]) & set(u.codes)
     }
     for no, (codes, label) in ((slots or {}).get("band_cover") or {}).items():
-        bands[int(no)] = (list(codes), label)  # 대안 답변: 가장 가까운 구간의 칸 묶음
+        bands[int(no)] = (list(codes), label)
     for no, (codes, tiled) in dynamic_count_axes._child_count_cells(
         question, dims, {region_dim}, tbl_nm
     ).items():
         if tiled and no not in bands:
-            # 자녀 수 범위를 나눠 덮은 칸들 ('3명 이상' → 3명 + 4명 + 5명 이상): 구간 합으로 더한다
             lo, hi = next(iter(agegroup.child_counts(question)))
             label = f"{lo}명 이상" if hi is None else f"{lo}~{hi}명"
             bands[no] = (codes, label)
     for no, (codes, tiled) in dynamic_count_axes._order_cells(question, dims, {region_dim}).items():
         if tiled and no not in bands:
-            # 출산 순위 범위를 나눠 덮은 칸들 ('둘째 이상' → 2아 + 3아 + … + 8아이상)
             bands[no] = (
                 codes,
                 dynamic_count_axes._order_label(next(iter(agegroup.birth_orders(question)))),
             )
     excluded_axes = set()
     for w in band.asked_words([question, *items]):
-        # 정의어('고령산모' = 모의 연령 35세 이상)는 조건이다: 그 구간을 칸으로 만들지 못하는 표는
-        # 조건을 버린 값(전체 출생아 수)을 낸다
         if band.excludes_word(question, w.word):
             axes = {
                 no
@@ -242,7 +223,6 @@ def build(
             for _, label in bands.values()
         ):
             return None, f"질문의 '{w.word}'({w.range})를 이 표의 칸으로 만들 수 없음"
-    # 숫자 구간('3kg 이상')도 정의어처럼 조건이다: 그 단위의 축이 없는 표는 조건을 버린 값을 낸다
     if unplaced := band.unplaced_asks(" ".join([question, *items]), dims, region_dim):
         return None, f"질문의 '{unplaced[0]}'을 이 표의 칸으로 만들 수 없음"
     item_ages = None if 0 in bands else dynamic_bands._item_age_band(parsed, dims, region_dim)
@@ -250,7 +230,7 @@ def build(
         return None, item_ages
     if item_ages:
         bands[0] = item_ages
-        choose_parsed = {**choose_parsed, "ages": None}  # 연령은 항목 칸이 담았다
+        choose_parsed = {**choose_parsed, "ages": None}
     plan, why = dynamic_selection.choose(
         question,
         choose_parsed,
@@ -344,7 +324,6 @@ def build(
         and dynamic_ratio_values.AVERAGE_ASK.search(question)
         and not any("평균" in n for n in [tbl_nm, *picked_names])
     ):
-        # 평균(연령 · 수명 …)을 물었는데 고른 칸은 건수 · 사람 수다: 건수끼리 견주면 다른 답이다
         return None, "평균을 물었는데 이 통계표의 칸은 건수"
     display_unit = unit
     if counted and (household_unit := dynamic_schema.HOUSEHOLD_UNITS.get(unit)):
@@ -411,7 +390,6 @@ def build(
         spec["child_count"] = list(next(iter(child_counts)))
     axis = next((d.name for d in dims if d.no == region_dim), "")
     if cell_name.needs(joined, axis) and not by_group:
-        # 칸 이름을 이어 붙인 이름 · 역할이 있는 지역 분류: _try_once 가 HCX-DASH-002 로 다시 짓는다
         spec["name_cells"] = {"rule": name, "table": tbl_nm, "axis": axis, "unit": display_unit}
     return dynamic_spec.finish_spec(
         spec, src, plan, dims, parsed, question, tbl_nm, answers, ignore_ages, counted, slots

@@ -1,4 +1,4 @@
-"""묶어 부른 지역('수도권' · '충청도')을 한 덩어리로 계산하고, 덩어리끼리 견준다"""
+"""묶어 부른 지역('수도권' · '충청도')을 한 덩어리로 계산하고, 덩어리끼리 견준다."""
 
 import pytest
 
@@ -41,7 +41,7 @@ def test_count_of_a_group_is_the_sum():
 
 
 def test_ratio_of_a_group_is_divided_again_not_averaged():
-    """고령인구 비율: 지역 비율의 평균이 아니라 고령인구 합 ÷ 총인구 합"""
+    """고령인구 비율: 지역 비율의 평균이 아니라 고령인구 합 ÷ 총인구 합."""
     out = run(indicator="고령인구 비율", regions=METRO, group="수도권", aggregate="sum")
     old = sum(r["value"] for r in each(METRO, ages=[[65, None]]))
     people = sum(r["value"] for r in each(METRO))
@@ -50,7 +50,7 @@ def test_ratio_of_a_group_is_divided_again_not_averaged():
 
 
 def test_median_age_of_a_group_is_taken_from_the_people_of_all():
-    """중위연령은 지역의 값을 평균하지 않는다: 합친 사람들의 한가운데 나이"""
+    """중위연령은 지역의 값을 평균하지 않는다: 합친 사람들의 한가운데 나이."""
     out = run(indicator="중위연령", regions=METRO, group="수도권", aggregate="sum")
     ages = [r["value"] for r in each(METRO, indicator="중위연령")]
     assert out["status"] == "ok"

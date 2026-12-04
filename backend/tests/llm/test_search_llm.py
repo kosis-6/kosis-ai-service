@@ -291,7 +291,7 @@ def auto_gemma(monkeypatch):
 
 
 def test_direct_gemma_call_does_not_wait_while_gemma_is_down(auto_gemma, monkeypatch) -> None:
-    """Gemma 꺼짐 기록이 있으면 GemmaClient 를 바로 부르는 곳도 연결을 기다리지 않고 실패한다"""
+    """Gemma 꺼짐 기록이 있으면 GemmaClient 를 바로 부르는 곳도 연결을 기다리지 않고 실패한다."""
     sent = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -305,7 +305,7 @@ def test_direct_gemma_call_does_not_wait_while_gemma_is_down(auto_gemma, monkeyp
 
 
 def test_direct_gemma_connect_failure_marks_gemma_down(auto_gemma) -> None:
-    """바로 부른 곳의 연결 실패도 기록한다: 다음 ask 는 Gemma 를 기다리지 않고 HCX 로 간다"""
+    """바로 부른 곳의 연결 실패도 기록한다: 다음 ask 는 Gemma 를 기다리지 않고 HCX 로 간다."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectTimeout("timed out", request=request)
@@ -316,7 +316,7 @@ def test_direct_gemma_connect_failure_marks_gemma_down(auto_gemma) -> None:
 
 
 def test_fixed_gemma_is_not_skipped_by_the_down_record(monkeypatch) -> None:
-    """SEARCH_LLM=gemma(고정)는 비교 실험이라 건너뛰지 않는다"""
+    """SEARCH_LLM=gemma(고정)는 비교 실험이라 건너뛰지 않는다."""
     settings = search_llm.get_settings()
     monkeypatch.setattr(settings, "search_llm", "gemma", raising=False)
     monkeypatch.setattr(settings, "gemma_base_url", "http://gemma.test/v1", raising=False)

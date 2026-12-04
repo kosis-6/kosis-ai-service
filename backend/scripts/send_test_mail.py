@@ -1,9 +1,10 @@
-"""메일 설정 확인: .env의 SMTP 설정으로 인증번호 메일과 같은 모양의 시험 메일을 한 통 보낸다
+""".env의 SMTP 설정으로 인증번호 메일과 같은 모양의 시험 메일을 한 통 보낸다.
 
-실행: docker compose exec api python -m scripts.send_test_mail 받을주소@example.com
-      (.env를 고쳤으면 먼저 docker compose up -d api 로 다시 띄워야 새 값이 들어간다)
+.env를 고쳤으면 먼저 docker compose up -d api로 다시 띄워야 새 값이 들어간다. 비밀번호는 화면에 찍지
+않고, 실패하면 원인별로 확인할 것을 알려 준다.
 
-비밀번호는 화면에 찍지 않는다. 실패하면 원인별로 확인할 것을 알려 준다.
+Examples:
+    docker compose exec api python -m scripts.send_test_mail 받을주소@example.com
 """
 
 import argparse

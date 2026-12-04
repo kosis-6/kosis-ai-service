@@ -1,5 +1,3 @@
-"""새 질문을 조회하고 복수 지표 요청을 실행한다."""
-
 from __future__ import annotations
 
 import asyncio
@@ -28,7 +26,10 @@ from app.services.table_binding import dynamic_indicator
 
 
 async def _answer(conditions: dict, trace: dict | None = None, question: str = "") -> dict:
-    """question 을 주면 사전 답에 사전 게이트를 돌린다 (qa.answer)"""
+    """조건으로 사전 답을 계산하고 차트를 붙인다.
+
+    질문을 주면 사전 게이트도 거친다(qa.answer).
+    """
     trace = trace if trace is not None else {}
     res = await (
         qa.answer(conditions, trace, question) if question else qa.answer(conditions, trace)
@@ -41,7 +42,7 @@ CELL_FILTER = re.compile(r"c(\d+)_id")
 
 
 async def _survey_by_sex(conditions: dict, question: str, trace: dict) -> dict | None:
-    """조사 문항 답에서 성별만 바꾸거나 남녀로 나눠 물음: 같은 표의 그 성별 응답 비율로 답한다"""
+    """조사 문항 답에서 성별만 바꾸거나 남녀로 나눠 물음: 같은 표의 그 성별 응답 비율로 답한다."""
     spec = conditions.get("dynamic_spec")
     if not dynamic_indicator.survey_by_sex(spec):
         return None
@@ -96,8 +97,6 @@ async def _new(
         return refused, {}, None
     _prefetch(question)
     res = await qa.ask(question, adjust=adjust)
-    # 복합 답은 질문 글로 계획해 계산한다: 앞 질문에서 이어받은 조건(기간 · 지역 · 성별)이 아니라
-    # 질문 그대로의 이해로 값을 가져오고, 이어받았다고 알리지 않는다
     stated = kept.get("original") or res.get("parsed") or {}
     if alt := await _composite(question, {**res, "parsed": stated}, state):
         res = alt
@@ -140,13 +139,16 @@ async def _new(
 
 
 def _ranked_by_other(question: str, scope, parsed: dict, trace: dict) -> bool:
-    """'상위 N개 시도의 …'인데 복합 계산이 답을 못 냈을 때 사전 답을 버리고 답변 불가로 할지.
-    순위 기준과 물은 지표가 다를 때만('인구 상위 3개 시도의 고령인구 비율': 사전은 고령인구 비율
-    상위 3곳이라 다른 시도를 답한다). 같으면('상위 5개 시도의 출생아 수') 사전의 순위 답이 맞다.
-    질문 글자만 보고 단순 순위 질문까지 답변 불가로 바꾸지 않는다
-      계획기가 여러 단계 계획을 세웠다가 실패 → 답변 불가
-      계획기가 '단순'이라 함 → 사전 답
-      계획을 못 세움 → '상위' 앞에서 지표 사전으로 찾은 지표가 물은 지표와 다르면 답변 불가"""
+    """복합 계산이 실패한 '상위 N개 시도의 …' 질문에서 사전 답을 버릴지 정한다.
+
+    순위 기준과 물은 지표가 다를 때만 버린다. '인구 상위 3개 시도의 고령인구 비율'을 사전은 고령인구
+    비율 상위 3곳으로 답해 다른 시도가 나온다. 질문 글자만 보고 단순 순위 질문까지 답변 불가로
+    바꾸지 않는다.
+
+    - 계획기가 여러 단계 계획을 세웠다가 실패하면 답변 불가로 한다.
+    - 계획기가 단순하다고 하면 사전 답을 쓴다.
+    - 계획을 세우지 못하면 '상위' 앞의 지표가 물은 지표와 다를 때 답변 불가로 한다.
+    """
     from app.services.calculation import composite
 
     steps = ((trace or {}).get("composite") or {}).get("steps")
@@ -160,7 +162,9 @@ def _ranked_by_other(question: str, scope, parsed: dict, trace: dict) -> bool:
 
 async def _composite(question: str, res: dict, state: dict | None) -> dict | None:
     """복합 질문: Gemma 판별이 복합이라 하면 통계표를 찾아 계산 계획(steps)으로 답한다.
-    계획이 단순하거나(연산 하나) 못 세우거나 값을 못 내면 None (사전 답이 그대로)"""
+
+    계획이 단순하거나(연산 하나) 못 세우거나 값을 못 내면 None (사전 답이 그대로).
+    """
     from app.services.calculation import composite
 
     parsed = res.get("parsed") or {}
@@ -171,16 +175,11 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
         and {"year_of", "extreme"} & set(parsed.get("asked") or {})
         and all(qa._year_text(r) for r in qa._leaves(res.get("result") or {}))
     ):
-        return None  # 어느 해인지는 추이 답이 이미 찾았다
+        return None
     trace = res.get("trace") or {}
     ranked_scope = composite.RANKED_SCOPE.search(question)
-    # 값의 조건을 만족하는 지역을 묻는 말('…보다 많은 시도는')은 판별 LLM 없이 복합으로 본다:
-    # 사전 경로는 지역 하나(전국)의 값이나 전체 순위로 답해 조건을 거르지 않는다
     filter_scope = composite.FILTER_SCOPE.search(question)
     if filter_scope and (trace.get("dict_meaning") or {}).get("same") is True:
-        # (12/01) 뜻 대조가 질문 전체를 사전 지표와 같은 통계라고 했다: '…보다 많은'이 그
-        # 지표의 정의에 든 말일 수 있다 ('전입이 전출보다 많은' = 순이동). 글자만으로 복합이라
-        # 정하지 않고 아래 판별(LLM)에 맡긴다. 맞는 사전 순위 답을 버리고 같은 칸끼리 빼 0 을 냈다
         filter_scope = None
     fixed = (
         None if ranked_scope else await asyncio.to_thread(composite.fixed_plan, question, parsed)
@@ -212,9 +211,6 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
         and steps
         and composite.simple_plan(steps)
     ):
-        # (12/01) 계획기가 '연산 하나뿐인 단순 질문'이라 했고, 사전 답은 게이트가 질문의 조건을
-        # 모두 담았다고 본 답이다: '…보다 많은'은 걸러 낼 조건이 아니라 그 지표의 뜻이었다
-        # ('전입이 전출보다 많은' = 순이동). 글자만 보고 거절하지 않고 사전 답을 둔다
         flow.add("복합 계산", "사전 답 유지", "계획이 단순 · 사전 답이 조건을 모두 담음")
         return None
     if alt is None and filter_scope and not ranked_scope:
@@ -240,8 +236,6 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
             "trace": trace,
         }
     if dropped := _indicators_dropped_by(res, alt):
-        # 사전이 물은 지표를 모두 답했는데 복합 계획의 답이 그 일부만 담으면 사전 답을 둔다
-        # ('출생아 수와 사망자 수 상위 5개 시도'의 계획이 마지막 단계만 남기는 경우)
         trace["composite_kept_dictionary"] = {"dropped": sorted(dropped)}
         return None
     alt["search_session"] = sid
@@ -259,7 +253,7 @@ def _answered_indicators(result: dict | None) -> set[str]:
 
 
 def _indicators_dropped_by(res: dict, alt: dict) -> set[str]:
-    """사전 답이 지표마다 답한 것 중 복합 답에 없는 지표 (복합 답이 사전 답의 일부일 때만)"""
+    """사전 답이 지표마다 답한 것 중 복합 답에 없는 지표 (복합 답이 사전 답의 일부일 때만)."""
     if res.get("status") != "ok":
         return set()
     mine = _answered_indicators(res.get("result"))
@@ -328,8 +322,6 @@ async def _separate_measures(question, measures, state, user_id):
     combined = multi_indicator.side_by_side(
         question, parsed, answers, res.get("trace") or {}, allow_partial=True
     )
-    # 지표마다 따로 물어 답한 조건(답한 시점으로 맞춘 것)을 남긴다: 이어 묻는 말이 지표마다 그
-    # 조건으로 다시 계산한다
     names = combined["parsed"].get("indicators") or []
     if len(kept := {n: measure_conditions[n] for n in names if n in measure_conditions}) > 1:
         combined["parsed"]["measure_conditions"] = kept
@@ -364,12 +356,14 @@ async def _movement(question: str, scope: str, user_id: int | None, told: str | 
     )
 
 
-# 표 찾기와 거절 안내에 쓸 질문을 담는다.
 READ_AS = "read_as"
 
 
 def talk_text(state: dict | None) -> str:
-    """앞 대화를 질문 풀어 쓰기에 보일 글 (바로 앞 질문 · 조건 · 답). 앞 답이 없으면 빈 글"""
+    """앞 대화를 질문 풀어 쓰기에 보일 글 (바로 앞 질문 · 조건 · 답).
+
+    앞 답이 없으면 빈 글.
+    """
     last = (state or {}).get("last") or {}
     if not state or not last.get("answer"):
         return ""
@@ -385,7 +379,10 @@ def talk_text(state: dict | None) -> str:
 async def _as_read(
     reading: rephrase.Reading, state: dict | None, user_id: int | None
 ) -> tuple[dict, dict, str | None]:
-    """풀어 쓴 질문으로 답한다. 이어 묻는 말이면 말하지 않은 조건을 앞 대화에서 이어받는다"""
+    """풀어 쓴 질문으로 답한다.
+
+    이어 묻는 말이면 말하지 않은 조건을 앞 대화에서 이어받는다.
+    """
     asked = reading.question
     usable = bool(
         state

@@ -115,8 +115,10 @@ def _body(r):
 
 
 def _tail_lines(r, unit):
-    """연간 실적 뒤에 따로 적는 올해 월별 합 · 장래추계 줄 (_period_tail). 연간 실적 줄과 섞지
-    않아 전년 대비 · 전체 변화는 실적만으로 남는다"""
+    """연간 실적 뒤에 따로 적는 올해 월별 합 · 장래추계 줄 (_period_tail).
+
+    연간 실적 줄과 섞지 않아 전년 대비 · 전체 변화는 실적만으로 남는다.
+    """
     lines = []
     if ytd := r.get("this_year"):
         line = f"- {ytd['label']}: {_num(ytd['value'], unit)}"

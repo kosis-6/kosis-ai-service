@@ -11,7 +11,7 @@ from app.services.statistics import indicators, lookup
 
 
 def _left_out_note(name, start, year):
-    """변화량 순위에서 뺀 지역의 안내: 생긴 해를 알면 그 까닭까지"""
+    """변화량 순위에서 뺀 지역의 안내: 생긴 해를 알면 그 까닭까지."""
     born = indicators.FOUNDED.get(name)
     if born and start < born <= year:
         why = f"{born}년에 생겨 {start}년 값이 없어"
@@ -26,14 +26,17 @@ def _decimals(v):
 
 
 def _difference(a, b):
-    """두 값의 차이를 두 값의 소수 자리로 (14.65와 23.9의 차이가 9.249999999999998이 아니라 9.25)"""
+    """두 값의 차이를 두 값의 소수 자릿수에 맞춘다.
+
+    14.65와 23.9의 차이가 9.249999999999998이 아니라 9.25가 된다.
+    """
     diff = a - b
     digits = max(_decimals(a), _decimals(b))
     return round(diff, digits) if digits else int(diff)
 
 
 def _change_unit(q, result):
-    """변화량의 단위: 사전 지표면 그 지표의 차이 단위, 아니면 %는 %p"""
+    """변화량의 단위: 사전 지표면 그 지표의 차이 단위, 아니면 %는 %p."""
     unit = result.get("unit", "")
     if sp := indicators.spec(q.get("indicator")):
         return lookup.diff_unit({**sp, "unit": unit})
@@ -47,7 +50,7 @@ LIMIT_REASONS = {
 
 
 def _prediction_views(name):
-    """예측 질문에 대신 볼 수 있는 것: 그 지표의 장래인구추계 · 달별 자료를 이름으로 알린다"""
+    """예측 질문에 대신 볼 수 있는 것: 그 지표의 장래인구추계 · 달별 자료를 이름으로 알린다."""
     sp = indicators.spec(name or "") or {}
     projected = bool(sp.get("projection_sources")) or any(
         a.get("survey") == "장래인구추계" for a in sp.get("alt_sources") or []
@@ -138,7 +141,6 @@ def _compute_population(q, ind, kind, regions, year, sex, ages, hi):
         y0, y1 = q.get("start_year"), q.get("end_year")
         kind = "trend" if y0 and y1 and y0 != y1 else "value"
     if (q.get("asked") or {}).get("latest") and kind in ("value", "compare", "rank"):
-        # 나란히 견줄 묶음이 여럿이면 모두에 값이 있는 해로 (grouped.py)
         year = indicators.latest_year(
             [] if kind == "rank" else q.get("side_by_side") or regions, sex
         )

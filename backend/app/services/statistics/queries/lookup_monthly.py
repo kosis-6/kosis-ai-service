@@ -15,7 +15,6 @@ from app.services.statistics.queries import (
 )
 
 
-# ---- 달 묶음 합 (월별 자료) --------------------------------------------------------
 def _pick_monthly(spec, level, sex):
     """요청한 지역 수준과 성별을 조회할 수 있는 월별 출처를 고른다."""
     for s in spec.get("monthly_sources") or []:
@@ -136,9 +135,14 @@ def month_sum(spec, region, year, m0, m1, sex="계", *, ages=None, end_year=None
 
 
 def year_to_date(spec, region, year, sex="계", ages=None):
-    """그해 1월부터 월별 자료의 마지막 달까지의 합과 전년 같은 기간의 합 (건수 지표).
-    연간 자료가 아직 없는 올해 값을 기간 추이에 따로 붙일 때 쓴다 (qa._period_tail).
-    월별 출처가 없거나 그해 월별 값이 아직 없으면 None"""
+    """그해 1월부터 월별 자료의 마지막 달까지의 합을 구한다.
+
+    건수 지표의 전년 같은 기간 합도 함께 낸다. 연간 자료가 아직 없는 올해 값을 추이에 따로 붙일 때
+    쓴다.
+
+    Returns:
+        올해와 전년 같은 기간의 합. 월별 출처나 그해 월별 값이 없으면 None.
+    """
     if lookup.kind_of(spec) != "count" or not spec.get("monthly_sources"):
         return None
     regs = lookup._resolve(spec, [region], year)
@@ -170,8 +174,13 @@ def year_to_date(spec, region, year, sex="계", ages=None):
 
 
 def projection_values(spec, region, y0, y1):
-    """사전 지표의 장래추계 값 (projection_sources). {"values": {연도: 값}, 시나리오 · 출처}.
-    추계 출처가 없거나 그 지역 단위의 추계표가 없으면 None. 추계표가 천 명 단위면 scale 로 명으로"""
+    """사전 지표의 장래추계 값(projection_sources)을 읽는다.
+
+    추계표가 천 명 단위면 scale로 명으로 바꾼다.
+
+    Returns:
+        연도별 값(values)과 시나리오, 출처. 추계 출처나 그 지역 단위의 추계표가 없으면 None.
+    """
     sources = spec.get("projection_sources") or []
     if not sources:
         return None

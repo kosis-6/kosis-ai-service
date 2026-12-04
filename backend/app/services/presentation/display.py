@@ -1,10 +1,11 @@
-"""표시 방식 요청: 질문이 숫자를 어떻게 보여 달라고 했는지(소수 자리 · 만/천 명 단위) 읽어
-답 첫머리에 그 방식으로 다시 적는다. 값은 계산된 결과(result)에서만 가져온다.
+"""소수 자릿수나 단위 요청을 읽어 답 첫머리에 그 방식으로 다시 적는다.
 
-- 소수 N자리: 두 값을 나눠 계산한 값(operands 가 있음)은 원래 두 값으로 다시 계산해 N자리로
-  적는다. KOSIS 공표 값은 공표된 자리보다 자세히 만들 수 없어 그렇다고 밝힌다 (지어내지 않음)
-- 만 · 천 · 억 단위: 명 · 가구 · 건처럼 세는 값을 그 단위로 바꿔 함께 적는다
-읽을 요청이 없거나 바꿀 값이 없으면 답을 건드리지 않는다"""
+값은 계산된 결과(result)에서만 가져온다. 요청이 없거나 바꿀 값이 없으면 답을 그대로 둔다.
+
+- 소수 N자리: 나눠서 계산한 값은 원래 두 값으로 다시 계산한다.
+  KOSIS 공표 값은 공표된 자리보다 자세히 만들 수 없다고 밝힌다.
+- 만, 천, 억 단위: 명, 가구, 건처럼 세는 값을 그 단위로 바꿔 함께 적는다.
+"""
 
 import re
 from decimal import Decimal
@@ -40,7 +41,7 @@ DISPLAY_WORDS = re.compile(
 
 
 def requested(question: str) -> dict:
-    """질문의 표시 요청: {"decimals": N} · {"scale": "만"}. 없으면 빈 dict"""
+    """질문의 표시 요청: {"decimals": N} · {"scale": "만"}. 없으면 빈 dict."""
     out = {}
     if m := DECIMALS.search(question or ""):
         word = m[1]
@@ -55,7 +56,7 @@ def _published_places(v: float) -> int:
 
 
 def _exact(r: dict) -> float | None:
-    """두 값을 나눠 계산한 값이면 반올림 전 값 (나누기만: 다른 연산은 다시 계산하지 않는다)"""
+    """두 값을 나눠 계산한 값이면 반올림 전 값 (나누기만: 다른 연산은 다시 계산하지 않는다)."""
     ops = r.get("operands") or []
     if len(ops) != 2 or any(not _number(o.get("value")) for o in ops):
         return None

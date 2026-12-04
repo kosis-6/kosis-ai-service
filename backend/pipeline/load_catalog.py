@@ -1,36 +1,26 @@
-"""통계표 카탈로그 적재: population_table_catalog_with_meta.jsonl → PostgreSQL table_meta
+"""통계표 카탈로그를 정제해 PostgreSQL table_meta에 적재한다.
 
-실전 2 기능 정의서 F-01. 카탈로그를 정제하고 검색·조건 검증에 쓸 파생 필드를 붙여 저장한다.
+입력은 data/catalog/population_table_catalog_with_meta.jsonl이다. 이름의 공백과 따옴표를 정리하고,
+원본 필드는 JSONB로 그대로 보관하고, 검색과 조건 검증에 쓸 파생 필드를 붙인다.
 
-입력: data/catalog/population_table_catalog_with_meta.jsonl
-      (scripts/preprocess_population.py → scripts/enrich_catalog_meta.py 결과)
-출력: PostgreSQL table_meta
-      테이블을 지우지 않고 tbl_id 기준으로 갱신한다 (새 표는 추가, 바뀐 표는 수정).
-      임베딩·패밀리 같은 테이블이 tbl_id로 이 테이블을 참조해도 다시 적재할 때 지워지지
-      않게 하기 위해서다. 카탈로그에 없는 표는 그대로 둔다: 카탈로그를 만든 뒤 KOSIS에 새로
-      올라온 표를 pipeline/catalog_sync.py가 넣기 때문이다. 지우려면 --prune을 쓴다.
-      열 구성을 바꿨을 때만 --recreate로 테이블을 새로 만든다.
+테이블을 지우지 않고 tbl_id 기준으로 갱신한다. 카탈로그에 없는 표는 pipeline/catalog_sync.py가 넣은
+새 표일 수 있어 그대로 둔다. 지우려면 --prune, 열 구성을 바꿨으면 --recreate를 쓴다.
 
-정제
-  - 표명·분류명·항목명의 앞뒤 공백, 연속 공백, 앞에 붙은 따옴표 정리
-  - 원본 필드(분류·항목·주석·경로)는 JSONB로 그대로 보관
+파생 필드:
 
-파생 필드
-  start_year, end_year   수록 기간의 연도 (월·분기 표는 YYYYMM 앞 4자리, 주기가 여럿이면 전체 범위)
-  cycles                 주기 (5년, 년, 2년, 월, 부정기, 분기, IR)
-  region_levels          현거주지 기준 지역 수준 (시도 / 시군구 / 읍면동)
-  prev_region_levels     5년전·1년전 거주지 분류의 지역 수준 (이동 질문에서만 지역 축으로 씀)
-  sex_source             성별이 어디 있나: class(성별 분류) / item(항목 이름)
-                         / member(표 이름의 (계)(남)(여)) / none
-  sex_coverage           both / male_only / female_only / total_only((계) 표) / none
-  has_total              성별 합계(계·합계·전체 등)가 있는가. 성별이 없는 표와 (남)/(여) 표는 NULL
-                         ((남)/(여) 표의 합계는 패밀리 단위로 판정, 검색 규칙 7장)
-  is_single_period, has_comment, url
+- start_year, end_year: 수록 기간의 연도. 주기가 여럿이면 전체 범위다.
+- cycles: 주기(5년, 년, 2년, 월, 부정기, 분기, IR).
+- region_levels: 현거주지 기준 지역 수준(시도, 시군구, 읍면동).
+- prev_region_levels: 5년 전과 1년 전 거주지 분류의 지역 수준. 이동 질문에만 쓴다.
+- sex_source: 성별이 있는 곳(class, item, member, none).
+- sex_coverage: 성별 범위(both, male_only, female_only, total_only, none).
+- has_total: 성별 합계가 있는지. 성별이 없는 표와 (남), (여) 표는 NULL이다.
+- is_single_period, has_comment, url
 
-실행 (서버 컨테이너 안, DB가 떠 있어야 함)
-  docker compose exec api python -m pipeline.load_catalog            # 적재 + 보고
-  docker compose exec api python -m pipeline.load_catalog --dry-run  # DB 없이 정제·보고만
-  docker compose exec api python -m pipeline.load_catalog --recreate # 테이블을 새로 만든 뒤 적재
+Examples:
+    docker compose exec api python -m pipeline.load_catalog
+    docker compose exec api python -m pipeline.load_catalog --dry-run
+    docker compose exec api python -m pipeline.load_catalog --recreate
 """
 
 import argparse

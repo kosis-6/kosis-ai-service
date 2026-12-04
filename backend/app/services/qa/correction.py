@@ -43,11 +43,14 @@ def _code_of(name):
 
 
 def _placed_sub_area(question, area, mapped):
-    """생활권 이름(SUB_AREAS) → [이름, 속한 시군구, 같은 이름 동이 있는 다른 곳들].
-    같은 이름의 동이 다른 곳에도 있다 ('중동' = 부천 · 부산 해운대구 · 대구 수성구).
-      질문이 다른 지역을 말함   그 지역 안의 동으로 (시군구면 그곳, 시도면 그 시도 안 같은 이름 동의
-                               시군구가 하나일 때 그곳, 아니면 속한 곳 없음)
-      지역 없이 이름만         고정한 곳 + 같은 이름 동이 있는 다른 곳 (답에 밝힌다)"""
+    """생활권 이름이 어느 시군구를 가리키는지 정한다.
+
+    '중동'처럼 같은 이름의 동이 여러 곳에 있다. 질문이 다른 지역을 말했으면 그 지역 안의 동으로,
+    이름만 말했으면 고정한 곳으로 정하고 다른 곳을 답에 밝힌다.
+
+    Returns:
+        [이름, 속한 시군구, 같은 이름의 동이 있는 다른 곳들].
+    """
     try:
         places = substitute.same_name_places(area, computing._dong_labels())
     except Exception:
@@ -55,25 +58,25 @@ def _placed_sub_area(question, area, mapped):
     first = _code_of(mapped.split(",")[0].strip())
     home = str((first or {}).get("region_code") or "")[:4]
 
-    def holds(place):  # 말한 지역이 고정한 곳을 품는가 ('경기 중동', '부천 중동')
+    def holds(place):
         code = str(place.get("region_code") or "")
         n = min(len(code), len(home))
         return bool(home) and code[:n] == home[:n]
 
-    def local(label):  # '경상북도 포항시 남구' → {'포항'} (시도 말 · 한 글자는 뺀다)
+    def local(label):
         words = re.split(r"[\s,·]+", label)[1:] if " " in label else [label]
         stems = {re.sub(r"(특별자치시|광역시|특별시|시|군|구)$", "", w) for w in words}
         return {w for w in stems if len(w) >= 2}
 
     if any(w in question for w in local(mapped)):
-        return [area, mapped, []]  # 고정한 곳을 말했다 ('부천 중동')
+        return [area, mapped, []]
     hits = [
         label
         for code, label in places
         if not code.startswith(home) and any(w in question for w in local(label))
     ]
     if len(hits) == 1:
-        return [area, hits[0], []]  # 같은 이름 동이 있는 다른 곳을 말했다 ('포항 송도동')
+        return [area, hits[0], []]
     said = [p for n in indicators.find_regions(question) if n != "전국" and (p := _code_of(n))]
     if said and not any(holds(p) for p in said):
         place = said[-1]
@@ -83,7 +86,7 @@ def _placed_sub_area(question, area, mapped):
         inside = [label for code, label in places if code.startswith(sido)]
         return [area, inside[0] if len(inside) == 1 else None, []]
     if said:
-        return [area, mapped, []]  # 고정한 곳을 품는 지역을 말했다 ('경기 광교')
+        return [area, mapped, []]
     others = [label for code, label in places if home and not code.startswith(home)]
     return [area, mapped, others]
 
@@ -124,8 +127,6 @@ def correct(question, parsed, today=None):
         if COMPOSITION_WORDS.search(question) and re.search(rf"남녀|{SEX_WORD}|연령", question):
             kind = "composition"
         elif kind == "value" and CHANGE_ASK.search(question):
-            # 질문 이해가 유형을 못 정한 통계 질문을 살릴 때 늘 값 하나로 살렸다. 변화를 물은
-            # 말('얼마나 줄었어')이면 추이다: 기간은 아래 규칙이 최근 6개 연도로 채운다
             kind = "trend"
         fix("type", kind, "통계를 묻는 질문")
         if indicators.spec(parsed.get("indicator")) is None and STATS_WORDS.search(question):
@@ -143,8 +144,6 @@ def correct(question, parsed, today=None):
         ages = [[group.lo, group.hi]]
         parsed["ages"] = ages
     elif (born := slots.birth_spans(question)) and not indicator_correction._about_births(parsed):
-        # 출생을 세는 지표('○○년생이 몇 명 태어났나')는 출생 연도가 곧 조회 연도다:
-        # 나이로 돌리지 않는다
         said = [int(y) for y in YEAR.findall(question)]
         parsed["born"] = {"expr": slots.birth_expr(question), "spans": [list(b) for b in born]}
         bands = slots.birth_ages(born, max(said) if said else today.year - 1)

@@ -48,7 +48,6 @@ def _cell_filters(src, item_key, filters, age_codes):
         dim = lookup_metadata._dim_no(col)
         pairs.append((f"v.c{dim}", dim, val))
     if age_dim is not None:
-        # 연령이 항목 칸인 표('모의 연령별출산율:15-19세' · '20-24세')는 항목 열로 거른다
         column = "v.item_key" if age_dim == 0 else f"v.c{age_dim}"
         pairs.append((column, age_dim, age_codes))
     return [(column, dim, val if isinstance(val, list) else [val]) for column, dim, val in pairs]
@@ -102,16 +101,26 @@ def _source_cell(src, region_code, start, end, age_codes, *, monthly=False):
 
 
 def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, monthly=False):
-    """조건에 맞는 행의 합 {(연도, 지역 코드[, 분류 코드]): 값}. 모두 결측이면 None
-    monthly: 월별 행(prd_se M)을 읽는다. 그때 y0 · y1은 202501처럼 연도 × 100 + 달이고
-    키의 연도 자리도 그 값이다
+    """조건에 맞는 행을 더한다.
 
-    지역 코드는 region_code_map으로 맞춘다. 같은 원래 코드가 연도에 따라 다른 기준 코드가 되므로
-    (예: 부천 원미구 2015년 41195, 2024년 41192) 그 연도에 유효한 대응만 쓴다.
-    장래추계는 추계 당시 행정구역 기준이라 유효 연도를 보지 않는다.
-    더하는 칸 중 하나라도 비공개(X)면 그 합은 None 이다: X 는 값이 있는데 감춘 칸이라 빼고 더하면
-    실제보다 작은 값이 정확한 값처럼 나간다.
-    이 질문에서 칸만 받은 표면 받은 행으로 같은 계산을 한다 (partial_table.sum_rows)"""
+    지역 코드는 region_code_map에서 그 연도에 유효한 대응만 쓴다. 장래추계는 추계 당시 행정구역을
+    기준으로 해 유효 연도를 보지 않는다. 비공개(X) 칸을 빼고 더하면 실제보다 작은 값이 나오므로
+    하나라도 있으면 합은 None이다.
+
+    Args:
+        src: 지표의 출처 정의.
+        codes: 지역 코드.
+        y0: 시작 연도. 월별이면 202501처럼 연도와 달을 이은 값.
+        y1: 끝 연도. 형식은 y0과 같다.
+        item_key: 더할 항목의 키.
+        filters: 분류마다의 조건.
+        age_codes: 더할 연령 칸 코드.
+        group_dim: 나눠 볼 분류 번호.
+        monthly: 월별 행을 읽을지 여부.
+
+    Returns:
+        (연도, 지역 코드[, 분류 코드])를 키로, 합을 값으로 갖는 dict.
+    """
     tbl = src["table"]
     if (part := partial_table.active(tbl)) is not None:
         flags = EMPTY_FLAGS.get()
@@ -147,7 +156,6 @@ def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, month
                 requested[col] = requested[col] & cells if col in requested else cells
     completeness_sql = ""
     if requested:
-        # 제외 조건은 선택한 구간의 모든 값이 있어야 완전하다.
         columns = list(requested)
         expected = prod(map(len, requested.values()))
         if not monthly and (months := MONTHS.get()) is not None:
@@ -213,8 +221,10 @@ def _sum(src, codes, y0, y1, item_key, filters, age_codes, group_dim=None, month
 
 
 def _fill_nation(got, src, y0, y1, item_key, filters, age_codes, group_dim, monthly):
-    """전국 행이 기준 지역에 연결되지 않은 표(출처에 national_sum 표시)는 그 해 시도들의 합을 전국
-    값으로 채운다. 시도 가운데 하나라도 값이 없으면 채우지 않는다"""
+    """전국 행이 연결되지 않은 표의 전국 값을 시도의 합으로 채운다.
+
+    출처에 national_sum 표시가 있을 때만 쓰고, 시도 가운데 하나라도 값이 없으면 채우지 않는다.
+    """
     periods = _asked_periods(y0, y1, monthly)
     present = {(k[0], str(k[1])) for k in got}
     wanted = {}
@@ -245,9 +255,11 @@ def _fill_nation(got, src, y0, y1, item_key, filters, age_codes, group_dim, mont
 
 
 def _fill_cities(got, src, codes, y0, y1, item_key, filters, age_codes, group_dim, monthly):
-    """표에 시 행이 없고 일반구 행만 있는 시점(통합 창원시 · 안산시처럼)은 그 해 일반구들의 합을 시
-    값으로 채운다. 더해도 되는 칸(_additive)일 때만 부른다. 그 해의 일반구 가운데 하나라도 행이
-    없거나 값이 없으면(비공개 X 포함) 채우지 않는다"""
+    """시 행이 없고 일반구 행만 있는 시점의 시 값을 일반구의 합으로 채운다.
+
+    더해도 되는 칸(_additive)일 때만 부른다. 일반구 가운데 하나라도 행이나 값이 없으면 채우지
+    않는다.
+    """
     kids = lookup._districts()
     periods = _asked_periods(y0, y1, monthly)
     present = {(k[0], str(k[1])) for k in got}
@@ -266,7 +278,7 @@ def _fill_cities(got, src, codes, y0, y1, item_key, filters, age_codes, group_di
         return
     child_codes = sorted({c for here in wanted.values() for c in here})
     plain = {k: v for k, v in src.items() if k != "additive"}
-    quiet = EMPTY_FLAGS.set(None)  # 일반구의 빈 칸 표시는 시의 비공개 판단에 넣지 않는다
+    quiet = EMPTY_FLAGS.set(None)
     try:
         rows = lookup._sum(
             plain, child_codes, y0, y1, item_key, filters, age_codes, group_dim, monthly
@@ -282,7 +294,10 @@ def _fill_cities(got, src, codes, y0, y1, item_key, filters, age_codes, group_di
 
 
 def _asked_periods(y0, y1, monthly):
-    """_sum 이 물은 시점들. monthly 면 202511 → 202512 → 202601 처럼 달을 센다"""
+    """물은 시점들을 차례로 만든다.
+
+    월별이면 202511, 202512, 202601처럼 달을 센다.
+    """
     if not monthly:
         return list(range(y0, y1 + 1))
     out, (y, m) = [], divmod(y0, 100)
@@ -293,10 +308,13 @@ def _asked_periods(y0, y1, monthly):
 
 
 def _empty_marks(rows, y0, y1, monthly, codes):
-    """값이 없는 칸마다 그 표시: 빈 행은 flag(X 등, 없으면 None), 더한 칸 중 X 가 있어 합을 못 낸
-    행은 X, 물었는데 행이 아예 없는 (시점, 지역)은 None. 비공개 안내(qa._suppressed)는 이것이 모두
-    X 일 때만 낸다: 여러 칸을 나눠 계산할 때 X 칸과 그냥 빈 칸 · 없는 칸이 섞여도 전체를 비공개로
-    보지 않게"""
+    """값이 없는 칸마다 그 까닭의 표시를 모은다.
+
+    비공개 안내는 표시가 모두 X일 때만 낸다.
+
+    Returns:
+        칸마다의 표시. 빈 행은 자료의 표시, 비공개 칸 때문에 합을 못 낸 행은 X, 행이 없으면 None.
+    """
     marks = [
         HIDDEN if r.get("hidden") else r.get("flag") for r in rows if not r["n"] or r.get("hidden")
     ]
@@ -305,13 +323,19 @@ def _empty_marks(rows, y0, y1, monthly, codes):
 
 
 def _absent_marks(present, y0, y1, monthly, codes):
-    """물었는데 행이 아예 없는 (시점, 지역)마다 None"""
+    """물었는데 행이 아예 없는 (시점, 지역)마다 None."""
     asked = [(p, str(c)) for p in _asked_periods(y0, y1, monthly) for c in codes]
     return [None for k in asked if k not in present]
 
 
 def _fetch(src, codes, y0, y1, age_codes=None, parts=None):
-    """{(연도, 지역 코드): 값}. 분모가 있으면 비율(%). parts(dict)를 주면 분자 · 분모 값도 담는다"""
+    """연도와 지역 코드마다 값을 읽는다. 분모가 있으면 비율(%)을 낸다.
+
+    parts에 dict를 주면 분자와 분모 값도 담는다.
+
+    Returns:
+        (연도, 지역 코드)를 키로 갖는 dict.
+    """
     num = lookup._sum(src, codes, y0, y1, "item_id", src.get("filters", {}), age_codes)
     if not src.get("den_item_id"):
         return num
@@ -319,7 +343,6 @@ def _fetch(src, codes, y0, y1, age_codes=None, parts=None):
     den = lookup._sum(src, codes, y0, y1, "den_item_id", den_filters, age_codes)
     if parts is not None:
         parts["num"], parts["den"] = num, den
-    # den_scale 1: 비율이 아니라 평균 (가구원 ÷ 가구 = 가구당 평균 가구원 수)
     scale = src.get("den_scale", 100)
     return {
         k: (analysis.share(v, den[k]) * scale / 100 if v is not None and den.get(k) else None)
@@ -328,9 +351,11 @@ def _fetch(src, codes, y0, y1, age_codes=None, parts=None):
 
 
 def _as_one(spec, src, region, regs, vals, parts):
-    """계산할 지역 하나: (코드, 보일 이름, {(연도, 코드): 값}). 묶음(RegionSet)이면 건수는 더하고,
-    두 칸을 나눈 비율은 분자끼리 · 분모끼리 더해 다시 나눈다 (parts에도 더한 두 값을 담는다).
-    공표된 비율 · 평균은 지역끼리 더할 수 없어 빈 값"""
+    """지역 하나나 묶음 하나의 코드, 보일 이름, 값을 만든다.
+
+    묶음(RegionSet)의 건수는 더하고, 두 칸을 나눈 비율은 분자끼리와 분모끼리 더해 다시 나눈다.
+    공표된 비율과 평균은 지역끼리 더할 수 없어 빈 값이다.
+    """
     if not isinstance(region, ind_mod.RegionSet):
         return regs[0]["region_code"], regs[0]["display"], vals
     codes = [r["region_code"] for r in regs]

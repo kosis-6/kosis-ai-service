@@ -8,8 +8,11 @@ from app.services.statistics.indicator import indicator_regions, indicator_resul
 
 
 def _asked_month(ind=None) -> int | None:
-    """질문이 물은 한 달 (lookup.MONTHS). 인구는 한 시점(그달 말)의 값이라 여러 달은 더하지 않고,
-    세대수 · 외국인처럼 연간 자료만 있는 값을 쓰는 지표는 그달 인구와 섞지 않는다"""
+    """질문이 물은 한 달 (lookup.MONTHS).
+
+    인구는 한 시점(그달 말)의 값이라 여러 달은 더하지 않고, 세대수 · 외국인처럼 연간 자료만 있는
+    값을 쓰는 지표는 그달 인구와 섞지 않는다.
+    """
     from app.services.statistics import lookup
 
     months = lookup.MONTHS.get()
@@ -21,8 +24,11 @@ def _asked_month(ind=None) -> int | None:
 
 
 def _month_comps(codes, sex, y0, y1, ind=None):
-    """KOSIS 월별 자료로 채울 (연도, 지역)의 값. 물은 달이 있으면 기간의 해마다 그달 말,
-    없으면 수집본 다음 해의 최신 달(그해가 지났으면 12월 말)"""
+    """KOSIS 월별 자료로 채울 (연도, 지역)의 값.
+
+    물은 달이 있으면 기간의 해마다 그달 말, 없으면 수집본 다음 해의 최신 달(그해가 지났으면 12월
+    말).
+    """
     if month := _asked_month(ind):
         out = {}
         for year in range(y0, y1 + 1):
@@ -58,7 +64,6 @@ def _month_values(codes, sex, year):
         months = [12]
     else:
         months = sorted({m["month"] for m in latest.values() if m["year"] == year}, reverse=True)
-    # 같은 달 자료가 가장 많은 시점을 고르고, 자료 수가 같으면 최신 달을 쓴다.
     best = {}
     for month in months:
         same = {c: m for c, m in latest.items() if (m["year"], m["month"]) == (year, month)}
@@ -79,9 +84,11 @@ def _monthly(code, sex, year, ind=None):
 
 
 def latest_year(region_names, sex="계"):
-    """연도를 말하지 않은 질문의 '가장 최근 해'. 지역이 여럿이면 모든 지역이 함께 있는 가장 최근
-    해다: 첫 지역만 보면 서울(올해 월별 값 있음)과 전라남도(2025년까지 있는 지역)를 견줄 때 올해가
-    되어 '전라남도는 2025년까지 있는 지역입니다'로 거절됐다 (12/01)"""
+    """연도를 말하지 않은 질문에 쓸 가장 최근 해를 정한다.
+
+    지역이 여럿이면 모든 지역에 자료가 있는 가장 최근 해를 쓴다. 첫 지역만 보면 다른 지역에는 없는
+    해로 답을 거절하게 된다.
+    """
     hi = indicators._data_years()[1]
     if not region_names:
         m = population_latest.components("00", sex)
@@ -94,7 +101,7 @@ def latest_year(region_names, sex="계"):
         m = population_latest.components(reg["region_code"], sex)
         year = m["year"] if m and m["year"] > hi else hi
         if (until := reg.get("valid_to")) and until < year:
-            year = until  # 통합 · 폐지된 지역: 있던 마지막 해까지
+            year = until
         years.append(year)
     return min(years)
 

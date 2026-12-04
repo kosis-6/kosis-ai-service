@@ -1,4 +1,4 @@
-"""통합 보고서 생성: 비교 검사 R1~R6 · LLM 출력 검증 · 자리표시자 채우기 · 대체 문장 (명세서 5장)"""
+"""통합 보고서의 비교 검사, 출력 검증, 값 채우기, 대체 문장을 확인한다."""
 
 import asyncio
 
@@ -60,9 +60,6 @@ def snap(f, headline=None, turn_id=1):
 
 def items(*figs):
     return rc.items_of([snap(f, turn_id=i + 1) for i, f in enumerate(figs)])
-
-
-# ---- 비교 검사 ------------------------------------------------------------------------
 
 
 def test_items_numbered_in_order_and_skip_without_figure():
@@ -149,9 +146,6 @@ def test_value_text_formats():
     assert rc.value_text({"value": 20, "unit": "가구", "rate": 20.0}) == "20가구(+20.0%)"
 
 
-# ---- LLM 출력 검증 --------------------------------------------------------------------
-
-
 def setup_two():
     its = items(fig("2020년 서울 1인가구", 100), fig("2025년 서울 1인가구", 120, period="2025년"))
     cmp = rc.compare(its)
@@ -159,7 +153,7 @@ def setup_two():
 
 
 def only_sentences(problems):
-    """문장 하나씩 보는 시험: '값을 한 번씩은 쓰라'는 보고서 전체 규칙은 빼고 본다"""
+    """문장 하나씩 보는 시험: '값을 한 번씩은 쓰라'는 보고서 전체 규칙은 빼고 본다."""
     return [p for p in problems if not p.startswith("값이 있는 결과는")]
 
 
@@ -230,9 +224,6 @@ def test_null_value_item_cannot_use_placeholder():
     assert problems
 
 
-# ---- write: LLM 흉내 -----------------------------------------------------------------
-
-
 def run_write(monkeypatch, outputs, figs=None, title="서울 1인 가구", *, compact=False):
     calls = []
 
@@ -272,7 +263,7 @@ def test_write_fills_values(monkeypatch):
     assert content["items"][0]["value_text"] == "1,390,701가구"
     assert content["derived"][0]["value_text"] == "109,299가구(+7.9%)"
     llm_text = calls[0][1]["content"]
-    assert "1390701" not in llm_text and "1,390,701" not in llm_text  # LLM에 값을 주지 않는다
+    assert "1390701" not in llm_text and "1,390,701" not in llm_text
 
 
 def test_write_retries_once_with_problems(monkeypatch):
@@ -370,7 +361,7 @@ def test_gemma_setting_picks_gemma_client(monkeypatch):
     ],
 )
 def test_auto_setting_falls_back_to_hcx(monkeypatch, gemma_url, gemma_fails, expected, how):
-    """기본(auto): Gemma 를 먼저 쓰고, 오류거나 주소가 없으면 HCX-007"""
+    """기본(auto): Gemma 를 먼저 쓰고, 오류거나 주소가 없으면 HCX-007."""
     from types import SimpleNamespace
 
     from app.services.llm.hcx_client import HcxError
@@ -399,9 +390,6 @@ def test_auto_setting_falls_back_to_hcx(monkeypatch, gemma_url, gemma_fails, exp
         get_settings.cache_clear()
     assert used == expected
     assert got == how
-
-
-# ---- 실제 HCX 시험에서 나온 문제 ------------------------------------------------------
 
 
 def test_fill_drops_unit_written_again():
@@ -447,7 +435,7 @@ def test_limits_name_results_not_ids():
     assert out["limits"][0].startswith(
         "'서울 1인가구'와 '서울 1인가구(20세 이상)'는 직접 비교하지 않았습니다: 모집단이 다릅니다"
     )
-    assert not any("고령인구" in x for x in out["limits"])  # 단위가 다른 쌍은 적지 않는다
+    assert not any("고령인구" in x for x in out["limits"])
     assert "r1" not in " ".join(out["limits"])
 
 
@@ -507,9 +495,6 @@ def test_actual_values_not_written_as_forecast():
     assert any("예상 · 전망처럼" in p for p in problems)
 
 
-# ---- #246 리뷰 -------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     ("text", "refs"),
     [
@@ -535,7 +520,7 @@ def test_unknown_time_comparison_is_dropped():
 
 
 def test_different_ages_and_regions_not_a_gap():
-    """서울 20대와 부산 30대를 지역 차이로 계산하지 않는다"""
+    """서울 20대와 부산 30대를 지역 차이로 계산하지 않는다."""
     a = fig("서울 20대 1인가구", 100)
     a["conditions"]["ages"] = "20~29세"
     b = fig("부산 30대 1인가구", 70, region="부산광역시")
@@ -552,14 +537,10 @@ def test_two_regions_and_sexes_differ_not_a_gap():
 
 
 def test_invalid_json_twice_falls_back(monkeypatch):
-    """모델이 두 번 연속 JSON 을 주지 않아도 500 이 아니라 대체 요약"""
+    """모델이 두 번 연속 JSON 을 주지 않아도 500 이 아니라 대체 요약."""
     content, calls = run_write(monkeypatch, [None, "not json"])
     assert len(calls) == 2 and content["generated_by"] == "fallback"
     assert content["summary"]
-
-
-# ---- 추이 결과 하나: 코드가 문장을 쓴다 (11/29) ------------------------------------------
-# 대표 값({rN.value})은 마지막 시점 값뿐이다. 전에는 LLM이 "처음~끝 구간의 값은 {r1.value}"로 썼다.
 
 
 def series_items(*vals, unit="명", period=None):
@@ -604,12 +585,12 @@ def test_long_series_names_only_both_ends():
 @pytest.mark.parametrize(
     ("text", "refs"),
     [
-        ("2015년부터 2017년까지 서울특별시 인구는 {r1.value}였습니다.", ["r1"]),  # 구간 = 끝 값
-        ("{r1.value}로 늘었습니다.", ["r1", "c1"]),  # 방향 반대
+        ("2015년부터 2017년까지 서울특별시 인구는 {r1.value}였습니다.", ["r1"]),
+        ("{r1.value}로 늘었습니다.", ["r1", "c1"]),
         ("꾸준히 늘어 {r1.value}입니다.", ["r1", "c1"]),
         ("{c1.value} 줄어 감소세입니다.", ["c1"]),
         ("{c1.statement}", []),
-        ("2015년부터 2017년까지 서울특별시 인구는 변동하였습니다.", ["r1"]),  # 값 없이 근거만
+        ("2015년부터 2017년까지 서울특별시 인구는 변동하였습니다.", ["r1"]),
     ],
 )
 def test_sentences_about_a_series_become_the_code_statement(text, refs):
@@ -644,7 +625,7 @@ def test_series_and_its_other_sentences_written_once(monkeypatch):
 
 
 def test_series_sentence_with_a_gap_keeps_the_usual_checks():
-    """추이 결과와 다른 지역 값의 차이(gap)를 함께 단 문장은 추이 문장으로 바꾸지 않는다"""
+    """추이 결과와 다른 지역 값의 차이(gap)를 함께 단 문장은 추이 문장으로 바꾸지 않는다."""
     a = fig(
         "2015~2017년 서울특별시 인구",
         100,
@@ -662,14 +643,10 @@ def test_series_sentence_with_a_gap_keeps_the_usual_checks():
     kept, _, _ = w.check(
         {"summary": [s(text, ["r1", "r2", gap])]}, its, cmp, w._allowed_numbers("t", None, its, cmp)
     )
-    # 차이 문장은 코드가 쓴다 (어느 쪽이 큰지를 LLM이 글로 묶지 않게)
     assert kept["summary"][0]["text"] == (
         f"2017년 인구는 서울특별시가 부산광역시보다 {{{gap}.value}} 많습니다 "
         "(서울특별시 {r1.value}, 부산광역시 {r2.value})."
     )
-
-
-# ---- 숫자 검증 우회 막기 (11/29 PR 검토 #256) ----------------------------------------------
 
 
 def two_regions():
@@ -700,15 +677,15 @@ def test_multiples_in_words_are_rejected(text) -> None:
     _, problems, _ = w.check({"summary": [s(text, ["r1", "r2"])]}, its, cmp, allowed)
     assert any("배수" in p or "숫자를 직접" in p for p in problems)
     kept, _, _ = w.check({"summary": [s(text, ["r1", "r2", "c1"])]}, its, cmp, allowed)
-    assert "배" not in kept["summary"][0]["text"]  # 차이를 단 문장은 코드가 쓴 차이 문장
+    assert "배" not in kept["summary"][0]["text"]
 
 
 @pytest.mark.parametrize(
     ("text", "ok"),
     [
         ("2020년 서울특별시 1인가구는 {r1.value}였습니다.", True),
-        ("2025년 서울특별시 1인가구는 {r1.value}였습니다.", False),  # 근거에 없는 연도
-        ("2020년 부산 1인가구는 {r1.value}였습니다.", False),  # 다른 결과(r2)의 지역
+        ("2025년 서울특별시 1인가구는 {r1.value}였습니다.", False),
+        ("2020년 부산 1인가구는 {r1.value}였습니다.", False),
         ("2020년 부산광역시 1인가구는 {r2.value}였습니다.", True),
     ],
 )
@@ -750,15 +727,13 @@ def test_report_accepts_the_grounded_regional_alias(monkeypatch, name, said) -> 
         ("{r1.subject}는 {r1.value}, {r2.subject}는 {r2.value}입니다.", None),
         ("{r1.subject}는 {r2.value}, {r2.subject}는 {r1.value}입니다.", "{r2.subject}"),
         ("{r1.value}로 {r1.subject}가 많고 {r2.subject}는 {r2.value}입니다.", "{r1.subject}"),
-        # 결과가 둘인 문장에 글로 쓴 지역 · 연도는 어느 값의 것인지 코드가 알 수 없다
         ("2020년 서울특별시 1인가구는 {r1.value}, 부산광역시는 {r2.value}였습니다.", "글로"),
         ("2020년 1인가구는 {r1.value}(서울특별시), {r2.value}(부산광역시)였습니다.", "글로"),
         ("{r1.value}로 서울특별시였고 {r2.value}로 부산광역시였습니다.", "글로"),
     ],
 )
 def test_values_of_two_results_are_bound_by_subject_placeholders(text, why) -> None:
-    """결과가 둘 이상 걸린 문장은 값마다 같은 번호의 주어 자리표시자 뒤에 쓴다:
-    지역 · 연도와 값을 코드가 묶는다 ('{r1.value}(부산), {r2.value}(서울)'처럼 바꿔 붙일 수 없다)"""
+    """결과가 둘 이상인 문장의 값은 같은 번호의 주어 자리표시자를 따른다."""
     its, cmp = two_regions()
     allowed = w._allowed_numbers("t", None, its, cmp)
     kept, problems, _ = w.check({"summary": [s(text, ["r1", "r2"])]}, its, cmp, allowed)
@@ -780,7 +755,7 @@ def test_subject_placeholder_is_filled_with_its_result_and_josa() -> None:
 
 
 def test_gap_sentence_is_written_by_code() -> None:
-    """지역 차이는 어느 쪽이 큰지를 LLM이 글로 쓰면 바꿔 쓸 수 있다: 코드가 쓴 문장으로 바꾼다"""
+    """지역 차이는 어느 쪽이 큰지를 LLM이 글로 쓰면 바꿔 쓸 수 있다: 코드가 쓴 문장으로 바꾼다."""
     its, cmp = two_regions()
     allowed = w._allowed_numbers("t", None, its, cmp)
     wrong = s("{r2.subject}가 {r1.subject}보다 {c1.value} 많습니다.", ["c1"])
@@ -812,8 +787,10 @@ def test_two_years_in_words_are_not_bound_to_values() -> None:
 
 
 def test_a_base_year_sentence_is_the_code_change_statement() -> None:
-    """'2025년 서울특별시 인구는 2020년보다 줄어든 {r2.value}': 두 결과를 근거로 달면 코드가 쓴
-    변화 문장이 되고, 한 결과만 달면 근거에 없는 연도로 걸린다 (값을 다른 해에 붙일 수 없다)"""
+    """기준 연도가 있는 문장은 코드가 만든 변화 문장을 쓴다.
+
+    한 결과만 근거로 달면 근거에 없는 연도로 걸린다.
+    """
     its = items(
         fig("2020년 서울특별시 인구", 120, "명", ind="인구", period="2020년"),
         fig("2025년 서울특별시 인구", 100, "명", ind="인구", period="2025년"),
@@ -828,8 +805,7 @@ def test_a_base_year_sentence_is_the_code_change_statement() -> None:
 
 
 def test_a_series_and_a_single_year_are_not_a_change_between_two_points() -> None:
-    """같은 지표 · 지역의 한 해 값과 추이(2021~2025년)는 두 시점의 변화가 아니다
-    (추이의 마지막 값과 한 해 값을 견주면 '2024년에서 2021~2025년으로 증가'가 된다)"""
+    """추이와 한 해 값을 두 시점의 변화로 보지 않는다."""
     rows = [
         {"label": f"{y}년", "value": v} for y, v in ((2021, 14446), (2024, 13063), (2025, 14010))
     ]
@@ -844,7 +820,9 @@ def test_a_series_and_a_single_year_are_not_a_change_between_two_points() -> Non
 
 def test_same_month_spans_of_two_years_are_a_change() -> None:
     """'2024년 1~3월'과 '2025년 1~3월'은 같은 모양의 두 시점이다: 변화를 계산한다.
-    달 범위가 다르면('1~3월' · '1~6월') 견주지 않는다"""
+
+    달 범위가 다르면('1~3월' · '1~6월') 견주지 않는다.
+    """
 
     def two(second: str) -> list:
         return items(
@@ -859,8 +837,7 @@ def test_same_month_spans_of_two_years_are_a_change() -> None:
 
 
 def test_answer_with_two_indicators_is_two_results_without_repeating_its_headline():
-    """지표 여럿을 함께 물은 답 하나 → 결과 r1 · r2. LLM 없이 쓸 때 답의 요약 첫 문장(두 지표를
-    다 말함)을 결과마다 되풀이하지 않는다"""
+    """지표가 둘인 답은 결과 둘로 나누고 요약 첫 문장을 되풀이하지 않는다."""
     a, b = fig("2020년 서울 출생아 수", 47445, "명"), fig("2020년 서울 1인가구", 1390701)
     body = {"figures": [a, b], "summary": {"headline": "출생아 수는 47,445명, 1인 가구는 …"}}
     its = rc.items_of([{"turn_id": 7, "snapshot": body}])
@@ -880,7 +857,7 @@ def test_answer_with_two_indicators_is_two_results_without_repeating_its_headlin
     ],
 )
 def test_auto_marks_gemma_down_only_when_gemma_itself_fails(monkeypatch, error, skips_gemma):
-    """이 요청만의 오류(400 · 이상한 응답)는 HCX 로 넘기되, 다른 질문의 Gemma 사용은 막지 않는다"""
+    """이 요청만의 오류(400 · 이상한 응답)는 HCX 로 넘기되, 다른 질문의 Gemma 사용은 막지 않는다."""
     from types import SimpleNamespace
 
     from app.services.llm.hcx_client import HcxError
@@ -911,6 +888,5 @@ def test_auto_marks_gemma_down_only_when_gemma_itself_fails(monkeypatch, error, 
     finally:
         get_settings.cache_clear()
     assert how == "hcx"
-    # 보고서 생성 제한 30초 안에 HCX 로 넘어갈 시간을 남긴다
     assert timeouts == [10.0]
     assert (w.search_llm._down_until > 0) is skips_gemma

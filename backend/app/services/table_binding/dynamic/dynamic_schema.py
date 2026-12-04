@@ -15,7 +15,7 @@ from app.services.table_binding.dynamic.columns import dynamic_selection
 logger = logging.getLogger(__name__)
 
 
-HIDDEN_TEXT = "비공개(X)"  # 값이 'X'(비밀보호)인 칸을 답에 적는 말 ('자료 없음'과 나눈다)
+HIDDEN_TEXT = "비공개(X)"
 
 
 SAFE_TOTAL = re.compile(
@@ -173,7 +173,6 @@ class Dim:
             if dynamic_selection.is_subtotal(n)
         }
         normed = {c: _norm(n) for c, n in self.codes.items()}
-        # 성별이 항목 이름 앞에 붙은 칸: '총인구수' 옆의 '남자인구수' · '여자인구수'
         stems = {
             n[len(head) :]
             for n in normed.values()
@@ -201,8 +200,11 @@ class Dim:
         return out if len(out) == 2 else self._parent_pair()
 
     def _parent_pair(self) -> dict[str, str]:
-        """칸이 둘뿐이고 이름이 끝 글자 모(어머니) · 부(아버지)만 다르면 여 · 남 칸이다
-        ('미혼모' · '미혼부'). '미혼모의 자녀'나 세대구성의 '부+미혼자녀'는 성별 칸이 아니다"""
+        """이름이 끝 글자 모와 부만 다른 두 칸을 여자와 남자 칸으로 읽는다.
+
+        '미혼모'와 '미혼부'가 해당한다. '미혼모의 자녀'나 세대구성의 '부+미혼자녀'는 성별 칸이
+        아니다.
+        """
         if len(self.codes) != 2:
             return {}
         (a, na), (b, nb) = ((c, _norm(n)) for c, n in self.codes.items())
@@ -217,8 +219,10 @@ class Dim:
 
 
 def only_counted_unit(b, tbl_nm: str) -> bool:
-    """잇기 결과가 '표가 세는 대상의 합계 칸'(가구 표의 '가구-계') 말고는 질문의 말을 칸에 잇지
-    못했는가. 합계로 둔 분류(by=total) · 지역 · 시점은 조건을 이은 것이 아니다"""
+    """표가 세는 대상의 합계 칸 말고는 이은 칸이 없는지 본다.
+
+    가구 표의 '가구-계'만 이은 경우다. 합계로 둔 분류, 지역, 시점은 조건을 이은 것이 아니다.
+    """
     counted = _norm(dynamic_ratio_values.table_subject(tbl_nm))
     words = [x for x in b.bound if x.by not in ("total", "forced", "table")]
     if not counted or not words:
@@ -232,7 +236,10 @@ def only_counted_unit(b, tbl_nm: str) -> bool:
 
 
 def _sex_group_total(d: Dim) -> str | None:
-    """성별 칸이 '묶음_남자' · '묶음_여자' 꼴일 때 그 묶음의 계 칸 ('묶음_계'). 없으면 None"""
+    """성별 칸이 '묶음_남자' · '묶음_여자' 꼴일 때 그 묶음의 계 칸 ('묶음_계').
+
+    없으면 None.
+    """
     codes = d.sex_codes()
     if not codes:
         return None
@@ -250,7 +257,9 @@ def _sex_group_total(d: Dim) -> str | None:
 
 def _named_subtotal(d: Dim, question: str) -> str | None:
     """축 전체가 한 묶음('○○_계'와 '○○_갈래'들)이고 질문이 그 묶음 이름을 말했으면 그 계 칸.
-    묶음이 여럿인 축(반려동물 종류처럼 갈래를 골라야 하는 표)은 해당 없음: 칸 고르기가 정한다"""
+
+    묶음이 여럿인 축(반려동물 종류처럼 갈래를 골라야 하는 표)은 해당 없음: 칸 고르기가 정한다.
+    """
     totals = [c for c, n in d.codes.items() if dynamic_selection.is_subtotal(n)]
     if len(totals) != 1:
         return None
@@ -263,9 +272,14 @@ def _named_subtotal(d: Dim, question: str) -> str | None:
 
 
 def _group_total(d: Dim, codes: list[str]) -> str | None:
-    """codes 가 '묶음_○○' 꼴 칸들이고 그 묶음의 나머지 없이 전부이며 '묶음_계'가 있으면 그 계 칸.
-    묶음을 이루는 칸을 모두 더한 값은 공표된 계와 같다: 더하지 않고 계 칸을 읽는다 (부분 합은
-    추이 · 연령 같은 다른 조건을 싣지 못한다)"""
+    """한 묶음의 칸을 모두 골랐으면 그 묶음의 계 칸을 찾는다.
+
+    칸 이름이 '묶음_○○' 꼴일 때만 본다. 더한 값은 공표된 계와 같고, 부분 합은 추이나 연령 같은 다른
+    조건을 싣지 못한다.
+
+    Returns:
+        계 칸 코드. 일부만 골랐거나 계 칸이 없으면 None.
+    """
     if len(codes) < 2:
         return None
     heads = {
@@ -302,20 +316,12 @@ class Plan:
     multi_dim: Dim | None = None
     couple: bool = False
     split_sex: dict[str, str] | None = None
-    # 숫자 구간 축의 구간 합 (band.py): 분류 번호 → (칸 코드들, 답에 쓰는 말).
-    # 건수면 합, 비율이면 합 ÷ 합계
     bands: dict[int, tuple[list[str], str]] = field(default_factory=dict)
-    # multi 가 질문 낱말 하나를 가진 칸들의 합일 때 그 말 ('개' → 단일-개 + 복합-개+고양이 + …)
     multi_word: str | None = None
-    # multi 가 한 값의 남 · 여 칸일 때 그 값의 이름 ('기대수명' · '기대수명 - 남' · '- 여')
     multi_name: str | None = None
-    # 표가 세는 대상 칸 대신 그 안의 칸을 골랐다: (분류, 고른 칸, 대상 칸). build 가 자료로 확인
     part_of: tuple[int, str, str] | None = None
-    # multi 가 합계 칸과 그 분류의 다른 칸의 합이다 (계 + 자녀). build 가 자료로 가린다
     with_total: bool = False
-    # multi 가 한 분류를 빠짐없이 나눈 칸들일 때(구성비) 그 합계 칸
     share_total: str | None = None
-    # 칸을 정하지 못해 합계로 둔 분류: 분류 번호 → 질문에 걸린 (코드, 이름)들 (묻지 않음)
     settled: dict[int, list[tuple[str, str]]] = field(default_factory=dict)
 
 
@@ -402,7 +408,7 @@ ITEM_UNIT = re.compile(r"\(\s*([가-힣]{1,3})\s*\)")
 
 
 def _item_unit(tbl_id: str, item: str) -> tuple[str, bool] | None:
-    """단위가 적재되지 않은 표는 항목 이름의 단위로 ('35-39세(명)', '출생아수(명):15-19세')"""
+    """단위가 적재되지 않은 표는 항목 이름의 단위로 ('35-39세(명)', '출생아수(명):15-19세')."""
     dims, _, _ = dynamic_indicator.schema(tbl_id)
     m = ITEM_UNIT.search(dims[0].codes.get(item, "")) if dims and dims[0].no == 0 else None
     if m is None or m[1] not in COUNT_UNITS:
@@ -419,7 +425,6 @@ def _item_unit(tbl_id: str, item: str) -> tuple[str, bool] | None:
 NAME_UNIT = re.compile(r"\(\s*(백만원|천만원|만원|천원|원|%|세|㎡|m²|평)\s*\)\s*$")
 
 
-# KOSIS가 단위를 비워 둔 칸에서 이름만으로 단위가 정해지는 값
 BLANK_UNITS = (
     (re.compile(r"기대\s*(?:수명|여명)"), "년"),
     (re.compile(r"평균.*(?:연령|나이)"), "세"),
@@ -441,7 +446,6 @@ def _name_unit(plan: Plan, dims: list[Dim], unit: str) -> str:
     return unit
 
 
-# 세는 말 없이 기준만 적은 비율 단위. 값을 '10만 명당 747.2명'으로 쓴다
 PER_UNITS = {"천명당": "1천 명당", "십만명당": "10만 명당"}
 
 
@@ -449,9 +453,10 @@ MEMBER_UNITS = {"가구": "명", "천가구": "천명", "세대": "명"}
 
 
 def _member_unit(plan: Plan, dims: list[Dim], unit: str) -> str:
-    """가구 표는 단위가 표 전체에 '가구'로 붙어 가구원(사람) 칸도 '가구'로 나온다 (DT_1JD1501 의
-    다문화가구_가구원_계). 가구원 · 세대원 칸은 사람 수로 본다 (가구 수로 보이면 판정이 맞는 답을
-    "사람 수를 물었는데 가구 수"로 막는다)"""
+    """가구 표의 가구원과 세대원 칸을 사람 수 단위로 바꾼다.
+
+    가구 표는 단위가 표 전체에 '가구'로 붙어 있어 사람 칸도 '가구'로 나온다.
+    """
     if unit not in MEMBER_UNITS:
         return unit
     name = dynamic_selection._label_name(dims[0].codes.get(plan.pick.get(0, ""), ""))
@@ -469,25 +474,33 @@ def _unit_cells(plan: Plan, dims: list[Dim], region_dim: int | None) -> dict[int
 
 
 def axis_label(dim: str) -> str:
-    """분류 이름을 문장에 쓰는 말로: '국적(지역)별' → '국적', '연령별' → '연령대'"""
+    """분류 이름을 문장에 쓰는 말로 바꾼다.
+
+    '국적(지역)별'은 '국적', '연령별'은 '연령대'가 된다.
+    """
     stem = re.sub(r"(별|구분)$", "", re.sub(r"\(.*?\)", "", dim).strip()).strip()
     return dynamic_indicator.AXIS_LABELS.get(_norm(stem), stem) or "구분"
 
 
 def _not_a_category(label: str, axis: str) -> bool:
-    """분류 순위에 넣지 않는 칸: 값을 모르는 칸('미상')과 그 분류를 갖지 않은 칸('종교' 순위의
-    '종교없음'). 둘 다 그 분류의 갈래가 아니다"""
+    """분류 순위에 넣지 않는 칸인지 본다.
+
+    값을 모르는 칸('미상')과 그 분류를 갖지 않은 칸('종교' 순위의 '종교없음')은 분류의 갈래가
+    아니다.
+    """
     name = _norm(label)
     stem = _norm(re.sub(r"(별|구분)$", "", re.sub(r"\(.*?\)", "", axis)))
     return name == "미상" or (bool(stem) and name == f"{stem}없음")
 
 
 def _nested_totals(rows: list[dict]) -> list[tuple[int, list[int]]]:
-    """뒤따르는 칸들을 더한 값과 같은 칸(묶음 합계)의 자리와 그 칸들의 자리. 합계 이름이 없는
-    분류는 이름으로 가릴 수 없어 값으로 가린다 ('내국인' = 종교있음 + 종교없음 + 미상, '종교있음' =
-    불교 + … + 기타). 뒤에서부터 보며 묶음으로 확인한 칸은 그 칸들 대신 묶음 하나로 센다. 칸 둘
-    이상의 합과 같아야 묶음으로 본다"""
-    top: list[int] = []  # 뒤쪽 칸 가운데 아직 어느 묶음에도 들지 않은 칸 (앞에서부터)
+    """뒤따르는 칸들을 더한 값과 같은 칸과 그 칸들의 자리를 찾는다.
+
+    합계 이름이 없는 분류는 이름으로 묶음 합계를 가릴 수 없어 값으로 가린다. '내국인'은 종교있음,
+    종교없음, 미상을 더한 값이다. 뒤에서부터 보며 확인한 묶음은 하나로 세고, 칸 둘 이상의 합과
+    같아야 묶음으로 본다.
+    """
+    top: list[int] = []
     totals = []
     for i in range(len(rows) - 1, -1, -1):
         v = rows[i]["value"]
@@ -509,7 +522,7 @@ def _nested_totals(rows: list[dict]) -> list[tuple[int, list[int]]]:
 
 
 def table_scope(entry: dict, conditions: dict) -> dict:
-    """표 전체가 한 성별 · 한 대상만 센 것 (칸으로는 나뉘지 않는다): 칸 고르기 · 이름에 쓴다"""
+    """표 전체가 한 성별 · 한 대상만 센 것 (칸으로는 나뉘지 않는다): 칸 고르기 · 이름에 쓴다."""
     out = {"table_target": entry.get("target")}
     if entry.get("sex") in ("남", "여") and entry["sex"] == conditions.get("sex"):
         out["table_sex"] = entry["sex"]

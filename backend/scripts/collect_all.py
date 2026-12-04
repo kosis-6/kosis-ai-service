@@ -210,7 +210,7 @@ async def collect_table(
                 await (limiter or LIMITER).wait()
                 data = await call(client, DATA_PATH, query, **pace)
                 collection_csv.write_part(part, collection_csv.to_rows_by_sn(data, meta), cols)
-            except Exception as e:  # noqa: BLE001 - 다른 줄도 멈추고 표를 실패로 남긴다
+            except Exception as e:  # noqa: BLE001
                 state["error"] = state["error"] or e
                 return
             state["sent"] += 1

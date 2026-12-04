@@ -17,7 +17,6 @@ import {
 } from "../charts/chartFormat";
 import type { MapShape } from "../maps";
 
-/** 보고서에 그릴 때 쓰는 지도 경계 (미리보기가 먼저 불러와 넘긴다) */
 export type Maps = Partial<Record<MapShape["level"], MapShape>>;
 
 export const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (c) => (
@@ -27,7 +26,6 @@ export const number = (v: unknown): v is number => typeof v === "number" && Numb
 export const value = (v: unknown) => v == null || (typeof v === "number" && !Number.isFinite(v))
   ? "자료 없음" : typeof v === "number" ? v.toLocaleString("ko-KR", { maximumFractionDigits: 20 }) : String(v);
 
-// 화면 차트(Chart.tsx)와 같은 색: 선 · 막대 하나는 SERIES, 여러 선 · 구성비 조각은 LINE_COLORS
 const SERIES = "#245941";
 const colors = LINE_COLORS;
 
@@ -94,7 +92,6 @@ function changeSvg(chart: Chart): string {
   return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(unit)} · ${basis} 증감 · 늘어남은 빨강, 줄어듦은 파랑</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg></figure>`;
 }
 
-/** 남녀 막대: 나란히(묶음) · 쌓아서(누적) · 마주 놓아(인구 피라미드) */
 function pairSvg(chart: Chart): string {
   const view = chart.view ?? chartViews(chart)[0];
   const pyramid = view === "pyramid", stacked = view === "stack";
@@ -137,7 +134,6 @@ function pairSvg(chart: Chart): string {
   return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)}${escape(basis)}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
 }
 
-/** 세로축 눈금: 값의 범위를 담는 깔끔한 수. zero면 0을 함께 담는다 (막대는 길이로 읽으므로 0부터) */
 export function axisTicks(values: number[], zero: boolean): number[] {
   const lo = Math.min(...values, ...(zero ? [0] : [])), hi = Math.max(...values, ...(zero ? [0] : []));
   const span = hi - lo || Math.abs(hi) || 1;
@@ -156,14 +152,12 @@ function legend(keys: Key[], source = ""): string {
 
 type Frame = { width?: number; height: number; unit?: string; before?: string; beside?: string };
 
-/** 제목 · 단위 · 그림 · 안내. before: 그림 위 범례, beside: 그림 옆 범례 (원그래프 · 지도) */
 function figure(chart: Chart, marks: string, { width = 780, height, unit, before = "", beside }: Frame): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>`;
   const body = beside == null ? `${before}${svg}` : `<div class="split${chart.view === "map" ? " map" : ""}">${svg}<div>${beside}</div></div>`;
   return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(unit ?? chart.unit)}</p>${body}${chart.note && !showsAll(chart, chart.view) ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
 }
 
-/** 추이: 꺾은선은 화면과 같이 값의 범위에 맞춘 축, 막대는 0부터 */
 function trendSvg(chart: Chart): string {
   const rows = chart.rows;
   const named = Boolean(chart.series?.length);
@@ -205,7 +199,6 @@ function trendSvg(chart: Chart): string {
     flush();
   });
   if (!named) {
-    // 처음과 마지막 값은 그림 위에 적는다 (나머지는 위의 수치 표에 있다)
     const known = rows.flatMap((r, i) => number(r.value) ? [{ i, v: r.value }] : []);
     for (const p of new Set([known[0], known[known.length - 1]])) {
       const side = bar || p !== known[0] ? "middle" : "start";
@@ -221,7 +214,6 @@ function trendSvg(chart: Chart): string {
   return figure(chart, marks, { height: bottom + 30, before });
 }
 
-/** 구성비: 화면처럼 하나의 막대를 나누거나(막대) 원그래프로. 이름과 값은 범례에 */
 function partsSvg(chart: Chart): string {
   const rows = ((chart.view === "pie" && chart.pie) || chart.rows).flatMap((r, i) => number(r.value) && r.value > 0
     ? [{ ...r, value: r.value, tone: PART_COLORS[i % PART_COLORS.length] }] : []);
@@ -243,7 +235,6 @@ function partsSvg(chart: Chart): string {
     }).join("");
     return figure(chart, marks, { height: 44 }).replace("</svg>", `</svg>${legend(keys)}`);
   }
-  // 조각마다 같은 원의 테두리 일부만 긋는다 (한 조각이 100%여도 그려진다)
   const radius = 84, round = 2 * Math.PI * radius;
   const marks = rows.map((r) => {
     const share = r.value / total, length = Math.max(0.5, share * round - (rows.length > 1 ? 2 : 0));
@@ -257,7 +248,6 @@ function partsSvg(chart: Chart): string {
 
 type Name = { name: string; at: { x: number; y: number; area: number } };
 
-/** 지도 이름의 자리: 좁은 지역부터 가운데에 놓고, 겹치는 이름은 옆이나 아래로 옮긴다 ('서울'과 '경기') */
 function placeNames(names: Name[], size: number): { name: string; x: number; y: number }[] {
   const placed: { name: string; x: number; y: number; half: number }[] = [];
   const steps = [[0, 0], [0, 1.2], [0, -1.2], [1.8, 0], [-1.8, 0], [0, 2.4], [0, -2.4], [2.4, 2.4], [-2.4, 2.4]];
@@ -270,7 +260,7 @@ function placeNames(names: Name[], size: number): { name: string; x: number; y: 
   return placed;
 }
 
-const LABELED = 31; // 지도에 이름을 적는 지역 수 (가장 많은 경기도 시군까지)
+const LABELED = 31;
 
 function mapSvg(chart: Chart, shape: MapShape): string {
   const map = mapLayout(chart, shape);
@@ -295,7 +285,6 @@ function barSvg(chart: Chart): string {
   const short = (label: string) => label.length > 20 ? `${label.slice(0, 19)}…` : label;
   const left = Math.min(260, Math.max(90, ...rows.map((r) => short(r.label).length * 12 + 18))), right = 730;
   const height = rows.length * 32 + 24;
-  // 화면과 같이: 부호가 섞인 막대는 늘어남 빨강 · 줄어듦 파랑
   const signed = all.some((n) => n < 0);
   const lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
   const x = (n: number) => left + (n - lo) / span * (right - left - 80);
@@ -309,7 +298,6 @@ function barSvg(chart: Chart): string {
   return figure(chart, marks, { height });
 }
 
-/** 화면에서 보던 모양 그대로 그린 그래프 (표 보기는 수치 표가 대신한다) */
 export function chartSvg(chart: Chart, maps: Maps = {}): string {
   if (!chart.rows.length || chart.view === "table") return "";
   if (chart.type === "scatter") return scatterSvg(chart);

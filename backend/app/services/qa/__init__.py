@@ -1,8 +1,10 @@
-"""통계 질문 해석과 질의응답 진입점. 기존 `qa.이름` 호출은 정의된 모듈에 연결한다."""
+"""통계 질문 해석과 질의응답 진입점.
+
+기존 `qa.이름` 호출은 정의된 모듈에 연결한다.
+"""
 
 from importlib import import_module
 
-# 테스트·호출부가 qa.indicators 처럼 qa 를 거쳐 쓰는 모듈
 from app.core.config import get_settings  # noqa: F401
 from app.services.ask import ask_followup  # noqa: F401
 from app.services.language import agegroup  # noqa: F401
@@ -10,7 +12,6 @@ from app.services.llm.hcx_client import HcxClient  # noqa: F401
 from app.services.retrieval import slots as slots
 from app.services.statistics import indicators, lookup  # noqa: F401
 
-# 바깥(app·tests·scripts)에서 qa.이름 으로 쓰는 이름과 그 이름이 정의된 하위 모듈
 _EXPORTS = {
     "understanding": (
         "MODEL",

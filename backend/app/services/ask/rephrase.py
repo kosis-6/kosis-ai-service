@@ -1,9 +1,3 @@
-"""사용자의 말을 혼자 읽어도 뜻이 통하는 통계 질문 한 문장으로 풀어 쓴다.
-
-뒤 단계(질문 이해 · 표 찾기 · 계산 · 판정)는 통계 용어로 된 완전한 문장을 잘 읽는다. 일상 말
-('평균 결혼 나이')과 앞 대화에 기대는 말('거기 고령화율은?')은 LLM이 먼저 그런 문장으로 바꾼다.
-사용자가 말한 연도 · 지역 · 성별 · 연령 · 비율이 그 문장에 그대로 있는지는 코드가 본다."""
-
 import asyncio
 import logging
 import re
@@ -21,7 +15,7 @@ from app.services.table_binding import dict_binding
 
 logger = logging.getLogger(__name__)
 
-MODEL = "HCX-007"  # GemmaClient 는 GEMMA_MODEL 로 바꿔 보낸다
+MODEL = "HCX-007"
 MAX_TOKENS = 200
 FOLLOWUP = "followup"
 RELATIONS = ("new", FOLLOWUP)
@@ -36,14 +30,12 @@ ENDING = (
     r"|으로|로|에서|에는|에|까지|부터|이랑|랑|하고|과|와|의|은|는|이|가|을|를|도|만|대|간|중|요"
     r"|\d+|[~∼\-·,.?!%()]"
 )
-# 통계 이름 · 지역 · 기간 · 성별 · 연령을 뺀 뒤 남아도 무엇을 묻는지 달라지지 않는 말
 PLAIN_WORD = re.compile(
     r"(?:(?:시도|시군구|지역|연도|연령대?|나이|성|남녀|구|군)별|추이|변화량?|증감|비교|순위"
     r"|가장|제일|높은|낮은|많은|적은|상위|하위|시도|시군구|지역|곳|어디"
     r"|총|전체|현재|기준|최신|통계|수치|현황|그래프|차트|지도|막대|꺾은|선|표|모두|각각"
     rf"|{ENDING})*"
 )
-# 앞 질문에서 바꿀 조건만 말했을 때 남아도 되는 말. 비교 · 순위 · 추이는 보는 방식을 바꾸는 말이다
 CONDITION_WORD = re.compile(rf"(?:상위|하위|시도|시군구|기준|최신|{ENDING})*")
 BIRTH_YEARS = re.compile(r"(?:(?:19|20)?\d{2})\s*년대?\s*생")
 RATE_WORD = re.compile(rf"(?:비율|비중|퍼센트|프로|%){CONDITION_WORD.pattern}")
@@ -51,14 +43,20 @@ RATE_WORD = re.compile(rf"(?:비율|비중|퍼센트|프로|%){CONDITION_WORD.pa
 
 @dataclass(frozen=True)
 class Reading:
-    """풀어 쓴 질문. followup: 앞 대화의 조건을 이어받은 말인가"""
+    """풀어 쓴 질문.
+
+    followup: 앞 대화의 조건을 이어받은 말인가.
+    """
 
     question: str
     followup: bool
 
 
 def _leftover(question: str) -> tuple[list[str], bool]:
-    """통계 이름과 조건(지역 · 기간 · 성별 · 연령 · 태어난 해)을 뺀 낱말, 통계 이름이 있었나"""
+    """통계 이름과 조건을 뺀 낱말과, 통계 이름이 있었는지를 준다.
+
+    조건은 지역, 기간, 성별, 연령, 태어난 해다.
+    """
     text = agegroup.native_to_digits(question)
     chars = list(text)
     where = [i for i, char in enumerate(text) if not char.isspace()]
@@ -78,25 +76,27 @@ def _leftover(question: str) -> tuple[list[str], bool]:
 
 
 def plain(question: str) -> bool:
-    """통계 이름과 조건만으로 된 분명한 말인가 ('2025년 서울 출생아 수 알려줘')"""
+    """통계 이름과 조건만으로 된 분명한 말인가 ('2025년 서울 출생아 수 알려줘')."""
     rest, named = _leftover(question)
     return named and all(PLAIN_WORD.fullmatch(word) for word in rest)
 
 
 def only_conditions(question: str) -> bool:
-    """통계 이름 없이 바꿀 조건만 말했나 ('2020년 부산 남자는?')"""
+    """통계 이름 없이 바꿀 조건만 말했나 ('2020년 부산 남자는?')."""
     rest, named = _leftover(question)
     return not named and all(CONDITION_WORD.fullmatch(word) for word in rest)
 
 
 def bare_rate(question: str) -> bool:
-    """비율로 바꿔 달라는 말뿐인가 ('비율로 알려줘'). 무엇의 비율인지는 앞 대화를 봐야 안다"""
+    """비율로 바꿔 달라는 말뿐인가 ('비율로 알려줘').
+
+    무엇의 비율인지는 앞 대화를 봐야 안다.
+    """
     rest, named = _leftover(question)
     words = [word for word in rest if not CONDITION_WORD.fullmatch(word)]
     return bool(not named and words and all(RATE_WORD.fullmatch(word) for word in words))
 
 
-# 풀어 쓰지 못하고 사용자에게 되물은 문장 ('무엇을 묻는지 명확하지 않아요. 정보를 제공해 주세요')
 TO_USER = re.compile(
     r"명확하지\s*않|(?:제공|말씀|입력|알려)해?\s*(?:주세요|주시)|구체적(?:인|으로)"
 )
@@ -110,8 +110,18 @@ def _relative_periods(text: str) -> set[frozenset[tuple]]:
 
 
 def settle(question: str, restated: str, talk: str) -> tuple[str | None, str]:
-    """LLM이 쓴 문장이 사용자의 말을 지켰는지 본다 → (쓸 문장, 고친 것이나 버린 까닭).
-    지어낸 연도는 지우고, 말한 조건이 빠졌거나 없던 지역이 생겼으면 버린다"""
+    """LLM이 풀어 쓴 문장이 사용자의 말을 지켰는지 본다.
+
+    지어낸 연도는 지우고, 말한 조건이 빠졌거나 없던 지역이 생겼으면 버린다.
+
+    Args:
+        question: 사용자가 한 말.
+        restated: LLM이 풀어 쓴 문장.
+        talk: 앞 대화의 질문, 조건, 답.
+
+    Returns:
+        쓸 문장과, 고친 내용이나 버린 이유. 버리면 문장은 None.
+    """
     restated = " ".join(restated.split())
     if TO_USER.search(restated) and not TO_USER.search(question):
         return None, "질문이 아니라 사용자에게 하는 말"
@@ -134,13 +144,11 @@ def settle(question: str, restated: str, talk: str) -> tuple[str | None, str]:
         return None, "말한 월 또는 월 범위가 달라짐"
     if (periods := _relative_periods(question)) and periods != _relative_periods(restated):
         return None, "말한 상대 기간이 달라짐"
-    # '전체'는 전국을 말하기도 하고('전체의 몇 프로') 아니기도 한 말이라 지역으로 견주지 않는다
     texts = (question, restated, talk)
     said, wrote, before = (set(indicators.find_regions(t)) - {"전체"} for t in texts)
     places = {t: _places(t) for t in said | wrote | before}
     if missing := [r for r in said if not any(places[r] & places[w] for w in wrote)]:
         return None, f"말한 지역 {', '.join(missing)} 빠짐"
-    # 구성 지역을 늘어놓으면 묶음 하나가 아니다
     if lost := [word for word, _ in grounding.said_groups(question) if word not in restated]:
         return None, f"말한 묶음 {', '.join(lost)} 빠짐"
     known = set().union(*(places[k] for k in said | before), _group_places(f"{question} {talk}"))
@@ -166,14 +174,16 @@ def settle(question: str, restated: str, talk: str) -> tuple[str | None, str]:
     return restated or None, f"없던 연도 {made_up[0]} 지움" if made_up else ""
 
 
-# 무엇을 세는지가 아니라 어떻게 세는지를 말하는 낱말
 MEASURE = {"수", "비율", "비중", "건수", "인구", "평균", "율", "률", "명", "가구"}
 JOSA = re.compile(r"(?<=[가-힣])(?:은|는|이|가|을|를|의)$")
 
 
 def _narrowed(question: str, restated: str) -> str | None:
-    """'다문화 가구'를 '다문화가구 국내출생 자녀 비율'로: 말한 대상에 말하지 않은 대상을 둘 이상
-    더 붙인 통계 이름이면 그 말"""
+    """말한 대상에 말하지 않은 대상을 둘 이상 붙였는지 본다.
+
+    Returns:
+        덧붙은 통계 이름. 없으면 None.
+    """
     said = "".join(question.split())
     known = {name for *_, name in indicators.find_in_text(question)}
     for *_, name in indicators.find_in_text(restated):
@@ -185,8 +195,16 @@ def _narrowed(question: str, restated: str) -> str | None:
 
 
 def renamed(question: str, restated: str, vocab: set[str]) -> str | None:
-    """말한 통계 이름이 통계표의 항목 이름 그대로인데('평균 가구원 수') 다른 통계로 바꿨으면
-    그 이름"""
+    """통계표 항목 이름 그대로 말한 통계를 다른 통계로 바꿨는지 본다.
+
+    Args:
+        question: 사용자가 한 말.
+        restated: LLM이 풀어 쓴 문장.
+        vocab: 통계표 항목 이름.
+
+    Returns:
+        바뀌기 전 통계 이름. 바뀌지 않았으면 None.
+    """
     words = [JOSA.sub("", w) for w in re.findall(r"[가-힣0-9]+", question)]
     wrote = "".join(restated.split())
     for size in (4, 3, 2):
@@ -203,13 +221,13 @@ def renamed(question: str, restated: str, vocab: set[str]) -> str | None:
 
 
 def _group_places(text: str) -> set[str]:
-    """묶어 부른 이름('수도권' · '충청도')에 든 지역들"""
+    """묶어 부른 이름('수도권' · '충청도')에 든 지역들."""
     group = grounding.region_group(text)
     return set().union(*(_places(r) for r in group[1])) if group else set()
 
 
 def _places(name: str) -> set[str]:
-    """같은 곳을 다르게 쓴 이름('서울' · '서울특별시' · '충청도'와 두 도)을 견줄 코드"""
+    """같은 곳을 다르게 쓴 이름('서울' · '서울특별시' · '충청도'와 두 도)을 견줄 코드."""
     if name in patterns.REGION_GROUPS:
         return set().union(*(_places(r) for r in patterns.REGION_GROUPS[name]))
     found = indicators.resolve_region(name)
@@ -245,20 +263,18 @@ async def _ask(question: str, talk: str) -> dict:
     return llm_json.loads(result.content)[0] or {}
 
 
-# 통계 이름 자리에 이름 대신 쓴 말 ('작년과 비교한 지표의 변화는?')
 UNNAMED = re.compile(
     r"(?<![가-힣])(?:(?:해당|이|그|앞|직전)\s*)?(?:지표|통계|수치)(?=[의를을는은가이]?\s)"
 )
 
 
 def _name_subject(question: str, restated: str, subject: str) -> str:
-    """LLM이 통계 이름을 쓰지 않고 '지표'라고만 쓴 자리에 앞 대화의 통계 이름을 넣는다"""
+    """LLM이 통계 이름을 쓰지 않고 '지표'라고만 쓴 자리에 앞 대화의 통계 이름을 넣는다."""
     if not subject or UNNAMED.search(question) or indicators.find_in_text(restated):
         return restated
     return UNNAMED.sub(subject, restated, count=1)
 
 
-# 앞 답의 시점을 가리키는 말
 THAT_TIME = re.compile(
     r"(?<![가-힣])(?:그때(?!그때)|그\s*(?:해|시기|당시|시점|연도)(?![가-힣]{2}))"
 )
@@ -267,9 +283,17 @@ THAT_TIME = re.compile(
 async def read(
     question: str, talk: str = "", subject: str = "", when: int | None = None
 ) -> Reading | None:
-    """풀어 쓴 질문. 고칠 것이 없거나 통계를 묻는 말이 아니거나 LLM이 실패하면 None (사용자의 말을
-    그대로 쓴다). talk: 앞 대화의 질문 · 조건 · 답, subject: 앞 대화가 보던 통계 이름,
-    when: 앞 답의 해"""
+    """일상 표현이나 앞 대화에 기대는 말을 완전한 통계 질문으로 풀어 쓴다.
+
+    Args:
+        question: 사용자가 한 말.
+        talk: 앞 대화의 질문, 조건, 답.
+        subject: 앞 대화가 보던 통계 이름.
+        when: 앞 답의 해.
+
+    Returns:
+        풀어 쓴 질문. 고칠 것이 없거나, 통계를 묻는 말이 아니거나, LLM이 실패하면 None.
+    """
     original = question
     if when:
         question = THAT_TIME.sub(f"{when}년", question)

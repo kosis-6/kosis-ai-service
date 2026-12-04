@@ -124,7 +124,15 @@ def region_reply(reply: str, regions: list[str], has_indicator: bool) -> str | N
 
 
 def place_order(regions: list[str], resolves) -> str | None:
-    """'수성구, 대구'처럼 시군구를 먼저 말해도 '대구 수성구'로. resolves(이름)이 한 곳이면 참"""
+    """'수성구, 대구'처럼 시군구를 먼저 말한 지역을 '대구 수성구'로 바꾼다.
+
+    Args:
+        regions: 질문에서 읽은 지역 이름.
+        resolves: 이름이 한 곳을 가리키면 True를 주는 함수.
+
+    Returns:
+        순서를 맞춘 이름. 맞출 수 없으면 None.
+    """
     if len(regions) != 2:
         return None
     for pair in (regions, regions[::-1]):
@@ -147,9 +155,6 @@ def merge_region(question: str, region: str) -> str:
     return EACH_SIGUNGU.sub(region, question, count=1)
 
 
-# '7개 광역시': 광역시는 6곳(부산 · 대구 · 인천 · 광주 · 대전 · 울산)이라 '7개'는 서울 + 6개 광역시
-# ('7대 도시')인지 6개 광역시 + 세종인지 둘로 읽힌다 → 되묻는다.
-# 6개는 실제 수라 묻지 않는다
 SEVEN_METROS = re.compile(r"7\s*(?:개|대)\s*광역시")
 METRO_WITH_SEOUL, METRO_WITH_SEJONG = "서울 + 6개 광역시", "6개 광역시 + 세종"
 METRO_OPTIONS = [METRO_WITH_SEOUL, METRO_WITH_SEJONG]
@@ -167,7 +172,11 @@ def metro_count(question: str) -> dict | None:
 
 
 def metro_reply(reply: str) -> str | None:
-    """되묻기 답 → METRO_OPTIONS 중 하나 (번호 · '서울' · '세종'). 모르면 None"""
+    """되묻기 답을 METRO_OPTIONS 중 하나로 바꾼다.
+
+    Returns:
+        고른 선택지. 알 수 없으면 None.
+    """
     r = reply.strip()
     if r in METRO_OPTIONS:
         return r
@@ -179,7 +188,10 @@ def metro_reply(reply: str) -> str | None:
 
 
 def merge_metros(question: str, choice: str) -> str:
-    """'7개 광역시'를 고른 뜻으로 바꾼 질문. 세종을 따로 말했으면 세종을 두 번 넣지 않는다"""
+    """'7개 광역시'를 고른 뜻으로 바꾼 질문.
+
+    세종을 따로 말했으면 세종을 두 번 넣지 않는다.
+    """
     if choice == METRO_WITH_SEOUL:
         words = "서울과 6대 광역시"
     elif "세종" in SEVEN_METROS.sub("", question):

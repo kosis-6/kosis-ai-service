@@ -13,7 +13,7 @@ from app.services.statistics.queries import lookup_cells, lookup_metadata, looku
 
 
 def _not_additive(spec, region):
-    """지역끼리 더할 수 없는 지표를 묶음으로 물었다 (합계출산율 · 조출생률 · 평균 연령)"""
+    """지역끼리 더할 수 없는 지표를 묶음으로 물었다 (합계출산율 · 조출생률 · 평균 연령)."""
     return {
         "status": "not_additive",
         "indicator": spec["name"],
@@ -49,8 +49,11 @@ def _resolve(spec, names, year):
 
 
 def _additive(spec, src):
-    """이 출처의 칸을 지역끼리 더해도 되는가: 지표가 건수이거나 분자 · 분모 칸으로 계산하는 비율
-    (분자 · 분모가 각각 건수라 더한 뒤 나눠도 맞다). 공표된 비율 · 평균 칸은 더하면 안 된다"""
+    """이 출처의 칸을 지역끼리 더해도 되는지 본다.
+
+    건수이거나 분자와 분모 칸으로 계산하는 비율이면 더할 수 있다. 공표된 비율과 평균 칸은 더할 수
+    없다.
+    """
     return spec.get("unit") in OPERAND_UNITS or bool(src.get("den_item_id"))
 
 
@@ -85,7 +88,6 @@ def _pick(spec, level, y0, y1, sex):
             return s, None
     lo, hi = min(a for _, (a, _) in spans), max(b for _, (_, b) in spans)
     if lookup_cells.MONTHS.get() is not None and (latest := _latest_month(s for s, _ in spans)):
-        # 월을 물었다: 그달이 아직 공표되지 않았으면 연간 범위가 아니라 마지막 달을 알린다
         y, m = divmod(latest, 100)
         return None, {
             "status": "out_of_range",
@@ -105,25 +107,30 @@ def _pick(spec, level, y0, y1, sex):
         and lookup.kind_of(spec) == "count"
         and (m := _ytd_month(spec, level, y1, sex))
     ):
-        # 연간 자료가 아직 없는 해: 월별 자료가 공표된 달 (대안 답변이 1월~그달 합으로 답한다)
         out["latest_month"] = [y1, m]
     return None, out
 
 
 def _ytd_month(spec, level, year, sex) -> int | None:
-    """그해 월별 자료가 공표된 마지막 달. 그해 월별 값이 없거나 월별 출처가 없으면 None"""
+    """그해 월별 자료가 공표된 마지막 달.
+
+    그해 월별 값이 없거나 월별 출처가 없으면 None.
+    """
     src = lookup_monthly._pick_monthly(spec, level, sex)
     if src is None:
         return None
     try:
         _, last = lookup_metadata._month_range(src["table"], lookup_metadata._items(src))
     except (StatsTableMissing, StatsNotLoadedError):
-        return None  # 월별 표가 적재되지 않음: 연간 범위 안내만
+        return None
     return last % 100 if last and last // 100 == year else None
 
 
 def _latest_month(sources) -> int | None:
-    """월별 출처들의 마지막 시점 (202609꼴). 월별 행이 없으면 None"""
+    """월별 출처들의 마지막 시점 (202609꼴).
+
+    월별 행이 없으면 None.
+    """
     found = [
         lookup_metadata._month_range(s["table"], lookup_metadata._items(s))[1] for s in sources
     ]
@@ -139,7 +146,6 @@ def _ages(src, ages):
         if src.get("age_default"):
             return list(src["age_default"]), "", []
         if src.get("age_dim") and not src.get("age_total"):
-            # 전 연령 칸이 없는 표('연령별 출산율'): 연령 구간을 말해야 한다
             raise lookup.AgeMismatch
         return (([src["age_total"]] if src.get("age_dim") else None), "", [])
     if not src.get("age_dim"):
@@ -147,7 +153,7 @@ def _ages(src, ages):
     band = tuple(ages[0])
     codes = lookup_cells._age_codes(src, band)
     if src.get("age_single") and len(codes) != 1:
-        raise lookup.AgeMismatch  # 비율 칸('연령별 출산율')은 연령 칸 여럿을 더할 수 없다
+        raise lookup.AgeMismatch
     notes = []
     if src.get("age_total") and codes == [src["age_total"]]:
         age = src["age_min"]
@@ -260,7 +266,6 @@ def _prepare(spec, names, y0, y1, sex, ages):
     return regs, src, age_codes, label, notes
 
 
-# ---- 공개 함수 -------------------------------------------------------------------
 OPERAND_UNITS = {"명", "천명", "건", "가구", "천가구", "세대", "개", "쌍", "호"}
 
 
@@ -270,7 +275,6 @@ TOTAL_CELLS = {"계", "합계", "총계", "소계", "전체"}
 NAME_UNIT = re.compile(r"\s*\(([^()]*)\)\s*$")
 
 
-# 항목 이름 안의 구분 기호 ('내국인_미혼' · '내국인-미혼'). 숫자 사이('15-64세')는 그대로 둔다
 NAME_JOINER = re.compile(r"(?<=\D)[_-](?=\D)")
 
 
@@ -278,8 +282,11 @@ FORMULA_TAIL = re.compile(r"\s*×\s*[\d,]+\s*$")
 
 
 def _formula_names(formula):
-    """지표 계산식의 분자 · 분모 이름 ('미혼 인구 ÷ 18세 이상 내국인 인구 × 100'
-    → '미혼 인구' · '18세 이상 내국인 인구'). 나누기가 하나가 아니면 쓰지 않는다"""
+    """지표 계산식에서 분자와 분모 이름을 읽는다.
+
+    Returns:
+        분자와 분모 이름. 나누기가 하나가 아니면 (None, None).
+    """
     if not formula or formula.count("÷") != 1:
         return None, None
     num, den = (FORMULA_TAIL.sub("", NAME_UNIT.sub("", p)).strip() for p in formula.split("÷"))
@@ -293,8 +300,10 @@ def _cell_names(tbl_id, dim_no, codes):
 
 
 def _operand_name(name):
-    """표의 항목 이름을 답에 쓸 이름 · 단위로 ('이혼건수 (건)' → '이혼건수' · 건,
-    '내국인(18세이상)_계' → '내국인(18세이상)', '총계' → '전체')"""
+    """표의 항목 이름을 답에 쓸 이름과 단위로 바꾼다.
+
+    '이혼건수 (건)'은 '이혼건수'와 '건', '내국인(18세이상)_계'는 '내국인(18세이상)'이 된다.
+    """
     unit = None
     if (m := NAME_UNIT.search(name)) and m[1].strip() in OPERAND_UNITS:
         unit, name = m[1].strip(), name[: m.start()]
@@ -306,9 +315,12 @@ def _operand_name(name):
 
 
 def _operand_side(src, item_key, filters, other_filters):
-    """분자 또는 분모 한쪽의 이름 · 단위. 항목 이름에, 다른 쪽과 다르게 고정한 분류 칸이 있으면
-    그 칸 이름을 괄호로 붙인다 (같은 '총인구' 항목을 65세 이상 ÷ 계로 나눈 표). 항목이 합계뿐이면
-    칸 이름만 쓴다 ('전체(3아, 4아)' 대신 '3아, 4아')"""
+    """분자 또는 분모 한쪽의 이름 · 단위.
+
+    항목 이름에, 다른 쪽과 다르게 고정한 분류 칸이 있으면 그 칸 이름을 괄호로 붙인다 (같은 '총인구'
+    항목을 65세 이상 ÷ 계로 나눈 표). 항목이 합계뿐이면 칸 이름만 쓴다 ('전체(3아, 4아)' 대신 '3아,
+    4아').
+    """
     tbl = src["table"]
     items = [_operand_name(n) for n in _cell_names(tbl, 0, src[item_key])]
     name = " + ".join(n for n, _ in items)
@@ -326,10 +338,12 @@ def _operand_side(src, item_key, filters, other_filters):
 
 
 def _operands(src, num, den, formula=None):
-    """두 칸을 나눈 사전 지표의 분자 · 분모 (qa._body가 "계산: A ÷ B × 100" 줄로 보여 준다).
-    이름은 출처의 num_label · den_label → 지표 계산식(formula) → 표의 항목 이름 순으로 정한다.
-    단위는 operand_unit, 없으면 항목 이름의 단위('이혼건수 (건)'). 항목 코드('T2 ÷ T1')를 그대로
-    보이면 사용자가 무엇을 나눴는지 알 수 없다"""
+    """두 칸을 나눈 사전 지표의 분자와 분모를 만든다.
+
+    이름은 출처의 num_label과 den_label, 지표 계산식(formula), 표의 항목 이름 순으로 정한다. 단위는
+    operand_unit, 없으면 항목 이름의 단위를 쓴다. 항목 코드('T2 ÷ T1')를 그대로 보이면 무엇을
+    나눴는지 알 수 없다.
+    """
     num_filters = src.get("filters", {})
     den_filters = src.get("den_filters") or num_filters
     given_unit = src.get("operand_unit")

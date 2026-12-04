@@ -1,5 +1,3 @@
-"""계산 계획의 기간, 지역, 지표가 질문에 적힌 범위인지 확인한다."""
-
 from __future__ import annotations
 
 import re
@@ -46,7 +44,6 @@ def ground_plan(question: str, p: plan.Plan) -> list[tuple[str, Any]]:
     for ind in p.get("indicators") or []:
         cond = ind.get("override") or {}
         if (age := cond.get("age")) and not _is_age(str(age)):
-            # 나이가 아닌 말('강아지')은 age 가 아니다: 프롬프트 규칙대로 search 에 남긴다
             dropped.append(("age", age))
             cond.pop("age")
             text = str(ind.get("search") or "")
@@ -74,7 +71,10 @@ def ground_plan(question: str, p: plan.Plan) -> list[tuple[str, Any]]:
 
 
 def _is_age(age: str) -> bool:
-    """age 칸의 말이 나이인가 ('30대' · '65세 이상' · '청년' · '고령'). '강아지'는 아니다"""
+    """나이 조건에 든 말이 나이를 뜻하는지 본다.
+
+    '30대', '65세 이상', '청년', '고령'은 나이이고 '강아지'는 아니다.
+    """
     return bool(agegroup.span(age) or AGE_NUMBER.search(age) or AGE_GROUP.search(age))
 
 
@@ -209,7 +209,7 @@ def _text(ind: dict[str, Any]) -> str:
 
 
 def _inside_span(question: str, term: re.Match, inds: list[dict[str, Any]]) -> bool:
-    """찾은 지표 말이 더 긴 대상의 끝부분인가 ('기타 외국인 수'의 '외국인 수'): 빠진 지표가 아님"""
+    """찾은 지표 말이 더 긴 대상의 끝부분인가 ('기타 외국인 수'의 '외국인 수'): 빠진 지표가 아님."""
     for ind in inds:
         span = plan_operands.SEX_HEAD.sub("", ind.get("span") or "").strip()
         at = question.find(span) if span else -1

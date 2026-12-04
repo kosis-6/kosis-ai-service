@@ -1,4 +1,4 @@
-"""한 지역의 수가 더 큰 지역에서 차지하는 비중"""
+"""한 지역의 수가 더 큰 지역에서 차지하는 비중."""
 
 import pytest
 
@@ -55,14 +55,14 @@ def test_other_ratios_are_left_alone(question, over):
 
 
 def test_people_of_an_age_are_counted_not_their_ratio():
-    """'서울 고령인구가 전국 고령인구에서 차지하는 비율': 65세 이상 사람 수끼리 나눈다"""
+    """'서울 고령인구가 전국 고령인구에서 차지하는 비율': 65세 이상 사람 수끼리 나눈다."""
     parsed = read("서울 고령인구가 전국 고령인구에서 차지하는 비율", indicator="고령인구 비율")
     assert parsed["indicator"] == "총인구"
     assert parsed["ages"] == [[65, None]]
 
 
 def test_count_named_in_the_question_wins_over_a_ratio():
-    """'아이들 비중'을 유소년인구 비율로 읽어도 나눌 것은 출생아 수다"""
+    """'아이들 비중'을 유소년인구 비율로 읽어도 나눌 것은 출생아 수다."""
     parsed = read("전국 출생아 중 서울 아이들 비중은 얼마예요?", indicator="유소년인구 비율")
     assert parsed["indicator"] == "출생아 수"
     assert places(parsed) == ("전국", ["서울"])
@@ -119,7 +119,7 @@ def test_share_of_people_the_dictionary_does_not_count():
         question, {"type": "value", "indicator": "장애인 인구", "regions": ["서울"]}
     )
     assert "장애인 인구" in asked
-    assert "비율" not in asked  # 통계표에서는 수를 찾는다
+    assert "비율" not in asked
     assert counted["indicator"] == "장애인 인구"
     assert set(counted["regions"]) == {"서울", "전국"}
     assert share["parts"][0]["members"] == ["서울"]

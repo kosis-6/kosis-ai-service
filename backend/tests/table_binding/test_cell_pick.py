@@ -103,7 +103,7 @@ DAY_NIGHT = [
 
 
 def test_decide_reads_cells_used_together() -> None:
-    """한 분류의 칸 여럿을 함께 써야 하는 질문 ('낮 인구가 밤 인구의 몇 배'): 칸을 질문 순서대로"""
+    """한 분류의 칸 여럿을 함께 써야 하는 질문 ('낮 인구가 밤 인구의 몇 배'): 칸을 질문 순서대로."""
     raw = {
         "fits": "예",
         "reason": "r",
@@ -144,15 +144,14 @@ AGE_GAP = [
 @pytest.mark.parametrize(
     ("question", "together"),
     [
-        ("지난해 초혼 부부 중 아내가 나이 더 많은 경우 비율은?", None),  # 대상 칸 + 합계 = 비율
-        ("아내가 나이 더 많은 경우는 전체와 몇 건 차이야?", (2, ["30", "00"])),  # 비율이 아니다
+        ("지난해 초혼 부부 중 아내가 나이 더 많은 경우 비율은?", None),
+        ("아내가 나이 더 많은 경우는 전체와 몇 건 차이야?", (2, ["30", "00"])),
     ],
 )
 def test_ratio_question_reads_part_and_total_together_as_the_part(
     monkeypatch, question, together
 ) -> None:
-    """비율을 묻는데 LLM 이 '대상 칸 + 합계 칸'을 함께 골랐다: 합계는 분모라 대상 칸 하나를 고른
-    것으로 읽는다. 함께 고른 칸으로 두면 견주거나 더할 말이 없어 계산하지 못하고 버린다"""
+    """비율 질문에서 대상 칸과 합계 칸을 함께 고르면 대상 칸으로 읽는다."""
     raw = {
         "fits": "예",
         "reason": "r",

@@ -137,7 +137,7 @@ def test_match_member_by_target_part() -> None:
 
 
 def _without_new_marriage() -> list[dict]:
-    """혼인 귀화자에는 새 판(2015~2015)이 없는 묶음"""
+    """혼인 귀화자에는 새 판(2015~2015)이 없는 묶음."""
     gone = ("혼인 귀화자계_new", "혼인 귀화자여_new")
     return se.prepare([r for r in _naturalized() if r["tbl_id"] not in gone])
 

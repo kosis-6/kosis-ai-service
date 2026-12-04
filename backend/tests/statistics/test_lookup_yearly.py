@@ -25,8 +25,6 @@ def test_item_years_reads_yearly_rows_only(monkeypatch) -> None:
 
 
 def test_every_stat_value_query_filters_period_type() -> None:
-    # stat_value를 읽는 쿼리를 새로 만들 때 시점 종류 조건(YEARLY, 달 묶음 합은 MONTHLY)을
-    # 빠뜨리지 않게 한다
     modules = (lookup, lookup_cells, lookup_metadata, lookup_series)
     source = "\n".join(inspect.getsource(module) for module in modules)
     queries = len(re.findall(r"from stat_value", source))
@@ -120,16 +118,13 @@ def test_value_uses_only_mapped_regions_when_region_axis_exists(
 @pytest.mark.parametrize(
     ("cells", "marks"),
     [
-        # (시점, 값, 표시) — 2024 · 2025 두 해를 물음
-        ([(2024, None, "X"), (2025, None, "X")], ["X", "X"]),  # 모두 비공개
-        ([(2024, None, None), (2025, None, "X")], [None, "X"]),  # 그냥 빈 칸 + 비공개
-        ([(2025, None, "X")], ["X", None]),  # 2024 는 행이 아예 없음
-        ([(2024, 15, None), (2025, None, "X")], ["X"]),  # 값 있는 칸은 남기지 않음
+        ([(2024, None, "X"), (2025, None, "X")], ["X", "X"]),
+        ([(2024, None, None), (2025, None, "X")], [None, "X"]),
+        ([(2025, None, "X")], ["X", None]),
+        ([(2024, 15, None), (2025, None, "X")], ["X"]),
     ],
 )
 def test_sum_marks_every_empty_cell_including_missing_rows(monkeypatch, cells, marks) -> None:
-    # 11/30 #291 리뷰: X 칸과 그냥 빈 칸 · 없는 칸이 섞여도 구분할 수 있게
-    # 값 없는 칸마다 표시를 남긴다
     monkeypatch.setattr(lookup, "_tbl_key", lambda tbl: 7)
     monkeypatch.setattr(lookup, "_region_dim", lambda tbl: None)
     monkeypatch.setattr(lookup, "_conds", lambda *a: (["v.item_key = ?"], [1]))
@@ -161,8 +156,8 @@ def test_sum_marks_every_empty_cell_including_missing_rows(monkeypatch, cells, m
 @pytest.mark.parametrize(
     ("other", "value", "marks"),
     [
-        ((None, "X"), None, ["X"]),  # 더할 칸 하나가 비공개: 나머지만 더한 값을 내지 않는다
-        ((None, "-"), 10.0, []),  # 해당 없음(-)은 더하지 않아도 합이 맞다
+        ((None, "X"), None, ["X"]),
+        ((None, "-"), 10.0, []),
         ((5, None), 15.0, []),
     ],
 )
@@ -200,7 +195,7 @@ def test_asked_months_roll_over_the_year() -> None:
 
 
 def test_city_without_its_own_row_is_the_sum_of_its_districts(monkeypatch) -> None:
-    """표에 통합 창원시 행이 없고 일반구 행만 있으면 그 해 일반구들의 합이 시 값이다"""
+    """표에 통합 창원시 행이 없고 일반구 행만 있으면 그 해 일반구들의 합이 시 값이다."""
     kids = {
         "48120": [("48121", 2010, None), ("48123", 2010, None)],
         "41190": [("41192", 2024, None)],
@@ -211,12 +206,12 @@ def test_city_without_its_own_row_is_the_sum_of_its_districts(monkeypatch) -> No
     args = (2025, 2025, "item_id", {}, None, None, False)
     got = {(2025, "41110"): 7.0}
     lookup._fill_cities(got, {"table": "T"}, ["41110", "48120"], *args)
-    assert got == {(2025, "41110"): 7.0, (2025, "48120"): 15.0}  # 행이 있는 시는 그대로
-    rows[(2025, "48123")] = None  # 일반구 하나가 비면(비공개 X 포함) 채우지 않는다
+    assert got == {(2025, "41110"): 7.0, (2025, "48120"): 15.0}
+    rows[(2025, "48123")] = None
     got = {}
     lookup._fill_cities(got, {"table": "T"}, ["48120"], *args)
     assert got == {}
-    got = {}  # 그 해에 없던 일반구로는 채우지 않는다
+    got = {}
     lookup._fill_cities(
         got, {"table": "T"}, ["41190"], 2020, 2020, "item_id", {}, None, None, False
     )
@@ -225,14 +220,14 @@ def test_city_without_its_own_row_is_the_sum_of_its_districts(monkeypatch) -> No
 
 def test_only_counts_and_computed_ratios_are_summed_across_regions() -> None:
     assert lookup._additive({"unit": "건"}, {})
-    assert lookup._additive({"unit": "%"}, {"den_item_id": "T40"})  # 분자 · 분모를 각각 더한다
-    assert not lookup._additive({"unit": "천명당"}, {})  # 공표된 비율은 더하지 않는다
+    assert lookup._additive({"unit": "%"}, {"den_item_id": "T40"})
+    assert not lookup._additive({"unit": "천명당"}, {})
     assert not lookup._additive({"unit": "%"}, {})
 
 
 def test_nation_without_a_linked_row_is_the_sum_of_provinces(monkeypatch) -> None:
-    """전국 행이 기준 지역에 연결되지 않은 표(national_sum)는 그 해 시도 합이 전국 값이다"""
-    provinces = [("11", None, None), ("26", None, None), ("12", 2026, None)]  # 12는 2026년부터
+    """전국 행이 기준 지역에 연결되지 않은 표(national_sum)는 그 해 시도 합이 전국 값이다."""
+    provinces = [("11", None, None), ("26", None, None), ("12", 2026, None)]
     monkeypatch.setattr(lookup, "_provinces", lambda: provinces)
     rows = {(2025, "11"): 100.0, (2025, "26"): 50.0}
     monkeypatch.setattr(lookup, "_sum", lambda src, codes, *a: dict(rows))
@@ -240,10 +235,10 @@ def test_nation_without_a_linked_row_is_the_sum_of_provinces(monkeypatch) -> Non
     got: dict = {}
     lookup._fill_nation(got, {"table": "T"}, *args)
     assert got == {(2025, "00"): 150.0}
-    got = {(2025, "00"): 7.0}  # 전국 행이 있으면 그대로
+    got = {(2025, "00"): 7.0}
     lookup._fill_nation(got, {"table": "T"}, *args)
     assert got == {(2025, "00"): 7.0}
-    rows[(2025, "26")] = None  # 시도 하나가 비면 채우지 않는다
+    rows[(2025, "26")] = None
     got = {}
     lookup._fill_nation(got, {"table": "T"}, *args)
     assert got == {}
@@ -253,12 +248,9 @@ def test_nation_without_a_linked_row_is_the_sum_of_provinces(monkeypatch) -> Non
 @pytest.mark.parametrize(
     ("indicator", "region", "year", "sex", "value"),
     [
-        # 2000년 전 시군구 출생아 수는 1997년부터 있는 시군구 출생 표로
         ("출생아 수", "수원시", 1997, "계", 14377),
-        # 인구 10만 명당 사망률은 조사망률(1,000명당)과 다른 지표이고 남녀로 나뉜다
         ("인구 10만 명당 사망률", "전국", 2025, "남", 763.8),
         ("인구 10만 명당 사망률", "전국", 2025, "여", 661.8),
-        # 그해 귀화 허가 인원은 법무부 국적 취득 유형별 표의 '귀화' 칸
         ("귀화 허가자 수", "전국", 2025, "계", 11344),
     ],
 )
@@ -288,8 +280,7 @@ def test_dictionary_sources_reach_loaded_tables(indicator, region, year, sex, va
     ],
 )
 def test_rule_path_picks_the_household_composition_cell(tbl, question, parsed, items, cell):
-    """규칙 경로도 세대구성 표현을 그 이름의 칸 하나로 정한다 ('세대구성별 계'로 두거나 '부부'가
-    든 칸을 모두 더하지 않는다)"""
+    """세대구성 표현은 그 이름의 칸 하나로 정한다."""
     spec, why = dynamic_indicator.build(
         tbl, question, {"type": "value", **parsed}, None, {"conditions": {"items": items}}
     )
@@ -298,8 +289,10 @@ def test_rule_path_picks_the_household_composition_cell(tbl, question, parsed, i
 
 @pytest.mark.needs_data
 def test_total_population_before_single_age_table_uses_the_older_total_table() -> None:
-    """1세별 표(2008년~)보다 앞선 해의 총인구는 시군구 총인구 표로 답한다. 연령을 물으면 그대로
-    범위 밖, 그해에 없던 지역은 그대로 '그해 없던 지역'"""
+    """1세별 표(2008년~)보다 앞선 해의 총인구는 시군구 총인구 표로 답한다.
+
+    연령을 물으면 그대로 범위 밖, 그해에 없던 지역은 그대로 '그해 없던 지역'.
+    """
     assert indicators.value("총인구", "계룡시", 2003)["value"] == 31058
     assert indicators.value("총인구", "인천광역시 남동구", 1992)["value"] == 373025
     series = indicators.trend("총인구", "인천광역시 남동구", 1992, 2002)["series"]
@@ -310,8 +303,10 @@ def test_total_population_before_single_age_table_uses_the_older_total_table() -
 
 @pytest.mark.needs_data
 def test_age_specific_fertility_reads_the_item_coded_age_cell() -> None:
-    """연령이 항목 칸인 표: 물은 연령 구간의 칸 하나로 답한다. 칸 여럿(비율)은 더하지 않고 구간
-    불일치, 연령을 말하지 않으면 구간을 말해 달라고 한다"""
+    """연령이 항목 칸인 표: 물은 연령 구간의 칸 하나로 답한다.
+
+    칸 여럿(비율)은 더하지 않고 구간 불일치, 연령을 말하지 않으면 구간을 말해 달라고 한다.
+    """
     spec = indicators.spec("연령별 출산율")
     assert lookup.value(spec, "전국", 2025, "계", [[30, 34]])["value"] == 73.1
     assert lookup.value(spec, "전국", 2025, "계", [[25, 34]])["status"] == "band_mismatch"

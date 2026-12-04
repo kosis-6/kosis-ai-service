@@ -381,10 +381,8 @@ function pairSummary(chart: Chart): string {
   return `${chart.title}: ${chart.rows.map((r) => `${r.label} ${a} ${of(0, r)} ${b} ${of(1, r)}`).join(", ")}`;
 }
 
-/** 행이 시도 수(17)보다 많으면(연령대별) 막대마다 숫자를 쓰지 않고 가로축 눈금으로 읽는다 */
 const PAIR_LABEL_ROWS = 17;
 
-/** 남녀 막대: 나란히 놓거나(묶음) 쌓는다(누적. 막대 끝의 수는 남녀 합) */
 function PairBarView({ chart, stacked }: { chart: Chart; stacked: boolean }) {
   const rows = pairRows(chart);
   const labeled = rows.length <= PAIR_LABEL_ROWS;
@@ -430,7 +428,6 @@ function PairBarView({ chart, stacked }: { chart: Chart; stacked: boolean }) {
   );
 }
 
-/** 인구 피라미드: 연령대마다 남자는 왼쪽, 여자는 오른쪽. 나이가 많은 쪽이 위 */
 function PyramidView({ chart }: { chart: Chart }) {
   const rows = pyramidRows(chart);
   const step = pyramidStep(seriesMax(chart));
@@ -466,10 +463,8 @@ function signColor(value: number | null | undefined): string {
   return (value ?? 0) < 0 ? DOWN : UP;
 }
 
-/** 막대의 가로축은 늘 0을 담는다. 값이 모두 음수일 때 0이 빠지면 막대 길이가 값과 달라진다 */
 const WITH_ZERO: [(lo: number) => number, (hi: number) => number] = [(lo) => Math.min(0, lo), (hi) => Math.max(0, hi)];
 
-/** 가로 막대의 수: 막대 오른쪽에 쓴다. 음수는 0의 오른쪽에 써서 왼쪽 이름과 겹치지 않게 */
 function signedLabel(format: (value: number) => string) {
   return function SignedLabel({ x, y, width, height, value }: { x?: unknown; y?: unknown; width?: unknown; height?: unknown; value?: unknown }) {
     if (typeof value !== "number") return null;
@@ -555,7 +550,6 @@ type SliceLabel = {
 };
 
 function PieView({ chart }: { chart: Chart }) {
-  // 항목이 많은 구성비는 작은 항목을 묶은 조각(chart.pie)으로 그린다
   const rows = (chart.pie ?? chart.rows).filter((r) => r.value != null && r.value > 0);
   const describe = (i: number) => {
     const r = rows[i];
@@ -638,8 +632,6 @@ function ChangeTip({ active, payload, unit }: { active?: boolean; payload?: read
   );
 }
 
-/** 증감 막대: 0을 기준으로 늘어난 값은 위(오른쪽) 빨강, 줄어든 값은 아래(왼쪽) 파랑.
- *  꺾은선 하나는 해마다 앞 해 대비, 지역별 꺾은선은 지역마다 처음 대비 마지막 해 */
 function ChangeView({ chart }: { chart: Chart }) {
   const rows = changeRows(chart);
   const unit = changeUnit(chart.unit);
@@ -818,7 +810,6 @@ function MapView({ chart }: { chart: Chart }) {
 
 function SeriesTableView({ chart }: { chart: Chart }) {
   const names = chart.series ?? [];
-  // 남녀 막대 · 피라미드는 더할 수 있는 값이면 남녀 합도 보인다
   const summed = (chart.type === "group" || chart.type === "pyramid") && chart.rows.every((r) => r.value != null);
   return (
     <table className="chart-table">
@@ -907,7 +898,6 @@ function ChartBody({ chart, view, crowded }: { chart: Chart; view: ChartView; cr
 }
 
 export default function ChartCard({ chart, onViewChange }: { chart: Chart; onViewChange?: (view: ChartView) => void }) {
-  // 겹쳐 그릴지 · 어떤 보기를 둘지는 서버가 정한다(chart.crowded · chart.views). 값이 없는 예전 대화만 종류로 센다
   const crowded = chart.crowded ?? (chart.series?.length ?? 0) > MAX_OVERLAP;
   const views = chartViews(chart);
   const label = (key: ChartView) => (key === "line" && crowded ? "지역별" : VIEW_LABELS[key]);

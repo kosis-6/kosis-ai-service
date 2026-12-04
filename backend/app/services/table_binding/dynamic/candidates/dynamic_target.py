@@ -70,7 +70,7 @@ async def _compute_target(
 
     def context(entry: dict) -> tuple[dict, str | None]:
         conditions = u.get("conditions") or {}
-        if swap_items := entry.get("swap_items"):  # 대안 답변: ✘였던 말을 바꾼 조건으로
+        if swap_items := entry.get("swap_items"):
             items = [swap_items.get(i, i) for i in conditions.get("items") or []]
             conditions = {**conditions, "items": list(dict.fromkeys(items))}
         slots = {
@@ -82,7 +82,7 @@ async def _compute_target(
             "table_words": [entry.get("tbl_nm"), entry.get("target")],
             "topic": u.get("topic"),
         }
-        if cover := entry.get("band_cover"):  # 대안 답변: 가장 가까운 구간의 칸 묶음
+        if cover := entry.get("band_cover"):
             slots["band_cover"] = cover
         slots.update(dynamic_schema.table_scope(entry, conditions))
         if found.get("table_chosen") and entry.get("picked"):
@@ -130,14 +130,12 @@ async def _compute_target(
         tbl_id = entry["tbl_id"]
         why = dynamic_handoff.skip_reason(entry, exact, q, multi)
         if why == dynamic_handoff.NO_CHECKS_SKIP and banded:
-            # 질문의 구간 · 정의어('황혼이혼' = 동거기간 20년 이상)를 이 표의 칸으로 만들 수 있으면
-            # 표 구조로 맞는 표다: 고른 표가 그 칸을 못 만들 때 이 표로 답한다 (확인한 조건 대신)
             if await run_in_threadpool(dynamic_handoff._band_on_table, tbl_id, question):
                 why = None
         if why == dynamic_handoff.NO_CHECKS_SKIP and await run_in_threadpool(
             dynamic_handoff._asked_in_items, tbl_id, question
         ):
-            why = None  # 고른 표가 사람 수만 셌거나 옛 조사면 물은 값이 항목인 이 표로 답한다
+            why = None
         if why:
             step = {"tbl_id": tbl_id, "kind": entry["kind"], "skip": why}
             if why != dynamic_handoff.EXACT_SKIP:
@@ -260,9 +258,6 @@ async def _compute_target(
                 return res
         return None
 
-    # 최근 자료가 아니라서만 건너뛴 표: 다른 표로 답하지 못했으면 그 표의 마지막 해로 답하고
-    # 첫 문장에 밝힌다 (반려동물처럼 한 해만 조사한 통계를 '지금' 물은 경우). 최근 표가 있으면
-    # 그 표가 먼저 답했으니 여기까지 오지 않는다
     old = [
         i
         for i, (res, ask, sub) in enumerate(outcomes)
@@ -271,7 +266,7 @@ async def _compute_target(
         and any(s.get(dynamic_periods.OLD_SKIP) for s in sub["dynamic"])
     ]
     if old:
-        recent = None  # attempt 가 보는 최근 기준을 푼다
+        recent = None
         for i, out in zip(old, await run_round(old, False), strict=True):
             res, _, sub = out
             for step in sub["dynamic"]:

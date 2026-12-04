@@ -11,7 +11,10 @@ from app.services.calculation import plan_exec
 
 
 class PlanError(Exception):
-    """계획이 틀렸거나(검증) 어느 step 이 값을 못 냈다(실행). code 는 상태 이름, step 은 번호"""
+    """계획이 틀렸거나(검증) 어느 step 이 값을 못 냈다(실행).
+
+    code 는 상태 이름, step 은 번호.
+    """
 
     def __init__(self, code: str, step: int | None, why: str) -> None:
         super().__init__(why)
@@ -20,7 +23,10 @@ class PlanError(Exception):
 
 @dataclass
 class Table:
-    """지역 × 시점 표. rows[지역][시점] = 값(없으면 None). order 는 순위 step 이 남긴 지역 순서"""
+    """지역 × 시점 표.
+
+    rows[지역][시점] = 값(없으면 None). order 는 순위 step 이 남긴 지역 순서.
+    """
 
     rows: dict[str, dict[str, float | None]]
     indicator: str | None = None
@@ -46,20 +52,16 @@ class Table:
         return ps[-1]
 
     def single(self, region: str) -> float | None:
-        """지역의 값 하나 (시점이 여럿이면 마지막 시점)"""
+        """지역의 값 하나 (시점이 여럿이면 마지막 시점)."""
         row = self.rows.get(region) or {}
         if not row:
             return None
         return row[sorted(row, key=_period_key)[-1]]
 
 
-# (indicator, regions, years, sex) → 표. sex 는 get step 이 남 · 여를 따로 가져올 때만 (없으면 None)
 Getter = Callable[[int, Any, list[str], str | None], Awaitable[Table]]
 
 
-# get(indicator 번호, regions 지정, years 표현 목록) → Table.
-# regions 지정은 "all" 또는 지역 이름 목록
-# 지역 이름 → 그 지역이 속한 시도 이름 (시도면 그대로, 모르면 None). parent 연산이 쓴다
 Up = Callable[[str], str | None]
 
 
@@ -68,9 +70,12 @@ def _period_key(p: str) -> tuple:
     return (int(digits) if digits else 0, str(p))
 
 
-# ---------------------------------------------------------------- 검증 (실행 전, LLM 없이)
 def validate(steps: list[dict], n_indicators: int) -> list[str]:
-    """틀린 점 목록. 비어 있으면 실행해도 된다"""
+    """계획의 틀린 점을 모은다.
+
+    Returns:
+        틀린 점 목록. 비어 있으면 실행해도 된다.
+    """
     out: list[str] = []
     if not isinstance(steps, list) or not steps:
         return ["steps 가 비어 있음"]
@@ -172,7 +177,10 @@ def validate(steps: list[dict], n_indicators: int) -> list[str]:
 
 
 def expand_years(years: list[str]) -> list[str]:
-    """구간 "latest-4~latest" · "2016~2020" 을 그 사이 해 목록으로. 구간이 아니면 그대로"""
+    """구간 "latest-4~latest" · "2016~2020" 을 그 사이 해 목록으로.
+
+    구간이 아니면 그대로.
+    """
     out: list[str] = []
     for y in years:
         if "~" not in str(y):
@@ -194,9 +202,8 @@ def expand_years(years: list[str]) -> list[str]:
     return out
 
 
-# ---------------------------------------------------------------- 연산
 def _resolve_period(t: Table, expr: str) -> str:
-    """'latest' · 'latest-N' · '2019' 를 표의 시점 이름으로"""
+    """'latest' · 'latest-N' · '2019' 를 표의 시점 이름으로."""
     ps = t.periods()
     if not ps:
         raise PlanError("missing_data", None, "값이 없는 표")

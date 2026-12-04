@@ -1,4 +1,4 @@
-"""묶어 부른 지역('수도권' · '충청도')을 한 덩어리로 계산하고, 덩어리끼리 견준다"""
+"""묶어 부른 지역('수도권' · '충청도')을 한 덩어리로 계산하고, 덩어리끼리 견준다."""
 
 from app.services.language.josa import josa
 from app.services.qa import grounding
@@ -8,7 +8,7 @@ NOT_COMMON = ("value", "region", "operands", "source_cell", "as_of", "area_km2",
 
 
 def units(q: dict, kind: str | None, regions: list[str]) -> list:
-    """한 덩어리씩 계산할 지역들: 묶음은 RegionSet, 따로 든 지역은 이름 그대로"""
+    """한 덩어리씩 계산할 지역들: 묶음은 RegionSet, 따로 든 지역은 이름 그대로."""
     if groups := q.get("groups"):
         wanted = [(g["label"], g["members"]) for g in groups]
         return [indicators.RegionSet(n, tuple(m)) if len(m) > 1 else m[0] for n, m in wanted]
@@ -20,8 +20,19 @@ def units(q: dict, kind: str | None, regions: list[str]) -> list:
 
 
 def compute(found: list, q: dict, kind: str, calc, trend, diff_unit: str) -> dict:
-    """덩어리마다의 값(value) · 추이(trend) · 비교(compare). calc(지역들, 조건, 유형), trend(지역)는
-    한 덩어리의 계산. 내지 못하면 status가 ok가 아닌 결과"""
+    """지역 묶음마다 값, 추이, 비교를 계산한다.
+
+    Args:
+        found: 질문에서 읽은 지역 묶음.
+        q: 질문 조건.
+        kind: 질문 유형.
+        calc: 지역 목록, 조건, 유형을 받아 묶음 하나를 계산하는 함수.
+        trend: 지역 하나의 추이를 계산하는 함수.
+        diff_unit: 차이를 나타낼 단위.
+
+    Returns:
+        묶음마다의 결과. 계산하지 못하면 status가 ok가 아니다.
+    """
     if kind == "trend":
         parts = [_noted(trend(unit), unit) for unit in found]
         bad = next((p for p in parts if p.get("status") != "ok" or not p.get("series")), None)
@@ -56,7 +67,10 @@ def _shown(name: str) -> str:
 
 
 def _made_of(unit, result: dict) -> str:
-    """'수도권: 서울특별시, 인천광역시, 경기도의 합계'. 비율은 더한 값이 아니라 합쳐 다시 나눈 값"""
+    """'수도권: 서울특별시, 인천광역시, 경기도의 합계'.
+
+    비율은 더한 값이 아니라 합쳐 다시 나눈 값.
+    """
     members = ", ".join(_shown(m) for m in unit.members)
     if result.get("kind") == "count":
         return f"{unit.name}: {members}의 합계"

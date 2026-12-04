@@ -17,7 +17,6 @@ def trend(first: int, last: int) -> dict:
 
 def test_describe_tells_the_shape_of_a_trend() -> None:
     text = result_description.describe(trend(2019, 2023))
-    # 처음 · 끝 해의 값과 변화량이 답에 있다는 것: '두 해 비교'를 추이로 답해도 막지 않게
     assert (
         "형태: 2019년 값과 2023년 값, 그 사이 변화량 · 증감률 (사이 연도의 값도 함께 보임)" in text
     )
@@ -36,7 +35,6 @@ def test_describe_ranking_says_how_many_are_shown() -> None:
         "year": 2024,
     }
     text = result_description.describe(result, {"top": 3})
-    # 낮은 순의 앞 세 곳은 하위 3곳이다 ('상위'로 적으면 판정이 하위를 물은 답을 막는다)
     assert "시도 순위 (낮은 순), 전체 17곳 중 하위 3곳을 답함 (위에서부터 세종, 제주, 울산)" in text
     assert "연도: 2024년" in text
     high = result_description.describe({**result, "order": "높은 순"}, {"top": 3})
@@ -44,7 +42,6 @@ def test_describe_ranking_says_how_many_are_shown() -> None:
 
 
 def test_describe_ranking_of_every_region_is_a_list_of_values() -> None:
-    # '시도별 고령인구 비율': 모든 시도 값을 정렬해 보인 답을 '순위'로만 적으면 판정이 막는다
     ranking = [{"region": f"시도{i}"} for i in range(17)]
     result = {
         "status": "ok",
@@ -69,7 +66,7 @@ def test_describe_split_answer_and_single_value() -> None:
 
 
 def test_split_header_names_the_axis_the_values_differ_on() -> None:
-    """지표가 다른 두 값은 성별 칸이 '계'와 빈 값으로 달라도 남녀로 나눈 답이 아니다"""
+    """지표가 다른 두 값은 성별 칸이 '계'와 빈 값으로 달라도 남녀로 나눈 답이 아니다."""
     birth = {"status": "ok", "indicator": "출생아 수", "sex": "계", "value": 47445, "unit": "명"}
     dogs = {"status": "ok", "indicator": "개 보유 가구", "value": 362646, "unit": "가구"}
     text = result_description.describe({"status": "ok", "split": [birth, dogs]})
@@ -91,8 +88,6 @@ def test_describe_is_none_without_a_value_answer() -> None:
 
 
 def test_describe_says_summed_values_were_added() -> None:
-    # 두 지역을 더한 답은 "지역: A + B"만이 아니라 더했다는 말이 있어야
-    # 판정이 "더해야 함"으로 막지 않는다
     res = {
         "status": "ok",
         "indicator": "출생아 수",
@@ -106,8 +101,6 @@ def test_describe_says_summed_values_were_added() -> None:
 
 
 def test_describe_shows_compare_line_of_split_answer() -> None:
-    # 두 지표를 나란히 비교한 답: 결과의 notes(비교 한 줄)가 요약에 들어가야
-    # "비교해야 함"으로 막지 않는다
     a = {"status": "ok", "indicator": "혼인 건수", "year": 2024, "unit": "건"}
     b = {"status": "ok", "indicator": "이혼 건수", "year": 2024, "unit": "건"}
     res = {"status": "ok", "split": [a, b], "notes": ["혼인 건수가 이혼 건수보다 100건 많습니다"]}
@@ -125,7 +118,6 @@ def test_describe_shows_which_larger_verdict() -> None:
 
 
 def test_describe_orders_categories_by_value_and_says_top_n() -> None:
-    # 분류 순위 답: 구분이 표 순서대로 들어 있어도 값이 큰 순으로, 상위 몇 개를 답했는지 적는다
     res = {
         "status": "ok",
         "indicator": "x",
@@ -141,7 +133,6 @@ def test_describe_orders_categories_by_value_and_says_top_n() -> None:
 
 
 def test_describe_says_cells_were_summed() -> None:
-    # 11/30 S-16: 걸어서 + 자전거를 더한 답이 '구분별 값'으로 보여 판정이 "합산해야 함"으로 막았다
     res = {
         "status": "ok",
         "indicator": "통근 통학 인구",
@@ -158,7 +149,6 @@ def test_describe_says_cells_were_summed() -> None:
 
 
 def test_describe_composition_lists_its_parts_not_one_value() -> None:
-    # 11/29 점검: 구성비 답이 '형태: 값 하나'로 보여 판정이 "값 하나로 답함"으로 막았다
     res = {
         "status": "ok",
         "indicator": "인구 구성",
@@ -180,7 +170,7 @@ def test_describe_composition_lists_its_parts_not_one_value() -> None:
 
 
 def test_describe_composition_shows_the_counts_the_answer_shows() -> None:
-    """답은 '807,478명 (8.68%)'인데 비중만 보이면 '연령별 인구'를 물은 답이 막힌다"""
+    """비중과 함께 보인 수를 요약에도 적는다."""
     res = {
         "status": "ok",
         "indicator": "인구 구성",
@@ -197,7 +187,7 @@ def test_describe_composition_shows_the_counts_the_answer_shows() -> None:
 
 
 def test_describe_age_bands_by_sex_as_people_not_shares() -> None:
-    """비중으로 적으면 판정이 "인구 수를 물었는데 구성비로 답함"으로 막는다"""
+    """연령대별 남녀 인구는 비중이 아니라 사람 수로 적는다."""
     part = {
         "indicator": "연령대별 인구",
         "unit": "명",
@@ -216,7 +206,6 @@ def test_describe_age_bands_by_sex_as_people_not_shares() -> None:
 
 
 def test_describe_month_sum_says_all_months_were_added() -> None:
-    # 달 묶음 합: 달 이름을 넷만 적으면 판정이 "1~4월만 더함"으로 봤다 → 범위와 달 수를 적는다
     res = {
         "status": "ok",
         "indicator": "혼인 건수",
@@ -228,7 +217,6 @@ def test_describe_month_sum_says_all_months_were_added() -> None:
 
 
 def test_describe_says_which_of_two_split_values_is_larger() -> None:
-    # 남 · 여를 따로 계산한 답: 결과에 비교 줄이 없어도 요약이 큰 쪽과 차이를 적는다
     part = {"status": "ok", "indicator": "이혼 건수", "unit": "건", "year": 2025}
     split = [{**part, "sex": "남", "value": 120}, {**part, "sex": "여", "value": 300}]
     assert (
@@ -240,8 +228,10 @@ def test_describe_says_which_of_two_split_values_is_larger() -> None:
 
 
 def test_two_different_indicators_are_not_described_as_a_comparison():
-    """'2020년 서울 출생아 수랑 외국인주민 수': 둘 다 '명'이라 '큰 쪽 서울특별시 (차이 396,998명)'이
-    붙어 판정이 '형태가 다름'으로 걸었다 (11/29). 대상이 같을 때(남 · 여, 지역 둘)만 비교한다"""
+    """서로 다른 두 지표를 비교로 설명하지 않는다.
+
+    단위가 같아도 대상이 같을 때(남녀, 두 지역)만 비교한다.
+    """
     from app.services.presentation import result_description
 
     base = {"status": "ok", "region": "서울특별시", "year": 2020, "unit": "명", "kind": "count"}
@@ -268,7 +258,6 @@ def test_two_different_indicators_are_not_described_as_a_comparison():
 
 
 def test_describe_explains_couple_table_totals() -> None:
-    # 부부 혼인 표에서 남편 · 아내 총계 두 칸을 고른 답: 둘이 같은 전체 건수라는 것을 요약에 적는다
     res = {
         "status": "ok",
         "indicator": "혼인",
@@ -282,7 +271,7 @@ def test_describe_explains_couple_table_totals() -> None:
 
 
 def test_describe_does_not_call_a_measured_value_a_projection() -> None:
-    """총인구 기준 안내('…장래추계인구(7월 1일 기준)와는 값이 다릅니다')가 붙은 실측값 (11/29)"""
+    """추계 안내가 붙은 실측값을 추계값으로 설명하지 않는다."""
     note = (
         "인구는 기준이 여럿입니다. 주민등록인구(내국인)로 답했습니다. 외국인을 포함하는 "
         "인구총조사 인구(11월 1일 기준)나 장래추계인구(7월 1일 기준)와는 값이 다릅니다"
@@ -299,7 +288,7 @@ def test_describe_does_not_call_a_measured_value_a_projection() -> None:
 
 
 def test_describe_couple_count_rewrites_the_sex_formula() -> None:
-    """성별 '계'가 없는 부부 단위 표의 남자 칸: 계산 줄 자체가 전체 건수라고 말한다 (11/29)"""
+    """부부를 센 표의 성별 칸은 계산 줄에 전체 건수라고 적는다."""
     note = "말하지 않은 구분은 합계·기본값으로 계산했습니다 (성별: 남자 기준 (부부 단위 건수))"
     res = {
         "status": "ok",
@@ -316,7 +305,7 @@ def test_describe_couple_count_rewrites_the_sex_formula() -> None:
 
 
 def test_describe_change_ranking_names_its_two_years() -> None:
-    """변화량 순위: '연도: 끝 해' 대신 두 해의 차이로 매긴 순위라는 것"""
+    """변화량 순위는 두 해의 차이로 매긴 순위라고 적는다."""
     res = {
         "status": "ok",
         "indicator": "총인구 변화량",
@@ -339,7 +328,7 @@ def test_describe_change_ranking_names_its_two_years() -> None:
 
 
 def test_describe_says_the_region_that_did_not_exist_that_year() -> None:
-    """그 해에 없던 지역을 빼고 답한 것: 판정이 조건 누락으로 보지 않게 요약에 밝힌다"""
+    """그해에 없던 지역을 빼고 답했다고 요약에 밝힌다."""
     result = {
         "status": "ok", "indicator": "총인구", "region": "대전광역시", "value": 1503664,
         "year": 2010, "unit": "명", "absent_regions": [{"region": "세종특별자치시", "born": 2012}],
@@ -349,7 +338,7 @@ def test_describe_says_the_region_that_did_not_exist_that_year() -> None:
 
 
 def test_describe_shows_the_age_band_the_table_path_summed() -> None:
-    """표 경로가 연령 칸을 묶어 더한 답: 계산 줄에 연령이 없어도 요약에 연령 줄을 적는다"""
+    """표 경로가 연령 칸을 묶어 더한 답: 계산 줄에 연령이 없어도 요약에 연령 줄을 적는다."""
     result = {
         "status": "ok", "indicator": "30대 혼인한 남자 수", "region": "전국", "value": 65458,
         "year": 1978, "sex": "남", "unit": "건", "formula": "KOSIS 공표 값 (성별 남자)",
@@ -362,7 +351,7 @@ def test_describe_shows_the_age_band_the_table_path_summed() -> None:
 
 
 def test_describe_shows_the_threshold_the_plan_chose() -> None:
-    """'많은 편': 기준이 없어 3곳으로 정한 답은 판정이 조건 누락 · 임의 해석으로 걸지 않게"""
+    """기준이 없어 3곳으로 정한 '많은 편'의 기준을 요약에 밝힌다."""
     result = {
         "status": "ok", "indicator": "출생아 수", "region": "경기도", "value": 76309,
         "year": 2025, "unit": "명",
@@ -382,7 +371,6 @@ def test_describe_says_the_years_were_aligned() -> None:
 
 
 def test_describe_says_two_year_compare_is_answered_as_trend() -> None:
-    # 11/30 S-50: "2010년과 2025년 비교"를 추이로 답했는데 판정이 "기간이 다름"으로 막았다
     series = [{"year": y, "value": 10 - (y - 2010)} for y in range(2010, 2026)]
     res = {"status": "ok", "indicator": "총인구", "region": "서울특별시", "series": series}
     text = result_description.describe(res, {"two_points": [2010, 2025]})
@@ -392,7 +380,6 @@ def test_describe_says_two_year_compare_is_answered_as_trend() -> None:
 
 
 def test_describe_sum_names_only_the_cells_it_added() -> None:
-    # #291 리뷰: 한 칸이 비어도 '걸어서, 자전거를 더한 값'으로 적었다
     res = {
         "status": "ok",
         "indicator": "통근 통학 인구",
@@ -408,16 +395,12 @@ def test_describe_sum_names_only_the_cells_it_added() -> None:
 
 
 def test_two_points_line_needs_both_years_in_the_series() -> None:
-    # #291 리뷰: 첫해(2010)가 비어 실제로는 2011 → 2012 를 계산했는데 2010 → 2012 로 전하면 안 된다.
-    # 추이는 빈 해를 series 에 넣지 않으므로 처음 해가 달라 설명 줄을 붙이지 않는다
     series = [{"year": 2011, "value": 10}, {"year": 2012, "value": 9}]
     res = {"status": "ok", "indicator": "총인구", "region": "서울특별시", "series": series}
     assert "형태 설명" not in result_description.describe(res, {"two_points": [2010, 2012]})
 
 
 def test_describe_ranking_shows_values_of_each_category() -> None:
-    # 지표 이름이 '인구'뿐이라 판정이 "신자 수를 물었으나 전체 인구수로 답함"으로 막았다:
-    # 순위 값이 구분마다의 수라는 것과 그 값을 보인다
     res = {
         "status": "ok",
         "indicator": "인구",
@@ -448,7 +431,7 @@ def test_describe_aging_index_shows_times() -> None:
 
 
 def test_describe_shows_both_values_and_tables_of_a_divided_answer() -> None:
-    """두 통계표의 값을 나눈 답: 분모 쪽 값과 표도 적는다 (분자 표만 보이면 '분모를 가져와야 함')"""
+    """두 통계표를 나눈 답은 분모 쪽 값과 표도 적는다."""
     result = {
         "status": "ok", "indicator": "인구 중 등록외국인 수 비율", "unit": "%", "value": 1.11,
         "method": "cross", "formula": "등록외국인 수 ÷ 인구 × 100",
@@ -463,7 +446,6 @@ def test_describe_shows_both_values_and_tables_of_a_divided_answer() -> None:
     assert "이미 가져와 나눈 두 값: 등록외국인 수 6,178명 (DT_A) ÷ 인구 556,330명 (DT_B)" in text
     assert "사용한 통계표: 법무부, 등록외국인 현황 (DT_A) / 행정안전부, 인구수 (DT_B)" in text
     assert "이미 가져와 나눈" not in result_description.describe({**result, "method": "lookup"})
-    # 계산은 답이 한 그대로 적는다: 차이 · 합을 '÷'로 적지 않는다
     marriages = {"label": "혼인 건수", "value": 30, "unit": "건", "tbl_id": "DT_A"}
     divorces = {"label": "이혼 건수", "value": 12, "unit": "건", "tbl_id": "DT_B"}
     gap = {**result, "unit": "건", "value": 18, "operands": [marriages, divorces]}
@@ -474,8 +456,7 @@ def test_describe_shows_both_values_and_tables_of_a_divided_answer() -> None:
 
 
 def test_describe_shows_the_stage_the_answer_states() -> None:
-    """단계를 물은 말에 값이 든 단계를 답 문장에 적었으면 요약에도 적는다 (없으면 판정이 '단계로
-    답해야 함'으로 건다)"""
+    """답 문장에 적은 단계를 요약에도 적는다."""
     result = {
         "status": "ok", "indicator": "고령인구 비율", "value": 20.03, "unit": "%", "year": 2024,
         "region": "전국", "stage": "초고령 사회(20% 이상)에 해당합니다",

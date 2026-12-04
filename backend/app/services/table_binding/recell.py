@@ -23,7 +23,6 @@ NOTE = "뜻으로 이음"
 class Fix:
     binding: Binding
     notice: str | None
-    # 질문 조건보다 넓은 칸으로 답한 것: (질문의 말, 표의 칸) — 답 첫머리에 밝힌다
     broad: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -101,9 +100,6 @@ def apply(
     covered = False
     read_as: list[tuple[str, str]] = []
     broad: list[tuple[str, str]] = []
-    # topic(지표 이름)은 item 보다 넓은 말이다: item 을 먼저 잇고, 같은 분류에서 item 칸과
-    # 다른 topic 칸은 버린다 ("강아지나 고양이 키우는 집"에 '반려동물보유가구-계'가 끼어
-    # 다 버려지지 않게). item 이 글자로 이어졌든 뜻으로 이어졌든 같다
     yielded = False
     picks = sorted(picks, key=lambda p: _cond_of(p, conds) == "topic")
     for p in picks:
@@ -114,8 +110,6 @@ def apply(
             continue
         u = conds[no - 1]
         if how == prompt.CLASS and u.cond != "class":
-            # 나눠 볼 분류는 '무엇별'로 물은 분류 말(class=)뿐이다. 대상 · 항목 말('인구')이
-            # 분류 전체에 이어지면 칸을 좁히지 않는 말이라 표 전체의 말로 본다 (칸끼리 견주지 않음)
             how = prompt.TABLE
         if how == prompt.TABLE:
             new = Bound(u.cond, u.value, "table", note=NOTE)
@@ -133,7 +127,6 @@ def apply(
                     return None
                 same = [x for x in bound if x.dim == d.no and x.by in ("value", "forced")]
                 if u.cond == "topic" and same and all(x.cond == "item" for x in same):
-                    # 질문의 item 이 이미 이 분류의 칸을 정했다: topic 은 이어진 것으로 본다
                     if u in left:
                         left.remove(u)
                     yielded = True

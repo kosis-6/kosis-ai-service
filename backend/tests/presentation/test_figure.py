@@ -1,4 +1,4 @@
-"""figure: result의 여러 모양 → 대표 수치 한 형식, reportable 조건 (명세서 2장)"""
+"""여러 모양의 결과가 대표 수치 형식 하나로 바뀌는지 확인한다."""
 
 import pytest
 
@@ -160,7 +160,6 @@ def test_projection(extra):
     assert figure.figure_of(ok(region="서울", year=2040, value=1, **extra))["is_projection"]
 
 
-# 총인구 기준 안내 (config/catalog_notes.toml basis_note): 실측값에 붙는다
 POPULATION_BASIS_NOTE = (
     "인구는 기준이 여럿입니다. 주민등록인구(내국인)로 답했습니다. 외국인을 포함하는 "
     "인구총조사 인구(11월 1일 기준)나 장래추계인구(7월 1일 기준)와는 값이 다릅니다"
@@ -279,7 +278,7 @@ def test_attach_figure_never_raises(monkeypatch):
 
 
 def test_operands_keep_their_own_tables():
-    """두 표를 엮은 계산: 분모의 출처가 첫 표로 바뀌지 않는다 (#244 리뷰)"""
+    """두 표를 엮은 계산에서 분모의 출처를 첫 표로 바꾸지 않는다."""
     r = ok(
         region="서울",
         year=2020,
@@ -303,7 +302,7 @@ def test_operand_tables_for_dictionary_indicators():
 
 
 def test_replayed_conversation_keeps_turn_id():
-    """지난 대화를 다시 열어도 담을 수 있는 답에는 turn_id 가 있다 (#244 리뷰)"""
+    """다시 연 대화에서도 담을 수 있는 답에 turn_id가 있다."""
     import asyncio
     import json
     import uuid
@@ -361,16 +360,15 @@ def test_replayed_conversation_keeps_turn_id():
 
     try:
         ids, found = asyncio.run(go())
-    except Exception as e:  # DB 없음
+    except Exception as e:
         pytest.skip(f"app 스키마 DB 없음: {e}")
     responses = [t["response"] for t in found["turns"]]
     assert responses[0]["turn_id"] == ids[0]
-    assert "turn_id" not in responses[1]  # 담을 수 없는 답에는 붙이지 않는다
+    assert "turn_id" not in responses[1]
 
 
 def test_label_names_sex_and_ages():
-    """성별 · 연령도 이름에 넣는다. 이름이 같아 보고서 한계 문구가 '같은 이름 · 같은 이름'이었다
-    (11/29 보고서 개발셋 R01-T4: 1인 가구 수와 '그중 여성은?')"""
+    """대표 수치 이름에 성별과 연령을 넣는다."""
     base = {"region": "서울특별시", "year": 2020, "value": 1}
     assert figure.figure_of(ok(**base, sex="여"))["label"] == "2020년 서울특별시 여성 1인가구"
     assert figure.figure_of(ok(**base, sex="남"))["label"] == "2020년 서울특별시 남성 1인가구"
@@ -403,7 +401,7 @@ def _split(*parts, by=None):
 
 
 def test_one_indicator_split_by_sex_is_one_figure_with_rows():
-    """지표 하나를 남 · 여로 나눈 답: 지역 비교처럼 줄 두 개인 figure 하나로 담는다"""
+    """지표 하나를 남 · 여로 나눈 답: 지역 비교처럼 줄 두 개인 figure 하나로 담는다."""
     base = {"indicator": "출생아 수", "unit": "명", "kind": "count", "region": "전국", "year": 2025}
     f = figure.figure_of(
         _split(ok(**base, sex="남", value=130749), ok(**base, sex="여", value=123592))
@@ -431,20 +429,16 @@ def test_one_indicator_split_by_month():
 @pytest.mark.parametrize(
     "result",
     [
-        # 지표가 여럿 (3단계에서 지표마다 담는다)
         _split(
             ok(indicator="출생아 수", value=1, year=2025),
             ok(indicator="사망자 수", value=2, year=2025),
         ),
-        # 값마다 추이 (지역별 추이)
         _split(
             ok(region="서울", series=[{"year": 2020, "value": 1}, {"year": 2021, "value": 2}]),
             ok(region="부산", series=[{"year": 2020, "value": 3}, {"year": 2021, "value": 4}]),
             by="region",
         ),
-        # 무엇으로 나눴는지 가를 수 없음 (연령 구간은 값에 남지 않는다)
         _split(ok(region="서울", year=2020, value=1), ok(region="서울", year=2020, value=2)),
-        # 한쪽이 실패
         _split(ok(region="서울", year=2020, value=1), {"status": "missing_data"}),
     ],
 )
@@ -453,7 +447,7 @@ def test_split_that_stays_out_of_reports(result):
 
 
 def test_two_indicators_are_one_figure_each():
-    """'2020년 서울 출생아 수랑 1인 가구 수': 두 지표를 다 답하면 지표마다 figure (11/29 R11)"""
+    """두 지표를 답하면 지표마다 대표 수치를 하나씩 만든다."""
     births = ok(indicator="출생아 수", unit="명", region="서울특별시", year=2020, value=47445)
     homes = ok(region="서울특별시", year=2020, value=1390701, tbl_id="DT_HOME")
     figs = figure.figures_of(_split(births, homes, by="indicator"))
@@ -480,9 +474,7 @@ def test_indicator_split_by_sex_inside_is_merged_per_indicator():
 @pytest.mark.parametrize(
     "result",
     [
-        # 한 지표라도 figure 를 못 만들면 담지 않는다
         _split(ok(indicator="출생아 수", value=1, year=2025), {"status": "ok"}, by="indicator"),
-        # 교집합: 결론이 값 목록에 없다
         _split(
             ok(indicator="고령인구 비율", ranking=[{"region": "전남", "value": 1, "rank": 1}]),
             ok(indicator="1인가구 비율", ranking=[{"region": "전남", "value": 2, "rank": 1}]),
@@ -514,7 +506,7 @@ def test_why_not(res, why):
 
 
 def test_trend_by_sex_is_one_figure_per_sex():
-    """남녀로 나눈 추이 · 지역별 값: 지표는 같아도 성별로 가를 수 있다"""
+    """남녀로 나눈 추이 · 지역별 값: 지표는 같아도 성별로 가를 수 있다."""
 
     def trend(sex, *values):
         series = [{"year": 2020 + i, "value": v} for i, v in enumerate(values)]

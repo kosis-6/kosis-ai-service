@@ -1,5 +1,3 @@
-"""대화 조건과 차트 보기, 세션 저장 및 대화 이력을 관리한다."""
-
 from __future__ import annotations
 
 import contextlib
@@ -123,13 +121,13 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
         "summary": res.get("summary"),
     }
     if split_by := (res.get("result") or {}).get("split_by"):
-        last["split_by"] = split_by  # 그림 바꾸기 안내가 값이 여럿인 답을 알게 (redraw)
+        last["split_by"] = split_by
     if shown := display.rows(res.get("result") or {}):
         last["display_rows"] = shown
         if original_answer := res.get("display_base"):
             last["display_base"] = original_answer
     if ranked := turn_region_changes.ranked_regions(res.get("result") or {}):
-        last["ranked"] = ranked  # 순위 뒤 '거기는?'이 가리키는 1위 지역 (공동 1위면 모두)
+        last["ranked"] = ranked
     answered = [*(prev.get("answered") or [])]
     if entry := turn_summary.answered_entry(res, turn_summary.answer_line(last)):
         answered.append(entry)
@@ -151,8 +149,10 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
 
 def _kept_report_agent(prev: dict) -> dict:
     """보고서 에이전트 · 제안 상태(제안했음 · 거절함 · 본 지표 · 보고서 번호)는 다음 답에도 옮긴다.
-    답변 불가 · 표 안내처럼 보고서에 못 담는 답 뒤에도 남아야 거절한 제안이 다시 뜨지 않는다
-    (담을 수 있는 답은 report_offer.update 가 다시 합쳐 넣는다)"""
+
+    답변 불가 · 표 안내처럼 보고서에 못 담는 답 뒤에도 남아야 거절한 제안이 다시 뜨지 않는다 (담을
+    수 있는 답은 report_offer.update 가 다시 합쳐 넣는다).
+    """
     return {"report_agent": prev["report_agent"]} if prev.get("report_agent") else {}
 
 
@@ -169,7 +169,10 @@ async def _load(session_id: str) -> tuple[dict | None, bool]:
 
 
 def _show_chart_as(state: dict, view: str | None) -> None:
-    """직전 차트를 화면에서 고른 보기로 둔다. 그 차트로 그릴 수 없는 보기는 버린다"""
+    """직전 차트를 화면에서 고른 보기로 둔다.
+
+    그 차트로 그릴 수 없는 보기는 버린다.
+    """
     last = state.get("last") or {}
     if view and (chart := last.get("chart")) and charts.view_fits(chart, view):
         last["chart"] = {**chart, "view": view}
@@ -180,7 +183,6 @@ async def _restore_chart_view(sid: str, state: dict, user_id: int) -> None:
     if not last.get("chart"):
         return
     try:
-        # 차트 보기는 캐시된 대화 상태와 별도로 저장되므로 원본 턴에서 읽는다.
         view = await conversations.chart_view(user_id, sid, state.get("turn_no") or 0, last)
         _show_chart_as(state, view)
     except (SQLAlchemyError, OSError):
@@ -200,8 +202,6 @@ async def _save(
     try:
         async with ask_session.turn_writer(sid, user_id, continuing) as conn:
             if conn is None:
-                # 이어 가는 대화를 답을 만드는 사이 사용자가 지웠다. 그대로 저장하면 같은 ID로
-                # 다시 생겨 지운 대화가 목록에 되살아난다
                 ask_session.logger.info("답을 만드는 사이 지운 대화라 저장하지 않음")
                 return
             turn_no = after.get("turn_no") or 1
@@ -212,21 +212,30 @@ async def _save(
             if user_id is not None and res.get("chart") and last.get("chart") is res["chart"]:
                 last["chart_turn_id"] = turn_id
             await ask_session.save(sid, after, conn)
-            if user_id is not None and listed:  # 보고서 에이전트의 따로 조회는 목록에 남기지 않는다
+            if user_id is not None and listed:
                 await conversations.touch(sid, user_id, question, conn)
         if user_id is not None:
-            res["turn_id"] = turn_id  # 저장이 끝난 로그인 답만 보고서에 담을 수 있다
+            res["turn_id"] = turn_id
     except (SQLAlchemyError, OSError):
-        ask_session.STATE_CACHE.delete(sid)  # 되돌린 저장을 캐시에 남기지 않는다
+        ask_session.STATE_CACHE.delete(sid)
         ask_session.logger.exception("대화 상태 저장 실패")
 
 
 @contextlib.asynccontextmanager
 async def turn_writer(session_id: str, user_id: int | None, continuing: bool):
-    """한 턴의 저장(상태 · 턴 기록 · 대화 목록)을 트랜잭션 하나로 → 연결, 지운 대화면 None.
-    이어 가는 대화는 대화 행을 잠근다(for update). 지우기(conversations.delete)도 대화 행부터
-    지우므로 둘이 겹치면 한쪽이 끝날 때까지 기다린다: 지우기가 먼저면 행이 없어 저장하지 않고,
-    저장이 먼저면 지우기가 새 턴까지 함께 지운다"""
+    """한 턴의 상태, 기록, 대화 목록을 트랜잭션 하나로 저장한다.
+
+    이어 가는 대화는 대화 행을 잠근다. 삭제도 대화 행부터 지우므로 둘이 겹치면 한쪽이 끝날 때까지
+    기다린다.
+
+    Args:
+        session_id: 대화 세션 ID.
+        user_id: 로그인한 사용자 ID.
+        continuing: 이미 있던 대화를 이어 가는지 여부.
+
+    Yields:
+        저장에 쓸 DB 연결. 그사이 지운 대화면 None.
+    """
     from app.core.db import engine
 
     async with engine.begin() as conn:
@@ -245,8 +254,6 @@ async def _conversation_held(conn, session_id: str, user_id: int | None) -> bool
     )
     if held.first():
         return True
-    # 대화 행이 처음부터 없는 대화(첫 턴의 목록 저장이 실패함)는 상태가 남아 있으면 이어 간다.
-    # 지운 대화는 상태도 함께 지워졌다
     state = await conn.execute(
         text("select 1 from app.chat_sessions where session_id = :k"), {"k": _key(session_id)}
     )
@@ -255,7 +262,7 @@ async def _conversation_held(conn, session_id: str, user_id: int | None) -> bool
 
 @contextlib.asynccontextmanager
 async def _within(conn=None):
-    """conn이 있으면 그 트랜잭션 안에서, 없으면 새 트랜잭션으로"""
+    """연결이 있으면 그 트랜잭션 안에서, 없으면 새 트랜잭션으로 실행한다."""
     if conn is not None:
         yield conn
         return
@@ -331,7 +338,11 @@ async def log_turn(
     after: dict,
     conn=None,
 ) -> int | None:
-    """질문 하나를 app.chat_turns에 남기고 그 행의 id를 돌려준다"""
+    """질문 하나를 app.chat_turns에 남긴다.
+
+    Returns:
+        남긴 행의 ID. 남기지 못하면 None.
+    """
     result = res.get("result") or {}
     async with _within(conn) as conn:
         row = await conn.execute(

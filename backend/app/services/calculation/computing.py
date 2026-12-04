@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 
 def _unsplit(indicator, cond):
-    """사전으로 답하지 않고 그 조건으로 나뉜 통계표를 찾는다 (unknown_indicator → 통계표 찾기)"""
+    """사전으로 답하지 않고 그 조건으로 나뉜 통계표를 찾게 한다."""
     return {
         "status": "unknown_indicator",
         "indicator": indicator,
@@ -62,7 +62,7 @@ def basis_note(sp, term):
 
 
 def stage_of(sp, value):
-    """지표 사전의 경계값에 따라 수치가 속한 단계를 반환한다."""
+    """지표 사전의 경계값으로 수치가 속한 단계를 구한다."""
     stages = sorted(sp.get("stages") or [], key=lambda stage: stage["at"])
     if not stages or value is None:
         return None
@@ -139,14 +139,12 @@ def _splits_by_sex(q):
     return True
 
 
-# 묶음(지역마다 다른 연도)으로 답하는 질문: 값을 하나씩 내 나란히 놓는 질문뿐이다
 PAIR_KINDS = ("value", "compare")
 
 
 def compute(q):
     pairs = (q.get("pairs") or []) if q.get("type") in PAIR_KINDS else []
     if len(pairs) > 1:
-        # 묶음마다 지역과 연도가 함께 다르다: 묶음 하나씩 값으로 계산해 나란히
         asked = {k: v for k, v in (q.get("asked") or {}).items() if k != "latest"}
         base = {**q, "pairs": None, "type": "value", "start_year": None, "end_year": None}
         parts = [compute(indicator_values._pair_question(base, pair, asked)) for pair in pairs]
@@ -186,7 +184,6 @@ def compute(q):
             )
     if q.get("split_sex") and _splits_by_sex(q):
         if spec := q.get("dynamic_spec"):
-            # 계산식은 칸을 고를 때 '성별 계'로 적었다
             formula = SEX_TOTAL_CELL.sub(r"\1 남 · 여", spec.get("formula") or "")
             q = {**q, "dynamic_spec": {**spec, "formula": formula}}
         parts = [compute({**q, "sex": s, "split_sex": False}) for s in ("남", "여")]
@@ -280,22 +277,18 @@ def _original_census_value(q, result):
 def _dong_labels():
     try:
         return lookup._dim_labels(substitute.DONG_TABLE, "c1")
-    except Exception as e:  # 표가 아직 적재되지 않음 등
+    except Exception as e:
         logger.warning("읍면동 목록 읽기 실패 → 지역 대안 없음: %s: %s", type(e).__name__, e)
         return []
 
 
 def _substituted(q, result):
-    """답변 불가면 조건 하나를 가장 가까운 것으로 바꿔 한 번 더 계산한다 (대안 답변)"""
+    """답변 불가면 조건 하나를 가장 가까운 것으로 바꿔 한 번 더 계산한다 (대안 답변)."""
     if not get_settings().alternative_answer:
         return result
     if q.get("dynamic_spec"):
-        # 표 경로의 후보 표 하나를 계산하는 중이다: 여기서 바꾸면 다른 후보를 다 보기 전에 그 표
-        # 혼자 조건을 바꿔 '성공'이 된다. 표 경로는 후보를 모두 정확히 계산해 본 뒤 자기 대안
-        # 단계(dynamic_indicator._substituted)로 간다
         return result
     if rest := result.get("rest_regions"):
-        # 여러 지역 중 그해에 없던 지역을 빼고 남은 한 지역 (calc_existing): 그 지역의 값 질문으로
         q = {**q, "regions": rest, "type": "value"}
     swap = substitute.plan(q, result, _dong_labels)
     if swap is None:
@@ -304,7 +297,7 @@ def _substituted(q, result):
     if again.get("status") != "ok" and (
         more := substitute.follow(swap, {**q, **swap.change}, again)
     ):
-        swap = more  # 생긴 해에도 수집 자료가 없으면 자료가 있는 첫해로 (같은 조건을 한 번 더)
+        swap = more
         again = compute({**q, **swap.change, "substituted": True})
     if again.get("status") != "ok":
         flow.add(
@@ -314,15 +307,11 @@ def _substituted(q, result):
     flow.add("대안 답변", "ok", f"{swap.name} {swap.before} → {swap.after}")
     marked = substitute.mark(again, swap)
     if rest:
-        # 뺀 지역 안내(물은 해 기준)와 판정 요약의 '자료 없는 지역'을 바꾼 답에도 남긴다
         absent = [n for n in result.get("notes") or [] if n not in (marked.get("notes") or [])]
         marked["notes"] = [*absent, *(marked.get("notes") or [])]
         marked["absent_regions"] = result.get("absent_regions")
     if (swap.name == "연도" and result.get("status") == "out_of_range") or swap.name == "연령":
-        # 사전 표에 물은 해 · 연령 구간이 없을 뿐, 다른 통계표에는 있을 수 있다.
-        # 대안을 내기 전에 통계표를 먼저 찾는다 (ask_session._table_for_asked_year)
         marked["changed_condition"]["tables_first"] = True
-        # 통계표에서는 물은 조건 그대로 찾는다 (응답의 parsed 에는 바꾼 조건이 덮인다)
         marked["changed_condition"]["asked"] = {k: q.get(k) for k in swap.change}
     return marked
 
@@ -406,8 +395,11 @@ def _calc_error(e: Exception) -> dict:
 
 
 def _together(q, sp, kind, regions, ages, calc, trend) -> dict | None:
-    """묶어 부른 지역을 한 덩어리로 계산한 결과. 묶음이 없거나, 건수 하나의 합계(지역마다의 값을
-    함께 보이는 indicator_values._sum_regions)면 None"""
+    """묶어 부른 지역을 한 덩어리로 계산한 결과.
+
+    묶음이 없거나, 건수 하나의 합계(지역마다의 값을 함께 보이는 indicator_values._sum_regions)면
+    None.
+    """
     units = grouped.units(q, kind, regions)
     if not units or any(q.get(k) for k in ("months", "months_each", "dated_months")):
         return None

@@ -1,6 +1,8 @@
-"""물은 기간의 끝이 연간 자료 끝 해보다 뒤인 추이 (qa._period_tail).
-올해는 월별 합을 따로 한 줄로, 미래는 장래추계가 있으면 추계(실적 아님을 밝힘), 없으면 잘라 낸
-대안으로 답한다. 지난해가 빠졌으면 다른 통계표를 먼저 찾게 표시한다"""
+"""물은 기간의 끝이 연간 자료보다 뒤인 추이를 확인한다.
+
+올해는 월별 합을 따로 한 줄로 적는다. 미래는 장래추계가 있으면 추계로, 없으면 잘라 낸 대안으로
+답한다. 지난해가 빠졌으면 다른 통계표를 먼저 찾게 표시한다.
+"""
 
 from datetime import date
 
@@ -75,21 +77,19 @@ def test_this_year_and_projection_fill_the_tail_without_changing_the_question(mo
     r = _trend(2025)
     qa._period_tail(r, SPEC, "전국", 2024, 2027, "계", None)
 
-    assert "changed_condition" not in r  # 물은 기간을 모두 채웠다: 대안이 아니다
+    assert "changed_condition" not in r
     assert r["this_year"]["label"] == "2026년 1~9월"
-    assert r["projection"]["series"] == [
-        {"year": 2027, "value": 99}
-    ]  # 실적 있는 해 · 올해는 추계를 쓰지 않는다
+    assert r["projection"]["series"] == [{"year": 2027, "value": 99}]
     assert r["lead"].startswith(
         "2026년은 9월까지의 월별 값, 2027년은 아직 실적이 없어 장래인구추계"
     )
-    assert any("실적(110명)과 달라" in n for n in r["notes"])  # 추계의 끝 실적 해 값이 실적과 다름
+    assert any("실적(110명)과 달라" in n for n in r["notes"])
     assert {e["tbl_id"] for e in r["extra_sources"]} == {"DT_MONTHLY", "DT_PROJ"}
 
     lines = qa._body(r)
     assert "- 2026년 1~9월: 90명 (2025년 같은 기간 대비 +10명, +12.5%, 월별 자료)" in lines
     assert "- 2027년: 약 99명 (장래인구추계 중위 추계, 실적 아님)" in lines
-    assert lines[-1].startswith("- 2024년 → 2025년 전체 변화")  # 전체 변화는 연간 실적만
+    assert lines[-1].startswith("- 2024년 → 2025년 전체 변화")
 
 
 def test_future_without_projection_is_cut_as_a_disclosed_change_without_table_search(
@@ -104,7 +104,7 @@ def test_future_without_projection_is_cut_as_a_disclosed_change_without_table_se
     assert (
         cc["name"] == "연도" and cc["to"] == "2024~2026년" and cc["applied"] == {"end_year": 2026}
     )
-    assert "tables_first" not in cc  # 미래 해는 어느 표에도 실적이 없다
+    assert "tables_first" not in cc
     assert r["lead"].startswith(
         "2027~2028년 사망자 수는 아직 오지 않은 해라 자료가 없어 2024~2026년으로"
     )
@@ -118,7 +118,7 @@ def test_missing_past_year_looks_in_other_tables_first(monkeypatch) -> None:
 
     cc = r["changed_condition"]
     assert cc["tables_first"] is True
-    assert cc["asked"] == {"end_year": 2026}  # 미래 해는 빼고 찾는다
+    assert cc["asked"] == {"end_year": 2026}
     assert cc["to"] == "2023~2024년"
 
 
@@ -139,9 +139,7 @@ def test_birth_projection_values_are_people_not_thousands() -> None:
     assert all(v >= 100_000 and v % 1000 == 0 for v in nation["values"].values())
     sido = lookup.projection_values(sp, "부산광역시", 2030, 2031)
     assert sido["tbl_id"] == "DT_1BPB004" and set(sido["values"]) == {2030, 2031}
-    assert (
-        lookup.projection_values(sp, "부산광역시 해운대구", 2030, 2031) is None
-    )  # 시군구 추계 없음
+    assert lookup.projection_values(sp, "부산광역시 해운대구", 2030, 2031) is None
     assert lookup.projection_values(indicators.spec("혼인 건수"), "전국", 2030, 2031) is None
 
 
@@ -155,5 +153,5 @@ def test_year_to_date_compares_with_the_same_months_last_year() -> None:
     assert r["months"] == [1, month] and r["tbl_id"] == src["table"]
     prev = lookup.month_sum(sp, "부산광역시", year - 1, 1, month)["value"]
     assert r["prev_value"] == prev and r["diff"] == r["value"] - prev
-    assert lookup.year_to_date(sp, "부산광역시", year - 1) is None  # 그해 월별이 끝난 해가 아님
-    assert lookup.year_to_date(indicators.spec("총인구"), "전국", year) is None  # 건수 지표 아님
+    assert lookup.year_to_date(sp, "부산광역시", year - 1) is None
+    assert lookup.year_to_date(indicators.spec("총인구"), "전국", year) is None

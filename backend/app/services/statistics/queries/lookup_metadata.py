@@ -95,8 +95,6 @@ def _in(column, tbl_id, dim_no, codes):
 
 @lru_cache
 def _projection(tbl_id):
-    # 사전 지표의 추계 출처(projection_sources)로 적은 표는 catalog 에 추계표 표시가 없어도 추계표다
-    # (장래 인구변동요인 표 등). 추계표는 추계 당시 행정구역 기준이라 지역 유효 연도를 보지 않는다
     if tbl_id in _spec_projection_tables():
         return True
     r = lookup._rows("select is_projection_table from catalog where tbl_id = ?", [tbl_id])
@@ -189,8 +187,13 @@ def _dim_labels_db(tbl_id, dim):
 
 @lru_cache
 def _districts():
-    """시 코드 → 그 시의 일반구 [(코드, 시작 연도, 끝 연도)]. 일반구 코드의 앞 네 자리에 0을 붙이면
-    그 시의 코드다 (장안구 41111 → 수원시 41110, 의창구 48121 → 창원시 48120)"""
+    """시 코드마다 그 시의 일반구와 유효 연도를 모은다.
+
+    일반구 코드의 앞 네 자리에 0을 붙이면 시 코드다(장안구 41111은 수원시 41110).
+
+    Returns:
+        시 코드를 키로, (일반구 코드, 시작 연도, 끝 연도) 목록을 값으로 갖는 dict.
+    """
     try:
         rows = lookup._rows(
             "select region_code, valid_from, valid_to from regions where kind = '일반구'"
@@ -206,7 +209,11 @@ def _districts():
 
 @lru_cache
 def _provinces():
-    """시도 [(코드, 시작 연도, 끝 연도)]"""
+    """시도의 코드와 유효 연도를 읽는다.
+
+    Returns:
+        (코드, 시작 연도, 끝 연도) 목록.
+    """
     try:
         rows = lookup._rows(
             "select region_code, valid_from, valid_to from regions where kind = '시도'"
@@ -237,13 +244,13 @@ def _labels():
     return tuple((r["tbl_id"], r["tbl_nm"], ind_mod._norm(r["label"])) for r in rows)
 
 
-# ---- 캐시 갱신 -----------------------------------------------------------------------------
-
-
-# 표가 다시 적재되면 바뀔 수 있는 캐시 (지표 사전 파일을 읽는 indicators.specs는 해당 없음)
 @lru_cache
 def _month_range(tbl_id, item_ids):
-    """월별 행의 수록 범위 (시점 202501꼴의 최소 · 최대). 없으면 (None, None)"""
+    """월별 행의 수록 범위를 읽는다.
+
+    Returns:
+        202501 꼴의 첫 시점과 마지막 시점. 없으면 (None, None).
+    """
     cond, keys = lookup._in("item_key", tbl_id, 0, item_ids)
     r = lookup._rows(
         "select min(period) as lo, max(period) as hi from stat_value"

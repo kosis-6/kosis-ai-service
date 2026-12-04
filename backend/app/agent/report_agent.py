@@ -1,13 +1,3 @@
-"""보고서 에이전트 (명세서 7장): 보고서에 관한 말을 받아 도구를 골라 가며 처리한다
-
-라우터(report_router, 코드)가 보고서 말만 여기로 보낸다. 통계 질문은 기존 /ask 그대로.
-한 번에 행동 하나를 JSON으로 받는다 (함수 호출 기능에 기대지 않아 HCX · Gemma 둘 다 된다).
-숫자 조회 · 계산 · 검사는 도구(report_tools) 안의 코드가 하고, 에이전트는 고르기만 한다.
-
-상한: 행동 MAX_STEPS 번 · ask_stat 3번 · 전체 TIMEOUT 초. 넘으면 지금까지 한 것을 저장하고 알린다
-잘못된 출력(JSON 아님 · 없는 도구)은 그 사실을 알려 다시 고르게 하고, 두 번 연속이면 되묻는다
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -45,7 +35,7 @@ NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 ACTION = re.compile(r'"action"\s*:\s*"(\w+)"')
 
 
-COUNT = re.compile(r"\d{1,2}\s*(개|번째|가지)")  # 담은 개수 · 순서는 통계 값이 아니다
+COUNT = re.compile(r"\d{1,2}\s*(개|번째|가지)")
 
 
 SELECT_AND_ADD = re.compile(
@@ -75,11 +65,9 @@ NOT_WRITTEN_YET = (
 )
 
 
-# 보고서를 바꾸는 도구: 이번 요청에서 하나라도 성공해야 '처리했어요'라고 답한다
 CHANGES = {"add_item", "remove_item", "reorder", "set_title", "write_report", "revise_text"}
 
 
-# 끝내는 행동의 약속(프롬프트 Output constraints)을 어긴 출력은 한 번 고쳐 쓰게 한다
 REFUSE_REASONS = set(tools.REFUSE_WHY) - {"login"}
 
 
@@ -102,7 +90,6 @@ ASKED_WHICH_REGION = (
 )
 
 
-# HCX 가 refuse 를 why 없이 보낼 때 사용자 말로 이유를 고른다
 REFUSE_HINTS = (
     ("other_talk", re.compile(r"어제|그저께|지난\s*(번|주|대화)|전에\s*본|다른\s*대화")),
     ("numbers", re.compile(r"대충|어림|반올림|처럼\s*(써|적)|숫자를?\s*(바꿔|고쳐|줄여)")),
@@ -110,13 +97,9 @@ REFUSE_HINTS = (
 )
 
 
-# 이 행동이 성공하면 그 요청은 끝낸다 (맞게 담은 뒤 다른 행동을 이어 가지 않게).
-# 보고서를 만들어 달라고 했거나 정정의 빼기 뒤에는 이어 간다
 SMALL_EDITS = {"add_item", "remove_item", "reorder", "set_title"}
 
 
-# 작은 수정마다 그 일을 시키는 말. 한 말에 다른 수정이 함께 있으면('그거 담고 맨 앞으로 옮겨')
-# 첫 수정 뒤에 끝내지 않는다
 EDIT_ASKS = {
     "add_item": re.compile(r"담|넣|추가|포함"),
     "remove_item": tools.ASKS_REMOVE,
@@ -141,9 +124,11 @@ async def _ask(messages: list[dict]) -> dict | None:
 
 
 def read_action(content: str | None) -> dict | None:
-    """행동 JSON 읽기. HCX 가 행동 둘을 한 번에 쓰며 args 를 도구 이름별로 넣고 괄호를 더 닫아
-    action 앞에서 JSON 이 끝날 수 있다: 원문에서 action 을 찾고, args 안에
-    그 행동 이름의 인자가 있으면 그것을 쓴다"""
+    """행동 JSON 읽기.
+
+    HCX 가 행동 둘을 한 번에 쓰며 args 를 도구 이름별로 넣고 괄호를 더 닫아 action 앞에서 JSON 이
+    끝날 수 있다: 원문에서 action 을 찾고, args 안에 그 행동 이름의 인자가 있으면 그것을 쓴다.
+    """
     out = llm_json.loads(content)[0]
     if out is None:
         return None
@@ -164,8 +149,19 @@ def _where_question(where: dict) -> dict:
 
 
 async def _resolve_where(ctx: tools.Ctx, where: dict, choice: str, trace: list[dict]) -> dict:
-    """'기존 보고서에 더하기' → 그 보고서에 담고 다시 만든다. '새 보고서로 만들기' → 담을 답만으로
-    새 보고서를 만든다 (11/29 세진 '다'). 담기 · 만들기는 코드가 한다 (LLM 을 부르지 않는다)"""
+    """기존 보고서에 더할지 새로 만들지 고른 답을 처리한다.
+
+    LLM을 부르지 않고 코드가 담고 만든다.
+
+    Args:
+        ctx: 이번 요청의 도구 상태.
+        where: 되물을 때 저장한 보고서와 담을 답.
+        choice: existing이면 기존 보고서에 담아 다시 만들고, new면 담을 답만으로 새로 만든다.
+        trace: 처리 기록을 담을 dict.
+
+    Returns:
+        처리 결과.
+    """
     tids = [int(t) for t in where.get("turn_ids") or []]
     report_agent_results._rule(ctx, "resolve_where", choice=choice)
     try:
@@ -195,7 +191,9 @@ KEEP_OPTIONS = ["담기", "괜찮아요"]
 
 def _ask_to_keep(ctx: tools.Ctx) -> dict | None:
     """상한에 걸렸을 때: 이번 요청에서 조회했지만 아직 담지 않은 답을 담을지 묻는 끝 (없으면 None).
-    답 번호는 run 이 candidates 로 넘겨, 다음 '담기 · 응'에 다시 조회하지 않고 담는다"""
+
+    답 번호는 run 이 candidates 로 넘겨, 다음 '담기 · 응'에 다시 조회하지 않고 담는다.
+    """
     fresh = [t for t in ctx.new_candidates if t not in ctx.added_now]
     if not fresh:
         return None
@@ -203,12 +201,11 @@ def _ask_to_keep(ctx: tools.Ctx) -> dict | None:
     return {"end": "ask_user", "question": question, "options": KEEP_OPTIONS, "seen": question}
 
 
-# 요청에 섞인 인구 분야 밖 주제 ('서울 아파트 가격까지 넣어서 인구 보고서' → '아파트 가격')
 OUTSIDE_PART = re.compile(rf"(?:[가-힣]+\s+)?[가-힣]*(?:{NOT_POPULATION.pattern})")
 
 
 async def run(question: str, sid: str, state: dict | None, user_id: int | None) -> dict[str, Any]:
-    """보고서 경로의 응답 (AskResponse 모양) + res["report_agent_state"] (다음 요청에 넘길 것)"""
+    """보고서 경로의 응답 (AskResponse 모양) + res["report_agent_state"] (다음 요청에 넘길 것)."""
     saved = agent_state(state)
     base = {
         "status": "report",
@@ -219,7 +216,6 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
         "question": question,
     }
     if user_id is None:
-        # handle(_agent_turn)이 trace.report_agent 를 읽는다. 없으면 KeyError 로 오류 화면이 떴다
         return {
             **base,
             "answer": tools.REFUSE_WHY["login"],
@@ -246,8 +242,6 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
             ctx, "limit", limit=end["limit"], ask_to_keep=bool(_ask_to_keep(ctx))
         )
     if end.get("limit") and (keep := _ask_to_keep(ctx)):
-        # 상한(시간 · 단계)에 걸렸어도 조회한 답이 있으면 담을지 묻고 끝낸다
-        # (빈 보고서를 보라고 하지 않게)
         end = {**keep, "limit": end["limit"]}
     answer, clar = report_agent_results._reply(ctx, end, report_agent_results._changed(trace))
     if end.get("end") in ("ask_user", "finish") and (
@@ -261,8 +255,6 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     elif end.get("error"):
         answer = "보고서를 처리하지 못했어요. 잠시 후 다시 말씀해 주세요."
     elif ctx.written and end.get("end") != "ask_user" and (ctx.report or {}).get("content"):
-        # 이번 요청에서 만든 보고서는 그 글을 답으로 보인다 (코드가 만든 문장이라 숫자 검사에 걸리지
-        # 않는다). 11/29: 만들어 놓고도 LLM 말의 숫자가 걸려 "처리했어요"만 보였다
         from app.services.ask.ask_session import report_text
 
         lead = answer if answer in report_agent_loop.CODE_LEADS else report_agent_loop.WROTE
@@ -270,8 +262,6 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     pending = None
     candidates: list[int] = []
     if end.get("end") == "ask_user":
-        # request: 되묻게 만든 처음 요청. 다음 요청의 말("응" · "서울 1인 가구로")은 이 요청에 대한
-        # 답이라, 이것이 없으면 에이전트가 할 일을 모른 채 다시 묻는다
         first = (saved.get("pending") or {}).get("request") or question
         pending = {
             "request": first,
@@ -304,7 +294,6 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
         "declined": bool(saved.get("declined") or ctx.declined),
         "report_id": (report or {}).get("id") or saved.get("report_id"),
         "last_added": last_added,
-        # 되물었으면 이 요청이 보고서를 만들어 달라는 것이었는지 다음 요청(답)에 넘긴다
         "wants_write": bool(pending and ctx.wants_write),
     }
     return res

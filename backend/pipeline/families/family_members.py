@@ -128,13 +128,20 @@ def class_ids(t: dict[str, Any]) -> list[str]:
 
 
 def age_base(name: str) -> set[str]:
-    """표명 괄호 안의 집계 나이 ('(15세이상,내국인)' → {'15세이상'})"""
+    """표명 괄호 안의 집계 나이를 찾는다.
+
+    Returns:
+        집계 나이 집합('(15세이상,내국인)'이면 {'15세이상'}).
+    """
     inside = " ".join(re.findall(r"\(([^()]*)\)", name))
     return {re.sub(r"\s", "", a) for a in build_families.AGE_BASE.findall(inside)}
 
 
 def census_2020_id(t: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> str | None:
-    """2025년 표본 표의 2020년판. 나누는 축의 수나 집계 나이가 바뀐 표는 다른 표로 둔다"""
+    """2025년 표본 표의 2020년판.
+
+    나누는 축의 수나 집계 나이가 바뀐 표는 다른 표로 둔다.
+    """
     m = build_families.CENSUS_2025_ID.fullmatch(t["tbl_id"])
     old = by_id.get(f"{m[1]}20{m[2]}") if m else None
     if (

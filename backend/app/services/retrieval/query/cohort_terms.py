@@ -28,7 +28,7 @@ def entry_cohort_years(question: str) -> set[int]:
 
 
 def cohort_years(question: str) -> set[int]:
-    """'입국연도가 2024년', '2024년에 입국한'처럼 분류 값으로 말한 연도"""
+    """'입국연도가 2024년', '2024년에 입국한'처럼 분류 값으로 말한 연도."""
     return {int(y) for _, y in COHORT_YEAR.findall(question)} | {
         int(y) for y in ENTRY_COHORT_EVENT.findall(question)
     }

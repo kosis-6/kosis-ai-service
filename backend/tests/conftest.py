@@ -14,7 +14,6 @@ from app.services.observability import admin_audit
 from app.services.retrieval import llm_pick
 from app.services.statistics import indicators, population_latest
 
-# 표 검토 '주제 없음'의 사유 분류(LLM) 원래 함수: 그 동작을 보는 테스트만 다시 쓴다
 REAL_CONDITION_ONLY = llm_pick._condition_only
 REAL_LEFTOVER = rephrase._leftover
 REAL_RESOLVE = indicators.resolve_region
@@ -72,8 +71,10 @@ def has_stats_data() -> bool:
 
 @pytest.fixture(autouse=True)
 def region_names_without_data(has_stats_data: bool, monkeypatch: pytest.MonkeyPatch) -> None:
-    """통계 데이터가 없는 DB(CI)에서는 질문의 지역을 시도 이름으로만 찾는다. 지역 자료를 읽어야
-    하는 테스트는 needs_data 몫"""
+    """통계 데이터가 없는 DB(CI)에서는 질문의 지역을 시도 이름으로만 찾는다.
+
+    지역 자료를 읽어야 하는 테스트는 needs_data 몫.
+    """
     if not has_stats_data:
         monkeypatch.setattr(indicators, "_region_names", lambda: PROVINCE_NAMES)
         monkeypatch.setattr(indicators, "resolve_region", resolve_without_data)
@@ -81,15 +82,19 @@ def region_names_without_data(has_stats_data: bool, monkeypatch: pytest.MonkeyPa
 
 @pytest.fixture(autouse=True)
 def no_gemma_server(monkeypatch: pytest.MonkeyPatch) -> None:
-    """개발 .env 의 Gemma 주소로 실제 서버를 부르지 않는다 (답 판정 · 재계획 · 표 검토가 서버가
-    켜졌는지에 따라 결과가 달라진다). Gemma 경로를 보는 테스트는 주소를 직접 넣는다"""
+    """개발용 .env의 Gemma 서버를 테스트에서 부르지 않는다.
+
+    서버가 켜졌는지에 따라 결과가 달라지지 않게 한다. Gemma 경로를 보는 테스트는 주소를 직접 넣는다.
+    """
     monkeypatch.setattr(search_llm.get_settings(), "gemma_base_url", "", raising=False)
 
 
 @pytest.fixture(autouse=True)
 def no_review_reason_llm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """표 검토가 '주제 없음'이라 할 때 그 이유를 거절 사유 분류기(LLM)로 다시 보지 않는다
-    (네트워크 없이 지금처럼 범위 밖). 그 동작은 real_condition_only 를 쓰는 테스트 몫"""
+    """표 검토의 거절 사유를 LLM으로 다시 분류하지 않는다.
+
+    분류를 보는 테스트는 real_condition_only를 쓴다.
+    """
 
     async def no_reason(question, parsed):
         return None
@@ -114,7 +119,10 @@ def no_cell_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_composite_gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    """복합 판별(Gemma)은 테스트에서 늘 '단순' (네트워크 없이). 복합 경로는 test_composite 몫"""
+    """복합 판별(Gemma)은 테스트에서 늘 '단순' (네트워크 없이).
+
+    복합 경로는 test_composite 몫.
+    """
     from app.services.calculation import composite
 
     async def gate(question):
@@ -125,8 +133,7 @@ def no_composite_gate(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_talk_split_llm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """대화 정리 말 나누기(LLM)는 테스트에서 부르지 않는다 (None → 예전 정규식 규칙). 나누기 경로는
-    test_ask_session 의 talk_split 테스트가 직접 바꿔 본다"""
+    """대화 정리 말 나누기를 LLM 없이 정규식 규칙으로 처리한다."""
     from app.services.ask import ask_session
 
     async def split(question, trace):
@@ -138,7 +145,9 @@ def no_talk_split_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def no_rephrase_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     """질문 풀어 쓰기(LLM)는 테스트에서 부르지 않는다: 모든 말을 분명한 질문으로 보고 그대로 쓴다.
-    그 동작은 real_rephrase 를 쓰는 테스트 몫"""
+
+    그 동작은 real_rephrase 를 쓰는 테스트 몫.
+    """
     monkeypatch.setattr(rephrase, "_leftover", lambda question: ([], True))
 
 
@@ -149,7 +158,7 @@ def real_rephrase(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_dict_meaning_llm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """사전 지름길의 뜻 대조(Gemma)는 테스트에서 늘 '같음' (네트워크 없이)"""
+    """사전 지름길의 뜻 대조(Gemma)는 테스트에서 늘 '같음' (네트워크 없이)."""
     from app.services.table_binding import dict_binding
 
     async def same(question, understanding, spec):
@@ -196,7 +205,7 @@ def ask_sessions(monkeypatch: pytest.MonkeyPatch) -> dict:
 
 
 class NoDb:
-    """turn_writer 가 넘기는 연결 대신: 대화 목록 저장(conversations.touch)은 하지 않는다"""
+    """turn_writer 가 넘기는 연결 대신: 대화 목록 저장(conversations.touch)은 하지 않는다."""
 
     async def execute(self, *args, **kwargs):
         return None
@@ -204,7 +213,9 @@ class NoDb:
 
 def memory_turn_writer(sessions: dict):
     """한 턴 저장을 메모리로 (ask_session.turn_writer).
-    이어 가는 대화인데 상태가 없으면 지운 대화다"""
+
+    이어 가는 대화인데 상태가 없으면 지운 대화다.
+    """
 
     @contextlib.asynccontextmanager
     async def writer(session_id, user_id, continuing):

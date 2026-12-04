@@ -1,4 +1,4 @@
-"""개발셋 정답과 응답에서 수치·순위를 추출해 비교한다."""
+"""개발셋 정답과 응답에서 수치와 순위를 추출해 비교한다."""
 
 import re
 from dataclasses import dataclass
@@ -25,7 +25,7 @@ class Num:
     tol: float
     end: int
     raw: str
-    date: bool = False  # '2025년' · '12월' · '12월 31일'의 31: 값과 견주지 않는다 (find_number)
+    date: bool = False
 
 
 def _decimals(text: str) -> int:
@@ -33,13 +33,15 @@ def _decimals(text: str) -> int:
 
 
 def _is_date(raw: str, before: str, after: str) -> bool:
-    """'2025년' · '12월' · '12월 31일'의 31 같은 날짜 숫자. 값과 견주면 '12월 31일 기준'의 12가
-    정답 12.0과 맞아 버린다 (12/01: 총인구로 답했는데 인구이동률 12.0%로 채점).
-    '일'은 '월' 바로 뒤일 때만 날짜다: '12일'만 있으면 기간 값이다"""
+    """숫자가 날짜인지 본다('2025년', '12월', '12월 31일'의 31).
+
+    값과 견주면 '12월 31일 기준'의 12가 정답 12.0과 맞아 버린다. '일'은 '월' 바로 뒤일 때만 날짜로
+    보고, '12일'만 있으면 기간 값으로 본다.
+    """
     if not re.fullmatch(r"\d+", raw):
         return False
     n = int(raw)
-    to = r"\s*[~∼-]\s*\d+\s*"  # '2021~2025년' · '1~8월'의 앞 숫자도 날짜다
+    to = r"\s*[~∼-]\s*\d+\s*"
     return bool(
         (1900 <= n <= 2099 and re.match(rf"(?:{to})?년", after.lstrip()))
         or (1 <= n <= 12 and re.match(rf"(?:{to})?월", after.lstrip()))
@@ -48,7 +50,7 @@ def _is_date(raw: str, before: str, after: str) -> bool:
 
 
 def numbers(text: str) -> list[Num]:
-    blank = lambda m: " " * len(m.group(0))  # noqa: E731  (위치를 원문과 맞춘다)
+    blank = lambda m: " " * len(m.group(0))  # noqa: E731
     clean = TABLE_ID.sub(blank, URL.sub(blank, text))
     out = []
     for m in NUMBER.finditer(clean):
@@ -67,7 +69,10 @@ def numbers(text: str) -> list[Num]:
 
 
 def _values_first(nums: list[Num]) -> list[Num]:
-    """날짜가 아닌 숫자. 없으면 (정답 자체가 '2015년' · '1월'이면) 날짜 숫자"""
+    """날짜가 아닌 숫자를 고른다.
+
+    정답 자체가 '2015년'이나 '1월'이라 그런 숫자가 없으면 날짜 숫자를 준다.
+    """
     return [n for n in nums if not n.date] or nums
 
 
@@ -84,7 +89,7 @@ class Expect:
     label: str
     num: Num
     percent_point: bool = False
-    unit: str | None = None  # 숫자 바로 뒤에 있어야 하는 단위 ('배': 3.48%를 3.48배로 보지 않게)
+    unit: str | None = None
 
 
 def _first(pattern: str, text: str) -> Num | None:
@@ -237,14 +242,19 @@ ASKS_DIFF = re.compile(r"차이|얼마나|어느\s*쪽|누가|더\s*(많|적|높
 
 
 def only_ratio_asked(question: str) -> bool:
-    """'A가 B의 몇 배야?'처럼 배수만 물은 비교 질문. 골든셋 정답 칸의 '차이'는 참고 값이라
-    요구하지 않는다 (12/01: 3.48배를 맞게 답했는데 차이가 없다고 오답)"""
+    """'A가 B의 몇 배야?'처럼 배수만 물은 비교 질문인지 본다.
+
+    이때 골든셋 정답 칸의 '차이'는 참고 값이라 요구하지 않는다.
+    """
     return bool(ASKS_RATIO.search(question)) and not ASKS_DIFF.search(question)
 
 
 def alternative_numbers(answer: str) -> list[Expect]:
-    """질문 종류가 없는 대안 답변: 첫 줄의 숫자를 모두 맞혀야 한다 (괄호 안 계산 근거는 뺌).
-    예) '미혼모 20,074명, 등록외국인 1,604,920명' → 둘 다, '50.8% (11,837,472명 / …)' → 50.8%"""
+    """질문 종류가 없는 대안 답변에서 맞혀야 할 첫 줄의 숫자를 뽑는다.
+
+    괄호 안의 계산 근거는 뺀다. '미혼모 20,074명, 등록외국인 1,604,920명'은 둘 다, '50.8%
+    (11,837,472명 / …)'는 50.8%다.
+    """
     text = re.sub(r"\([^)]*\)", "", answer.split("\n")[0])
     return [Expect(f"값{i + 1}", n) for i, n in enumerate(_values_first(numbers(text)))]
 

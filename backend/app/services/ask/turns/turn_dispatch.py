@@ -1,5 +1,3 @@
-"""되묻기 응답을 처리하고 새 질문과 이어 묻기를 나눈다."""
-
 from __future__ import annotations
 
 import asyncio
@@ -160,7 +158,6 @@ async def _turn(
         res = table_guide.tables_answer(found)
         res["request_type"] = turn_request_kinds.REPLY
         if table_guide.waiting_choice(found) and (pending or {}).get("original_question"):
-            # 한 번 더 되묻는다: 다음에 고르면 원래 질문으로 계산한다
             res["question"], res["parsed"] = pending["original_question"], pending["parsed"]
         return res, {}, None
     if pending and pending.get("missing") == "year":
@@ -270,8 +267,6 @@ async def _turn(
         and ((state or {}).get("last") or {}).get("answer")
         and (shape := chart_views.chart_request(question))
     ):
-        # 그림만 바꾸는 말은 직전 답만 있으면 된다 (바꿀 조건이 필요 없다). 이어 갈 조건이 없는
-        # 답(조건 유형 other) 뒤의 '표로 줘'도 새 질문이 아니다
         last = state["last"]
         chart, text = chart_views.redraw(
             last.get("chart"), shape, last.get("status"), last.get("split_by")

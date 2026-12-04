@@ -70,8 +70,11 @@ def test_class_pick_replaces_total_and_ranks() -> None:
 
 
 def test_class_pick_for_a_topic_word_is_the_whole_table() -> None:
-    """나눠 볼 분류는 '무엇별'로 물은 분류 말(class=)뿐이다. 대상 말('인구')을 분류 전체에 이으면
-    그 분류의 칸끼리 견주는 답이 된다 ('A가 B보다 많습니다'): 표 전체의 말로 본다"""
+    """나눠 볼 분류는 '무엇별'로 물은 분류 말(class=)뿐이다.
+
+    대상 말('인구')을 분류 전체에 이으면 그 분류의 칸끼리 견주는 답이 된다 ('A가 B보다 많습니다'):
+    표 전체의 말로 본다.
+    """
     b = Binding("DT_Z", unbound=[Unbound("topic", "인구", "질문의 말과 맞는 칸이 없음")])
     conds = recell.conditions(b, FOREIGNER, None)
     raw = {"picks": [_pick(1, prompt.CLASS, 0, broader=True)]}
@@ -90,7 +93,6 @@ def test_broader_cell_is_allowed_with_a_notice() -> None:
     assert fix.notice == (
         "질문의 '농업'은(는) 표에 따로 없어 '농림어업종사자 혼인' 기준으로 답했습니다"
     )
-    # 넓은 칸으로 답한 것은 따로 남겨, 판정이 밝힌 대안으로 본다
     assert fix.broad == [("농업", "농림어업종사자 혼인")]
 
 
@@ -163,7 +165,7 @@ def test_class_pick_with_rank_words_ranks() -> None:
     plan = binding.retry_plan(b, "불법체류 외국인 국적 1, 2, 3위 알려줘", {"type": "value"})
     assert plan.multi[2] == "rank"
     plan = binding.retry_plan(b, "국적별로 보여줘", {"type": "value"})
-    assert plan.multi[2] == "list"  # 11/30 S-40: 비교 말이 없으면 목록 (가장 큰 칸 vs 작은 칸 아님)
+    assert plan.multi[2] == "list"
     plan = binding.retry_plan(b, "국적별 차이 보여줘", {"type": "value"})
     assert plan.multi[2] == "compare"
 
@@ -196,8 +198,7 @@ PET = [
 
 @pytest.mark.parametrize("topic_first", [False, True])
 def test_topic_cell_clashing_with_item_cells_is_dropped(topic_first: bool) -> None:
-    """'강아지나 고양이 키우는 집': item 둘이 같은 분류에서 칸을 정하면, 같이 온 topic 칸
-    ('반려동물보유가구-계')은 버리고 item 칸으로 잇는다 (전에는 topic 이 부딪혀 다 버려졌다)"""
+    """항목 조건의 칸과 부딪치는 주제 조건의 칸은 버린다."""
     conds = [
         Unbound("item", "강아지", "맞는 칸 없음"),
         Unbound("item", "고양이", "맞는 칸 없음"),
@@ -217,9 +218,7 @@ def test_topic_cell_clashing_with_item_cells_is_dropped(topic_first: bool) -> No
 
 
 def test_topic_yields_to_item_cells_bound_by_their_words() -> None:
-    """item(강아지 · 고양이)이 글자로 이미 칸을 정했고 topic 만 뜻으로 이으려 하면, topic 칸
-    ('반려동물보유가구-계')은 버리고 item 칸 그대로 잇는다 (전에는 recell 이 이은 item 만 봐서
-    부딪혀 다 버려졌다)"""
+    """글자로 이은 항목 칸이 있으면 부딪치는 주제 칸을 버린다."""
     topic = Unbound("topic", "반려동물 양육 가구 수", "질문의 말과 맞는 칸이 없음")
     words = [
         Bound("item", "강아지", "value", 0, ["T31", "T40"], ["단일-개", "복합-개+고양이"]),

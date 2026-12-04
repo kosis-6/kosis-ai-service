@@ -1,11 +1,7 @@
-"""답의 대표 수치 (figure): 여러 모양의 result를 한 가지 형식으로 바꾼다
+"""질문 유형마다 다른 result를 대표 수치(figure) 한 가지 형식으로 바꾼다.
 
-result는 질문 유형마다 모양이 다르다 (value / series / values / ranking / parts / members / split).
-화면의 수치 강조 · 계산 근거 표시 · 보고서에 담기는 이 함수가 만든 figure 하나만 읽는다.
-답 문장이나 계산은 바꾸지 않는다: result에 이미 있는 값만 옮긴다.
-
-  figure_of(result, parsed)   result → figure (수치로 답하지 못했거나 묶음 질문이면 None)
-  reportable(res)             보고서에 담을 수 있는 답인가 (명세서 2.4)
+화면의 수치 강조, 계산 근거 표시, 보고서 담기는 여기서 만든 figure만 읽는다. 새로 계산하지 않고
+result에 이미 있는 값만 옮긴다.
 """
 
 import re
@@ -41,7 +37,7 @@ def _ages(parsed: dict | None) -> str | None:
 
 
 def is_projection(r: dict) -> bool:
-    """결과만 보고 추계값인지 판단한다 (DB 조회 없음)"""
+    """결과만 보고 추계값인지 판단한다 (DB 조회 없음)."""
     if isinstance(r.get("is_projection"), bool):
         return r["is_projection"]
     if r.get("scenario") or r.get("future_after"):
@@ -52,7 +48,7 @@ def is_projection(r: dict) -> bool:
 def _region(r: dict, rows: list[dict]) -> str | None:
     if r.get("region"):
         return str(r["region"])
-    if r.get("level"):  # 순위: "시도", "서울특별시 시군구"
+    if r.get("level"):
         return str(r["level"])
     names = [x["label"] for x in rows]
     return ", ".join(names) or None
@@ -64,8 +60,7 @@ def _operands(r: dict) -> list[dict]:
             "label": str(o.get("label") or ""),
             "value": o.get("value"),
             "unit": str(o.get("unit") or ""),
-            "conditions": None,  # 단계 2: 각 값의 지역 · 연도 · 모집단
-            # 두 표를 엮은 계산은 값마다 자기 표가 있다. 없으면(한 표의 두 칸) 결과의 표
+            "conditions": None,
             "tbl_id": o.get("tbl_id") or r.get("tbl_id"),
         }
         for o in r.get("operands") or []
@@ -85,7 +80,9 @@ def _value_kind(r: dict) -> str:
 
 def _cells(r: dict) -> tuple[str, Any, list[dict], dict | None] | None:
     """한 분류의 칸끼리 견준 답(연령대 순위 · 남녀 비교 · 응답 비율): 칸마다 한 줄.
-    답의 대표 값은 1위 칸의 값이나 두 칸의 차이라, 그대로 두면 지표 전체의 값처럼 읽힌다"""
+
+    답의 대표 값은 1위 칸의 값이나 두 칸의 차이라, 그대로 두면 지표 전체의 값처럼 읽힌다.
+    """
     op = r.get("parts_op") or {}
     cells = [c for c in r["categories"] if c.get("value") is not None]
     if len(cells) < 2 or any("values" in c for c in r["categories"]):
@@ -99,7 +96,11 @@ def _cells(r: dict) -> tuple[str, Any, list[dict], dict | None] | None:
 
 
 def _shape(r: dict) -> tuple[str, Any, list[dict], dict | None] | None:
-    """(kind, 대표 값, rows, change). 모르는 모양이면 None"""
+    """결과의 모양에서 대표 수치를 읽는다.
+
+    Returns:
+        (kind, 대표 값, rows, change). 모르는 모양이면 None.
+    """
     if r.get("categories") and (r.get("parts_op") or {}).get("op") in ("rank", "list", "compare"):
         return _cells(r)
     if r.get("series"):
@@ -109,7 +110,6 @@ def _shape(r: dict) -> tuple[str, Any, list[dict], dict | None] | None:
         rows = [{"label": v["region"], "value": v.get("value")} for v in r["values"]]
         return "compare", None, rows, None
     if r.get("ranking") and r.get("filtered"):
-        # 조건 거르기 결과: 조건을 만족한 지역 목록이지 순위가 아니다
         rows = [{"label": v["region"], "value": v.get("value")} for v in r["ranking"]]
         return "compare", None, rows, None
     if r.get("ranking"):
@@ -139,9 +139,11 @@ AGE_SAID = re.compile(r"\d+\s*세|세\s*이상|세\s*미만|고령|노인|청년
 def name_of(
     period: str | None, region: str | None, sex: str | None, ages: str | None, indicator: str
 ) -> str:
-    """'2020년 서울특별시 여성 1인 가구 수': 성별 · 연령도 이름에 넣는다. 이름이 같으면 보고서
-    비교 검사가 같은 지표로 보고 한계 문구를 '같은 이름 · 같은 이름'으로 적었다 (11/29 R01-T4).
-    지표 이름에 이미 있으면('1인 가구 중 여자 비율', '65세 이상 인구') 다시 붙이지 않는다"""
+    """기간, 지역, 성별, 연령, 지표를 이어 수치 이름을 만든다.
+
+    이름이 같으면 보고서 비교가 같은 지표로 보므로 성별과 연령도 넣는다. 지표 이름에 이미 있는 말은
+    다시 붙이지 않는다.
+    """
     who = []
     if sex and not SEX_SAID.search(indicator):
         who.append(SEX_WORD.get(sex, sex))
@@ -157,7 +159,7 @@ def _leaves(r: dict) -> list[dict]:
 
 
 def _leaf_label(r: dict) -> dict[str, str | None]:
-    """묶음의 한 값을 가르는 조건: 지역 · 성별 · 월 · 시점"""
+    """묶음의 한 값을 가르는 조건: 지역 · 성별 · 월 · 시점."""
     sex = r.get("sex")
     return {
         "region": str(r["region"]) if r.get("region") else None,
@@ -168,9 +170,11 @@ def _leaf_label(r: dict) -> dict[str, str | None]:
 
 
 def _merged(r: dict) -> dict | None:
-    """지표 하나를 지역 · 성별 · 월로 나눈 묶음 → 값마다 한 줄인 결과 하나.
-    지역 비교처럼 figure 하나에 줄(rows)로 담는다. 지표가 여럿이거나, 값마다 추이 · 비교처럼
-    여러 줄이거나, 무엇으로 나눴는지 가를 수 없으면 None (보고서에 담지 않는다)"""
+    """지표 하나를 지역, 성별, 월로 나눈 묶음을 값마다 한 줄인 결과로 합친다.
+
+    Returns:
+        합친 결과. 지표가 여럿이거나, 값마다 여러 줄이거나, 나눈 기준을 알 수 없으면 None.
+    """
     leaves = _leaves(r)
     if len(leaves) < 2 or any(x.get("status") != "ok" for x in leaves):
         return None
@@ -233,7 +237,7 @@ def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
         "period": period,
         "sex": None if sex in (None, "계") else str(sex),
         "ages": _ages(parsed),
-        "population": None,  # 단계 2: 표의 집계 대상
+        "population": None,
     }
     indicator = str(r.get("subject") or r.get("indicator") or "")
     label = name_of(period, conditions["region"], conditions["sex"], conditions["ages"], indicator)
@@ -252,16 +256,17 @@ def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
         "rows": rows,
         "change": change,
         "tbl_ids": list(dict.fromkeys(tbl_ids)),
-        # 줄이 지역이 아니라 표의 칸일 때 그 분류 ('연령대' · '국적')
         **({"axis": axis} if (axis := (r.get("parts_op") or {}).get("axis")) and rows else {}),
     }
 
 
 def figures_of(result: dict | None, parsed: dict | None = None) -> list[dict] | None:
-    """답의 대표 수치 목록. 지표 하나면 [figure], 지표 여럿을 함께 물은 묶음이면 지표마다,
-    남녀로 나눈 추이 · 지역별 값 · 연령대별 인구면 성별마다 하나.
-    한 지표라도 figure 를 만들지 못하면 None (일부만 담지 않는다). 교집합 답은 결론('둘 다 상위
-    3곳인 곳')이 figure 에 없어 담지 않는다"""
+    """답의 대표 수치 목록.
+
+    지표 하나면 [figure], 지표 여럿을 함께 물은 묶음이면 지표마다, 남녀로 나눈 추이 · 지역별 값 ·
+    연령대별 인구면 성별마다 하나. 한 지표라도 figure 를 만들지 못하면 None (일부만 담지 않는다).
+    교집합 답은 결론('둘 다 상위 3곳인 곳')이 figure 에 없어 담지 않는다.
+    """
     r = result or {}
     if (single := figure_of(r, parsed)) is not None:
         return [single]
@@ -273,13 +278,16 @@ def figures_of(result: dict | None, parsed: dict | None = None) -> list[dict] | 
     if len(figs) < 2 or any(f is None for f in figs):
         return None
     names = [(f["indicator"], f["conditions"]["sex"]) for f in figs if f]
-    if len(set(names)) < len(names):  # 같은 지표를 가를 수 없는 묶음 (연령 구간 등)
+    if len(set(names)) < len(names):
         return None
     return [f for f in figs if f]
 
 
 def figures(res: dict | None) -> list[dict]:
-    """응답 · 담은 snapshot 의 대표 수치들. figures 가 없던 기록은 figure 하나"""
+    """응답이나 담은 snapshot의 대표 수치들을 준다.
+
+    figures가 없는 기록은 figure 하나를 쓴다.
+    """
     res = res or {}
     if res.get("figures"):
         return list(res["figures"])
@@ -291,7 +299,10 @@ JOINED = "joined"
 
 
 def why_not(res: dict) -> str | None:
-    """보고서에 담지 못하는 이유 가운데 사용자에게 따로 알릴 것 (reports._turn 이 문구로 바꾼다)"""
+    """보고서에 담지 못하는 이유 가운데 사용자에게 따로 알릴 것을 찾는다.
+
+    reports._turn이 이 이유를 안내 문구로 바꾼다.
+    """
     if res.get("status") != "ok":
         return None
     if res.get("also_missing"):
@@ -304,24 +315,24 @@ def why_not(res: dict) -> str | None:
 def _legacy_judge_ok(res: dict) -> bool:
     """예전 대화에 저장된 판정 기록이 있으면 당시의 보고서 포함 기준을 적용한다."""
     record = (res.get("trace") or {}).get("answer_judge")
-    if not record:  # 판정을 끈 경우 · 판정 대상이 아닌 답
+    if not record:
         return True
-    if record.get("replaced"):  # 다시 계산한 답이 판정을 통과해 처음 답을 바꿨다
+    if record.get("replaced"):
         return True
-    if record.get("overruled"):  # 판정이 건 까닭이 틀렸음을 코드가 확인했다
+    if record.get("overruled"):
         return True
     first = record.get("first") or {}
     return first.get("verdict") == "ok"
 
 
 def reportable(res: dict) -> bool:
-    """보고서에 담을 수 있는 답인가 (명세서 2.4). figure 가 붙은 뒤에 부른다"""
+    """보고서에 담을 수 있는 답인지 본다. figure를 붙인 뒤에 부른다."""
     figs = figures(res)
     if not figs or res.get("status") != "ok":
         return False
     if (res.get("result") or {}).get("reused"):
         return False
-    if res.get("also_missing"):  # 묶음 질문 중 함께 물은 지표를 답하지 못함
+    if res.get("also_missing"):
         return False
     for fig in figs:
         if not fig["tbl_ids"]:

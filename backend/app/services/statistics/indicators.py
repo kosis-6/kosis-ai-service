@@ -43,7 +43,6 @@ HH_BASIS = "주민등록 세대수, 각 연도 12월 31일 기준"
 FOREIGN_TABLE = "DT_1B040A9C"
 
 
-# 분자 · 분모가 주민등록인구 표가 아닌 지표의 그 값이 온 표 (답의 계산 근거 · figure.operands)
 OPERAND_TABLES = {"households": HH_TABLE, "foreigners": FOREIGN_TABLE, "area": AREA_TABLE}
 
 
@@ -71,14 +70,12 @@ PROJ_TABLE = "DT_1BPB002"
 KOSIS_URL = "https://kosis.kr/statHtml/statHtml.do?orgId={org_id}&tblId={tbl_id}"
 
 
-AGE_SHARE = "연령대 인구 비율"  # 연령 구간이 있어야 계산한다 (_get_indicator)
+AGE_SHARE = "연령대 인구 비율"
 
 
 SEX_SHARES = ("여자 인구 비율", "남자 인구 비율")
 
 
-# 질문의 말에서 코드가 정하는 지표. LLM에 이름을 보이면 다른 대상의 비율('1인 가구 중 여성
-# 비율')이나 사람 수('남자 인구')도 이 이름으로 쓴다
 SET_BY_CODE = {AGE_SHARE, *SEX_SHARES}
 
 
@@ -113,7 +110,6 @@ INDICATORS = {
         "calc": lambda c: indicator_result._div(c["old"], c["young"]),
         "projection_c3": "50",
         "meaning": "유소년인구(0~14세) 100명당 65세 이상 인구가 {value}명",
-        # '노인이 아이의 몇 배' 꼴로 물어도 답이 되게 배수(값 ÷ 100)를 함께 적는다
         "times": "65세 이상 인구가 0~14세 인구의 약 {value}배입니다.",
     },
     "생산연령인구 비율": {
@@ -259,7 +255,6 @@ def _norm(text):
     return re.sub(r"\s+", "", str(text))
 
 
-# 두 도를 줄여 나란히 부른 말 ('충청남도와 북도' · '경상남북도' · '전남북' · '충남·북')
 JOIN_WORD = r"\s*(?:와|과|이랑|랑|하고|및|이나|나|대|vs|,|·|/)\s*"
 
 
@@ -276,14 +271,13 @@ SHORT_SIDES = re.compile(
 PROVINCES = {"충": "충청", "전": "전라", "경": "경상"}
 
 
-# 도 이름 없이 부른 '충청' · '충청 인구' ('충청남도' · '충청권' · '충청 지역'은 아니다)
 BARE_CHUNGCHEONG = re.compile(
     r"(?<![가-힣])충청(?=(?:의|은|는|이|가|에서|에)?(?:\s+(?!지역|권)|$|[?.]))"
 )
 
 
 def spell_out_regions(text: str) -> str:
-    """줄여 부른 도 이름을 다 적는다: 뒤 도가 앞 도와 같은 '충청'인 것을 글자만으로는 알 수 없다"""
+    """줄여 부른 도 이름을 다 적는다: 뒤 도가 앞 도와 같은 '충청'인 것을 글자만으로는 알 수 없다."""
 
     def full(m: re.Match) -> str:
         name = m["full"] or m["both"] or PROVINCES[m["short"] or m["abbr"]]

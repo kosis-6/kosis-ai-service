@@ -21,8 +21,12 @@ SPOUSE_SIDE = re.compile(r"(?:외국인\s*)?(아내|남편)")
 
 
 def _spouse_side(question: str, dim_name: str) -> dict | None:
-    """'배우자'를 물었는데 표가 아내 · 남편 한쪽 기준일 때 (DT_1B85B21 외국인 아내의 국적별 이혼):
-    그 쪽으로 답했다는 바꾼 조건. 질문이 아내 · 남편을 직접 말했거나 한쪽 표가 아니면 None"""
+    """'배우자'를 물었는데 한쪽 기준인 표로 답했으면 그 쪽을 밝힌다.
+
+    Returns:
+        아내나 남편 쪽으로 답했다는 바꾼 조건. 질문이 한쪽을 직접 말했거나 한쪽 기준 표가 아니면
+        None.
+    """
     if not SPOUSE_WORD.search(question) or SPOUSE_SIDE.search(question):
         return None
     if not (m := SPOUSE_SIDE.search(dim_name)):
@@ -43,7 +47,7 @@ def _spouse_side(question: str, dim_name: str) -> dict | None:
 
 
 def survey_by_sex(spec: dict | None) -> bool:
-    """조사 문항의 응답 비율을 남 · 여로도 낼 수 있는 계산 방법인가"""
+    """조사 문항의 응답 비율을 남 · 여로도 낼 수 있는 계산 방법인가."""
     return bool(
         spec
         and (spec.get("parts_op") or {}).get("survey")
@@ -52,7 +56,11 @@ def survey_by_sex(spec: dict | None) -> bool:
 
 
 def _survey_sexes(parsed: dict, spec: dict) -> dict:
-    """조사 문항의 남녀 응답 비율을 나란히. 한쪽이라도 값이 없으면 그 결과를 그대로 돌려준다"""
+    """조사 문항의 남녀 응답 비율을 나란히 계산한다.
+
+    Returns:
+        남녀를 함께 담은 결과. 한쪽이라도 값이 없으면 그 결과.
+    """
     both = []
     for sex in ("남", "여"):
         one = dynamic_indicator.parts_answer({**parsed, "sex": sex, "split_sex": False}, spec, "")
@@ -114,7 +122,10 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
 
 
 def _share_answer(parsed: dict, spec: dict, question: str) -> dict:
-    """한 분류를 빠짐없이 나눈 칸마다의 비중 (구성비). 분모는 그 표의 합계 칸이다"""
+    """한 분류를 빠짐없이 나눈 칸마다의 비중 (구성비).
+
+    분모는 그 표의 합계 칸이다.
+    """
     op = spec["parts_op"]
     region = (parsed.get("regions") or ["전국"])[0]
     sex = parsed.get("sex") if parsed.get("sex") in ("남", "여") else "계"
@@ -138,7 +149,7 @@ def _share_answer(parsed: dict, spec: dict, question: str) -> dict:
     if len(parts) < 2:
         return {"status": "missing_data", "answer": "", "result": {"status": "missing_data"}}
     if not all(re.match(r"\s*\d", p["label"]) for p in parts):
-        parts.sort(key=lambda p: -p["count"])  # 차례가 없는 칸은 큰 것부터
+        parts.sort(key=lambda p: -p["count"])
     what = dynamic_schema.axis_label(op.get("dim") or "")
     subject = op["counted"]
     result = {
@@ -171,8 +182,10 @@ def _share_answer(parsed: dict, spec: dict, question: str) -> dict:
 
 def _confirmed_totals(spec: dict, col: str, rows: list[dict], code_of: dict[int, str]) -> list:
     """_nested_totals 가 고른 묶음 합계 가운데 표 전체(모든 지역 · 연도)에서도 합이 맞는 줄.
-    작은 값끼리는 한 곳에서 우연히 합이 맞을 수 있다 ('태국 5 = 중국 3 + 베트남 2').
-    표 전체를 볼 수 없으면(칸만 받은 표) 이 한 곳의 합으로 본다"""
+
+    작은 값끼리는 한 곳에서 우연히 합이 맞을 수 있다 ('태국 5 = 중국 3 + 베트남 2'). 표 전체를 볼 수
+    없으면(칸만 받은 표) 이 한 곳의 합으로 본다.
+    """
     src = spec["sources"][0]
     fixed = {k: v for k, v in (src.get("filters") or {}).items() if k != col}
     item = None if col == "item_id" else src.get("item_id")
@@ -196,8 +209,10 @@ def _confirmed_totals(spec: dict, col: str, rows: list[dict], code_of: dict[int,
 
 async def with_sex_tables(spec: dict, tbl_id: str) -> dict:
     """성별마다 표가 따로인 통계('…(남)' · '…(여)')의 계산 방법에 성별마다 읽을 표를 적는다.
-    성별 칸이 있는 표처럼 남녀 비교와 성별 바꾸기를 같은 칸으로 계산한다.
-    짝이 되는 표나 같은 이름의 칸이 없으면 그대로 둔다"""
+
+    성별 칸이 있는 표처럼 남녀 비교와 성별 바꾸기를 같은 칸으로 계산한다. 짝이 되는 표나 같은 이름의
+    칸이 없으면 그대로 둔다.
+    """
     sources = spec.get("sources") or []
     if len(sources) != 1 or sources[0].get("by_sex") or spec["kind"] not in ("count", "value"):
         return spec
@@ -219,12 +234,16 @@ async def with_sex_tables(spec: dict, tbl_id: str) -> dict:
 
 
 def _same_cells(src: dict, tbl_id: str) -> dict | None:
-    """src가 읽는 칸과 이름이 같은 칸을 다른 표에서. 하나라도 없으면 None"""
+    """이름이 같은 칸을 다른 표에서 찾는다.
+
+    Returns:
+        다른 표에서 읽을 출처. 하나라도 없으면 None.
+    """
     if src["table"] == tbl_id:
         return {}
     here = {d.col: d for d in dynamic_indicator.schema(src["table"])[0]}
     there = {d.col: d for d in dynamic_indicator.schema(tbl_id)[0]}
-    if age := src.get("age_dim"):  # 연령 칸은 물은 연령에 따라 여럿을 더한다: 통째로 같아야 한다
+    if age := src.get("age_dim"):
         if f"{age}_id" not in there or there[f"{age}_id"].codes != here[f"{age}_id"].codes:
             return None
 
@@ -254,7 +273,9 @@ def _same_cells(src: dict, tbl_id: str) -> dict | None:
 
 def _one_sex_table(spec: dict, sex: str) -> dict:
     """한 성별만 센 표('…(여)')의 계산 방법: 성별 칸이 없어도 값이 그 성별의 것임을 남긴다.
-    남기지 않으면 성별을 나누지 못한 전체 값으로 안내된다. 다른 성별에는 쓰지 않는다"""
+
+    남기지 않으면 성별을 나누지 못한 전체 값으로 안내된다. 다른 성별에는 쓰지 않는다.
+    """
     if any(sex in (s.get("by_sex") or {}) for s in spec["sources"]):
         return spec
     sources = [{**s, "by_sex": s.get("by_sex") or {sex: {}}} for s in spec["sources"]]

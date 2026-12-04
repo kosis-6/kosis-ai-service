@@ -28,7 +28,7 @@ NAMES = {
     "prediction_question": "원인·예측·평가 질문",
     "not_statistics": "통계 질문이 아님",
     "chat": "통계 질문이 아님",
-    "not_collected_item": "집계되지 않는 값",  # 공표되지 않고 공표된 값으로 만들 수도 없는 파생값
+    "not_collected_item": "집계되지 않는 값",
 }
 
 EXAMPLES = "예) 2025년 서울 출생아 수 / 최근 5년 부산 인구 추이 / 합계출산율이 가장 높은 시도"
@@ -209,7 +209,6 @@ async def classify(question: str, reason: str) -> dict[str, Any] | None:
     return {
         "code": out["code"],
         "detail": str(out.get("detail") or "").strip()[:120],
-        # 함께 집계한 표가 없는 두 조건을 각각 묻는 질문 (조건마다의 값을 대신 보인다)
         "parts": [str(p).strip()[:60] for p in parts or [] if str(p).strip()][:3],
         "ms": round((time.perf_counter() - start) * 1000),
     }
@@ -269,8 +268,6 @@ async def finalize(res: dict[str, Any], question: str) -> None:
         name = result.get("region")
         where = f" 속한 시군구({result['alternative']})로" if result.get("alternative") else ""
         if "읍면동" in str(top.get("tbl_nm") or ""):
-            # 통계표 찾기가 읍면동 표를 찾았다: '집계되지 않는다'가 아니라 그 표를 안내한다
-            # (읍면동은 지역 목록에 없어 값을 바로 계산하지 못한다)
             text = (
                 f"'{name}' 같은 읍면동 값은 아직 바로 계산하지 못합니다. 아래 통계표에서 확인할 수 "
                 "있습니다."
@@ -284,7 +281,7 @@ async def finalize(res: dict[str, Any], question: str) -> None:
             f"{where or ' 속한 시군구나 시도 이름으로'} 다시 질문해 주세요."
         )
         if where and result.get("also"):
-            text += " " + result["also"]  # 같은 이름의 동이 다른 곳에도 있다
+            text += " " + result["also"]
         _set(res, "no_region_level", text, "읍면동 단위를 물음")
         return
 

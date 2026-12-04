@@ -1,4 +1,4 @@
-"""어느 해인지 묻는 질문: 변화가 가장 컸던 해 · 기준을 넘거나 밑돈 첫 해 · 늘거나 줄기 시작한 해"""
+"""어느 해인지 묻는 질문: 변화가 가장 컸던 해 · 기준을 넘거나 밑돈 첫 해 · 늘거나 줄기 시작한 해."""
 
 import pytest
 
@@ -47,7 +47,7 @@ def trend(values, want):
 
 
 def test_biggest_change_is_by_amount_unless_the_rate_was_asked():
-    values = [1000, 900, 400, 100]  # 준 수는 2022년, 준 비율은 2023년이 가장 크다
+    values = [1000, 900, 400, 100]
     want = {"kind": "change", "down": True}
     assert which_year.found(trend(values, {**want, "rate": False}))["first"]["year"] == 2022
     assert which_year.found(trend(values, {**want, "rate": True}))["first"]["year"] == 2023

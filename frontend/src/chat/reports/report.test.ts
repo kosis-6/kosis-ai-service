@@ -94,7 +94,7 @@ describe("보고서의 새 보기", () => {
         { label: "대구광역시", value: null, values: [null, 0.75] },
       ],
     });
-    expect(svg.match(/<circle /g)).toHaveLength(2); // 값이 빠진 지역은 점이 없다
+    expect(svg.match(/<circle /g)).toHaveLength(2);
     expect(svg).toContain(">서울<");
     expect(svg).not.toContain("NaN");
   });
@@ -121,7 +121,7 @@ describe("보고서의 새 보기", () => {
   it("지도 보기는 지역마다 칠한 지도로 그리고, 값이 없는 지역과 경계 출처를 밝힌다", () => {
     const svg = chartSvg(mapped, { 시도: sido });
     expect(svg.match(/<path /g)).toHaveLength(3);
-    expect(svg).toContain("강원특별자치도: 2 명"); // 예전 이름도 지금 지도의 자리에
+    expect(svg).toContain("강원특별자치도: 2 명");
     expect(svg).toContain("자료 없음");
     expect(svg).toContain("행정경계 출처");
   });

@@ -1,7 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Icon } from "../components/Icon";
 
-// doc: 문서 한 장을 크게 보여 주는 창 (보고서 미리보기)
 type Props = { title: string; narrow?: boolean; doc?: boolean; onClose: () => void; children: ReactNode };
 
 export function Sheet({ title, narrow, doc, onClose, children }: Props) {

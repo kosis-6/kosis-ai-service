@@ -1,5 +1,4 @@
-"""답 갈아 끼우기 (_replace_answer): 앞 단계 기록이 사라지지 않고,
-차트 · 카드 · 세션은 부르는 곳의 뜻대로"""
+"""답을 바꿔도 앞 단계 기록이 남고 차트와 세션 처리가 지정대로인지 확인한다."""
 
 import asyncio
 
@@ -37,7 +36,7 @@ def _old():
 
 
 def test_sub_trace_keeps_earlier_records(cards):
-    """계산 단계가 표마다 따로 만든 기록(sub)을 들고 와도 질문 해석 · replaced 가 남는다"""
+    """계산 단계가 표마다 따로 만든 기록(sub)을 들고 와도 질문 해석 · replaced 가 남는다."""
     res = _old()
     sub = {"dynamic": ["이 표 기록"], "compute_ms": 5, "_partial": "칸"}
     new = {"status": "ok", "answer": "새 답", "result": {"status": "ok"}, "trace": sub}
@@ -45,7 +44,6 @@ def test_sub_trace_keeps_earlier_records(cards):
     t = res["trace"]
     assert t["hcx_raw"] == "{...}" and t["understand_ms"] == 10
     assert t["replaced"] == {"by": "tables"}
-    # 판단에 읽는 키는 새 답의 것만 (옮기지 않는다)
     assert t["dynamic"] == ["이 표 기록"] and t["_partial"] == "칸" and "answer_judge" not in t
     assert t is sub
     assert res["request_type"] == "new" and res["question"] == "물은 말"
@@ -55,7 +53,10 @@ def test_sub_trace_keeps_earlier_records(cards):
 
 
 def test_refusal_trace_keeps_earlier_records(cards):
-    """답변 불가로 바꿔도(새 {refusal} 기록) 앞 기록이 남는다. 세션 · 차트 · 카드는 넣지 않는다"""
+    """답변 불가로 바꿔도(새 {refusal} 기록) 앞 기록이 남는다.
+
+    세션 · 차트 · 카드는 넣지 않는다.
+    """
     res = _old()
     new = {"status": "partial_match", "answer": "못 함", "trace": {"refusal": {"to": "x"}}}
     asyncio.run(s._replace_answer(res, new, "처음 말", chart="never", cards="never"))
@@ -66,7 +67,7 @@ def test_refusal_trace_keeps_earlier_records(cards):
 
 
 def test_given_trace_wins(cards):
-    """trace 를 주면 그것으로 둔다 (표 목록 답)"""
+    """따로 넘긴 처리 기록이 있으면 그것을 쓴다."""
     res = _old()
     keep = res["trace"]
     new = {"status": "tables", "answer": "표", "trace": {}}
@@ -99,7 +100,7 @@ def test_unless_clarify_and_if_ok(cards):
 
 
 def test_axis_rank_replaces_with_cards_and_session(monkeypatch, cards):
-    """분류 순위 답 (_dynamic_instead): 차트 · 카드 · 세션을 붙이고 앞 기록(axis_rank)이 남는다"""
+    """분류 순위 답 (_dynamic_instead): 차트 · 카드 · 세션을 붙이고 앞 기록(axis_rank)이 남는다."""
 
     async def axis_rank(asked, parsed, trace):
         trace["axis_rank"] = {"tbl_id": "T1"}

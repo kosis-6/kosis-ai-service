@@ -34,12 +34,10 @@ target-version = "py312"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.per-file-ignores]
-# 프롬프트 문장은 줄을 나누면 LLM에 보내는 내용이 바뀌므로 길이 제한 제외
 "app/prompts/*.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    # CI(.github/workflows/ci-cd.yml)는 빈 DB로 돌아서 -m "not needs_data"로 뺀다. 로컬에서는 모두 돈다
     "needs_data: 실제 통계 데이터(DB)가 있어야 도는 테스트",
 ]

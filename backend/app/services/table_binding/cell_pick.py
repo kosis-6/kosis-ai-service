@@ -40,7 +40,6 @@ class Picked:
     unsure: list[Group] = field(default_factory=list)
     read_as: list[tuple[str, str]] = field(default_factory=list)
     reason: str = ""
-    # 한 분류의 칸 여럿을 함께 써야 하는 질문 (두 칸의 차이 · 몇 배, 칸들의 합): (분류, 칸 코드들)
     together: tuple[int, list[str]] | None = None
 
     def notice(self) -> str | None:
@@ -134,7 +133,11 @@ MAX_TOGETHER = 8
 
 
 def _together(raw: Any, groups: list[Group]) -> tuple[int, list[str]] | None:
-    """together 응답 → (분류 번호, 칸 코드들). 목록에 있는 서로 다른 칸이 둘 이상일 때만"""
+    """함께 고른 칸 응답을 분류 번호와 칸 코드로 읽는다.
+
+    Returns:
+        (분류 번호, 칸 코드 목록). 목록에 있는 서로 다른 칸이 둘 이상이 아니면 None.
+    """
     if not isinstance(raw, dict) or not isinstance(raw.get("칸"), list):
         return None
     key = str(raw.get("분류") or "").strip()
@@ -195,8 +198,10 @@ RATIO_ASK = re.compile(r"%|퍼센트|비율|비중|몇\s*프로")
 
 
 def _ratio_part(picked: Picked, groups: list[Group], question: str) -> None:
-    """비율을 묻는 질문에서 함께 고른 칸이 '대상 칸 + 그 분류의 합계 칸'이면 대상 칸 하나를 고른
-    것이다: 분모(합계)는 코드가 정한다. 견주거나 더할 칸 묶음으로 두면 계산하지 못하고 버린다"""
+    """비율 질문에서 대상 칸과 합계 칸을 함께 골랐으면 대상 칸만 남긴다.
+
+    분모(합계)는 코드가 정한다. 두 칸을 견주거나 더할 묶음으로 두면 계산하지 못한다.
+    """
     if picked.together is None or not RATIO_ASK.search(question):
         return
     no, codes = picked.together

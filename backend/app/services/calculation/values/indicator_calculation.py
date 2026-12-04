@@ -123,8 +123,6 @@ def calculate_indicator(q):
     if refusal:
         if not (q.get("dynamic_spec") or indicators.spec(ind)) or q.get("unsupported"):
             return indicator_values._limit_result(refusal, None)
-        # 예측은 그 지역(말하지 않았으면 전국)의 지금까지 변화를 대신 보인다. 원인 질문은 지역이
-        # 없으면 지역별 값을 견준다. 미래 연도는 자료가 없으니 자료 마지막 해로 둔다
         if refusal == "prediction_question" and not regions:
             regions = ["전국"]
         kind = "trend" if regions else "rank"
@@ -267,7 +265,6 @@ def calculate_indicator(q):
         months = at.get("months")
         token = None
         if months and lookup.MONTHS.get() is None and not at.get("start_year"):
-            # 인구는 한 시점의 값: 물은 달이면 KOSIS 월별 자료의 그달 말 값으로 계산한다
             token = lookup.MONTHS.set((months[0], months[1]))
         try:
             result = indicator_values._compute_population(
@@ -341,7 +338,6 @@ def calculate_indicator(q):
                 r["notes"] = [note] + r.get("notes", [])
     if result.get("status") == "ok" and (q.get("asked") or {}).get("stage") and sp.get("stages"):
         computing._add_stages(result, sp)
-    # 연령 칸이 없는 표라 연령 말을 빼고 계산했으면(ignore_ages) 연령 안내를 붙이지 않는다
     ages_ignored = bool((q.get("dynamic_spec") or {}).get("ignore_ages"))
     group = None if ages_ignored else q.get("age_group")
     if result.get("status") == "ok" and group and group.get("basis"):
@@ -357,7 +353,7 @@ def calculate_indicator(q):
         (group := q.get("group"))
         and result.get("status") == "ok"
         and "values" in result
-        and "group_members" not in result  # 묶음을 한 덩어리로 견준 값은 만든 지역을 따로 밝힌다
+        and "group_members" not in result
     ):
         names = ", ".join(v["region"] for v in result["values"])
         scope = f"{_josa(group, '은는')} {names} 기준입니다."

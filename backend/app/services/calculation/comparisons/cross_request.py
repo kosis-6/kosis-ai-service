@@ -9,14 +9,12 @@ from app.services.calculation import cross_indicator
 from app.services.language.josa import josa
 from app.services.statistics import indicators
 
-# 기준 수: '100' · '1,000' · '천' · '1천' · '10만' (숫자와 자릿수 말을 섞어 쓴 것까지)
 NUM = r"(?:[\d,]+(?:십|백|천|만)*|(?:십|백|천|만)+)"
 
 
 PER = re.compile(rf"^(?P<n>{NUM})?(?:명|세대|건|가구)?당$")
 
 
-# 'A 인구 100명당 (몇 명)': 분자가 분모 바로 앞에 오고 기준 수가 뒤에 온다
 PER_AFTER = re.compile(rf"^(?P<n>{NUM})(?:명|세대|건|가구)?당")
 
 
@@ -26,7 +24,6 @@ VERSUS = re.compile(r"^(?:의|에)?대비$")
 WITHIN = re.compile(r"^(?:중|중에|가운데|중에서|에서)$")
 
 
-# 'A 중 B 비율' · 'A에서 B가 차지하는 비중' · 'A 중 B가 몇 % 차지해'
 RATE_AFTER = re.compile(
     r"^(?:이|가|은|는)?(?:차지하는|차지한|차지하고있는)?(?:의)?"
     r"(?:비율|비중|퍼센트|몇퍼센트|몇프로|몇%|%)"
@@ -268,7 +265,6 @@ def detect(question: str) -> Cross | None:
     if found := _diff_or_times(a, b, between, after, plus):
         return found
     if not between and not plus and (m := PER_AFTER.match(after)):
-        # '이사한 사람 인구 100명당 몇 명': 앞이 분자, 바로 뒤가 기준(분모)
         scale = _number(m.group("n"))
         if scale <= 0:
             return None
@@ -317,7 +313,6 @@ MARKER = re.compile(rf"^(?P<stem>.*?)(?P<n>{NUM})?(?P<unit>명|세대|가구|건
 NUMBER_TOKEN = re.compile(rf"^{NUM}$")
 
 
-# 'A 중 B가 차지하는 비중'의 '가 차지하는': B 이름이 아니다
 SHARE_VERB = re.compile(r"\s*(?:이|가)?\s*차지하(?:는|고\s*있는)\s*(?=(?:의\s*)?(?:비율|비중)$)")
 
 
@@ -348,7 +343,7 @@ COUNT_PHRASE = re.compile(r"(?:수|인구|가구|건수|건|사람|세대)$")
 
 
 def _number(n: str | None) -> int:
-    """'1천' → 1000, '10만' → 100000, '천' → 1000, '1,000' → 1000"""
+    """'1천', '10만', '1,000' 같은 말을 정수로 바꾼다."""
     if not n:
         return 1
     text = re.sub(r"[\s,]", "", n)
@@ -374,10 +369,11 @@ def _right_phrase(tokens: list[str]) -> str:
 
 
 def _names_ratio(phrase: str) -> bool:
-    """말 전체가 사전의 비율 지표 이름인가 ("혼자 사는 집 비율" → 1인 가구 비율).
-    'A 중 B 비율'에서 A가 사전 지표가 아니고 B 비율이 비율 지표면 B를 떼어 A로 나누지 않는다:
-    "전체 가구 중 혼자 사는 집 비율"을 1인 가구 수 ÷ 가구(총가구, 집단가구 포함)로 나누면
-    지표 정의와 다른 값이 된다. A가 사전 지표면("인구 중 외국인주민 비율") 말한 분모로 나눈다"""
+    """말 전체가 사전의 비율 지표 이름인지 본다.
+
+    "전체 가구 중 혼자 사는 집 비율"을 직접 나누면 지표 정의와 다른 값이 된다. 분모로 말한 것이 사전
+    지표면("인구 중 외국인주민 비율") 말한 분모로 나눈다.
+    """
     spans = indicators.find_in_text(phrase) or []
     if len(spans) != 1:
         return False
@@ -407,8 +403,11 @@ def _side(phrase: str) -> tuple[str | None, str | None]:
 
 
 def _per_base_tail(phrase: str) -> tuple[tuple[str | None, str | None], str] | None:
-    """'이사 다닌 사람 인구' → (분자 쪽, 분모 지표). 마지막 말이 사전 건수 지표(인구 · 사람)이고
-    그 앞말이 센 대상일 때만"""
+    """'이사 다닌 사람 인구' 같은 구절을 분자 쪽과 분모 지표로 나눈다.
+
+    Returns:
+        분자 쪽과 분모 지표. 마지막 말이 사전 건수 지표이고 앞말이 센 대상일 때가 아니면 None.
+    """
     words = phrase.split()
     if len(words) < 2:
         return None
@@ -448,7 +447,6 @@ def detect_partial(question: str, both: bool = False) -> Cross | None:
         left_phrase = _left_phrase(left)
         den_name, den_new = _side(left_phrase)
         if form == "per" and not right_phrase and (split := _per_base_tail(left_phrase)):
-            # '이사 다닌 사람 인구 100명당 몇 명꼴': 뒤에 센 대상이 없으면 기준 앞말이 분자다
             (num_name, num_new), den_name = split
             if num_new:
                 return Cross(num=num_new, den=den_name, scale=scale, form=form, dynamic="num")
@@ -456,8 +454,6 @@ def detect_partial(question: str, both: bool = False) -> Cross | None:
             return Cross(num=num_name, den=den_name, scale=scale, form=form, official=official)
         if form != "per":
             if not den_name and _names_ratio(right_phrase):
-                # "전체 가구 중 1인 가구 비율": 분모가 사전 지표가 아니면 비율 지표 자체를 물은 것.
-                # 분모를 사전 지표로 말하면("인구 중 외국인주민 비율") 그 분모로 나눈다
                 return None
             right_phrase = re.sub(r"\s*(?:의\s*)?(?:비율|비중)$", "", right_phrase).strip()
         num_name, num_new = _side(right_phrase)

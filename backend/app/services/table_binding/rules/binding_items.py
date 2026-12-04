@@ -68,7 +68,6 @@ def _related(word: str, name: str) -> bool:
     return min(len(a), len(b)) / max(len(a), len(b)) >= MIN_OVERLAP
 
 
-# 세대구성 일상어 → 칸 이름 조각 ('부부와 결혼 안 한 형제자매' → '부부+미혼형제자매')
 COMP_HEADS = {
     "부부": "부부",
     "가구주": "가구주",
@@ -111,7 +110,10 @@ COUNT_PEOPLE = re.compile(r"몇\s*명|인구|사람")
 
 
 def _composition_key(question: str) -> tuple[str, str] | None:
-    """질문의 세대구성 표현과 그 칸 이름 조각. 없으면 None"""
+    """질문의 세대구성 표현과 그 칸 이름 조각.
+
+    없으면 None.
+    """
     if m := COMP_PAIR.search(question):
         head = COMP_HEADS[m.group(1)]
         tail = next(key for pat, key in COMP_TAILS if re.fullmatch(pat, m.group(2)))
@@ -123,8 +125,10 @@ def _composition_key(question: str) -> tuple[str, str] | None:
 
 def _composition_cell(question: str, dims: list[di.Dim], skip: set) -> tuple[int, str, str] | None:
     """질문의 세대구성 표현과 이름이 정확히 같은 칸 하나: (분류 번호, 칸 코드, 질문의 표현).
-    가구 · 가구원 칸이 함께 있으면 세는 말(몇 가구 · 몇 명)로 고르고, 'N세대'를 말했으면
-    그 세대 칸만"""
+
+    가구 · 가구원 칸이 함께 있으면 세는 말(몇 가구 · 몇 명)로 고르고, 'N세대'를 말했으면 그 세대
+    칸만.
+    """
     found = _composition_key(question)
     if found is None:
         return None
@@ -153,8 +157,10 @@ def _composition_cell(question: str, dims: list[di.Dim], skip: set) -> tuple[int
 
 
 def _composition_word(item: str, span: str, cell: str) -> bool:
-    """질문 해석의 조건이 세대구성 표현의 일부인가
-    ('부부' · '기타 친척' · '1세대' · '부부만 사는 가구')"""
+    """질문에서 읽은 조건이 세대구성 표현의 일부인지 본다.
+
+    '부부', '기타 친척', '1세대', '부부만 사는 가구'가 해당한다.
+    """
     n, s = search.norm(item), search.norm(span)
     if not n:
         return False
@@ -174,8 +180,11 @@ GROUP_SPLIT = re.compile(r"[_\-]")
 
 
 def _says(word: str, part: str) -> bool:
-    """질문 낱말이 칸 이름 조각을 가리키는가: 조각에 그대로 들었거나, 첫 · 끝 글자가 같고 글자가
-    차례대로 든 한 글자 줄임 ('친척' → '친인척')"""
+    """질문 낱말이 칸 이름 조각을 가리키는지 본다.
+
+    조각에 그대로 들었거나, 첫 글자와 끝 글자가 같고 글자가 차례대로 든 한 글자 줄임('친척'과
+    '친인척')이면 가리킨다.
+    """
     if word in part:
         return True
     if len(word) < 2 or len(part) != len(word) + 1 or part[0] != word[0] or part[-1] != word[-1]:
@@ -185,11 +194,15 @@ def _says(word: str, part: str) -> bool:
 
 
 def _joint_cells(question: str, d: di.Dim) -> list[str]:
-    """질문 낱말 하나하나는 이 분류의 끝 칸 여럿에 걸려 칸을 정하지 못할 때 (_text_hits 는 칸이
-    셋 이상 걸린 낱말을 버린다) 그 낱말들이 모두 든 칸. 그 칸 이름의 조각(묶음 이름 뒤)을 질문이
-    모두 말한 칸이 하나뿐이면 그 칸, 낱말들이 든 칸이 한 묶음의 전부면 그 묶음의 계.
-    아니면 [] (합계 칸으로 두는 기존 규칙). '부부와 결혼 안 한 형제자매가 함께 사는 가구' →
-    부부 · 형제자매가 모두 든 칸 둘 중 이름 조각을 모두 말한 '1세대가구_부부+미혼형제자매'"""
+    """질문 낱말이 모두 든 칸을 찾는다.
+
+    낱말 하나하나가 끝 칸 여럿에 걸려 칸을 정하지 못할 때 쓴다. 칸 이름의 조각을 질문이 모두 말한
+    칸이 하나면 그 칸, 낱말들이 든 칸이 한 묶음의 전부면 그 묶음의 계다. '부부와 결혼 안 한
+    형제자매가 함께 사는 가구'는 '1세대가구_부부+미혼형제자매'를 가리킨다.
+
+    Returns:
+        칸 코드 목록. 없으면 빈 목록.
+    """
     leaves = di._leaf_codes(d)
     tokens = [search.norm(di.JOSA_TAIL.sub("", t)) for t in question.split()]
     tokens = [t for t in tokens if len(t) >= 2 and not t.isdigit()]
@@ -209,7 +222,7 @@ def _joint_cells(question: str, d: di.Dim) -> list[str]:
         if found:
             hits[w] = found
     if not hits or all(len(f) <= di.MAX_WORD_CELLS for f in hits.values()):
-        return []  # 낱말 하나로 칸이 정해지거나 걸린 낱말이 없다: 기존 규칙이 맡는다
+        return []
     common = set.intersection(*hits.values())
     if not common:
         return []
@@ -221,9 +234,10 @@ def _joint_cells(question: str, d: di.Dim) -> list[str]:
 
 
 def _narrower(d: di.Dim, codes: list[str], joint: str) -> bool:
-    """낱말이 모두 든 칸(joint)을 잇는가: 글자 매칭이 이 분류에서 아무 칸도 못 잡았거나, 잡은 칸이
-    그 칸이 든 묶음의 계 하나뿐일 때 ('1세대 가구' → '1세대가구_계' 인데 '부부와 기타 친척'까지
-    말했으면 '1세대가구_부부+기타 친인척')"""
+    """낱말이 모두 든 칸으로 좁힐지 본다.
+
+    글자로 잡은 칸이 없거나, 잡은 칸이 그 칸이 든 묶음의 계 하나뿐일 때 좁힌다.
+    """
     if not codes:
         return True
     if len(codes) != 1 or not di.is_subtotal(d.codes[codes[0]]):
@@ -337,8 +351,10 @@ def _words(text: str) -> list[str]:
 
 
 def _said_before_band(cls: str, question: str, unions) -> bool:
-    """'혼인 지속기간 5년 미만': 분류 이름 바로 뒤에 구간을 말했다 (표가 그 축을 다른 이름으로
-    불러도 그 구간의 축이다)"""
+    """분류 이름 바로 뒤에 구간을 말했는지 본다('혼인 지속기간 5년 미만').
+
+    표가 그 분류를 다른 이름으로 불러도 그 구간의 분류다.
+    """
     text = di._norm(question)
     word = di._norm(cls)
     return any(word + di._norm(u.label) in text for u in unions if not u.defined)

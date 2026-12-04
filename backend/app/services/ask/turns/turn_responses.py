@@ -1,5 +1,3 @@
-"""세션 이력으로 기존 답을 재사용하고 보고서 요청을 실행한다."""
-
 from __future__ import annotations
 
 from app.services.ask import ask_session
@@ -58,7 +56,10 @@ async def _agent_turn(
     expired: bool,
     moved: bool,
 ) -> dict:
-    """보고서 경로 (명세서 7장). 앞 질문의 조건은 그대로 둬서 다음 통계 질문이 이어진다"""
+    """보고서 에이전트로 한 턴을 처리한다.
+
+    앞 질문의 조건은 그대로 둬서 다음 통계 질문이 이어진다.
+    """
     from app.agent import report_agent
 
     progress.now(progress.REPORT)

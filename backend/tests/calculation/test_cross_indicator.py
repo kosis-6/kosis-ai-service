@@ -258,7 +258,6 @@ def no_db(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("question", "num", "den", "scale", "dynamic"),
     [
-        # 사전에 없는 쪽의 예문은 다문화가구 (1인 가구는 11/25 사전에 들어갔다)
         ("2020년 서울 인구 1,000명당 다문화가구 수는?", "다문화가구 수", "총인구", 1000, "num"),
         ("2020년 서울 세대당 다문화가구 수", "다문화가구 수", "세대수", 1, "num"),
         ("2020년 서울 인구 천 명당 통근 인구는 몇 명이야?", "통근 인구", "총인구", 1000, "num"),
@@ -417,8 +416,6 @@ def test_side_question_by_kind() -> None:
 
 @pytest.mark.needs_data
 def test_detect_both_unknown_only_on_request() -> None:
-    # 두 값 모두 사전에 없는 나누기: 질문 해석(qa)에서는 잡지 않고, 한 표 안의 비율을 먼저 찾은 뒤
-    # 안 되면 ask_session이 both=True로 잡는다
     q = "2020년 서울 다문화가구 중 통근하는 사람 비율"
     assert x.detect_partial(q) is None
     c = x.detect_partial(q, both=True)
@@ -726,16 +723,14 @@ def test_change_gives_cagr_from_unrounded_values():
 @pytest.mark.parametrize(
     "question",
     [
-        "전체 가구 중 1인 가구 비율은?",  # B 비율이 사전의 비율 지표 (1인 가구 비율)
+        "전체 가구 중 1인 가구 비율은?",
         "가구 전체 중에 혼자 사는 집 비율은?",
         "모든 가구 중 1인 가구 비중은?",
     ],
 )
 def test_within_form_keeps_dictionary_ratio_indicator(no_db, question) -> None:
-    # 'A 중 B 비율'의 A가 사전 지표가 아니고 B 비율이 사전의 비율 지표면 나누지 않는다 (정의대로)
     assert x.detect_partial(question) is None
     assert x._names_ratio("혼자 사는 집 비율") and not x._names_ratio("여성 비율")
-    # 분모를 사전 지표로 말하면 그 분모로 나눈다 ("인구 중 외국인주민 비율": 총인구가 분모)
     c = x.detect_partial("2024년 서울 인구 중 외국인 주민 비율은?")
     assert c is not None and (c.num, c.den) == ("외국인주민 수", "총인구")
 
@@ -743,10 +738,8 @@ def test_within_form_keeps_dictionary_ratio_indicator(no_db, question) -> None:
 @pytest.mark.parametrize(
     ("question", "num", "den", "scale", "form"),
     [
-        # 숫자와 자릿수 말을 섞어 쓴 기준 수
         ("제주도 주민 1천 명당 등록외국인 몇 명꼴이야?", "등록외국인 수", "총인구", 1000, "per"),
         ("인구 10만 명당 귀화자 수", "귀화자 수", "총인구", 100000, "per"),
-        # 'A에서 · 가운데 B가 차지하는 비중'
         ("인천 인구에서 결혼이민자가 차지하는 비중은?", "결혼이민자 수", "총인구", 100, "within"),
         (
             "최근 5년간 등록외국인 가운데 결혼이민자가 차지하는 비율 변화는?",
@@ -755,7 +748,6 @@ def test_within_form_keeps_dictionary_ratio_indicator(no_db, question) -> None:
             100,
             "within",
         ),
-        # 분자가 분모 바로 앞에 오고 기준 수가 뒤에 온다
         ("작년에 이사한 사람 인구 100명당 몇 명꼴이야?", "이동자 수", "총인구", 100, "per"),
     ],
 )
@@ -776,7 +768,6 @@ def test_number_reads_mixed_digits_and_units() -> None:
 
 
 def test_counted_phrase_before_base_is_numerator(no_db) -> None:
-    # '이사 다닌 사람 인구 100명당 몇 명꼴': 뒤에 센 대상이 없으면 기준(인구) 앞말이 분자다
     c = x.detect_partial("작년에 이사 다닌 사람 인구 100명당 몇 명꼴이야?")
     assert c is not None
     got = (c.num, c.den, c.scale, c.form, c.dynamic)
@@ -786,9 +777,11 @@ def test_counted_phrase_before_base_is_numerator(no_db) -> None:
 def test_cross_dynamic_known_side_drops_the_other_sides_age(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """'○○ 인구 중 80세 넘은 사람 비율': 연령은 분자의 조건이다. 사전 쪽(분모 총인구)에 연령을
-    넘기면 분모가 80세 이상 인구가 됐다. 통계표에서 구한 쪽의 해로 맞출 때는 '최신 자료' 표시도
-    지운다 (두면 사전 쪽이 그 해 대신 최신 달 값을 내 연간 ↔ 최신 달로 어긋난다)"""
+    """'○○ 인구 중 80세 넘은 사람 비율'의 연령은 분자에만 쓴다.
+
+    사전 쪽 분모에 연령을 넘기면 분모가 80세 이상 인구가 된다. 통계표에서 구한 쪽의 해로 맞출 때는
+    '최신 자료' 표시도 지워 연간 값과 최신 달 값이 어긋나지 않게 한다.
+    """
     import asyncio
 
     from app.services.ask import ask_session

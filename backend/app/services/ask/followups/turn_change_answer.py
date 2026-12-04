@@ -1,5 +1,3 @@
-"""변경된 통계 조건을 적용하고 필요하면 검색 후보를 다시 조회한다."""
-
 from __future__ import annotations
 
 import asyncio
@@ -41,14 +39,11 @@ async def answer_change(question, state, user_id, delta, recent, trace):
                     turn_inheritance.inherited_question(conditions)
                 )
             if res is None and asks and turn_measure_requests.lost_measures(conditions):
-                # 함께 다시 계산하면 그 표 지표만 빠진 답이 된다: 처음부터 지표마다 나눠 묻는다
                 res = await turn_measure_requests._measures_apart(question, asks, state, user_id)
             else:
                 if res is None:
                     gated = turn_subject._dict_swap(delta.get("changes") or {}, conditions)
                     if gated:
-                        # 앞 지표(표 경로)의 게이트 사유 · 근거 없음 · 표 계산 명세를 물려받으면
-                        # 게이트가 돌지 않거나 앞 사유로 넘긴다: 바뀐 사전 지표로 새로 본다
                         conditions = {
                             k: v for k, v in conditions.items() if k not in ask_session.PREV_ROUTE
                         }
@@ -60,10 +55,6 @@ async def answer_change(question, state, user_id, delta, recent, trace):
                         conditions, trace, question if gated else ""
                     )
                     if gated and (res.get("parsed") or {}).get("gate_reasons"):
-                        # 변경 추출이 사전 지표로 바꿔 넣었는데 사용자의 말에 그 지표가
-                        # 담지 못한 조건이 있다 ('전체 이혼 수 중 외국인 아내와 이혼한 수의
-                        # 비율' → '혼인 대비 이혼 건수 비율'). 새 질문과 같은 게이트로 걸러
-                        # 말 그대로 새 질문 경로로 보낸다 (11/30 D안)
                         why = " · ".join(res["parsed"]["gate_reasons"])
                         flow.add(
                             "이어 묻기 지표",
@@ -85,9 +76,7 @@ async def answer_change(question, state, user_id, delta, recent, trace):
                 elif status in table_guide.SEARCH_INSTEAD or retry_region or retry_period:
                     res["search_question"] = turn_inheritance.inherited_question(conditions)
             res["request_type"] = turn_request_kinds.CHANGE
-            res[turn_subject.CHART_READ] = delta.get(
-                "chart"
-            )  # 말한 모양은 handle 이 마지막에 붙인다
+            res[turn_subject.CHART_READ] = delta.get("chart")
             return res, sources, None
         delta["request_type"] = turn_request_kinds.NEW
     return None

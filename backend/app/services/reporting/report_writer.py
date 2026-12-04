@@ -1,9 +1,8 @@
-"""통합 보고서 생성: 비교 검사 → LLM 문장 → 검증 → 자리표시자 채우기 (명세서 5장)
+"""통합 보고서를 만든다.
 
-LLM은 수치 자리에 {r1.value} 같은 자리표시자를 쓴다. 결과가 둘 이상 걸린 문장은 그 값의 시점 ·
-지역 · 지표도 {r1.subject}로 쓰고 코드가 채운다 (값과 지역 · 연도를 코드가 묶는다). 두 시점의
-변화는 {c1.statement}를 선택하면 코드가 시점, 값, 방향을 한 문장으로 채운다.
-LLM을 부르지 못하면 코드가 보고서를 쓴다.
+비교 검사, LLM 문장, 검증, 자리표시자 채우기 순으로 진행한다. LLM은 수치 자리에 {r1.value} 같은
+자리표시자를 쓰고, 값의 시점, 지역, 지표는 코드가 채운다. 두 시점의 변화는 {c1.statement} 한 문장을
+코드가 채운다. LLM을 부르지 못하면 코드가 보고서를 쓴다.
 """
 
 from __future__ import annotations
@@ -38,14 +37,12 @@ PLACEHOLDER = re.compile(r"\{([rc]\d+)\.value\}")
 SUBJECT_PLACEHOLDER = re.compile(r"\{(r\d+)\.subject\}")
 
 
-# 값 · 주어 자리표시자를 쓴 순서 ('{r1.subject}는 {r1.value}'): 값마다 바로 앞 주어가 그 결과인가
 BOUND_PLACEHOLDER = re.compile(r"\{(r\d+)\.(subject|value)\}")
 
 
 ANY_PLACEHOLDER = re.compile(r"\{[rc]\d+\.\w+\}")
 
 
-# 주어 자리표시자 뒤 조사: 채운 말의 받침에 맞춘다
 SUBJECT_JOSA = re.compile(r"\{(r\d+)\.subject\}(은|는|이|가|을|를|과|와|으로|로)?")
 
 
@@ -71,11 +68,9 @@ UP = re.compile(r"증가|늘|상승|높아|올라|커졌")
 DOWN = re.compile(r"감소|줄|하락|낮아|떨어|작아졌")
 
 
-# 담은 결과에 없는 추측 · 제언 · 근거 없는 정도 표현
 SPECULATION = ("필요", "대비", "마련", "시사", "우려", "상당", "대부분", "급격", "크게", "심각")
 
 
-# 비교 · 증감 표현: 코드가 계산한 비교(c*)를 근거로 달아야 쓸 수 있다
 COMPARISON = re.compile(r"증가|감소|늘|줄|많|적|높|낮|상승|하락|보다|차이|커|작")
 
 
@@ -94,7 +89,6 @@ GUESS = ("예상", "전망", "추계", "것으로 보", "것으로 예측", "될
 SECTIONS = ("summary", "analysis")
 
 
-# 말로 쓴 배수 · 절반: 숫자 검사를 비껴간다. 계산된 비교(c*)에도 배수는 없다
 MULTIPLE = re.compile(
     r"(?:두|세|네|다섯|여섯|일곱|여덟|아홉|열|몇|\d+(?:\.\d+)?)\s*배(?!경|치|우|달|구|추)|절반|곱절|갑절"
 )
@@ -120,21 +114,20 @@ PROVINCE_NAME = re.compile(
 )
 
 
-# 코드가 문장을 쓰는 비교: 두 시점 변화 · 추이 · 지역 · 성별 차이 (어느 쪽이 큰지 · 어느 값이
-# 어느 시점 · 지역의 것인지를 LLM이 글로 묶지 않게)
 STATED = ("change", "series_change", "gap")
 
 
-# 차이를 '많습니다'로 말하는 단위 (그 밖은 '높습니다')
 COUNT_UNITS = ("명", "가구", "건", "개", "곳", "세대", "호")
 
 
-# 추이 문장에 중간 시점 값을 모두 적는 최대 시점 수 (넘으면 처음 · 끝만, 시점별 값은 보고서 그림에)
 MAX_LISTED_ROWS = 6
 
 
 def llm_input(title: str, purpose: str | None, items: list[dict], cmp: dict) -> dict[str, Any]:
-    """LLM에 줄 것: 이름 · 조건 · 단위 · 방향. 값은 주지 않는다"""
+    """LLM에 줄 결과의 이름, 조건, 단위, 방향을 만든다.
+
+    값은 주지 않는다.
+    """
     return {
         "title": title,
         "purpose": purpose,
@@ -158,7 +151,6 @@ def llm_input(title: str, purpose: str | None, items: list[dict], cmp: dict) -> 
                 "of": d["of"],
                 "meaning": d["meaning"],
                 "unit": d["unit"],
-                # 추이 결과의 변화도 코드가 문장을 쓴다
                 **(
                     {"statement": f"{{{d['id']}.statement}}"}
                     if d["kind"] in STATED
@@ -179,8 +171,11 @@ def fill(
     units: dict[str, str] | None = None,
     subjects: dict[str, str] | None = None,
 ) -> str:
-    """자리표시자를 값으로 바꾼다. 값에 단위가 들어 있으니 바로 뒤에 LLM이 다시 쓴 단위는 지운다.
-    주어 자리표시자 뒤 조사는 채운 말의 받침에 맞춘다"""
+    """자리표시자를 값으로 바꾼다.
+
+    값에 단위가 들어 있으니 바로 뒤에 LLM이 다시 쓴 단위는 지운다. 주어 자리표시자 뒤 조사는 채운
+    말의 받침에 맞춘다.
+    """
     for key, unit in (units or {}).items():
         if unit:
             pattern = r"(\{" + key + r"\.value\})\s*" + re.escape(unit)
@@ -197,7 +192,10 @@ def fill(
 
 
 def subject_of(it: dict) -> str:
-    """값의 시점 · 지역 · 지표 ('2024년 서울특별시 총인구'). 추이 결과의 값은 마지막 시점 값"""
+    """값의 시점 · 지역 · 지표 ('2024년 서울특별시 총인구').
+
+    추이 결과의 값은 마지막 시점 값.
+    """
     f = it["figure"]
     cond = f.get("conditions") or {}
     when = cond.get("period")
@@ -210,7 +208,10 @@ def subject_of(it: dict) -> str:
 
 @llm_calls.staged("report_write")
 async def _ask(messages: list[dict]) -> tuple[dict | None, str]:
-    """문장 JSON 과 쓴 LLM 이름 (REPORT_LLM=auto 면 Gemma 가 안 될 때 hcx)"""
+    """보고서 문장 JSON과 쓴 LLM의 이름을 받는다.
+
+    REPORT_LLM이 auto면 Gemma를 먼저 쓰고 안 될 때 HCX를 쓴다.
+    """
     result, used = await search_llm.report_chat(
         MODEL,
         messages,
@@ -222,10 +223,12 @@ async def _ask(messages: list[dict]) -> tuple[dict | None, str]:
 
 
 def _fallback(items: list[dict]) -> dict[str, list[dict]]:
-    """LLM 없이: 각 결과의 요약 첫 문장 (코드가 만든 문장이라 숫자가 결과 그대로다)"""
+    """LLM 없이 각 결과의 요약 첫 문장으로 보고서 문장을 만든다.
+
+    코드가 만든 문장이라 숫자가 결과 그대로다.
+    """
     lines = []
     for it in items:
-        # 한 답에 지표가 여럿이면 답의 요약 첫 문장이 모든 지표를 말해 결과마다 되풀이된다
         shared = it.get("shared")
         headline = "" if shared else ((it["snapshot"].get("summary") or {}).get("headline") or "")
         headline = headline.strip()
@@ -277,7 +280,18 @@ async def write(
     *,
     compact: bool = False,
 ) -> dict[str, Any]:
-    """보고서 content. snapshots 는 report_items 행({turn_id, snapshot})을 순서대로"""
+    """보고서에 담은 답으로 보고서 내용을 만든다.
+
+    Args:
+        title: 보고서 제목.
+        purpose: 보고서 용도.
+        snapshots: report_items 행({turn_id, snapshot}) 목록. 담긴 순서대로다.
+        style: 사용자가 요청한 문체.
+        compact: 짧게 쓸지 여부.
+
+    Returns:
+        보고서 content.
+    """
     items = report_compare.items_of(snapshots)
     if not items:
         raise ValueError("담긴 결과가 없습니다")
@@ -299,19 +313,16 @@ async def write(
     for attempt in range(2):
         try:
             out, how = await _ask(messages)
-        except Exception as e:  # HCX · Gemma 오류: 코드 문장으로 만든다
+        except Exception as e:
             logger.warning("보고서 문장 LLM 실패: %s", e)
             warnings.append("자동 분석 문장을 만들지 못해 코드로 생성한 문장을 실었습니다.")
             break
         kept, problems, dropped = report_claims.check(out, items, cmp, allowed)
         if not problems or (attempt == 1 and kept["summary"]):
-            # 두 번째에도 걸리면 걸린 문장만 빼고 쓴다 (요약이 하나도 안 남으면 대체 문장)
             sections = kept
             if bad_lines := [d for d in dropped if d["why"] in problems]:
                 warnings.append(f"검증을 통과하지 못한 문장 {len(bad_lines)}개는 뺐습니다.")
-            if missing := set(
-                report_claims.unvalued(kept, items)
-            ):  # 값이 빠진 결과는 코드 요약 문장으로 채운다
+            if missing := set(report_claims.unvalued(kept, items)):
                 more = [x for x in _fallback(items)["summary"] if x["refs"][0] in missing]
                 sections = {**kept, "analysis": kept["analysis"] + more}
             break

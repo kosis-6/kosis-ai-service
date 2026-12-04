@@ -26,9 +26,6 @@ export async function deleteConversation(sessionId: string): Promise<void> {
   if (!res.ok && res.status !== 404) throw new HistoryError(res.status);
 }
 
-/** 화면에서 바꾼 차트 모양(꺾은선 · 막대 · 표)을 그 답에 남긴다. 보고서는 서버의 답을 복사해
- *  만들어서, 남기지 않으면 말로 만든 보고서('보고서 만들어줘' · 제안 칩 · '보고서로 정리해줘')와 다시 연
- *  대화가 처음 모양으로 돌아갔다 */
 export async function saveChartView(sessionId: string, turnId: number, view: ChartView): Promise<void> {
   const res = await authFetch(`/conversations/${encodeURIComponent(sessionId)}/turns/${turnId}/chart-view`, {
     method: "PUT",
@@ -38,19 +35,12 @@ export async function saveChartView(sessionId: string, turnId: number, view: Cha
   if (!res.ok) throw new HistoryError(res.status);
 }
 
-/** 로그인하지 않은 대화는 차트 보기를 저장할 곳이 없어, 마지막 차트의 보기를 질문과 함께 보낸다.
- *  서버는 직전 차트를 다시 쓰는 답('자세히 말해줘')을 이 모양으로 그린다 */
 export function lastChartView(answers: AskResponse[]): ChartView | undefined {
   return answers.findLast((answer) => answer.chart)?.chart?.view ?? undefined;
 }
 
-/** 차트 보기 저장이 실패하면 이만큼(ms) 기다렸다가 다시 보낸다. 다시 보내지 않으면 화면은 바꾼
- *  모양인데 서버에는 이전 모양이 남아, 후속 답 · 다시 연 대화 · 말로 만든 보고서가 이전 모양으로 그렸다.
- *  질문은 저장이 끝나기를 기다리므로 다 합쳐 몇 초 안에 끝나게 둔다 */
 export const CHART_VIEW_RETRY_MS = [500, 1000, 2000];
 
-/** 다시 보내면 될 수 있는 실패만: 네트워크 오류(fetch가 던짐)와 서버 · 로그인 확인의 일시 오류.
- *  로그아웃(401) · 지운 대화(404) · 그릴 수 없는 모양(409)은 다시 보내도 같다 */
 function retryable(error: unknown): boolean {
   if (!(error instanceof HistoryError)) return true;
   return error.status >= 500 || error.status === 408 || error.status === 429;
@@ -71,7 +61,6 @@ export function createChartViewQueue(persist = saveChartView, retryMs = CHART_VI
       const key = `${sessionId}:${turnId}`;
       const mine = ++order;
       newest.set(key, mine);
-      // 다시 보내기 전에 같은 답을 또 바꿨으면 그만둔다: 뒤의 저장이 마지막 모양을 남긴다
       const replaced = () => newest.get(key) !== mine;
       const write = async () => {
         for (let attempt = 0; ; attempt++) {

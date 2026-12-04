@@ -93,7 +93,7 @@ def age_spans(question):
         add(m, [agegroup.lower_age(m[1], m[2]), None])
     for m in AGE_UNDER.finditer(question):
         add(m, [0, int(m[1]) - 1])
-    for m in agegroup.AGE_NOT_YET.finditer(question):  # "스무 살 안 됐는데": 20세 미만
+    for m in agegroup.AGE_NOT_YET.finditer(question):
         add(m, [0, int(m[1]) - 1])
     for m in AGE_UNDER_EQ.finditer(question):
         add(m, [0, int(m[1])])
@@ -119,7 +119,7 @@ MEANING_TAIL = re.compile(
 
 
 def asks_meaning(question: str) -> str | None:
-    """값이 아니라 뜻을 물은 사전 지표 ('합계출산율이 뭐야?')"""
+    """값이 아니라 뜻을 물은 사전 지표 ('합계출산율이 뭐야?')."""
     text = "".join(question.split())
     return next(
         (
@@ -139,8 +139,6 @@ def birth_ratio_count(text: str) -> int:
         return agegroup.NATIVE_TENS.get(native["tens"], 0) + agegroup.NATIVE_UNITS.get(
             native["units"], 0
         )
-    # 앞 수가 없으면('천', '만') 1이지만 0이라고 썼으면('0천') 0이다
-    # (0명 기준은 계산 단계가 거절한다)
     total = part = 0
     digit: int | None = None
     for token in re.findall(r"\d+|\D", text):
@@ -232,8 +230,10 @@ def stage_asked(question: str) -> bool:
 
 
 def _only_basis_terms(question: str, name: str) -> bool:
-    """질문에서 그 지표를 가리킨 말이 모두 기준이 여럿인 말(basis_terms: '외국인 수' ·
-    '외국인 몇 명')인가. 지표 이름 그대로('외국인주민 수')를 말했으면 False"""
+    """지표를 가리킨 말이 모두 기준이 여럿인 말인지 본다.
+
+    '외국인 수'는 기준이 여럿이지만 '외국인주민 수'는 지표 이름 그대로라 False다.
+    """
     sp = indicators.spec(name) or {}
     terms = {indicators._norm(t) for t in sp.get("basis_terms") or []}
     text = indicators._norm(question)
@@ -265,10 +265,11 @@ def _both_sides(current: str | None, name: str, question: str) -> bool:
 
 
 def same_family(a: str | None, b: str | None) -> bool:
-    """두 지표가 사전에서 같은 묶음(family)인가: 같은 대상을 수와 비율로 잰 지표들
-    ('1인 가구 수' · '1인 가구 비율', '다문화 혼인 건수' · '다문화 혼인 비중').
-    묶음은 사전(catalog_notes.toml)에 직접 적는다. 이름이 비슷해도 다른 대상(전입 · 전출 · 순이동,
-    외국인주민 · 등록외국인)은 묶지 않는다"""
+    """같은 대상을 수와 비율로 잰 지표인지 본다('1인 가구 수'와 '1인 가구 비율').
+
+    묶음(family)은 사전(catalog_notes.toml)에 직접 적는다. 이름이 비슷해도 대상이 다른 전입과 전출은
+    묶지 않는다.
+    """
     sa = indicators.spec(a) if a else None
     sb = indicators.spec(b) if b else None
     if sa is None or sb is None or sa["name"] == sb["name"]:
@@ -284,13 +285,10 @@ def _ratio_sibling(question, parsed, fix):
     if not PCT_ASK.search(question) or CHANGE_ASK.search(question) or "전국" in question:
         return None
     if _within_after(question, current):
-        # "1인 가구 중 여성 비율": 지표 안의 일부 비율이지 그 지표의 비율 지표(1인 가구 비율)가
-        # 아니다. 사전은 그 지표의 수만 낼 수 있으니 표 경로(성별 · 연령 칸 비율)로 보낸다
         fix("unsupported", True, "지표 안의 일부 비율은 통계표의 칸으로 계산")
         return None
     base = re.sub(r"\s*수$", "", current)
     for name in (f"{base} 비율", f"{base} 비중"):
-        # 별칭으로도 찾는다: '다문화 출생아 비중'은 '다문화 출생 비중'의 별칭이다
         sibling = indicators.canonical_name(name)
         if sibling and sibling != current and sibling in indicators.specs():
             fix("indicator", sibling, "비율(몇 프로)을 물음")
@@ -299,8 +297,8 @@ def _ratio_sibling(question, parsed, fix):
 
 
 def _within_after(question, indicator):
-    """지표 이름 · 별칭 바로 뒤에 '중 · 가운데'가 오는가 ("1인 가구 중 여성 비율")"""
-    text = indicators._norm(question)  # find_in_text 의 위치는 공백을 뺀 문장 기준
+    """지표 이름 · 별칭 바로 뒤에 '중 · 가운데'가 오는가 ("1인 가구 중 여성 비율")."""
+    text = indicators._norm(question)
     for _start, end, name in indicators.find_in_text(question) or []:
         if name == indicator and re.match(r"(?:중|가운데)", text[end:]):
             return True
@@ -309,8 +307,10 @@ def _within_after(question, indicator):
 
 def splits_after(question, indicator) -> bool:
     """지표 이름 · 별칭 뒤의 '중 · 가운데' 다음에 그 집단을 나눌 조건(성별 · 연령)이 오는가.
-    "1인 가구 중 여성 비율"은 그 지표 안의 일부를 묻고, "30대 미혼 인구 중 비율"은 나눌 조건
-    없이 그 지표 자체의 비율을 묻는다 (앞의 '30대'는 대상을 좁힌 조건이지 나눌 조건이 아니다)"""
+
+    "1인 가구 중 여성 비율"은 그 지표 안의 일부를 묻고, "30대 미혼 인구 중 비율"은 나눌 조건 없이 그
+    지표 자체의 비율을 묻는다 (앞의 '30대'는 대상을 좁힌 조건이지 나눌 조건이 아니다).
+    """
     text = indicators._norm(question)
     for _start, end, name in indicators.find_in_text(question) or []:
         if name != indicator or not (m := re.match(r"(?:중|가운데)", text[end:])):

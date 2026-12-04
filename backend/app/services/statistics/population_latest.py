@@ -45,7 +45,7 @@ def components_many(
         try:
             got = _parse_many(_fetch_month("+".join(chunk), SEX_ITEM.get(sex, "T2"), period))
             until = time.monotonic() + CACHE_FOR
-        except Exception as e:  # noqa: BLE001 - 최신 달을 못 받아도 답은 수집본으로 한다
+        except Exception as e:  # noqa: BLE001
             logger.warning(
                 "최신 달 인구 받기 실패 (%s개 지역): %s", len(chunk), mask_key(str(e))[:200]
             )

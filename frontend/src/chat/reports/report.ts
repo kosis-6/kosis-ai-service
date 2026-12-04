@@ -11,16 +11,13 @@ function sourceList(sources: Source[]): string {
   }).join("");
 }
 
-// 문서 머리글: 어느 서비스가 만든 보고서인지 (인쇄 · PDF에도 남는다)
 const MASTHEAD = `<header class="masthead"><p><strong>LIKE SNAKE</strong>인구 통계 안내</p><p>KOSIS 국가통계포털 자료 기준</p></header>`;
 
 const withUnit = (v: number | null | undefined, unit = "") => number(v) ? `${value(v)}${unit}` : "자료 없음";
 
-/** 핵심 수치 줄에 쓸 한 값: 값이 하나면 그 값, 추이는 마지막 해, 순위 · 비교는 1위, 구성비는 가장 큰 조각 */
 function headline(fig: Figure | null | undefined, valueText: string | null | undefined): string {
   const rows = fig?.rows ?? [];
   const unit = fig?.unit ?? "";
-  // 추이는 어느 해 값인지 함께 ('2021~2025년 …'의 값이 14,010명이면 몇 년 값인지 알 수 없었다)
   if (fig?.kind === "series" && rows.length) return `${rows[rows.length - 1].label} ${withUnit(rows[rows.length - 1].value, unit)}`;
   if (valueText) return valueText;
   if (!rows.length) return withUnit(fig?.value, unit);
@@ -33,7 +30,6 @@ function headline(fig: Figure | null | undefined, valueText: string | null | und
   return `1위 ${top.label} ${withUnit(top.value, unit)}`;
 }
 
-/** 결과 하나의 수치 표: 추이 · 비교 · 순위 · 구성비는 전체 행, 비율은 분자 · 분모, 값 하나는 그 값 */
 function figureTable(fig: Figure | null | undefined, valueText: string | null | undefined): string {
   if (!fig) return "";
   const unit = fig.unit ? ` (${fig.unit})` : "";
@@ -49,7 +45,6 @@ function figureTable(fig: Figure | null | undefined, valueText: string | null | 
     head = ["항목", "값"];
     body = [...fig.operands.map((o) => [o.label, withUnit(o.value, o.unit)]), [fig.label ?? "결과", valueText ?? withUnit(fig.value, fig.unit)]];
   } else [head, body] = [["항목", "값"], [[fig.label ?? "", valueText ?? withUnit(fig.value, fig.unit)]]];
-  // 숫자 열은 오른쪽 정렬: 첫 열(연도 · 지역 · 항목 · 순위)과 순위표의 이름 열만 글자
   const numeric = (i: number) => i > 0 && (fig.kind !== "ranking" || i === head.length - 1);
   const td = (v: unknown, i: number) => `<td${numeric(i) ? ' class="num"' : ""}>${escape(value(v))}</td>`;
   const th = head.map((h, i) => `<th${numeric(i) ? ' class="num"' : ""}>${escape(h)}</th>`).join("");
@@ -64,9 +59,8 @@ function conditionList(applied: Applied[]): string {
   return items ? `<ul class="conditions" aria-label="적용한 조건">${items}</ul>` : "";
 }
 
-const PARAGRAPH = 4; // 전체 요약 한 문단의 문장 수
+const PARAGRAPH = 4;
 
-/** 전체 요약: 담긴 결과를 함께 놓고 쓴 문장들을 문단으로 */
 function overviewText(lines: ReportLine[] = []): string {
   const paragraphs: string[] = [];
   for (let i = 0; i < lines.length; i += PARAGRAPH) {
@@ -75,15 +69,11 @@ function overviewText(lines: ReportLine[] = []): string {
   return paragraphs.length ? `<h2>전체 요약</h2><div class="overview">${paragraphs.join("")}</div>` : "";
 }
 
-/** 보고서의 그래프를 지도로 그릴 때 필요한 경계 (미리보기가 먼저 불러온다) */
 export function mapLevels(report: Report): ("시도" | "시군구")[] {
   const charts = [...(report.content?.charts ?? []), ...(report.content?.items ?? []).map((i) => i.chart)];
   return [...new Set(charts.flatMap((c) => (c?.view === "map" && c.map ? [c.map.level] : [])))];
 }
 
-/** 대화창 [보고서]: 이 대화에서 고른 답들로 서버가 만든 보고서.
- *  머리글 → 제목 → 개요 → 전체 요약 → 핵심 수치 → 주요 결과 → 비교 · 분석 · 비교 그래프(있을 때)
- *  → 결과별 내용(조건 · 차트 · 표 · 출처) → 유의할 점. 전에 만든 보고서에는 개요 · 전체 요약이 없다 */
 export function bundleBody(report: Report, at: Date, maps: Maps = {}): string {
   const c = report.content ?? {};
   const items = c.items ?? [];
@@ -95,7 +85,6 @@ export function bundleBody(report: Report, at: Date, maps: Maps = {}): string {
     const fig = it.figure ?? snaps.get(it.turn_id)?.figure;
     return `<div><dt>${escape(fig?.label || it.label || it.question || "")}</dt><dd>${escape(headline(fig, it.value_text))}</dd></div>`;
   }).join("");
-  // 지표 여럿을 함께 물은 답은 결과(수치)가 여럿이어도 답 하나: 질문 · 조건 · 차트 · 출처는 한 번만
   const answers: ReportResult[][] = [];
   for (const it of items) {
     const last = answers[answers.length - 1];
@@ -109,7 +98,6 @@ export function bundleBody(report: Report, at: Date, maps: Maps = {}): string {
       const caption = group.length > 1 ? `<h4>${escape(fig?.label || g.label || "")}</h4>` : "";
       return caption + figureTable(fig, g.value_text);
     }).join("");
-    // '부산은?'처럼 짧은 질문은 보고서만 읽는 사람에게 뜻이 없다: 결과의 이름을 제목으로, 물은 말은 그 아래에
     const name = group.length === 1 ? (it.figure ?? snaps.get(it.turn_id)?.figure)?.label : "";
     const asked = name && it.question ? `<p class="asked">질문: ${escape(it.question)}</p>` : "";
     return `<section class="result"><h3>${escape(name || it.question || it.label || "")}</h3>${asked}${conditionList(snaps.get(it.turn_id)?.applied ?? [])}${it.chart ? chartSvg(it.chart, maps) : ""}${tables}${it.sources?.length ? `<ul class="sources">${sourceList(it.sources)}</ul>` : ""}</section>`;
@@ -134,17 +122,12 @@ export function bundleBody(report: Report, at: Date, maps: Maps = {}): string {
   ].join("");
 }
 
-// 보고서 글꼴: 서비스와 같은 Noto Sans KR (제목 굵기 700까지)
 const FONTS = "https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;600;700&display=swap";
 
-/** 인쇄 창의 'PDF로 저장' 파일 이름이 되는 문서 제목 */
 export function pdfName(report: Report, at = new Date()): string {
   return `${report.title} ${at.toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" })}`;
 }
 
-/** 앱 안 미리보기(iframe srcdoc)이자 인쇄 · PDF로 저장하는 문서.
- *  페이지 보안 정책(CSP)이 문서 안 스타일 · 스크립트를 막아 스타일은 파일로 불러오고, 스크립트는 두지 않는다.
- *  출처 링크는 미리보기 안이 아니라 새 탭에서 연다 */
 export function reportDocument(report: Report, at = new Date(), cssUrl: string = reportCssUrl, maps: Maps = {}): string {
   const head = `<base target="_blank"><link rel="stylesheet" href="${escape(FONTS)}"><link rel="stylesheet" href="${escape(cssUrl)}">`;
   return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(pdfName(report, at))}</title>${head}</head><body>${bundleBody(report, at, maps)}</body></html>`;

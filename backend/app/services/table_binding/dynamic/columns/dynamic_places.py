@@ -22,7 +22,7 @@ def table_words(question: str) -> str:
 
 
 def _table_said(text: str) -> str:
-    """일상어를 표의 말로 ('강아지' → '개' · '출퇴근' → '통근')"""
+    """일상어를 표의 말로 바꾼다('강아지'는 '개', '출퇴근'은 '통근')."""
     for word, same in dynamic_schema.SAME_WORDS.items():
         text = text.replace(word, same)
     return text
@@ -138,8 +138,11 @@ def _place_cell_unasked(
 
 
 def _whole(word: str) -> str:
-    """칸 이름 찾기 패턴. 숫자로 시작하거나 끝나는 칸 이름은 더 긴 수의 일부와 맞추지 않는다
-    ('3년' 칸이 '2023년'의 끝과 맞지 않게)"""
+    """칸 이름 찾기 패턴.
+
+    숫자로 시작하거나 끝나는 칸 이름은 더 긴 수의 일부와 맞추지 않는다 ('3년' 칸이 '2023년'의 끝과
+    맞지 않게).
+    """
     pattern = re.escape(word)
     if word[:1].isdigit():
         pattern = rf"(?<![\d.]){pattern}"
@@ -220,7 +223,10 @@ def _lives_in_asked_region(item: str, parsed: dict) -> bool:
 
 
 def _unasked_area(question: str, parsed: dict, slots: dict | None) -> bool:
-    """전국을 물었는데 일부 지역만 담은 표인가. 사용자가 고른 표나 그 지역을 말한 질문은 아니다"""
+    """전국을 물었는데 일부 지역만 담은 표인가.
+
+    사용자가 고른 표나 그 지역을 말한 질문은 아니다.
+    """
     target = (slots or {}).get("table_target")
     if (slots or {}).get("table_chosen") or parsed.get("regions") or parsed.get("sido"):
         return False
@@ -235,7 +241,10 @@ def _unasked_area(question: str, parsed: dict, slots: dict | None) -> bool:
 
 
 def only_region(tbl_id: str, target: str | None) -> str | None:
-    """한 지역만 담은 표('서울특별시 총조사인구 총괄')의 그 지역. 전국 합계 줄이 있으면 None"""
+    """한 지역만 담은 표('서울특별시 총조사인구 총괄')의 그 지역.
+
+    전국 합계 줄이 있으면 None.
+    """
     if (
         not target
         or len(search.TARGET_PARTS.split(target)) != 1
@@ -251,12 +260,15 @@ def only_region(tbl_id: str, target: str | None) -> str | None:
 
 
 def _is_group(group: str | None) -> bool:
-    """표가 한 대상('기타 외국인')만 센 것인가 (전체 · 지역이 아닌 대상)"""
+    """표가 한 대상('기타 외국인')만 센 것인가 (전체 · 지역이 아닌 대상)."""
     return bool(group) and group != "전체" and search.table_area(group) is None
 
 
 def _group_name(group: str, name: str, tbl_nm: str, whole: bool) -> str:
-    """한 대상만 센 표의 지표 이름. 칸 이름('외국인')만 쓰면 전체를 센 값으로 읽힌다"""
+    """한 대상만 센 표의 지표 이름.
+
+    칸 이름('외국인')만 쓰면 전체를 센 값으로 읽힌다.
+    """
     person = bool(dynamic_names.PERSON_SUBJECT.search(dynamic_schema._norm(group)))
     if whole:
         return (

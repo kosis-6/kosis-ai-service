@@ -69,14 +69,10 @@ def _values(text):
 def test_date_numbers_are_marked_not_dropped():
     text = "2025년 전국의 총인구는 51,117,378명입니다. (각 연도 12월 31일 기준)"
     assert _values(text) == [(2025, True), (51117378, False), (12, True), (31, True)]
-    # '12월 31일 기준'의 12를 정답 12.0으로 보지 않는다 (12/01)
     exp = dg.expected_numbers("인구 통계 지표", "인구이동률 12.0% (인구 100명당 이동자)")
     assert not dg.find_number(exp[0], dg.numbers(text), text)
-    # 기간 범위의 앞 숫자도 날짜다
     assert _values("2021~2025년 1~8월 누적") == [(2021, True), (2025, True), (1, True), (8, True)]
-    # '월' 뒤가 아닌 'n일'은 기간 값이다
     assert _values("평균 입원 12일") == [(12, False)]
-    # 날짜가 아닌 '년 · 세' 단위 값은 그대로 값이다
     assert [v for v, _ in _values("차이 5.8년, 중위연령 51.9세, 1년 미만 46,835명")] == [
         5.8,
         51.9,
@@ -86,14 +82,12 @@ def test_date_numbers_are_marked_not_dropped():
 
 
 def test_date_answer_matches_date():
-    # 정답 자체가 연도 · 달이면 날짜끼리 견준다
     exp = dg.expected_numbers("", "2015년")
     assert exp[0].num.value == 2015
     assert dg.find_number(exp[0], dg.numbers("가장 많았던 해는 2015년입니다"), "")
     month = dg.expected_numbers("", "1월")
     text = "출생아가 가장 많은 달은 1월입니다"
     assert dg.find_number(month[0], dg.numbers(text), text)
-    # 연도와 값이 함께 있으면 값이 정답이다
     assert dg.expected_numbers("", "2015년 438,420명")[0].num.value == 438420
 
 

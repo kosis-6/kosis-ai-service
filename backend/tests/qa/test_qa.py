@@ -961,7 +961,6 @@ def _empty_cell(flag):
 
 
 def test_dictionary_answer_says_suppressed_cell(monkeypatch) -> None:
-    # 11/30 S-39: 사전 경로가 비공개(X) 칸을 "자료가 없습니다" · status ok 로 냈다
     async def no_refresh(question, parsed, trace):
         return []
 
@@ -987,7 +986,6 @@ def test_empty_cell_without_x_is_left_as_is(flags) -> None:
     [(["X"], True), (["X", "X"], True), (["X", None], False), ([None], False), (["X", "-"], False)],
 )
 def test_suppressed_only_when_every_empty_cell_is_x(flags, suppressed) -> None:
-    # 11/30 #291 리뷰: X 칸과 그냥 빈 칸 · 없는 칸이 섞인 답을 통째로 비공개라 하지 않는다
     empty = asyncio.run(_empty_cell(None)({}, {}))
     got = qa._suppressed(empty, flags)
     assert (got["status"] == "missing_data") is suppressed
@@ -998,9 +996,6 @@ def test_suppressed_only_when_every_empty_cell_is_x(flags, suppressed) -> None:
 def test_projection_offered_only_when_just_the_end_is_in_the_future(
     monkeypatch, y0, suggested
 ) -> None:
-    # 11/30 #291 S-21: '2000년과 최근'(2000 ~ 올해)이 수록 기간(2008~2025) 앞이라 넘었는데
-    # 끝(올해)도 넘는다고 2026년 장래추계를 대안으로 붙였다. 시작이 앞서면 대안 없이 다른
-    # 통계표를 찾게 둔다
     from app.services.statistics import indicators
 
     monkeypatch.setattr(indicators, "_not_yet", lambda *a: None)
@@ -1020,7 +1015,7 @@ def test_projection_offered_only_when_just_the_end_is_in_the_future(
 
 
 def test_unpublished_month_names_the_latest_month() -> None:
-    """월별 자료는 있는데 물은 달이 아직 없으면 연간 범위가 아니라 마지막 달로 안내한다"""
+    """월별 자료는 있는데 물은 달이 아직 없으면 연간 범위가 아니라 마지막 달로 안내한다."""
     r = {
         "status": "out_of_range",
         "indicator": "출생아 수",
@@ -1049,7 +1044,9 @@ def test_said_order_reads_rank_order_from_words(question, low) -> None:
 
 def test_future_compare_answers_every_region_with_projections(monkeypatch) -> None:
     """'2052년 세종과 전남 고령 인구 비율 차이': 기간 밖 미래 해는 모든 지역의 장래추계로 견준다.
-    첫 지역 하나의 추계값만 내면 물은 차이가 빠진다"""
+
+    첫 지역 하나의 추계값만 내면 물은 차이가 빠진다.
+    """
     from app.services.statistics import indicators
 
     values = {"36": ("세종특별자치시", 29.3), "46": ("전라남도", 49.6)}
@@ -1082,7 +1079,6 @@ def test_future_compare_answers_every_region_with_projections(monkeypatch) -> No
     text = qa.summary(out)
     assert "전라남도가 세종특별자치시보다 20.3%p 높습니다" in text
     assert "실제 통계가 아닌 추계값" in text
-    # 한 지역이라도 추계값이 없으면 바꾸지 않는다
     values["46"] = ("전라남도", None)
     bad = {"status": "out_of_range", "reason": "범위 밖입니다.", "suggestion": {"status": "ok"}}
     kept = indicators._with_projection_compare(bad, "고령인구 비율", ind, regs, 2052)
@@ -1090,8 +1086,7 @@ def test_future_compare_answers_every_region_with_projections(monkeypatch) -> No
 
 
 def test_movement_routes_both_directions_are_compared(monkeypatch) -> None:
-    """'부산에서 경남으로 이사한 사람이랑 경남에서 부산으로 이사한 사람 중 어느 쪽이 많아':
-    경로 둘을 읽어 경로마다 값을 내고 견준다 (첫 경로 하나로 답하지 않는다)"""
+    """이동 경로 두 개를 물으면 경로마다 값을 내고 견준다."""
     from app.services.qa import correction, figures
     from app.services.statistics import indicators
 
@@ -1133,8 +1128,7 @@ def test_movement_routes_both_directions_are_compared(monkeypatch) -> None:
 
 
 def test_which_larger_verdict_carries_the_line_for_the_judge() -> None:
-    """사전 경로의 남녀 비교도 판정 요약에 '큰 쪽 판정' 문장을 넘긴다 (없으면 '(None)'으로 보여
-    판정이 '계산이 빠짐'으로 막았다)"""
+    """사전 경로의 남녀 비교도 요약에 큰 쪽 판정 문장을 넘긴다."""
     from app.services.presentation import result_description
     from app.services.qa import figures
 

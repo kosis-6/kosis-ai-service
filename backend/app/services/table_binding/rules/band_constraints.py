@@ -19,8 +19,13 @@ if TYPE_CHECKING:
 
 
 def measure_asks(text: str) -> list[tuple[band.Band, str]]:
-    """질문 글의 단위 있는 조건 → [(구간, 질문의 표현)]. 범위('3.2kg 이상' · '30~35주')에 더해
-    '1년 6개월 안에'(그 길이 미만)와 '7년 6개월 만에'(한 점)도 읽는다"""
+    """질문에서 단위 있는 조건을 읽는다.
+
+    '3.2kg 이상' 같은 범위에 더해 '1년 6개월 안에'(그 길이 미만)와 '7년 6개월 만에'(한 점)도 읽는다.
+
+    Returns:
+        (구간, 질문의 표현) 목록.
+    """
     norm = unicodedata.normalize("NFKC", text)
     said: dict[str, str] = {}
 
@@ -59,7 +64,11 @@ def measure_asks(text: str) -> list[tuple[band.Band, str]]:
 
 
 def in_unit(ask: band.Band, unit: str) -> band.Band | None:
-    """같은 길이를 다른 단위로 ('18개월' → 1.5년). 바꿀 수 없는 단위면 None"""
+    """같은 길이를 다른 단위로 바꾼다('18개월'은 1.5년).
+
+    Returns:
+        바꾼 구간. 바꿀 수 없는 단위면 None.
+    """
     if ask.unit == unit:
         return ask
     if (k := band_patterns.SCALE.get((ask.unit, unit))) is None:
@@ -72,7 +81,10 @@ def in_unit(ask: band.Band, unit: str) -> band.Band | None:
 
 
 def axis_cells(dim: Dim, unit: str) -> dict[str, band.Band]:
-    """그 단위의 구간 칸. 합계 칸과 다른 칸을 통째로 품는 넓은 칸('20년이상')은 뺀다"""
+    """그 단위의 구간 칸.
+
+    합계 칸과 다른 칸을 통째로 품는 넓은 칸('20년이상')은 뺀다.
+    """
     bands = {
         c: b
         for c, n in dim.codes.items()
@@ -82,7 +94,7 @@ def axis_cells(dim: Dim, unit: str) -> dict[str, band.Band]:
 
 
 def axis_ask(dim: Dim, ask: band.Band) -> band.Band | None:
-    """이 분류가 질문 조건의 구간 축이면(그 단위의 칸이 둘 이상) 그 칸 단위로 바꾼 조건"""
+    """이 분류가 질문 조건의 구간 축이면(그 단위의 칸이 둘 이상) 그 칸 단위로 바꾼 조건."""
     units = {b.unit for n in dim.codes.values() if (b := band.parse_label(n)) is not None}
     for unit in units:
         if (moved := in_unit(ask, unit)) is not None and len(axis_cells(dim, unit)) >= 2:
@@ -90,12 +102,11 @@ def axis_ask(dim: Dim, ask: band.Band) -> band.Band | None:
     return None
 
 
-# ---------------------------------------------------------------- 정의어 (toml [[band_words]])
 @dataclass(frozen=True)
 class Word:
     word: str
-    dim: str  # 분류 이름에 들어 있어야 하는 말 ("모의 연령" · "체중")
-    range: str  # "35세 이상" · "2.5kg 미만"
+    dim: str
+    range: str
     note: str = ""
 
 
@@ -110,12 +121,12 @@ def words() -> tuple[Word, ...]:
 class Union:
     dim_no: int
     codes: tuple[str, ...]
-    label: str  # 답에 쓰는 말 ("저체중아(2.5kg 미만)")
-    defined: bool = False  # 정의어에서 온 구간 ('고령산모'): 질문이 그 조건을 이름으로 말했다
+    label: str
+    defined: bool = False
 
 
 def asked_words(texts: list[str]) -> list[Word]:
-    """질문 글에 나온 정의어 ('고령산모' · '저체중아')"""
+    """질문 글에 나온 정의어 ('고령산모' · '저체중아')."""
     norm = band._norm(" ".join(t for t in texts if t))
     return [w for w in band.words() if band._norm(w.word) in norm]
 
@@ -149,9 +160,10 @@ def _intersection(a: band.Band, b: band.Band) -> band.Band | None:
 
 def unplaced_asks(text: str, dims: list[Dim], region_dim: int | None) -> list[str]:
     """질문의 열린 구간('3kg 이상' · '5년 미만') 가운데 표에 그 단위의 축이 아예 없는 것.
-    그런 표는 그 조건을 칸으로 만들 수 없어, 계산하면 조건을 버린 값(전체 출생아 수)이 된다.
-    사람 나이('세')는 연령 축이 따로 맡고, 양쪽이 닫힌 범위('2016~2025년')는 연도일 수 있어 보지
-    않는다"""
+
+    그런 표는 그 조건을 칸으로 만들 수 없어, 계산하면 조건을 버린 값(전체 출생아 수)이 된다. 사람
+    나이('세')는 연령 축이 따로 맡고, 양쪽이 닫힌 범위('2016~2025년')는 연도일 수 있어 보지 않는다.
+    """
     units = {
         b.unit
         for d in dims
@@ -167,21 +179,27 @@ def unplaced_asks(text: str, dims: list[Dim], region_dim: int | None) -> list[st
 
 
 def defined_axes(texts: list[str]) -> list[str]:
-    """글에 나온 정의어가 가리키는 축 이름 ('고령산모' → '모의 연령', '황혼이혼' → '결혼생활기간' ·
-    '동거기간'): 그 조건으로 나뉜 표를 찾는 말"""
+    """글에 나온 정의어가 가리키는 분류 이름을 모은다.
+
+    '고령산모'는 '모의 연령', '황혼이혼'은 '결혼생활기간'과 '동거기간'이다. 그 조건으로 나뉜 표를
+    찾는 말로 쓴다.
+    """
     return list(dict.fromkeys(a for w in asked_words(texts) for a in w.dim.split("|")))
 
 
 def _axis_of(d: Dim, dim_word: str, title: str) -> bool:
-    """정의어가 가리킨 축인가. dim 은 '|'로 이름 여럿 ('결혼생활기간|동거기간': 같은 축을 표마다
-    다르게 부른다). 항목(0번) 칸이 그 축의 구간이면 축 이름이 '항목'이라 표 이름으로 본다
-    ('모의 연령별(5세간격) 출생' 표의 항목 '35-39세(명)')"""
+    """정의어가 가리킨 축인가.
+
+    dim 은 '|'로 이름 여럿 ('결혼생활기간|동거기간': 같은 축을 표마다 다르게 부른다). 항목(0번) 칸이
+    그 축의 구간이면 축 이름이 '항목'이라 표 이름으로 본다 ('모의 연령별(5세간격) 출생' 표의 항목
+    '35-39세(명)').
+    """
     names = [d.name, title] if d.no == 0 and title else [d.name]
     return any(band._norm(w) in band._norm(n) for w in dim_word.split("|") for n in names)
 
 
 def find(texts: list[str], dims: list[Dim], region_dim: int | None, title: str = "") -> list[Union]:
-    """질문 글(또는 조건 말)에서 단위 있는 범위 · 정의어를 찾아 각 축의 구간 합으로 잇는다"""
+    """질문 글(또는 조건 말)에서 단위 있는 범위 · 정의어를 찾아 각 축의 구간 합으로 잇는다."""
     out: list[Union] = []
     seen: set[int] = set()
     joined = " ".join(t for t in texts if t)
@@ -201,7 +219,6 @@ def find(texts: list[str], dims: list[Dim], region_dim: int | None, title: str =
                     excluded_asks.append((complement, f"{w.word} 제외({label})", w.dim))
             else:
                 included_asks.append((b, f"{w.word}({shown})", w.dim))
-    # 제외 표현의 괄호 속 정의는 포함 조건이 아니다.
     explicit: list[tuple[band.Band, str, str | None]] = [
         (b, shown, None)
         for b, shown in band.parse_ask(joined)
@@ -215,7 +232,7 @@ def find(texts: list[str], dims: list[Dim], region_dim: int | None, title: str =
                 continue
             age = ask.unit == "세"
             if age and not (dim_word and d.is_age()):
-                continue  # 사람 연령은 lookup._age_codes 가 맡는다. 정의어가 가리킨 연령 축만
+                continue
             excluded = (ask, shown, dim_word) in excluded_asks
             narrowed, label = ask, shown
             if excluded:
@@ -229,8 +246,6 @@ def find(texts: list[str], dims: list[Dim], region_dim: int | None, title: str =
                 band.union_codes(d, narrowed, age=age, complement=excluded) if narrowed else None
             )
             if codes and d.no in seen:
-                # 글자로 말한 구간과 같은 칸이면 정의어 이름을 붙인다 ('37주 전에 태어난 조산아'):
-                # 정의어 조건이 칸에 이어졌는지 이름으로 확인한다. 칸이 다르면 글자 구간을 둔다
                 i = next(i for i, u in enumerate(out) if u.dim_no == d.no)
                 if not out[i].defined and set(out[i].codes) == set(codes):
                     out[i] = Union(d.no, out[i].codes, label, defined=True)

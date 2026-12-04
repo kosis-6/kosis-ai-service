@@ -51,9 +51,7 @@ def value(indicator, region, year, sex="계", ages=None):
                 "label": label,
                 "value": indicator_result._operand(comp.get(key)),
                 "unit": unit,
-                "tbl_id": indicators.OPERAND_TABLES.get(
-                    key, indicators.POP_TABLE
-                ),  # 세대수 · 외국인 · 면적은 다른 표
+                "tbl_id": indicators.OPERAND_TABLES.get(key, indicators.POP_TABLE),
             }
             for key, label, unit in ind["operands"]
         ]
@@ -148,8 +146,10 @@ def _trend_change(raw, ind):
 
 
 def _with_projection_compare(bad, name, ind, regs, year):
-    """기간 밖 미래 해를 견주는 질문: 첫 지역 하나의 장래추계 대안을 모든 지역의 추계값 비교로
-    바꾼다 (한 지역 값만 내면 견준 차이가 빠진다). 한 지역이라도 추계값이 없으면 그대로 둔다"""
+    """미래 해의 지역 비교를 모든 지역의 장래추계 값 비교로 바꾼다.
+
+    추계값이 없는 지역이 하나라도 있으면 그대로 둔다.
+    """
     if (
         len(regs) < 2
         or bad.get("status") != "out_of_range"
@@ -188,8 +188,6 @@ def compare(indicator, regions, year, sex="계", ages=None):
     if err:
         return err
     _, hi, month_ok = indicators._years_of(ind)
-    # 월별 자료는 올해까지만 있다. 뒤 해(장래)까지 있다고 보면 기간 밖 확인을 건너뛰어, 그 뒤
-    # 없어진 지역을 '그해에 없던 지역'으로 거절하고 장래추계로 답하지 못한다
     monthly = month_ok and hi < year <= date.today().year
     for reg in regs:
         if bad := indicators._check(name, ind, reg, year, year, monthly_available=monthly):

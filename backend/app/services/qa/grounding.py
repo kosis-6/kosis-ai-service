@@ -15,14 +15,16 @@ from app.services.statistics import indicators
 
 
 def _districts_not_province(question, parsed, fix):
-    """질문에서 시군구만 말했는데 그 시도로 넓혀 읽은 지역을 질문의 시군구로 되돌린다
-    ('강남구 출생아 수' → 서울특별시). 시도도 따로 말했으면 ('서울과 강남구') 그대로 둔다"""
+    """시군구를 시도로 넓혀 읽은 지역을 질문의 시군구로 되돌린다.
+
+    '서울과 강남구'처럼 시도도 따로 말했으면 그대로 둔다.
+    """
     if re.search(r"빼고|제외|말고", question):
         return
     names = []
     for n in indicators.find_regions(question):
         if names and _next_to(question, names[-1], n):
-            names[-1] = f"{names[-1]} {n}"  # '서울 강남구'의 서울은 강남구가 있는 곳이다
+            names[-1] = f"{names[-1]} {n}"
         else:
             names.append(n)
     said = [(n, indicators.resolve_region(n)) for n in names]
@@ -148,8 +150,6 @@ def _full_region_names(question, parsed, fix):
             if indicators.resolve_region(longer[0]).get("status") == "ok":
                 r = longer[0]
         out.append(r)
-    # 함께 말한 지역이 모두 시도면 '광주'처럼 시도 · 시군구 둘 다인 이름은 시도로 (값 조회의
-    # indicators 규칙과 같다). 추이 · 비교는 지역을 하나씩 조회해 그 규칙이 안 걸리므로 여기서 본다
     for i, r in enumerate(out if len(out) > 1 else []):
         if indicators.resolve_region(r, sigungu=True)["status"] != "ambiguous_region":
             continue

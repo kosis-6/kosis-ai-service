@@ -22,8 +22,10 @@ def _answer_cells(
     tbl_id: str, dims: list[dynamic_schema.Dim], region_dim: int | None, settled: set[int]
 ) -> dict | None:
     """고른 표의 조사 문항 분류(합계 칸 없이 응답마다 비율이 있는 분류)와 그 응답 칸들.
-    단위가 다른 칸(사례수 · 평균)은 others로 나눈다. 그런 분류가 하나가 아니거나 질문의 말로
-    칸이 정해진 분류면 None"""
+
+    단위가 다른 칸(사례수 · 평균)은 others로 나눈다. 그런 분류가 하나가 아니거나 질문의 말로 칸이
+    정해진 분류면 None.
+    """
     others = [d for d in dims if d.no != region_dim and len(d.codes) > 1]
     open_dims = [d for d in others if not (d.total() or d.default() or d.sex_codes())]
     if len(open_dims) != 1 or open_dims[0].no in settled:
@@ -63,7 +65,6 @@ def _parts_spec(
     if plan.sex_dim is not None and d is not plan.sex_dim:
         src["by_sex"] = {s: dynamic_count_axes._sex_override(plan, s) for s in ("계", "남", "여")}
     if plan.age_dim is not None and d.no == plan.age_dim.no:
-        # 연령대끼리 견준다: 연령 합계 조건이 남으면 칸마다 값이 비어 나온다
         for key in dynamic_answer.AGE_KEYS:
             src.pop(key, None)
     words = [
@@ -71,7 +72,6 @@ def _parts_spec(
         for x in dims
         if x.no in plan.matched and x.no != dim_no and plan.matched[x.no] != x.total()
     ]
-    # 표의 일부만 세는 칸을 골랐나 (칸이 하나뿐인 분류는 표 전체다)
     narrowed = any(
         len(x.codes) > 1 and plan.matched[x.no] != x.total()
         for x in dims
@@ -79,8 +79,6 @@ def _parts_spec(
     )
     subject = " ".join(words) or plan.multi_name or dynamic_ratio_values.table_subject(tbl_nm)
     if plan.multi_word:
-        # 한 낱말을 가진 칸들의 합: 그 말이 이름이다 ('개 보유 가구'). 이름이 '가구'뿐이면
-        # 무엇을 센 값인지 알 수 없다
         held = "보유" if "보유" in tbl_nm else ""
         subject = " ".join(x for x in (plan.multi_word, held, subject) if x)
     elif (
@@ -91,7 +89,6 @@ def _parts_spec(
         subject = ""
     labels = [d.codes[c] for c in codes]
     if plan.multi_name:
-        # 한 값의 남 · 여 칸: 이름은 그 값, 칸은 성별로 ('기대수명은 여자가 남자보다 …')
         labels = [
             "남자" if dynamic_sexes._sex_tail(d.codes[c])[1] == "남" else "여자" for c in codes
         ]
@@ -110,7 +107,7 @@ def _parts_spec(
 
 
 def _share_subject(plan: dynamic_schema.Plan, dims: list[dynamic_schema.Dim]) -> str:
-    """구성비가 나눈 전체의 이름: 항목을 나눴으면 합계 칸, 분류를 나눴으면 고른 항목"""
+    """구성비가 나눈 전체의 이름: 항목을 나눴으면 합계 칸, 분류를 나눴으면 고른 항목."""
     item = next(d for d in dims if d.no == 0)
     code = plan.share_total if plan.multi[0] == 0 else plan.pick[0]
     name = dynamic_selection._label_name(item.codes[code])
@@ -168,7 +165,7 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
             return None, "질문한 연령 구간을 표의 연령 칸으로 만들 수 없음"
         den = population_codes if population_ages else age_dim.total()
         parts.append((age_dim.col, codes, den, "·".join(map(indicators.age_label, ages))))
-    said_parts = len(parts)  # 성별 · 연령 말로 만든 분자 (아래는 질문이 고른 칸의 분자)
+    said_parts = len(parts)
     for d in dims:
         whole = (
             d.total()
@@ -207,8 +204,6 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
         num_src["den_item_id"] = src["item_id"]
         num_src["den_filters"] = {**filters, col: den}
     if plan.sex_dim is not None and plan.sex_dim.no != 0 and sex == "계" and not population_sex:
-        # 성별 '계' 칸을 분자 · 분모 조회에 붙인다. 건수 경로는 by_sex 로 붙지만 비율 경로는 빠지면
-        # 계 + 남 + 여가 합산된다 (보이는 분자 · 분모가 2배)
         whole_sex = {plan.sex_dim.col: plan.pick[plan.sex_dim.no]}
         num_src["filters"] = {**whole_sex, **num_src.get("filters", {})}
         num_src["den_filters"] = {**whole_sex, **num_src.get("den_filters", {})}
@@ -220,7 +215,6 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
         name = f"{'남성' if sex == '남' else '여성'} {name}"
     whole_label = population_label if age_dim and col == age_dim.col and population_label else None
     whole_name = _whole_name(whole_label, whole, den)
-    # '계산: A ÷ B' 줄의 이름 · 단위 (없으면 칸 코드 · '명'이 나온다: 'T2 49,404명 ÷ T1 88,130명')
     num_src.setdefault("num_label", dynamic_selection._label_name(part))
     if whole_name:
         num_src.setdefault("den_label", whole_name)
@@ -240,9 +234,12 @@ def _ratio(spec, src, plan, dims, parsed, tbl_nm="", *, question=""):
 
 
 def _joint_ratio(spec, src, plan, dims, parts, tbl_nm, question):
-    """질문이 고른 칸이 여러 분류에 걸친 비율: 그 칸들을 함께 만족하는 값 ÷ 그 분류들의 합계.
-    '혼인 중 남녀 모두 초혼인 비율' = (남편 초혼 · 아내 초혼) ÷ (남편 총계 · 아내 총계).
-    '초혼 남편 중 …'처럼 고른 칸이 모집단('~ 중' 앞)에 있으면 분자 · 분모를 정하지 못한다"""
+    """고른 칸이 여러 분류에 걸친 비율을 만든다.
+
+    그 칸들을 함께 만족하는 값을 그 분류들의 합계로 나눈다. '혼인 중 남녀 모두 초혼인 비율'은 남편과
+    아내가 모두 초혼인 값을 총계로 나눈다. '초혼 남편 중 …'처럼 고른 칸이 모집단에 있으면 분자와
+    분모를 정하지 못한다.
+    """
     cols = [col for col, _, _, _ in parts]
     if len(set(cols)) != len(cols) or any(isinstance(den, list) for _, _, den, _ in parts):
         return None, "비율의 분자·분모를 정하지 못함"
@@ -267,7 +264,6 @@ def _joint_ratio(spec, src, plan, dims, parts, tbl_nm, question):
         else:
             num_filters[col] = num if len(num) > 1 else num[0]
             den_filters[col] = den
-        # 분류 이름의 주인을 붙인다 ('남편의 혼인종류별' → '남편 초혼')
         axis = re.sub(r"(별|구분)$", "", by_col[col].name.strip()).split("의 ")[0]
         labels.append(
             f"{axis} {dynamic_selection._label_name(label)}"
@@ -293,10 +289,17 @@ def _joint_ratio(spec, src, plan, dims, parts, tbl_nm, question):
 
 
 def _whole_name(whole_label: str | None, whole: dict, den: str | list[str]) -> str:
-    """비율 분모의 이름 ('계산: A ÷ B' 줄 · 답 이름). 모집단을 연령으로 좁힌 비율('65세 이상 인구 중
-    80세 이상')은 분모가 연령 칸 목록이라 칸 이름이 없다: 그때는 모집단 이름(whole_label)을 쓴다.
-    괄호 없이 `whole_label or 칸이름 if 칸 하나 else ""` 로 쓰면 `(whole_label or 칸이름) if …` 로
-    읽혀, 분모가 목록이면 whole_label 이 있어도 ""이 되어 계산 줄 분모가 칸 코드로 나왔다 (12/01)"""
+    """비율의 계산 과정에 쓸 분모 이름을 정한다.
+
+    Args:
+        whole_label: 모집단 이름. 연령으로 좁힌 모집단처럼 분모가 칸 여럿이면 칸 이름이 없어 이
+            이름을 쓴다.
+        whole: 분모 칸.
+        den: 분모 칸을 읽은 정의.
+
+    Returns:
+        분모 이름.
+    """
     return whole_label or (
         dynamic_selection._label_name(whole.get(den, "")) if isinstance(den, str) else ""
     )
@@ -304,17 +307,12 @@ def _whole_name(whole_label: str | None, whole: dict, den: str | list[str]) -> s
 
 def _ratio_name(name: str, part: str, whole: str = "") -> str:
     if re.search(r"비율|비중|%", name):
-        # 이름이 분자를 말하지 않으면 넣는다 ('1인 가구 비율' → '1인 가구 중 70세 이상 비율'):
-        # 그대로 두면 1인 가구 전체의 비율로 읽힌다
         core = dynamic_schema._norm(re.sub(r"\(.*?\)", "", part))
         if not core or core in dynamic_schema._norm(name):
             return name
         subject = re.sub(r"\s*(?:의\s*)?(?:비율|비중)$", "", name.strip())
         return f"{subject} 중 {part} 비율" if subject and subject != name.strip() else name
     subject = re.sub(r"\s*수$", "", name)
-    # 부분 칸 이름을 빼면 남는 말이 없으면('미성년자녀-없음' 칸 하나를 고름) 합계 칸 이름을 쓴다
-    # ('미성년자녀-없음 중 미성년자녀-없음 비율'이 되지 않게)
-    # 칸 이름이 여러 낱말이면('가구원 모두 65세이상') 그 낱말들을 뺀다
     part_words = {dynamic_schema._norm(w) for w in part.split()} | {dynamic_schema._norm(part)}
     rest = " ".join(w for w in subject.split() if dynamic_schema._norm(w) not in part_words)
     subject = rest or whole or subject

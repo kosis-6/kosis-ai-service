@@ -155,11 +155,9 @@ def test_indicator_birth_year_becomes_age() -> None:
 
 
 def test_birth_year_stays_the_data_year_for_a_births_indicator() -> None:
-    """출생을 세는 지표는 '년생'의 연도가 곧 조회 연도다 ('○○년생이 몇 명 태어났나' = 그해
-    출생아 수). 나이로 돌리지도, 연도를 지우지도 않는다"""
+    """출생을 세는 지표는 '년생'의 연도를 조회 연도로 둔다."""
     p = qa.correct("2005년생 몇 명 태어났어", _parsed(indicator="출생아 수", year=2005), TODAY)
     assert p["year"] == 2005 and p.get("born") is None and p.get("ages") is None
-    # 지금 그 나이인 사람을 세는 지표는 그대로 나이로 돌린다
     p = qa.correct("2005년생 인구", _parsed(indicator="총인구", year=2005), TODAY)
     assert p["year"] is None and p["born"]["expr"] == "2005년생"
 

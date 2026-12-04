@@ -7,7 +7,7 @@ from app.services.presentation.chart import chart_series
 
 
 def _slices(rows: list[dict]) -> list[dict]:
-    """항목이 많은 구성비의 원그래프 조각: 큰 항목만 두고 나머지는 '그 밖'으로 묶는다"""
+    """항목이 많은 구성비의 원그래프 조각: 큰 항목만 두고 나머지는 '그 밖'으로 묶는다."""
     shown = sorted(rows, key=lambda r: -r["value"])[: charts.MAX_PARTS - 1]
     rest = [r for r in rows if r not in shown]
     counts = [r.get("count") for r in rest]
@@ -22,7 +22,7 @@ def _slices(rows: list[dict]) -> list[dict]:
 
 
 def _survey(result: dict) -> dict | None:
-    """조사 문항의 응답 비율: 한 집단은 구성비, 남녀를 나란히 물었으면 묶음 막대"""
+    """조사 문항의 응답 비율: 한 집단은 구성비, 남녀를 나란히 물었으면 묶음 막대."""
     cells = result["categories"]
     if not (names := result["parts_op"].get("sexes")):
         return chart_series._parts({**result, "parts": [{**c, "share": c["value"]} for c in cells]})
@@ -42,9 +42,11 @@ def _survey(result: dict) -> dict | None:
 
 
 def _indicators(result: dict) -> dict | None:
-    """지표마다 나눠 답한 값을 한 그래프로 ('개 보유 가구' · '고양이 보유 가구'). 단위가 같은
-    지표만 한 축에 놓는다 (명과 %를 한 그래프에 섞지 않는다). 값 하나씩이면 지표별 막대, 모두
-    추이면 지표별 꺾은선"""
+    """지표마다 나눠 답한 값을 한 그래프로 ('개 보유 가구' · '고양이 보유 가구').
+
+    단위가 같은 지표만 한 축에 놓는다 (명과 %를 한 그래프에 섞지 않는다). 값 하나씩이면 지표별 막대,
+    모두 추이면 지표별 꺾은선.
+    """
     parts = result["split"]
     units = {p.get("unit") for p in parts}
     if len(parts) < 2 or len(units) != 1 or None in units or any(p.get("split") for p in parts):
@@ -123,15 +125,20 @@ def _region_values(part: dict) -> dict[str, float]:
 
 
 def _summed(men: dict, values: list[float]) -> float | None:
-    """남녀를 더한 수. 사람 수일 때만이다: 비율은 더할 수 없고, 혼인 · 이혼 '건'의 남편 쪽과
-    아내 쪽은 같은 건이다"""
+    """남녀를 더한 수.
+
+    사람 수일 때만이다: 비율은 더할 수 없고, 혼인 · 이혼 '건'의 남편 쪽과 아내 쪽은 같은 건이다.
+    """
     people = men.get("kind") == "count" and men.get("unit") == "명"
     return sum(values) if people and min(values) >= 0 else None
 
 
 def _sex_pair(parts: list[dict]) -> tuple[str, list[str]] | None:
-    """남녀로 나눈 두 결과의 (지표 이름, [남자 이름, 여자 이름]). 남녀로 나눈 것이 아니면 None.
-    성별 '계'가 없는 지표는 성별이 이름에 있다 ('평균 초혼연령(남편)' · '평균 초혼연령(아내)')"""
+    """남녀로 나눈 두 결과의 (지표 이름, [남자 이름, 여자 이름]).
+
+    남녀로 나눈 것이 아니면 None. 성별 '계'가 없는 지표는 성별이 이름에 있다 ('평균 초혼연령(남편)'
+    · '평균 초혼연령(아내)').
+    """
     if len(parts) != 2 or any(parts[0].get(k) != parts[1].get(k) for k in ("unit", "region")):
         return None
     names = [str(p.get("indicator") or "") for p in parts]
@@ -146,8 +153,10 @@ def _sex_pair(parts: list[dict]) -> tuple[str, list[str]] | None:
 
 
 def _sexes(result: dict) -> dict | None:
-    """남 · 여로 나눠 답한 값을 한 그래프로: 지역별이면 묶음 막대, 연령대별이면 인구 피라미드,
-    추이면 남녀 꺾은선, 값 하나씩이면 막대 둘"""
+    """남녀로 나눠 답한 값을 한 그래프로 만든다.
+
+    지역별이면 묶음 막대, 연령대별이면 인구 피라미드, 추이면 꺾은선, 값 하나씩이면 막대 둘로 그린다.
+    """
     if (pair := _sex_pair(result["split"])) is None:
         return None
     men, women = result["split"]
@@ -205,7 +214,6 @@ def _sexes(result: dict) -> dict | None:
         }
     first, second = _region_values(men), _region_values(women)
     if len(first) < 2 or set(first) != set(second):
-        # 남녀 순위를 각각 몇 곳만 답해 지역이 다르면 한쪽 막대가 빈다: 그리지 않는다
         return None
     low = men.get("order") == "낮은 순"
     rows = [

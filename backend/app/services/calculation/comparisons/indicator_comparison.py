@@ -20,7 +20,6 @@ TOP_REGION_OF = re.compile(
 )
 
 
-# 하나를 고르는 말: filter_then_lookup 은 거르는 지표 1위(또는 꼴찌) 지역 하나를 고른다
 PICK_ONE = re.compile(r"가장|제일|최고|최저|최대|최소|1\s*위|꼴찌")
 
 
@@ -44,8 +43,6 @@ def without_unsaid_age(parsed: dict, phrase: str) -> dict:
 
 def target_parsed(parsed: dict, target: dict, kind: str | None = None) -> dict:
     span = target.get("span") or target.get("question") or ""
-    # 계획의 dict(사전 지표 이름)가 있으면 그것으로. "젊은 사람 대비 노인 부담"처럼 구절로는
-    # 사전에 못 잇지만 계획이 search를 '노년부양비'로 쓴 경우
     name = target.get("dict") or indicators.canonical_name(span)
     operand_year = target.get("operand_year")
     if not name and operand_year:
@@ -57,9 +54,6 @@ def target_parsed(parsed: dict, target: dict, kind: str | None = None) -> dict:
         and parsed.get("grounded") is not False
         and not parsed.get("unsupported")
     ):
-        # 지표가 하나인 질문은 지표 구절(span)이 없어 질문 전체가 이름이 된다. 그 지표는 질문
-        # 이해가 읽은 사전 지표다 ('고령인구 비율이 전국보다 높은 시도는?' → 고령인구 비율).
-        # 질문 이해가 근거 없다고 본 사전 지표('3인가구 인구'의 총인구)는 쓰지 않는다
         name = parsed["indicator"]
     name = name or span
     q = {
@@ -70,8 +64,6 @@ def target_parsed(parsed: dict, target: dict, kind: str | None = None) -> dict:
         "cross": None,
         "dynamic_spec": None,
         "grounded": None,
-        # 질문 전체 해석이 '지원하지 않는 지표'로 끝났어도(unsupported) 이 지표는 따로 본다: 그대로
-        # 두면 qa._compute 가 사전 지표(총인구)를 무시하고 unknown_indicator 를 낸다
         "unsupported": None,
     }
     if target.get("unsaid_age"):
@@ -121,9 +113,10 @@ async def _all(question, parsed, found, targets, kind=None):
 
 
 def _told_apart(question: str, targets: list[dict]) -> list[dict]:
-    """계획이 지표 여럿을 같은 검색 문장으로 바꿔 쓰면('서울 반려동물 양육 가구 현황' 둘) 그
-    문장으로는 지표를 가르지 못해 같은 칸을 계산한다. 그 지표들은 질문에서 그 지표를 말한 부분
-    ('강아지 키우는 집')으로 계산한다"""
+    """검색 문장이 같은 지표들을 질문에서 그 지표를 말한 부분으로 가른다.
+
+    같은 문장으로 계산하면 지표마다 같은 칸이 나온다.
+    """
     said = Counter(t.get("question") for t in targets)
     return [
         {
@@ -138,9 +131,10 @@ def _told_apart(question: str, targets: list[dict]) -> list[dict]:
 
 
 def _own_tables_first(target: dict) -> list[dict]:
-    """같은 검색 문장으로 찾아 지표마다 후보가 같으면, 제목에 그 지표 이름(동의어 포함)이 있는
-    표를 앞에 둔다 ('외국인 신부' → '외국인 아내의 국적별 혼인', '외국인 신랑' → '외국인 남편의 …').
-    그러지 않으면 두 지표가 같은 1위 표의 같은 칸으로 계산된다"""
+    """지표마다 후보 표가 같으면 제목에 그 지표 이름이 있는 표를 앞에 둔다.
+
+    그러지 않으면 두 지표가 같은 1위 표의 같은 칸으로 계산된다.
+    """
     cands = list(target.get("candidates") or [])
     span = target.get("span") or ""
     return sorted(
@@ -174,8 +168,6 @@ def _response(parsed: dict, result: dict, trace: dict, notes=(), names=()):
     lines += [f"※ {n}" for n in notes if n]
     answered = {**parsed, "indicators": list(names) or parsed.get("indicators")}
     if result.get("status") == "ok" and answered.get("type") not in multi_indicator.KINDS:
-        # 질문 이해가 값 질문으로 읽지 못했어도(other) 지표마다 값을 답했다: 이어 묻는 말
-        # ('서울은?')이 이 조건을 바꿔 다시 계산할 수 있게 값 질문으로 남긴다
         answered["type"] = "value"
     return {
         "status": result.get("status"),
@@ -194,7 +186,9 @@ def _cell_key(result: dict) -> str | None:
 
 def _distinct_cells(ok: list, failed: list) -> tuple[list, list]:
     """서로 다른 지표가 같은 칸으로 계산됐으면 뒤의 것은 그 지표의 조건을 놓친 계산이다.
-    같은 값을 두 지표의 답으로 내지 않고 계산하지 못한 지표로 둔다"""
+
+    같은 값을 두 지표의 답으로 내지 않고 계산하지 못한 지표로 둔다.
+    """
     seen: dict[str, str] = {}
     kept, same = [], []
     for t, r in ok:
@@ -222,19 +216,11 @@ def _side_by_side(parsed, ok, failed, trace, notes=()):
     if len(parts) == 1:
         result = parts[0]
     if failed:
-        # 계산하지 못해 답 끝에 밝힌 지표: 판정이 그 지표가 빠졌다고 걸고 다시 계산도 못 하면
-        # 밝힌 답을 그대로 낸다 (ask_session._loop_end)
         result = {**result, "missed": [_span(t) for t in failed]}
     notes = [*notes, *(_missed_note(t) for t in failed)]
-    # 지표마다의 조건은 이번에 계산한 답에서만 남긴다: 넘겨받은 parsed 에 남은 것은 앞 턴의
-    # 조건일 수 있어 새로 계산한 표 조건을 덮는다
     parsed = {k: v for k, v in parsed.items() if k != "measure_conditions"}
     if len(parts) > 1:
-        # 비교 한 줄("A가 B보다 N명 많습니다") · 기준 차이 안내를 결과에도 남긴다: 답 판정은 결과만
-        # 보므로 답 글에만 있으면 "비교해야 함"으로 막는다
         result["notes"] = [n for n in notes if n]
-        # 지표마다 계산한 조건(표 · 칸)을 남긴다: 이어 묻는 말('서울은?')이 지표마다 다시 계산한다.
-        # 표에서 계산한 지표가 하나라도 섞이면 남긴다 (표 지표는 이름만으로 다시 찾지 못한다)
         measures = {_span(t): r["parsed"] for t, r in ok if r.get("parsed")}
         if any(m.get("dynamic_spec") for m in measures.values()):
             parsed["measure_conditions"] = measures
@@ -281,7 +267,6 @@ def _value(res: dict) -> dict | None:
     return r if "value" in r and r.get("value") is not None else None
 
 
-# 값을 나란히 놓거나 서로 계산하는 합치기 (시점을 먼저 맞춘다)
 ALIGN_OPS = ("none", "compare", "diff", "ratio", "sum", "which_larger")
 
 
@@ -324,7 +309,7 @@ def _basis_gap(ok) -> str | None:
 
 
 def _larger(ok) -> dict | None:
-    """which_larger: 두 값 중 큰 쪽 · 차이 · 몇 배 (단위 · 연도가 같을 때만)"""
+    """which_larger: 두 값 중 큰 쪽 · 차이 · 몇 배 (단위 · 연도가 같을 때만)."""
     if len(ok) != 2:
         return None
     (ta, ra), (tb, rb) = ok

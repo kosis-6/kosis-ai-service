@@ -71,7 +71,7 @@ def main() -> None:
             try:
                 load_table(pg, path)
                 ok += 1
-            except Exception as e:  # noqa: BLE001 - 한 표 실패로 전체를 멈추지 않는다
+            except Exception as e:  # noqa: BLE001
                 failed += 1
                 print(f"{tbl_id} 적재 실패: {type(e).__name__}: {e}", flush=True)
                 traceback.print_exc(limit=1)

@@ -1,5 +1,3 @@
-"""후속 질문의 지역·기간·단위 조건을 이어받는다."""
-
 from __future__ import annotations
 
 import copy
@@ -24,10 +22,20 @@ def inherit(
     said_alone: str = "",
     subject: str = "",
 ) -> tuple[dict, dict]:
-    """said_alone: 직전 지역 · 기간을 붙이기 전 사용자가 한 말 ('혼인도 알려줘').
-    붙인 질문('2025년 서울 혼인도 알려줘')에서는 낱말 하나만 말했는지 알 수 없어 이 말로 본다.
-    subject: 지표마다 나눠 묻는 말의 지표. 사전에 없는 이름이어도 그 지표를 물은 말이라 앞 지표를
-    이어받지 않는다"""
+    """이어 묻는 말에 직전 질문의 조건을 채운다.
+
+    Args:
+        parsed: 이번 질문에서 읽은 조건.
+        sources: 이번 조건마다의 출처.
+        prev: 직전 질문의 조건.
+        prev_sources: 직전 조건마다의 출처.
+        question: 직전 지역과 기간을 붙인 질문.
+        said_alone: 붙이기 전 사용자가 한 말. 낱말 하나만 말했는지 볼 때 쓴다.
+        subject: 나눠 묻는 말의 지표. 사전에 없는 이름이어도 앞 지표를 이어받지 않는다.
+
+    Returns:
+        채운 조건과 조건마다의 출처.
+    """
     p, s = copy.deepcopy(parsed), dict(sources)
     kind = p.get("type")
     if kind in ask_conditions.NO_CONDITIONS or prev.get("type") in ask_conditions.NO_CONDITIONS:
@@ -35,7 +43,6 @@ def inherit(
     alone = said_alone or question
     word = turn_subject.said_other_subject(alone, p.get("regions")) if alone else None
     if word and not turn_subject.names_indicator(question, p):
-        # 앞 지표 대신 말한 낱말로: 지표가 없으면 계산 단계가 그 낱말로 표를 찾는다
         if not p.get("indicator") and not p.get("term"):
             p["term"] = word
         flow.add("지표 이어받기", "안 함", "질문이 " + josa(f"'{word}'", "을를") + " 물음")
@@ -67,9 +74,6 @@ def inherit(
         if "grounded" in prev:
             p["grounded"] = prev["grounded"]
         s["indicator"] = "inherited"
-    # '요즘 · 최근 · 지금' 같은 말로 시점을 말했다(최근 값). 연도 숫자가 없어 기간 출처가
-    # 기본값이어도 말한 시점이다: 앞 질문의 보는 방식 · 기간(추이 2021~2025)을 이어받지 않는다
-    # asked.latest 는 연도를 말하지 않은 값 질문에도 붙는다: 시점 말을 문장에서 직접 본다
     said_latest = bool(question and LATEST_WORD.search(question))
     if (
         question
@@ -84,7 +88,6 @@ def inherit(
         for key in turn_summary.KEEP_VIEW:
             p[key] = copy.deepcopy(prev.get(key))
         if prev.get("open_end"):
-            # 앞 지표의 마지막 해(월별 자료가 있는 올해)를 그대로 쓰면 없는 해를 물은 것이 된다
             p["year"] = p["end_year"] = None
         kind = p.get("type")
         if prev_sources.get("period") in ("user", "inherited"):
@@ -95,9 +98,6 @@ def inherit(
         and s.get("regions") == "default"
         and s.get("period") == "default"
     ):
-        # 묶음마다 지역과 연도가 달랐다 (2020년 서울 · 2025년 부산): 지역 · 기간을 따로 이어받으면
-        # 한 기간의 지역 비교가 된다. 지역도 기간도 말하지 않은 값 질문이면 묶음째 이어받는다.
-        # 순위 · 추이를 물었으면 묶음은 맞지 않는다
         p["pairs"] = copy.deepcopy(prev["pairs"])
         p["regions"] = [pair[0] for pair in prev["pairs"]]
         p["year"], p["start_year"], p["end_year"] = prev.get("year"), None, None
@@ -125,7 +125,6 @@ def inherit(
             and not (prev.get("start_year") or prev.get("end_year") or prev.get("pairs"))
             and turn_subject.region_list_question(question)
         ):
-            # 지역별 목록으로 바꿔도 앞에서 지정한 한 해를 유지한다.
             p["year"], p["start_year"], p["end_year"] = prev["year"], None, None
             if (p.get("asked") or {}).get("latest"):
                 p["asked"] = {**p["asked"], "latest": False}
@@ -176,7 +175,6 @@ def sido_of(regions: list[str]) -> str | None:
     return regions[0] if found.get("status") == "ok" and found.get("kind") == "시도" else None
 
 
-# 변경 추출이 단위(level)를 프롬프트의 두 값 대신 질문의 말로 적을 때가 있다 ('구별' → "구")
 LEVEL_WORDS = {
     "시도": "시도",
     "시군구": "시군구",
@@ -190,14 +188,14 @@ LEVEL_WORDS = {
 
 
 def unit_scope_changes(changes: dict, conditions: dict, question: str = "") -> dict:
-    """변경 추출이 낸 단위(level)를 표준 값으로 읽고, 시도 한 곳과 시군구 단위를 함께 말한
-    변경('서울 구별로')은 그 시도 안의 시군구 순위로 바꾼다. 단위를 모르는 값이라며 버리면 지역만
-    그 시도 한 곳으로 바뀌어 값 하나로 답한다 (순위 뒤 '서울 구별 인구분포' → 서울 전체 인구).
-    시 한 곳이면 그 시 안의 구 목록(within)으로. 변경 추출이 단위만 적고 지역을 빠뜨렸으면 질문이
-    말한 지역으로 본다. 지역을 더하거나 뺀 변경 · 범위를 이미 적은 변경은 단위만 표준 값으로
-    고친다. 변경 추출이 순위가 아닌 유형(추이 · 값 · 비교)을 적었을 때도 단위만 고친다: 범위
-    (sido · within)는 순위만 읽어, 지역을 범위로 옮기면 그 시도 조건이 빠지고 전국으로 답한다
-    ('서울 구별 출생아 수 추이' → 전국 추이)"""
+    """변경 추출이 낸 지역 단위를 표준 값으로 바꾸고 범위를 맞춘다.
+
+    시도 한 곳과 시군구 단위를 함께 말했으면('서울 구별로') 그 시도 안의 시군구 순위로, 시 한 곳이면
+    그 시 안의 구 목록으로 바꾼다. 지역을 빠뜨렸으면 질문이 말한 지역을 쓴다.
+
+    지역을 더하거나 뺀 변경, 범위를 이미 적은 변경, 순위가 아닌 유형은 단위만 고친다. 범위(sido,
+    within)는 순위만 읽어 다른 유형에서 옮기면 전국으로 답하게 된다.
+    """
     level = changes.get("level")
     std = LEVEL_WORDS.get(level.strip().removesuffix("별")) if isinstance(level, str) else None
     if std is None:
@@ -250,7 +248,6 @@ def inherited_question(parsed: dict) -> str:
     where = ", ".join(parsed.get("regions") or [])
     what = parsed.get("term") or parsed.get("indicator") or ""
     for name in parsed.get("indicators") or [] if not what else []:
-        # 지표마다 나눠 답한 질문: '강아지 키우는 집과 고양이 키우는 집'
         what = f"{qa._josa(what, '과와')} {name}" if what else name
     if (
         parsed.get("indicator") in qa.BIRTH_RATIO_OPPOSITE
@@ -269,14 +266,20 @@ def inherited_question(parsed: dict) -> str:
 
 
 def asks_new_numbers(question: str, answered: list[dict] | None = None) -> bool:
-    """대화 보고서(report)로 고른 말이 새 통계를 묻는가: 지표 이름이나 연도를 말했는데 그 답이 이
-    대화에 없다 ('서울 전체 인구 정리해줘'). 말한 범위의 답이 있으면 그 답들의 보고서다
-    ('지금까지 물어본 서울 인구를 보고서로 정리해줘'). 지역만 말한 것은 보고서 범위다"""
+    """대화 보고서로 고른 말이 새 통계를 묻는지 본다.
+
+    Args:
+        question: 사용자 질문.
+        answered: 이 대화에서 이미 낸 답 목록.
+
+    Returns:
+        지표나 연도를 말했는데 그 답이 대화에 없으면 True. 지역만 말한 것은 보고서 범위로 본다.
+    """
     if not (indicators.find_in_text(question) or ask_followup.has_explicit_year(question)):
         return False
     return not talked_about(answered, turn_summary.talk_scope(question))
 
 
 def talked_about(answered: list[dict] | None, scope: dict[str, set]) -> bool:
-    """말한 범위의 답이 이 대화에 있나"""
+    """말한 범위의 답이 이 대화에 있나."""
     return any(turn_summary.in_scope(a.get("figure") or {}, scope) for a in answered or [])

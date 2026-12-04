@@ -1,5 +1,7 @@
 """달 묶음 합 (lookup.month_sum): 월별 행(prd_se M)만 읽어 달마다 값을 더한다.
-실제 DB 가 있어야 돈다"""
+
+실제 DB 가 있어야 돈다.
+"""
 
 import pytest
 
@@ -21,7 +23,7 @@ def test_month_sum_uses_sigungu_table_and_reports_range() -> None:
     gu = lookup.month_sum(sp, "서울특별시 강남구", 2025, 1, 3)
     assert gu["status"] == "ok" and gu["tbl_id"] == "DT_1B82A01"
     assert lookup.month_sum(sp, "전국", 2031, 1, 3)["status"] == "out_of_range"
-    assert lookup.month_sum(indicators.spec("총인구"), "전국", 2025, 1, 3) is None  # 월별 출처 없음
+    assert lookup.month_sum(indicators.spec("총인구"), "전국", 2025, 1, 3) is None
 
 
 def test_sigungu_monthly_deaths_count_sex_total_once() -> None:

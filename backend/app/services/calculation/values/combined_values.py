@@ -22,7 +22,10 @@ def _combine(parts, by=None):
 
 
 def _age_bands(q, regions, year, sexes):
-    """연령대별 인구 (남 · 여면 인구 피라미드). 지역 하나 · 한 해씩만 보인다"""
+    """연령대별 인구 (남 · 여면 인구 피라미드).
+
+    지역 하나 · 한 해씩만 보인다.
+    """
     result = _combine(indicators.age_bands(regions[0], year, sexes, q.get("age_step") or 5))
     if result.get("status") != "ok":
         return result
@@ -48,7 +51,9 @@ def _larger_label(row, by_sex):
 
 def _with_larger(result, q):
     """'어느 쪽이 더 많아'를 물었으면 두 값 가운데 큰 쪽 · 차이 · 몇 배를 첫 줄(lead)로 둔다.
-    지표 둘(출생아 · 사망자)이나 남녀 둘의 한 시점 값이고 단위 · 연도 · 지역이 같을 때만"""
+
+    지표 둘(출생아 · 사망자)이나 남녀 둘의 한 시점 값이고 단위 · 연도 · 지역이 같을 때만.
+    """
     if not (q.get("asked") or {}).get("which_larger") or result.get("status") != "ok":
         return result
     parts = result.get("split") or []
@@ -74,7 +79,6 @@ def _with_larger(result, q):
         diff = wording._num(gap, wording._tail(big.get("unit") or ""))
         line = f"{head}{josa(hi, '이가')} {lo}보다 {diff} 많습니다{times}."
     result["lead"] = line
-    # line: 답 판정 요약의 '큰 쪽 판정' 줄 (없으면 판정이 비교가 빠졌다고 본다)
     result["verdict"] = {"larger": hi, "smaller": lo, "gap": gap, "line": line}
     return result
 
@@ -123,7 +127,7 @@ def _sum_indicators(parts):
 
 
 def _pair_question(base, pair, asked):
-    """묶음 하나의 값 질문: 그 지역 · 그해 (달이 있으면 그달)"""
+    """묶음 하나의 값 질문: 그 지역 · 그해 (달이 있으면 그달)."""
     q = {**base, "regions": [pair[0]], "year": pair[1], "asked": asked}
     if len(pair) > 2:
         q.update(months_each=[list(pair[2])], months=None)
@@ -131,8 +135,10 @@ def _pair_question(base, pair, asked):
 
 
 def _pairs_answered(pairs, parts):
-    """묶음마다 낸 값을 나란히. 못 낸 묶음은 빼고 이유를 밝힌다 (하나가 실패했다고 답 전체를
-    그 실패로 바꾸지 않는다). 모두 못 내면 첫 실패"""
+    """묶음마다 낸 값을 나란히 놓는다.
+
+    값을 내지 못한 묶음은 빼고 이유를 밝힌다. 모두 내지 못하면 첫 실패를 답으로 한다.
+    """
     ok = [p for p in parts if p.get("status") == "ok"]
     if not ok or len(ok) == len(parts):
         return _combine(parts, "pair")
@@ -201,7 +207,7 @@ def _leaves(result):
 
 
 def label_area(value, area):
-    """표가 한 권역만 담으면 합계 행은 전국이 아니다: 결과에 적힌 '전국'을 그 권역 이름으로"""
+    """표가 한 권역만 담으면 합계 행은 전국이 아니다: 결과에 적힌 '전국'을 그 권역 이름으로."""
     if isinstance(value, list):
         for v in value:
             label_area(v, area)
@@ -216,7 +222,6 @@ def label_area(value, area):
 def _sum_regions(result, q):
     if result.get("status") != "ok":
         return result
-    # 단위가 '명'이어도 평균(세대당 인구)은 더하지 않는다
     if result.get("kind", "count") != "count":
         return result
     values = result["values"]
@@ -263,8 +268,10 @@ def _sum_years(result):
 
 
 def compute_existing_regions(rs, year, calc):
-    """여러 지역 한 해 값 · 비교: 그 해에 아직 없던 지역(1990년 세종)이 있으면 있는 지역만
-    답하고, 없던 지역은 생긴 해를 밝히며 그 해부터 함께 볼 수 있다고 안내한다"""
+    """그 해에 있던 지역만으로 여러 지역의 값이나 비교를 계산한다.
+
+    1990년 세종처럼 없던 지역은 생긴 해를 밝히고 그 해부터 함께 볼 수 있다고 안내한다.
+    """
     whole = calc(rs)
     if whole.get("status") != "region_not_in_year" or len(rs) < 2:
         return whole
@@ -277,9 +284,6 @@ def compute_existing_regions(rs, year, calc):
     if again.get("status") != "ok":
         if len(rest) > 1 or again.get("status") != "out_of_range":
             return whole
-        # 남은 지역도 그해 자료가 없다 ('1990년 세종 · 대전': 총인구는 2008년부터). 남은 지역의
-        # 결과로 넘겨 연도 대안이 남은 지역 하나의 값으로 바꿔 답하게 한다 (_substituted 가
-        # rest_regions 를 본다). 세종은 자료가 없다고 밝힌다 (11/30 세진)
         again["rest_regions"] = rest
     notes = []
     for r, p in gone.items():
@@ -309,7 +313,9 @@ def compute_existing_regions(rs, year, calc):
 
 def compute_region_trend(r, q, year, calc):
     """지역마다 추이: 시작 해에 아직 없던 지역(세종 등)은 생긴 해부터 보고 그렇게 밝힌다.
-    한 지역 때문에 다른 지역의 답까지 거절하지 않는다"""
+
+    한 지역 때문에 다른 지역의 답까지 거절하지 않는다.
+    """
     part = calc([r])
     born = part.get("available_from") or indicators.FOUNDED.get(part.get("region"))
     end = q.get("end_year") or year

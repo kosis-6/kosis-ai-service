@@ -24,7 +24,7 @@ DIFF_UNIT = {"count": None, "ratio": "%p", "index": "포인트"}
 YEARLY = "prd_se in ('A', 'F')"
 
 
-MONTHLY = "prd_se = 'M'"  # 달 묶음 합(month_sum)에서만 읽는다. 시점은 202501처럼 연도 × 100 + 달
+MONTHLY = "prd_se = 'M'"
 
 
 SEX_WORDS = {"남": "남자", "여": "여자"}
@@ -78,10 +78,8 @@ def value(spec, region, year, sex="계", ages=None):
     key = (year, code)
     v = vals.get(key)
     extra = {}
-    if v is not None and parts:  # 분자 ÷ 분모 지표 (den_item_id): 나눈 두 값을 답에 보여 준다
+    if v is not None and parts:
         num, den = parts["num"].get(key), parts["den"].get(key)
-        # 계산식은 첫 출처 기준으로 적혀 있다 (미혼 비율: 18세 이상 표). 옛 연도 표(15세 이상)는
-        # 표의 항목 이름으로 부른다
         first = (spec.get("sources") or [{}])[0].get("table")
         formula = spec.get("formula") if src.get("table") == first else None
         extra["operands"] = lookup_prepare._operands(src, num, den, formula)

@@ -30,9 +30,6 @@ def summary_request(question: str) -> bool:
     )
 
 
-# '지금까지 분석한 내용을 요약해줘' · '다 정리해줘' · '전체 내용 요약해줘': 직전 답이 아니라
-# 대화 전체. 범위를 가리키는 말(때 · 양 · 대화)이 요약 · 정리 앞에 온다. '다시'의 '다',
-# '전체적으로'(대체로)는 범위가 아니다
 WHOLE_TALK = re.compile(
     r"(?:지금까지|여태(?:까지)?|이때까지|이제까지|그동안|처음부터|앞에서|앞서|위에서"
     r"|전체(?!적)|전부|모두|(?<![가-힣])다(?![가-힣])|대화|물어본|나눈|본\s*(?:것|거|내용))"
@@ -44,9 +41,17 @@ HISTORY = 10
 
 
 def whole_talk_summary_request(question: str, answered: list[dict] | None = None) -> bool:
-    """대화 전체를 정리해 달라는 말. 지표 · 지역 · 연도를 말했으면 그 답이 이 대화에 있을 때만
-    정리다 ('지금까지 물어본 서울 인구 정리해줘'). 없으면 새 통계를 묻는 말이다
-    ('서울 전체 인구 정리해줘'). answered: 이 대화의 답 (next_state 의 answered)"""
+    """대화 전체를 정리해 달라는 말인지 본다.
+
+    지표, 지역, 연도를 말했으면 그 답이 대화에 있을 때만 정리다. 없으면 새 통계를 묻는 말이다.
+
+    Args:
+        question: 사용자 질문.
+        answered: 이 대화에서 이미 낸 답 목록.
+
+    Returns:
+        대화를 정리해 달라는 말이면 True.
+    """
     q = question.strip()
     if len(q) > chart_views.CHART_MAX_CHARS or not WHOLE_TALK.search(q):
         return False
@@ -57,7 +62,7 @@ def whole_talk_summary_request(question: str, answered: list[dict] | None = None
 
 
 def answered_entry(res: dict, line: str) -> dict | None:
-    """대화 상태에 남길 답 하나: 정리 범위를 견줄 조건(지표 · 지역 · 기간)과 요약 줄"""
+    """대화 상태에 남길 답 하나: 정리 범위를 견줄 조건(지표 · 지역 · 기간)과 요약 줄."""
     fig = res.get("figure") or {}
     if not fig:
         return None
@@ -71,19 +76,21 @@ def answered_entry(res: dict, line: str) -> dict | None:
 
 
 def talk_scope(question: str) -> dict[str, set]:
-    """정리 요청이 말한 범위 ('지금까지 물어본 서울 인구' → 지표 {총인구}, 지역 {서울특별시}).
-    말하지 않은 것은 빈 집합 (그 조건으로는 거르지 않는다)"""
+    """정리 요청이 말한 지표, 지역, 연도 범위를 읽는다.
+
+    Returns:
+        조건 이름마다의 집합. 말하지 않은 조건은 빈 집합이고, 그 조건으로는 거르지 않는다.
+    """
     regions = set()
     for name in indicators.find_regions(question):
         reg = indicators.resolve_region(name)
         if reg.get("status") != "ok":
             continue
         if reg.get("kind") == "전국":
-            # '전체 내용 요약해줘'의 '전체'는 전국의 별칭으로 잡히지만 범위를 든 말이 아니다
             continue
         regions.add(reg.get("display") or name)
     if indicators.NATIONAL_WORDS.search(question):
-        regions.add("전국")  # '전국 · 우리나라'는 지역 찾기에 잡히지 않는다
+        regions.add("전국")
     return {
         "indicators": {name for *_, name in indicators.find_in_text(question) or []},
         "regions": regions,
@@ -97,7 +104,10 @@ def scope_text(scope: dict[str, set]) -> str:
 
 
 def in_scope(fig: dict, scope: dict[str, set]) -> bool:
-    """답의 figure 가 정리 범위 안에 드는가. 말한 조건마다 모두 맞아야 한다"""
+    """답의 figure 가 정리 범위 안에 드는가.
+
+    말한 조건마다 모두 맞아야 한다.
+    """
     cond = fig.get("conditions") or {}
     if scope["indicators"]:
         shown = str(fig.get("indicator") or "")
@@ -126,15 +136,21 @@ TALK_KINDS = ("summary", "question")
 
 
 def talk_summary_words(question: str) -> bool:
-    """요약 · 정리 말(대화 전체를 가리키는)이 문장 어디에든 있나. 문장을 자르지 않고 LLM 에 맡길지만
-    정한다 (split_talk). 지표 · 지역 · 연도가 함께 있어도 막지 않는다 ('지금까지 요약해주고 서울
-    출생아 수도 구해줘')"""
+    """요약 · 정리 말(대화 전체를 가리키는)이 문장 어디에든 있나.
+
+    문장을 자르지 않고 LLM 에 맡길지만 정한다 (split_talk). 지표 · 지역 · 연도가 함께 있어도 막지
+    않는다 ('지금까지 요약해주고 서울 출생아 수도 구해줘').
+    """
     q = question.strip()
     return len(q) <= TALK_MAX_CHARS and bool(WHOLE_TALK.search(q))
 
 
 def parse_requests(raw: str) -> list[dict] | None:
-    """split_talk 의 LLM 답 → [{kind, text}] (말한 순서). 쓸 수 없으면 None"""
+    """split_talk의 LLM 답을 요청 목록으로 읽는다.
+
+    Returns:
+        말한 순서대로의 {kind, text} 목록. 쓸 수 없으면 None.
+    """
     objects = qa._json_objects(raw or "")
     items = (objects[0] if objects else {}).get("requests")
     if not isinstance(items, list) or not items:
@@ -153,8 +169,13 @@ def parse_requests(raw: str) -> list[dict] | None:
 
 
 async def split_talk(question: str, trace: dict) -> list[dict] | None:
-    """'앞에서 본 거 정리해주고 혼인도 구해줘'처럼 대화 정리와 새 질문이 섞인 말 → 요청 목록
-    (LLM 1회). 정규식으로 자르면 어순이 섞인 말을 놓쳐 LLM 에 맡긴다. 실패하면 None"""
+    """대화 정리와 새 질문이 섞인 말을 요청별로 나눈다.
+
+    정규식으로 자르면 어순이 섞인 말을 놓쳐 LLM을 한 번 부른다.
+
+    Returns:
+        요청 목록. 실패하면 None.
+    """
     try:
         raw = await ask_session._chat(question, TALK_SPLIT_SYSTEM)
     except Exception as e:
@@ -166,13 +187,14 @@ async def split_talk(question: str, trace: dict) -> list[dict] | None:
 
 
 async def _talk_summary(state: dict, question: str):
-    """대화 정리: 차트 없는 대화 전체 요약 글. 보고서(차트를 담은 PDF)는 '보고서'라고 했을 때
-    보고서 에이전트가 만든다 (handle 의 report_router.wants → _agent_turn. 11/30 기능 정의)"""
+    """지금까지의 대화를 차트 없는 글로 정리한다.
+
+    차트를 담은 보고서는 '보고서'라고 했을 때 보고서 에이전트가 만든다.
+    """
     if not state.get("last"):
         return _nothing_to_summarize(), state.get("sources") or {}, None
     said = state.get("history") or [answer_line(state["last"])]
     if any((scope := talk_scope(question)).values()):
-        # 범위를 말한 정리 ('지금까지 물어본 서울 인구'): 그 범위의 답만
         said = [
             a["line"] for a in state.get("answered") or [] if in_scope(a.get("figure") or {}, scope)
         ]
@@ -196,7 +218,6 @@ def talk_scope_missing(scope: dict[str, set]) -> str:
     return f"지금까지의 답 중 '{scope_text(scope)}'에 해당하는 답이 없습니다."
 
 
-# 정리 + 질문으로 나눈 뒤 질문 부분을 다시 _turn 에 넣을 때 또 나누지 않게
 _talk_split_inner: ContextVar[bool] = ContextVar("ask_talk_split_inner", default=False)
 
 
@@ -207,7 +228,7 @@ def talk_lines(said: list[str]) -> str:
 
 
 def answer_line(last: dict) -> str:
-    """답 하나의 핵심 문장 (요약 대상): 요약이 있으면 그 첫 문장, 없으면 답의 첫 단락"""
+    """답 하나의 핵심 문장 (요약 대상): 요약이 있으면 그 첫 문장, 없으면 답의 첫 단락."""
     return (last.get("summary") or {}).get("headline") or lead(last.get("answer") or "")
 
 
@@ -350,7 +371,7 @@ TABLES_WANTED = re.compile(
 
 
 def wants_table_list(question: str) -> bool:
-    """값이 아니라 통계표 자체를 찾아 달라는 말인가 ('인구총조사 통계표 찾아줘')"""
+    """값이 아니라 통계표 자체를 찾아 달라는 말인가 ('인구총조사 통계표 찾아줘')."""
     return bool(TABLES_WANTED.search(question)) and not source_request(question)
 
 
@@ -388,9 +409,11 @@ def last_text(last: dict | None) -> str:
 
 
 async def _follow_chat(prompt: str, system: str) -> str:
-    """이어 묻기 복원 LLM (FOLLOW_LLM). hcx 는 변경 추출과 같은 _chat, gemma 는
-    GemmaClient를 쓴다. gemma 실패를 HCX로 넘기지 않는다
-    (부른 쪽이 실패로 처리한다)"""
+    """이어 묻기 복원 LLM (FOLLOW_LLM).
+
+    hcx 는 변경 추출과 같은 _chat, gemma 는 GemmaClient를 쓴다. gemma 실패를 HCX로 넘기지 않는다
+    (부른 쪽이 실패로 처리한다).
+    """
     if get_settings().follow_llm != "gemma":
         return await ask_session._chat(prompt, system)
     result = await search_llm.GemmaClient(retry_waits=()).chat(
@@ -438,7 +461,10 @@ def _nothing_to_summarize() -> dict:
 async def _new_as_read(
     question: str, state: dict | None, user_id: int | None
 ) -> tuple[dict, dict, str | None]:
-    """앞 조건을 이어받지 않는 질문. 일상 말이거나 앞 답에 기대는 말이면 먼저 풀어 쓴다"""
+    """앞 조건을 이어받지 않는 질문.
+
+    일상 말이거나 앞 답에 기대는 말이면 먼저 풀어 쓴다.
+    """
     if wants_table_list(question):
         return await turn_search._find_tables(question, state, user_id)
     if not await asyncio.to_thread(turn_search._says_statistics, question):
@@ -450,7 +476,7 @@ async def _new_as_read(
 
 
 def report_text(content: dict) -> str:
-    """보고서 content(report_writer.write)를 답 글로"""
+    """보고서 content(report_writer.write)를 답 글로."""
     lines = [content.get("title") or reports.DEFAULT_TITLE]
     if overall := " ".join(s["text"] for s in content.get("overview") or [] if s.get("text")):
         lines += ["", "전체 요약", overall]
@@ -471,11 +497,11 @@ async def _talk_and_ask(
     user_id: int | None,
     split_trace: dict,
 ) -> tuple[dict, dict, str | None]:
-    """정리 + 새 질문: 정리는 지금까지의 답으로, 질문은 그 말만 원래 후속 질문 흐름으로 계산하고
-    말한 순서대로 답을 잇는다. 직전 답(state.last)은 질문의 답이 된다 (handle 의 next_state)"""
+    """대화 정리와 새 질문을 함께 처리해 말한 순서대로 답을 잇는다.
+
+    새 질문은 그 말만 원래 흐름으로 계산하고, 그 답이 다음 질문의 직전 답이 된다.
+    """
     asks = [r["text"] for r in reqs if r["kind"] == "question"]
-    # 정리의 범위는 정리 말에서만 읽는다: '서울 출생아 수 구하고 지금까지 본 거 요약해줘'의
-    # '서울 출생아 수'는 새 질문이지 정리할 범위가 아니다
     said = question
     for part in asks:
         said = said.replace(part, " ")

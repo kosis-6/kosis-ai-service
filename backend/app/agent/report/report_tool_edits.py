@@ -1,5 +1,3 @@
-"""초안의 항목과 문장을 편집하고 보고서를 생성한다."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -12,8 +10,11 @@ from app.services.reporting.reports import ReportError
 
 
 async def _join_talk(ctx: report_tool_context.Ctx, turn_id: int) -> None:
-    """따로 조회한 답을 이 대화의 답으로 옮긴다. 보고서는 한 대화의 답만 담으므로
-    옮기지 않으면 담을 수 없다. 대화를 다시 열면 이 질문 · 답도 대화 안에 보인다"""
+    """따로 조회한 답을 이 대화의 답으로 옮긴다.
+
+    보고서는 한 대화의 답만 담으므로 옮기지 않으면 담을 수 없다. 대화를 다시 열면 이 질문 · 답도
+    대화 안에 보인다.
+    """
     from app.core.db import engine
 
     async with engine.begin() as conn:
@@ -40,8 +41,6 @@ async def add_item(ctx: report_tool_context.Ctx, turn_ids: list[int] | None = No
         and not report_tools.MANY.search(ctx.question)
     )
     if not turn_ids:
-        # 빈 add_item 이 {"added": []}로 끝나면 LLM 은 담을 답이 없다고 읽고 새로 조회한다.
-        # "그거 · 이거"면 바로 앞 답이고, 아니면 고르라고 알린다
         if pointed and turns:
             turn_ids = [turns[-1]["turn_id"]]
         else:
@@ -80,8 +79,6 @@ async def add_item(ctx: report_tool_context.Ctx, turn_ids: list[int] | None = No
             }
     current = await report_tool_context.current_report(ctx) if valid else None
     if current is not None and current["status"] == "ready":
-        # 이미 만든 보고서: 더하면 그 보고서가 초안으로 돌아간다. 기존에 더할지 새 보고서로 만들지
-        # 사용자에게 묻는다 (11/29 세진 '다'). 묻기 · 고른 뒤 담기 · 만들기는 코드가 한다
         ctx.ask_where = {
             "turn_ids": valid,
             "report_id": current["id"],
@@ -92,8 +89,6 @@ async def add_item(ctx: report_tool_context.Ctx, turn_ids: list[int] | None = No
     done = []
     for tid in valid:
         try:
-            # 이 대화에 보고서가 있으면 그 보고서에 담는다 (만든 보고서도). 빼기 · 순서 · 제목처럼
-            # current_report 를 쓴다: 새 초안을 따로 만들면 다음 '다시 만들어줘'가 새 항목만 담는다
             current = await report_tool_context.current_report(ctx)
             if current is not None:
                 ctx.report = await reports.add_item(ctx.user_id, current["id"], tid)
@@ -110,7 +105,7 @@ async def add_item(ctx: report_tool_context.Ctx, turn_ids: list[int] | None = No
 
 
 def kept_words(question: str) -> list[str]:
-    """'~만 남겨'로 남기라고 한 대상 낱말 (두 글자 이상)"""
+    """'~만 남겨'로 남기라고 한 대상 낱말 (두 글자 이상)."""
     from app.agent import report_tools
 
     said = report_tools.KEEP_ONLY.search(question)
@@ -126,8 +121,6 @@ async def remove_item(ctx: report_tool_context.Ctx, turn_ids: list[int] | None =
     if not report:
         return {"error": "보고서가 없습니다"}
     if keep := kept_words(ctx.question):
-        # 남기라고 한 대상이 든 결과는 지우지 않는다. 결과 하나에 여러 지역이 함께 들어 있으면
-        # 일부만 남길 수 없다 (결과를 통째로 지우면 남기라던 것까지 사라진다)
         labels = {
             i["turn_id"]: report_tool_context._label(i["snapshot"]) or ""
             for i in report.get("items") or []

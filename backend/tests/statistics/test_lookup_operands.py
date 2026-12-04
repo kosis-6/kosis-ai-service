@@ -1,4 +1,4 @@
-"""두 칸을 나눈 사전 지표(den_item_id)의 답에 분자 · 분모를 보여 준다 (11/25, 1인 가구 비율)"""
+"""두 칸을 나눈 사전 지표의 답에 분자와 분모를 보여 주는지 확인한다."""
 
 import pytest
 
@@ -26,7 +26,6 @@ def test_plain_lookup_value_has_no_operands() -> None:
     assert res["status"] == "ok" and "operands" not in res
 
 
-# 출처에 num_label · den_label 이 없으면 항목 코드('T2 ÷ T1')가 답에 그대로 보였다 (12/1)
 CELLS = {
     ("DT_1MR2060", 0): {"T1": "내국인(18세이상)_계", "T2": "내국인_미혼"},
     ("DT_1PM0001", 0): {"T1": "내국인(15세이상)-계", "T2": "내국인-미혼"},
@@ -94,7 +93,7 @@ def test_a_total_item_narrowed_by_filters_shows_only_the_cells(cells) -> None:
 
 
 def test_the_indicator_formula_names_the_operands(cells) -> None:
-    """지표의 계산식이 있으면 그 이름을 쓰고, 단위는 표의 항목 이름에서 가져온다"""
+    """지표의 계산식이 있으면 그 이름을 쓰고, 단위는 표의 항목 이름에서 가져온다."""
     src = {"table": "DT_1B8000H", "item_id": "T50", "den_item_id": "T40"}
     got = lookup._operands(src, 88130, 240326, "같은 해 이혼 건수 ÷ 혼인 건수 × 100")
     assert [(o["label"], o["value"], o["unit"]) for o in got] == [

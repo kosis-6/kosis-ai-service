@@ -88,13 +88,11 @@ def _mean_of_regions(q):
     return out
 
 
-# 전체 인구의 성별 비율만 말한 이름 ('여성 비율' · '총인구 중 남자 비율')
 SEX_SHARE = re.compile(
     r"(?:(?:총|전체)?\s*인구\s*(?:중|가운데)\s*)?(여성|여자|남성|남자)\s*(?:인구\s*)?(?:의\s*)?(?:비율|비중)"
 )
 
 
-# 전체 인구가 아닌 대상 안의 비율 ('1인 가구 중 여성 비율'): 앞에 인구 · 지역 말고 다른 말이 온다
 SHARE_OF_OTHER = re.compile(r"(?<!인구)\s*(?:중|가운데)(?:에서?)?\s*(?:여성|여자|남성|남자)")
 
 
@@ -102,7 +100,7 @@ SEX_COUNT = re.compile(r"(?:총|전체)?\s*(여성|여자|남성|남자)\s*(?:�
 
 
 def _sex_share(question, parsed, fix):
-    """'여성 비율이 가장 높은 시도': 전체 인구 중 한 성별의 비율은 주민등록인구로 바로 계산한다"""
+    """'여성 비율이 가장 높은 시도': 전체 인구 중 한 성별의 비율은 주민등록인구로 바로 계산한다."""
     name = indicators.without_national(parsed.get("indicator") or "").strip()
     if one := SEX_COUNT.fullmatch(name):
         fix("indicator", "총인구", "한 성별의 인구")
@@ -134,18 +132,16 @@ def _sex_share(question, parsed, fix):
 
 def _cross(question, parsed, fix):
     if parsed.get("indicator") == indicators.AGE_SHARE:
-        return  # 총인구로 나누는 계산이 지표 안에 있다
+        return
     found = cross_indicator.detect(question) or cross_indicator.detect_partial(question)
     if found is None or parsed.get("type") == "causal":
         return
     if parsed.get("type") == "composition":
-        # 'A 중 B가 차지하는 비중'처럼 다른 지표 안의 비중이면 두 지표를 나눈 값이다.
-        # 한 지표를 항목으로 나눈 구성(연령대 · 남녀)은 두 지표가 아니라 여기 오지 않는다
         if found.form != "within" or found.num == found.den:
             return
         fix("type", "value", "다른 지표 안의 비중 (두 지표를 나눈 값)")
     if parsed.get("region_share"):
-        return  # '강남3구 인구'를 다른 지표로 읽어 두 지표를 나누면 지역의 비중이 아니다
+        return
     if found.official:
         if parsed.get("indicator") != found.official:
             fix("indicator", found.official, f"{found.formula}의 공식 지표")
@@ -166,8 +162,6 @@ def _cross(question, parsed, fix):
         and not parsed.get("year")
         and "latest" not in asked
     ):
-        # 연도를 말하지 않았으면 두 지표 모두 각자 마지막 해로 본다 (아래 계산이 같은 해로 맞춘다).
-        # 질문 이해가 사전에 없는 비율 이름으로 읽어 앞 단계(_read_question)가 표시하지 못한 경우
         asked["latest"] = True
     parsed["grounded"] = True
     parsed.pop("ungrounded_by", None)
@@ -196,7 +190,6 @@ def correct_measures(question, parsed, fix):
                 parsed["also_asked_ages"]["age_note"] = note
             fix("ages", None, "연령은 함께 물은 지표의 조건")
             parsed["age_group"] = None
-    # 목록(rank)도 지표마다 따로 계산해 합친다 ('경기도 시군별 출생아 수와 사망자 수 비교')
     if len(names) > 1 and parsed.get("type") in ("value", "trend", "compare", "rank"):
         parsed["indicators"] = names
     elif (
@@ -226,12 +219,10 @@ def correct_measures(question, parsed, fix):
     _sex_share(question, parsed, fix)
     region_share.read(question, parsed, fix)
     if parsed.get("group") and parsed.get("type") == "value" and not parsed.get("region_share"):
-        parsed["aggregate"] = "sum"  # 구성비로 읽었다가 값으로 고친 질문도 묶음 하나의 값
+        parsed["aggregate"] = "sum"
     _cross(question, parsed, fix)
     per_base = patterns.asks_per_base(question)
     if per_base and not parsed.get("cross") and not parsed.get("indicators"):
-        # 기준 N명당 값을 물었는데 건수 지표로 읽었고 두 지표 나누기로도 잇지 못했다:
-        # 사전 답(건수)은 물은 값이 아니다. 표 경로가 비율 표 · 비율 칸을 찾게 넘긴다
         chosen_spec = indicators.spec(parsed.get("indicator") or "")
         if chosen_spec is not None and lookup.kind_of(chosen_spec) == "count":
             indicator_correction._hard_ungrounded(parsed, "기준 N명당 값을 물었는데 건수 지표")

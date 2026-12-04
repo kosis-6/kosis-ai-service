@@ -1,5 +1,3 @@
-"""보고서 도구의 호출 순서와 종료 조건을 처리한다."""
-
 from __future__ import annotations
 
 import inspect
@@ -17,15 +15,17 @@ WROTE = "보고서를 만들었어요. 내 보고서에서 확인해 주세요."
 SHORTENED, REVISED = "보고서를 더 짧게 줄였어요.", "보고서 문장을 수정했어요."
 
 
-# 보고서를 만든 요청의 답 첫 줄로 쓰는 코드 문장 (그 아래 보고서 글을 붙인다)
 CODE_LEADS = (WROTE, SHORTENED, REVISED)
 
 
 async def _write_before_finish(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any] | None:
-    """만들기 요청의 사후 조건: 만들어 달라고 했는데(wants_write) 이번 요청에서 만들지 않고 끝내려
-    하면 코드가 만든다. LLM 이 finish 를 골랐을 때 ('응' → add_item → finish), 그리고 담기 전에
-    write_report 를 불러 막혔던 뒤 담고 나서 ask_user 로 끝낼 때(만들기는 이미 LLM 이 골랐다).
-    담긴 것이 없으면 None (LLM 의 끝내기 그대로)"""
+    """보고서를 만들어 달라고 했는데 만들지 않고 끝나려 하면 코드가 만든다.
+
+    LLM이 담기만 하고 finish를 고르거나, 담기 전에 write_report가 막힌 뒤 ask_user로 끝낼 때 쓴다.
+
+    Returns:
+        만든 결과. 담긴 답이 없으면 None.
+    """
     report = await tools.current_report(ctx)
     if not report or not report.get("items"):
         return None
@@ -45,13 +45,13 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
     ]
     seen = json.dumps(context, ensure_ascii=False, default=str)
     invalid = 0
-    corrected = False  # 끝내는 행동을 고쳐 쓰게 했나 (한 요청에 한 번)
-    failed: str | None = None  # 바로 앞에 실패한 행동
-    wrote = False  # 이번 요청에서 보고서를 만들었나
+    corrected = False
+    failed: str | None = None
+    wrote = False
     next_action = report_agent_results._pending_add_action(ctx, context)
     if next_action is not None:
         report_agent_results._rule(ctx, "pending_choice_add")
-    done: set[str] = set()  # 이번 요청에서 성공한 작은 수정
+    done: set[str] = set()
     for _ in range(report_agent.MAX_STEPS):
         out = next_action or await report_agent._ask(messages)
         next_action = None
@@ -64,7 +64,6 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
             trace.append({"action": action, "error": "invalid"})
             if invalid >= 2:
                 report_agent_results._rule(ctx, "invalid_twice")
-                # 담기를 기다리던 만들기(write_args)가 있으면 되묻지 않고 만든다
                 waiting = ctx.write_args is not None and ctx.wants_write and not ctx.declined
                 if waiting and not wrote:
                     if made := await _write_before_finish(ctx, trace):
@@ -109,13 +108,12 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
         tool = tools.TOOLS[action]
         params = inspect.signature(tool).parameters
         if not any(p.kind is p.VAR_KEYWORD for p in params.values()):
-            # HCX 가 args 에 "action" · "reason" 같은 것을 섞어 넣는다: 도구가 받지 않는 것은 버린다
             if dropped := sorted(k for k in args if k not in params):
                 report_agent_results._rule(ctx, "args_dropped", action=action, args=dropped)
             args = {k: v for k, v in args.items() if k in params}
         try:
             result = await tool(ctx, **args)
-        except TypeError as e:  # 도구에 없는 인자
+        except TypeError as e:
             result = {"error": f"args 가 맞지 않습니다: {e}"}
         trace.append({"action": action, "args": args, "result": result})
         if ctx.ask_where:
@@ -125,7 +123,6 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
         error = isinstance(result, dict) and result.get("error") and not result.get("added")
         wrote = wrote or (action == "write_report" and not error)
         if action == "write_report" and result.get("needs_items"):
-            # 담기 전에 부른 만들기: 제목 · 목적은 끝나기 전 만들기(_write_before_finish)가 쓴다
             ctx.write_args = {k: v for k, v in args.items() if k in ("title", "purpose", "style")}
         if action == "revise_text":
             if error:
@@ -142,9 +139,7 @@ async def _loop(ctx: tools.Ctx, trace: list[dict]) -> dict[str, Any]:
                 report_agent_results._rule(ctx, "small_edit_finish", action=action)
                 line = report_agent_results._report_line(ctx)
                 return {"end": "finish", "message": line, "seen": seen + line}
-        if (
-            error and failed == action
-        ):  # 같은 행동이 두 번 연속 막히면 그만 (같은 실패를 되풀이하지 않게)
+        if error and failed == action:
             report_agent_results._rule(ctx, "same_failure_twice", action=action)
             return {
                 "end": "finish",

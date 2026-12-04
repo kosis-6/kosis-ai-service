@@ -48,7 +48,10 @@ async def answer_choice(question: str, context: dict, code: str, trace: dict) ->
 
 
 async def _choice_by_binding(question: str, parsed: dict, tbl_id: str, forced: dict, trace: dict):
-    """칸잇기가 낸 되묻기는 규칙이 못 고른 표다. 고른 칸을 고정하고 칸잇기로 한 번 더 계산."""
+    """칸잇기가 낸 되묻기는 규칙이 못 고른 표다.
+
+    고른 칸을 고정하고 칸잇기로 한 번 더 계산.
+    """
     from app.core.config import get_settings
     from app.services.table_binding import binding
 
@@ -103,7 +106,6 @@ async def _try_once(
     step = {"tbl_id": tbl_id, **({"forced": forced} if forced else {})}
     trace["dynamic"].append(step)
     kind = parsed.get("type")
-    # population_ok: 표의 나이 제한을 밝히고 그 모집단으로 답하는 대안 답변 (_population_swap)
     if not parsed.get("population_ok") and dynamic_alternatives._checks_population(question, kind):
         tbl_nm = (slots or {}).get("table_name")
         if not tbl_nm:
@@ -122,7 +124,7 @@ async def _try_once(
     extra = {"fetch_sem": fetch_sem} if fetch_sem is not None else {}
     table_sex = (slots or {}).get("table_sex")
     if table_sex and parsed.get("sex") == table_sex:
-        parsed = {**parsed, "sex": None}  # 표가 이미 그 성별만 세었다: 칸에서 찾지 않는다
+        parsed = {**parsed, "sex": None}
     target = (slots or {}).get("table_target")
     if await run_in_threadpool(dynamic_places._unasked_area, question, parsed, slots):
         step["skip"] = f"지역을 말하지 않았는데 '{target}'만 담은 통계표"
@@ -137,7 +139,6 @@ async def _try_once(
     )
     band_changed = None
     if spec is not None:
-        # 고른 칸(규칙 · 칸 고르기 LLM · 잇기)이 질문의 단위 있는 구간 조건과 맞는지 한 곳에서 본다
         try:
             fit = await run_in_threadpool(dynamic_indicator.band_fit, question, tbl_id, spec)
         except Exception:
@@ -156,7 +157,6 @@ async def _try_once(
         return None, why if isinstance(why, dynamic_selection.Ask) else None
     step["cells"] = spec["cells"]
     if (nc := spec.pop("name_cells", None)) and spec.get("name") == nc["rule"]:
-        # 이름이 그사이 비율 · 구성비 이름으로 바뀌지 않았을 때만
         region = (parsed.get("regions") or [None])[0]
         spec["name"] = await cell_name.name(
             nc["table"], spec["cells"], nc["axis"], nc["unit"], nc["rule"], region
@@ -164,11 +164,8 @@ async def _try_once(
         if spec["name"] != nc["rule"]:
             step["named"] = {"rule": nc["rule"], "llm": spec["name"]}
     if spec.get("ignore_ages") and notice:
-        notice = (
-            dynamic_handoff.AGE_NOTICE.sub("", notice).strip(" .") or None
-        )  # 연령 칸 없는 표라 연령을 뺐다
+        notice = dynamic_handoff.AGE_NOTICE.sub("", notice).strip(" .") or None
     if band_changed and notice:
-        # 바꾼 구간은 첫 문장이 밝힌다: 표 찾기의 '그 조건을 충족하지 않습니다' 안내는 뺀다
         kept = [s for s in notice.split(". ") if band_changed.before not in s]
         notice = ". ".join(kept) or None
     notice = dynamic_count_axes.table_notice(notice, bool(spec.get("couple")))
@@ -178,8 +175,6 @@ async def _try_once(
         spec["area"] = area
     if spec.get("parts_op"):
         res = await run_in_threadpool(dynamic_indicator.parts_answer, parsed, spec, question)
-        # parts_answer 는 독립 실행도 되도록 빈 trace 를 돌려준다. 요청 처리 중에는 빈 trace 로
-        # 덮지 말고, 질문 해석 · 캐시 후보 · LLM 기록이 담긴 현재 요청 trace 를 연결한다.
         res["trace"] = trace
         step["status"] = res["status"]
         if res["status"] == "ok":
@@ -191,7 +186,6 @@ async def _try_once(
             else dynamic_handoff.SKIP_CELLS
         )
         if (got := res.get("result") or {}).get("suppressed"):
-            # 칸 여럿 중 비공개(X) 칸이 있어 값을 못 냄: 칸 하나가 X 일 때처럼 비공개 안내로 끝낸다
             step["flag"] = "X"
             step["hidden_cells"] = got.get("hidden_cells")
             if got.get("visible"):
@@ -210,15 +204,13 @@ async def _try_once(
         lookup.EMPTY_FLAGS.reset(flag_scope)
     step["status"] = res["status"]
     if spec.get("settled") and res.get("result"):
-        res["result"]["settled"] = spec["settled"]  # 판정 요약 · 후보 칸 다시 계산이 읽는다
+        res["result"]["settled"] = spec["settled"]
     if spec.get("age_cells") and res.get("result"):
         for part in [res["result"], *(res["result"].get("split") or [])]:
             part.setdefault("age_cells", spec["age_cells"])
     if res["status"] == "ok" and not has_values(res.get("result") or {}):
         step["skip"] = "값이 없음 (비공개·결측)"
         step["skip_kind"] = dynamic_handoff.SKIP_MISSING
-        # 값 없는 칸이 모두 비공개일 때만 (lookup._empty_marks: 없는 행 · 표시 없는 빈 칸은 None).
-        # X 칸과 그냥 빈 칸이 섞이면 비공개 안내를 내지 않는다 (qa._suppressed 와 같은 규칙)
         if flags and all(f == "X" for f in flags):
             step["flag"] = "X"
             try:
@@ -236,7 +228,7 @@ async def _try_once(
 
 
 def _band_marked(res: dict, swap: substitute.Swap | None, step: dict) -> dict:
-    """질문의 구간과 다른 칸으로 계산했으면 바꾼 조건을 첫 문장에 밝힌다 (대안 답변)"""
+    """질문의 구간과 다른 칸으로 계산했으면 바꾼 조건을 첫 문장에 밝힌다 (대안 답변)."""
     if swap is None:
         return res
     step["band_changed"] = f"{swap.before} → {swap.after}"
@@ -251,7 +243,7 @@ def has_values(result: dict) -> bool:
             *(r.get("series") or []),
             *(r.get("values") or []),
             *(r.get("ranking") or []),
-            *(r.get("categories") or []),  # 분류별 목록 (parts_answer list: 대표 값 없음)
+            *(r.get("categories") or []),
         ]
         if any(x.get("value") is not None for x in rows):
             return True
@@ -358,7 +350,7 @@ async def _build_partial(
         )
     except partial_table.Unsupported as e:
         return None, f"{queued} · 칸만 받지 못함 ({e})"
-    except Exception as e:  # noqa: BLE001 - 칸만 받기가 실패해도 지금처럼 표 안내로 끝낸다
+    except Exception as e:  # noqa: BLE001
         from app.services.statistics.kosis_client import mask_key
 
         step["partial_error"] = mask_key(f"{type(e).__name__}: {e}")[:300]

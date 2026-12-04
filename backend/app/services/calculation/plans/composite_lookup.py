@@ -8,7 +8,6 @@ from app.services.calculation import composite
 from app.services.calculation.plan_exec import PlanError, Table
 
 
-# ---------------------------------------------------------------- get (지금 경로로 값 가져오기)
 class Getter:
     def __init__(self, question: str, parsed: dict, found: dict, targets: list[dict], trace: dict):
         self.question, self.parsed, self.found, self.targets = question, parsed, found, targets
@@ -18,14 +17,15 @@ class Getter:
         self.calls = 0
         self.need_nation = False
         self.pinned: list[str] = []
-        # 계획에 parent(시군구 → 속한 시도)가 있으면 '전체 지역' get 은 시군구 단위다: 질문 이해가
-        # '광역시도'를 보고 단위를 시도로 적어도 ("시군구 5곳이 속한 광역시도의 …")
         self.districts = False
-        self.time_notes: list[str] = []  # get 이 받은 자료 시점 안내 (판정이 시점을 알게)
+        self.time_notes: list[str] = []
 
     def _name(self, ind: int) -> str:
-        """표 · 답에 쓰는 지표 이름. 꾸러미에 지표 이름(span)이 없으면 질문 전체가 이름이 되므로
-        (지표 하나짜리 꾸러미) 질문 이해의 지표 이름을 쓴다"""
+        """표 · 답에 쓰는 지표 이름.
+
+        꾸러미에 지표 이름(span)이 없으면 질문 전체가 이름이 되므로 (지표 하나짜리 꾸러미) 질문
+        이해의 지표 이름을 쓴다.
+        """
         t = self.targets[ind]
         if t.get("span"):
             return str(t["span"])
@@ -34,8 +34,10 @@ class Getter:
         return _span(t)
 
     def _level(self, regions: Any = None) -> str:
-        """가져올 지역 단위. 앞 step 이 남긴 지역(parent 가 낸 시도들)이 모두 시도면 그 get 은
-        시도 단위다: 질문 전체가 시군구를 말해도 ("그 시군구들이 속한 시도의 …")"""
+        """가져올 지역 단위를 정한다.
+
+        질문 전체가 시군구를 말해도, 앞 단계가 남긴 지역이 모두 시도면 시도 단위로 가져온다.
+        """
         if isinstance(regions, list) and regions and all(composite._is_sido(r) for r in regions):
             return "시도"
         if self.districts and regions == "all":
@@ -62,27 +64,19 @@ class Getter:
             "end_year": None,
             "level": level or self._level(),
             "ascending": False,
-            # 질문 전체의 변화량 순위(두 해 차이로 매김)는 change step 이 한다: get 은 그 해의 값만
             "rank_by": None,
             "change_from": None,
-            # 질문 전체의 '지역들의 평균'(region_mean)은 aggregate step 이 한다: get 은 지역마다 값
             "region_mean": False,
             "asked": {**(self.parsed.get("asked") or {}), "latest": year is None},
         }
         if sex:
-            # get step 이 남 · 여를 따로 가져온다 (남녀 격차): 질문 전체의 '남녀'로 켜진 남녀 나눠
-            # 보이기(split_sex)는 끄고 한 성별 값만 받는다
             p["sex"], p["split_sex"] = sex, False
-        # 지표마다 통계표 찾기가 만든 그 지표만의 질문 글(target.question)을 쓴다. 질문 전체를 주면
-        # 다른 지표의 조건(저체중아 …)까지 칸에 잇어 비율의 분자 · 분모가 둘이 된다
         base = composite.YEARS_IN_TEXT.sub("", target.get("question") or self.question).strip()
         span = _span(target)
         if composite.RATIO_WORD.search(span) and not composite.RATIO_WORD.search(base):
-            # 지표 이름이 비율(비중 · 집중도 · 률)인데 지표 질문 글에 그 말이 없으면 건수로 계산된다
             base = f"{base} 비율"
         asked = base or self.question
         if year is not None:
-            # 표 경로는 질문 글에서 연도를 읽으므로 연도를 앞에 붙이고 target 조건에도 둔다
             asked = f"{year}년 {base}"
         target = {
             **target,
@@ -92,7 +86,6 @@ class Getter:
                 "year": year,
                 **({"sex": sex} if sex else {}),
             },
-            # 질문 전체의 연령("80세 이상 사망자")이 다른 지표("출생아 수")에 붙지 않게
             "unsaid_age": not multi_indicator.says_age(span),
         }
         self.calls += 1
@@ -118,7 +111,7 @@ class Getter:
                 self.time_notes.append(n)
 
     async def _values(self, ind: int, years: list[str], sex: str | None, name: str) -> Table:
-        """질문이 정한 지역만 값으로 가져온다 (시군구 하나를 시도 순위에서 찾지 않게)"""
+        """질문이 정한 지역만 값으로 가져온다 (시군구 하나를 시도 순위에서 찾지 않게)."""
         from app.services.calculation import multi_indicator
 
         target = self.targets[ind]
@@ -158,12 +151,14 @@ class Getter:
                 cells = cells or _cells_used(sub)
         table = Table(rows, indicator=name, unit=unit, label=name)
         if cells:
-            table.meta["cells"] = cells  # 더하기 단계가 같은 표의 계 · 하위 칸인지 본다
+            table.meta["cells"] = cells
         return table
 
     async def _nation(self, ind: int, year: Any, sex: str | None = None) -> float | None:
-        """'전국보다 높은 시도' 걸러내기의 기준값 (같은 지표 · 연도의 전국 값). 사전 순위 답에는
-        전국 값이 없어 따로 가져온다"""
+        """'전국보다 높은 시도' 걸러내기의 기준값 (같은 지표 · 연도의 전국 값).
+
+        사전 순위 답에는 전국 값이 없어 따로 가져온다.
+        """
         from app.services.calculation import multi_indicator
 
         target = self.targets[ind]
@@ -178,7 +173,6 @@ class Getter:
             "rank_by": None,
             "change_from": None,
             "region_mean": False,
-            # 순위와 같은 시점: 연도가 있으면 그해 (최신 달 값으로 바꾸지 않는다)
             "asked": {**(self.parsed.get("asked") or {}), "latest": not str(year).isdigit()},
             **({"sex": sex, "split_sex": False} if sex else {}),
         }
@@ -190,7 +184,6 @@ class Getter:
         if r.get("changed_condition") or (
             p["year"] is not None and r.get("year") not in (None, p["year"])
         ):
-            # 다른 해 값으로 바꾼 대안 답변: 그해 지역 값과 견줄 전국 값이 아니다
             return None
         value = r.get("value")
         return value if isinstance(value, (int, float)) else None
@@ -235,7 +228,6 @@ class Getter:
             rows = {k: v for k, v in rows.items() if k in regions}
         t = Table(rows, indicator=name, unit=unit, label=name)
         if absent := [x for x in no_data if x not in rows]:
-            # 값이 없어 순위에 줄이 없는 지역: 전체 지역을 모을 때 빼고 모았다고 밝힌다 (aggregate)
             t.meta["no_data"] = absent
         return t
 
@@ -245,7 +237,10 @@ def _span(target: dict) -> str:
 
 
 def _cells_used(sub: dict) -> dict[str, str] | None:
-    """표 칸으로 값을 낸 계산 단계의 표 · 칸 ('성별 계'). 사전 지표로 답했으면 None"""
+    """표 칸으로 값을 낸 계산 단계의 표 · 칸 ('성별 계').
+
+    사전 지표로 답했으면 None.
+    """
     step = next(
         (
             s

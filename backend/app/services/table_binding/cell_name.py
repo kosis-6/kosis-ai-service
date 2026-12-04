@@ -1,7 +1,8 @@
-"""표 경로 지표 이름 다시 짓기 (11/30 시험, CELL_NAME_LLM).
-규칙 이름(dynamic_indicator._plain_name)이 칸 이름을 이어 붙였고 뜻이 어긋나기 쉬운 모양
-(분류 둘 이상 · '-' 남음 · 지역 분류가 전출지 등)일 때만 HCX-DASH-002 가 이름을 짓는다.
-같은 표 · 칸이면 같은 이름이 나오게 캐시하고, 실패하거나 모양이 맞지 않으면 규칙 이름을 쓴다."""
+"""통계표에서 계산한 지표의 이름을 LLM으로 다시 짓는다.
+
+규칙으로 이은 이름이 뜻과 어긋나기 쉬울 때(분류가 둘 이상이거나 지역 분류가 전출지인 표)만 짓는다.
+같은 표와 칸이면 같은 이름이 나오게 캐시하고, 실패하면 규칙 이름을 쓴다. CELL_NAME_LLM으로 끈다.
+"""
 
 import logging
 import re
@@ -18,7 +19,6 @@ MODEL = "HCX-DASH-002"
 MAX_TOKENS = 40
 MAX_LEN = 25
 NAMES = MemoryCache("cell_names", maxsize=1024, ttl=86400)
-# 행정구역 축이면 지역 이름만으로 뜻이 통한다 (전출지 · 전입지처럼 역할이 있는 축만 반영)
 ADMIN_AXIS = re.compile(r"행정구역|시도|시군구|읍면동|지역")
 
 
@@ -27,7 +27,10 @@ def needs(joined: bool, axis: str) -> bool:
 
 
 def _ok(name: str, rule: str, region: str | None) -> bool:
-    """이름 한 줄 · 25자 이내 · 숫자는 칸에 있던 것만 · 지역 칸의 지역 이름 없음"""
+    """LLM이 지은 이름을 써도 되는지 본다.
+
+    한 줄이고 25자 이내여야 한다. 칸에 없던 숫자나 지역 칸의 지역 이름이 있으면 쓰지 않는다.
+    """
     if not name or len(name) > MAX_LEN or "\n" in name:
         return False
     if region and region.split()[-1][:2] in name:
@@ -63,9 +66,7 @@ async def name(table: str, cells: str, axis: str, unit: str, rule: str, region: 
         return rule
     got = got.splitlines()[0].strip().strip("'\"→ .") if got else ""
     if axis:
-        got = " ".join(
-            w for w in got.split() if w != axis
-        ).strip()  # '행정구역별 …'에서 분류 이름 빼기
+        got = " ".join(w for w in got.split() if w != axis).strip()
     if not _ok(got, rule, region):
         logger.info("지표 이름 모양이 맞지 않음 → 규칙 이름: %r", got)
         NAMES.set(key, "")

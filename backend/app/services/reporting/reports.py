@@ -1,8 +1,7 @@
-"""통합 보고서 초안: 만들기 · 담기 · 빼기 · 순서 · 목록 (명세서 4 · 6장)
+"""통합 보고서 초안을 만들고 답을 담고 빼고 순서를 바꾼다.
 
-담을 때 그 답(app.chat_turns 한 행)의 화면 내용을 report_items.snapshot에 복사한다.
-chat_turns는 30일 뒤 지워지고 대화를 지우면 함께 지워지지만, 보고서는 snapshot으로 남는다.
-보고서 생성(LLM)은 다음 단계에서 붙이고, 여기서는 항목이 바뀌면 생성 결과(content)를 비운다.
+담을 때 답의 화면 내용을 report_items.snapshot에 복사한다. 대화 기록(chat_turns)이 지워져도 보고서는
+snapshot으로 남는다. 항목이 바뀌면 생성한 내용(content)을 비운다.
 """
 
 from __future__ import annotations
@@ -40,7 +39,7 @@ SNAPSHOT_KEYS = (
 
 
 class ReportError(Exception):
-    """API가 그대로 사용자에게 보여 줄 이유를 담는다"""
+    """API가 그대로 사용자에게 보여 줄 이유를 담는다."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -78,7 +77,6 @@ ALREADY_SHORT = "핵심 수치를 유지하면서 더 줄이기 어려워 기존
 NO_FIGURE = "검증된 수치로 답한 결과만 보고서에 담을 수 있습니다."
 
 
-# 담지 못하는 이유를 사용자에게 그대로 알린다 (figure.why_not). 에이전트도 이 문구로 안내한다
 UNREPORTABLE = {
     figure.ALSO_MISSING: "함께 물은 지표 중 답하지 못한 것이 있어 이 답은 보고서에 담을 수"
     " 없습니다. 답한 지표만 따로 물으면 담을 수 있습니다.",
@@ -119,7 +117,6 @@ async def create(
     from app.core.db import engine
 
     async with engine.begin() as conn:
-        # 보고서의 대화는 고른 답에서 정한다 (화면이 보낸 session_id는 맞는지만 본다)
         turns = [
             await report_records._turn(conn, user_id, tid) for tid in dict.fromkeys(turn_ids or [])
         ]
@@ -199,7 +196,10 @@ async def update(
     purpose: str | None = None,
     order: list[int] | None = None,
 ) -> dict:
-    """제목 · 목적 · 항목 순서. 순서는 지금 담긴 항목 전부를 한 번씩 적어야 한다"""
+    """제목 · 목적 · 항목 순서.
+
+    순서는 지금 담긴 항목 전부를 한 번씩 적어야 한다.
+    """
     from app.core.db import engine
 
     async with engine.begin() as conn:
@@ -236,7 +236,7 @@ async def update(
 
 
 async def add_item(user_id: int, report_id: int, turn_id: int) -> dict:
-    """같은 항목을 다시 담아도 그대로 돌려준다 (버튼을 두 번 눌러도 안전)"""
+    """보고서에 답을 담는다. 이미 담긴 답이면 지금 보고서를 그대로 준다."""
     from app.core.db import engine
 
     async with engine.begin() as conn:
@@ -248,17 +248,16 @@ async def add_item(user_id: int, report_id: int, turn_id: int) -> dict:
 
 
 async def add_to_draft(user_id: int, turn_id: int, session_id: str | None = None) -> dict:
-    """[보고서에 담기] 버튼: 그 답이 나온 대화의 가장 최근 초안에 담는다. 초안이 없으면 만든다.
-    보고서는 한 대화의 답으로만 만든다: 다른 대화의 초안에 섞지 않는다"""
+    """[보고서에 담기] 버튼: 그 답이 나온 대화의 가장 최근 초안에 담는다.
+
+    초안이 없으면 만든다. 보고서는 한 대화의 답으로만 만든다: 다른 대화의 초안에 섞지 않는다.
+    """
     from app.core.db import engine
 
     async with engine.begin() as conn:
-        # 초안이 없을 때 두 요청이 동시에 오면 둘 다 새 초안을 만든다.
-        # 사용자 행을 잠가 같은 사용자의 담기를 하나씩 처리한다
         await conn.execute(
             text("select id from app.users where id = :uid for update"), {"uid": user_id}
         )
-        # 담지 못할 답이면 빈 초안을 만들지 않는다. 대화는 답에서 정한다
         talk = report_records._talk_of(
             [await report_records._turn(conn, user_id, turn_id)], session_id
         )
@@ -334,7 +333,10 @@ async def remove_item(user_id: int, report_id: int, turn_id: int) -> dict:
 async def generate(
     user_id: int, report_id: int, style: str | None = None, *, shorten: bool = False
 ) -> dict:
-    """담긴 결과로 보고서 문장을 만들어 content에 저장한다. 생성 중 항목이 바뀌면 저장하지 않는다"""
+    """담긴 결과로 보고서 문장을 만들어 content에 저장한다.
+
+    생성 중 항목이 바뀌면 저장하지 않는다.
+    """
     from app.core.db import engine
     from app.services.reporting import report_writer
 
@@ -361,7 +363,6 @@ async def generate(
             (i["turn_id"], i["sort_order"]) for i in await report_records._items(conn, report_id)
         ]
         latest = await report_records._report(conn, user_id, report_id)
-        # 항목 · 순서 · 제목 · 목적 중 하나라도 바뀌었으면 이전 내용으로 만든 것이라 저장하지 않는다
         if now != seen or latest is None or latest["updated_at"] != stamp:
             raise ReportError(
                 CHANGED, "만드는 동안 보고서 내용이 바뀌었습니다. 다시 만들어 주세요."

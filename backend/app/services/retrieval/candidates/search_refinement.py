@@ -70,8 +70,11 @@ def clarify_axes(
 def clarify_combos(
     family: list[dict[str, Any]], slots: dict[str, Any], asked: list[dict[str, Any]]
 ) -> list[dict[str, str]]:
-    """표가 실제로 있는 선택지 조합. 축마다 따로 고르면 없는 표(혼인 귀화자 × 2015~2024년)를
-    고를 수 있어, 화면이 이 조합 안에서만 고르게 한다"""
+    """표가 실제로 있는 선택지 조합.
+
+    축마다 따로 고르면 없는 표(혼인 귀화자 × 2015~2024년)를 고를 수 있어, 화면이 이 조합 안에서만
+    고르게 한다.
+    """
     rows = [r for r in family if r["edition"] == slots.get("edition")] or family
     axes = [a["axis"] for a in asked]
     combos = [{x: "전체" if x == "sex" and r[x] == "계" else r[x] for x in axes} for r in rows]

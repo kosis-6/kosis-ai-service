@@ -21,13 +21,15 @@ from app.services.table_binding.dynamic.columns import (
     dynamic_sexes,
 )
 
-MAX_SUBSTITUTE = 3  # 대안 답변을 찾아볼 후보 표 수 (순위 순)
+MAX_SUBSTITUTE = 3
 
 
 def _population_swap(question: str, res: dict | None) -> substitute.Swap | None:
-    """표가 일정 나이 이상만 집계해 막힌 비율. 질문이 모집단을 말하지 않았으면('… 중' · '전체' ·
-    나이가 없음) 표가 집계하는 사람 안의 비율로 답하고 첫 문장에 밝힌다 ('출퇴근할 때 자가용 쓰는
-    사람 비율' → 15세 이상 통근 인구 중). 모집단을 말했으면 그 모집단이 아니라 답변 불가로 둔다"""
+    """일정 나이 이상만 센 표에서, 그 표가 세는 사람 안의 비율로 답한다.
+
+    질문이 모집단을 말하지 않았을 때만 바꾸고 첫 문장에 밝힌다. '출퇴근할 때 자가용 쓰는 사람
+    비율'은 15세 이상 통근 인구 안의 비율이다. 모집단을 말했으면 답변 불가로 둔다.
+    """
     result = (res or {}).get("result") or {}
     limit = result.get("population_limit")
     if not limit or not dynamic_schema.PCT_ASK.search(question or ""):
@@ -46,8 +48,11 @@ def _population_swap(question: str, res: dict | None) -> substitute.Swap | None:
 
 
 def _band_mismatch_swap(q: dict, res: dict | None):
-    """물은 조건 그대로 계산한 답이 구간 불일치면 가장 가까운 구간. 연령은 사전 경로와 같은 규칙,
-    단위 있는 구간(체중 · 기간)은 계산이 고른 가장 가까운 칸 묶음 (band_cover)"""
+    """물은 조건 그대로 계산한 답이 구간 불일치면 가장 가까운 구간.
+
+    연령은 사전 경로와 같은 규칙, 단위 있는 구간(체중 · 기간)은 계산이 고른 가장 가까운 칸 묶음
+    (band_cover).
+    """
     result = (res or {}).get("result") or {}
     if (res or {}).get("status") != "band_mismatch":
         return None
@@ -62,7 +67,7 @@ def _band_mismatch_swap(q: dict, res: dict | None):
 
 
 def _province_only(tbl_id: str) -> bool:
-    """표의 지역이 시도 단위까지만 있는가"""
+    """표의 지역이 시도 단위까지만 있는가."""
     try:
         return dynamic_indicator.schema(tbl_id)[2] == "시도"
     except Exception:
@@ -81,8 +86,16 @@ def _age_bands(tbl_id: str) -> list[tuple[int, int | None]]:
 
 
 def _latest_old_table(entry: dict, now_asked: bool, recent: int | None) -> substitute.Swap:
-    """최근 자료가 없는 통계를 가장 최근 조사 해로 답한 대안 (연도 하나를 바꿈).
-    recent: '최근 N년'을 물었으면 그 N (마지막 해까지의 N개 해로 답했다)"""
+    """최근 자료가 없는 통계를 마지막 조사 해로 답했음을 밝힌다.
+
+    Args:
+        entry: 답에 쓴 후보 표.
+        now_asked: 지금이나 최근을 물었는지 여부.
+        recent: '최근 N년'을 물었으면 그 N.
+
+    Returns:
+        바꾼 연도 조건.
+    """
     end = entry["end_year"]
     name = entry.get("tbl_nm") or "이 통계"
     asked = "지금" if now_asked else "최신"
@@ -99,17 +112,26 @@ async def _substituted(
     computed: dict | None = None,
     question: str = "",
 ) -> dict | None:
-    """후보 표가 조건 하나(연령 구간 · 단위 있는 구간 · 지역 단위 · 나이 제한 모집단)만 못
-    맞추면 그 조건을 가장 가까운 것으로 바꿔 계산한다 (대안 답변,
-    docs/clarify_refusal_spec_2026-11-27.md). computed: 표마다 물은 조건 그대로 계산한 답 —
-    검사는 통과했는데 계산이 구간 불일치(band_mismatch)로 끝난 표도 본다"""
+    """조건 하나만 맞지 않는 후보 표에서 가장 가까운 조건으로 계산한다.
+
+    연령 구간, 단위 있는 구간, 지역 단위, 나이 제한이 있는 모집단 가운데 하나만 바꾼다.
+
+    Args:
+        entries: 후보 표 목록.
+        q: 질문 조건.
+        run: 바꾼 조건으로 계산하는 함수.
+        trace: 처리 기록을 담을 dict.
+        computed: 표마다 물은 조건 그대로 계산한 답. 구간이 맞지 않아 끝난 표도 다시 본다.
+        question: 사용자 질문.
+
+    Returns:
+        조건을 바꾼 답. 바꿀 수 있는 표가 없으면 None.
+    """
     from app.core.config import get_settings
 
     if not get_settings().alternative_answer or q.get("substituted"):
         return None
     log: list[dict] = []
-    # 계산해 보니 구간만 안 맞은 표가 먼저다: 다른 조건은 다 맞았으니 가장 가까운 대안이다
-    # (순위 밖 후보라도 '30~33세'가 표의 '30-34세'로 바로 이어진다). 나머지는 원래 순위
     ordered = sorted(
         entries,
         key=lambda e: ((computed or {}).get(e["tbl_id"]) or {}).get("status") != "band_mismatch",
@@ -123,8 +145,6 @@ async def _substituted(
             and not checks
             and await run_in_threadpool(dynamic_indicator._province_only, entry["tbl_id"])
         ):
-            # 통계표 찾기가 조건을 확인하지 않은 후보(검토가 '주제 없음'이라 했지만 이유가 지역
-            # 단위였다): 표가 시도까지만 있으면 시군구 질문은 지역 단위만 ✘로 본다
             no_level = {"region_level": False}
             swap = substitute.table_region_swap(q, no_level, indicators.resolve_region, name)
         age_items = substitute.age_band_items(checks)
@@ -135,8 +155,6 @@ async def _substituted(
         if swap is None:
             swap = dynamic_indicator._population_swap(question, computed_res)
         if swap is None and (swap := dynamic_indicator._band_mismatch_swap(q, computed_res)):
-            # 검사는 연령 ✔였는데 계산해 보니 표 구간과 안 맞음 ('23~27세' · 5세 구간 표).
-            # 사전 경로처럼 표 경로도 가까운 구간으로 대안을 낸다
             age_items = [
                 k.removeprefix("item:")
                 for k in checks
@@ -149,8 +167,6 @@ async def _substituted(
             fixed["checks"].update((f"item:{item}", True) for item in age_items)
             fixed["swap_items"] = dict.fromkeys(age_items, swap.after)
         elif swap.name == "구간":
-            # 단위 있는 구간: 계산이 고른 가장 가까운 칸 묶음으로, 그 조건을 말한 검색 항목은 새
-            # 구간 이름으로 바꿔 칸 잇기에 넘긴다
             cover = computed_res["result"]["band_cover"]
             fixed["band_cover"] = {cover["dim_no"]: (cover["codes"], cover["label"])}
             asked = dynamic_bands._unit_norm(cover["asked"].removesuffix(" 이내"))
@@ -168,9 +184,6 @@ async def _substituted(
             (s for s in (trace.get("dynamic") or [])[before:] if s.get("flag") == "X"), None
         )
         if not ok and hidden and len(log) == 1:
-            # (12/01) 조건을 바꿔 본 첫 표의 그 칸이 비공개(X)다: 순위가 낮은 표(다른 조사 ·
-            # 옛 판)로 넘어가 대안 값을 내지 않고 비공개 안내로 끝낸다. 0b7932c 가 후보 계산 중의
-            # 사전 대안을 끈 뒤, 1위 표의 가까운 구간이 X 인데 옛 총조사 표의 값으로 답하던 것
             trace["substitute"] = log
             trace.setdefault("handoff", {})["suppressed"] = entry["tbl_id"]
             flow.add(
@@ -223,14 +236,14 @@ def age_limit(tbl_nm: str, question: str, kind: str | None = None) -> str | None
     )
     if bands := qa.resolved_ages(population):
         return None if all(lo >= int(m[1]) for lo, _ in bands) else m[0]
-    # 연령을 말하지 않았으면: 모집단이 표가 집계하는 대상 그 자체인지
     return None if _table_population(population, tbl_nm) else m[0]
 
 
 def counts_below_age(tbl_id: str, limit: str) -> bool:
-    """표 이름은 '고령자(65세이상) 가구'여도 칸에 '65세미만' · '65세이상 없음'이 있으면 그 나이
-    아래까지 센 표다 (일반가구_계 · 가구원 65세이상 없음): 이름만 보고 모집단이 다르다고
-    막지 않는다"""
+    """표 이름의 나이 제한과 달리 그 나이 아래까지 센 표인지 본다.
+
+    '고령자(65세이상) 가구' 표에 '65세미만' 칸이 있으면 모집단이 다르다고 막지 않는다.
+    """
     if not (m := AGE_LIMIT.search(limit)):
         return False
     try:
@@ -251,11 +264,11 @@ POPULATION_GENERIC = {"인구", "사람", "사람들", "가구", "주민", "전�
 
 
 def _table_population(population: str, tbl_nm: str) -> bool:
-    """'통근·통학 인구 중'처럼 모집단을 말한 낱말이 모두 표 이름에 있으면 그 표가 집계하는
-    모집단 자체다 (통근 · 통학 인구는 12세 이상으로 정의). 일반 말('1인 가구', '전체 인구')이나
-    지역만 남으면 아니다: 표의 연령 제한이 질문의 모집단을 줄인다.
-    표 이름에는 낱말 그대로 있어야 한다: '외국인 중'은 '외국인주민' 표, '여성 인구 중'은
-    '여성인구(15세이상)' 표의 모집단이 아니다"""
+    """질문이 말한 모집단이 그 표가 집계하는 모집단 자체인지 본다.
+
+    '통근·통학 인구 중'처럼 모집단의 낱말이 모두 표 이름에 낱말 그대로 있어야 한다. 일반 말('전체
+    인구')이나 지역만 남으면 표의 연령 제한이 모집단을 줄인 것이다.
+    """
     try:
         places = {dynamic_schema._norm(p) for p in indicators.find_regions(population)}
     except Exception:
@@ -315,7 +328,6 @@ def band_answer(parsed: dict, tbl_id: str, miss: dynamic_bands.BandMiss) -> dict
         result["band_cover"] = {"dim_no": miss.dim_no, **miss.cover}
     if miss.ranges:
         result["available_band_ranges"] = miss.ranges
-        # 비율인지(가장 가까운 구간을 하나만 고를지)는 표 이름이 아니라 물은 지표로 본다
         result["indicator"] = parsed.get("indicator") or tbl["tbl_nm"]
     return {
         "status": "band_mismatch",
@@ -330,8 +342,18 @@ def band_answer(parsed: dict, tbl_id: str, miss: dynamic_bands.BandMiss) -> dict
 def suppressed_answer(
     parsed: dict, tbl_id: str, cells: str, guide: str = "", reason: str = ""
 ) -> dict:
-    """질문한 칸이 비공개(X)라 값을 낼 수 없다는 답. guide 는 대신 볼 수 있는 값의 안내
-    (wider_text · 합에서 공표된 칸), reason 은 칸 여럿의 합을 못 낸 까닭"""
+    """질문한 칸이 비공개(X)라 값을 낼 수 없다는 답을 만든다.
+
+    Args:
+        parsed: 질문에서 읽은 조건.
+        tbl_id: 통계표 ID.
+        cells: 비공개인 칸.
+        guide: 대신 볼 수 있는 값의 안내.
+        reason: 여러 칸의 합을 내지 못한 까닭.
+
+    Returns:
+        비공개 안내 결과.
+    """
     tbl = lookup._table(tbl_id)
     where = f" ({cells})" if cells else ""
     head = reason or (
@@ -364,9 +386,13 @@ MAX_WIDER = 2
 
 
 def _wider_code(d: dynamic_schema.Dim, code: str) -> tuple[str, int] | None:
-    """칸 하나를 한 단계 넓힌 칸과 그 가까운 순서: 그 칸이 든 묶음의 계 (0, '1세대가구_부부+
-    미혼형제자매' → '1세대가구_계'), 없으면 그 분류의 계 (1), 그것도 없으면 연령 범위가 그 칸을
-    덮는 소계 (2, '85세이상' → '60세 이상 - 계')"""
+    """칸 하나를 한 단계 넓힌 칸을 찾는다.
+
+    그 칸이 든 묶음의 계, 분류의 계, 연령 범위가 그 칸을 덮는 소계 순으로 찾는다.
+
+    Returns:
+        넓힌 칸과 가까운 순서(0이 가장 가깝다). 없으면 None.
+    """
     name = d.codes[code]
     parts = re.split(r"[_\-]", name.strip())
     if len(parts) >= 2 and not dynamic_selection.is_subtotal(name):
@@ -398,14 +424,18 @@ def _wider_code(d: dynamic_schema.Dim, code: str) -> tuple[str, int] | None:
 
 
 def wider_text(parsed: dict, spec: dict) -> str:
-    """비공개(X) 칸 대신 같은 표에서 볼 수 있는 값: 질문이 고른 칸 하나만 한 단계 넓히고
-    (_wider_code) 다른 조건은 그대로 둔 값. 넓힐 칸이 없거나 넓혀도 값이 없으면 빈 말"""
+    """비공개(X) 칸 대신 같은 표에서 볼 수 있는 값을 안내한다.
+
+    질문이 고른 칸 하나만 한 단계 넓히고 다른 조건은 그대로 둔다.
+
+    Returns:
+        안내 문장. 넓힐 칸이나 값이 없으면 빈 문자열.
+    """
     src = spec["sources"][0]
     dims, region_dim, _ = dynamic_indicator.schema(src["table"])
     region = (parsed.get("regions") or ["전국"])[0]
     year = parsed.get("year") or lookup._years(src)[1]
     sex = parsed.get("sex") or "계"
-    # 연령 칸 축(age_dim)으로 고른 연령은 lookup 이 ages 로 받는다 (qa 의 계산과 같게)
     ages = parsed.get("ages") if src.get("age_dim") else None
     if spec.get("ages_in_filters") or spec.get("ignore_ages") or len(ages or []) > 1:
         ages = None
@@ -418,7 +448,7 @@ def wider_text(parsed: dict, spec: dict) -> str:
             options.append((wider[1], d, wider[0]))
     age_dim = next((d for d in dims if d.col == f"{src.get('age_dim')}_id"), None)
     if ages and age_dim is not None and src.get("age_total") in age_dim.codes:
-        options.append((1, age_dim, None))  # 연령 조건을 뺀 값 (그 축의 합계 칸)
+        options.append((1, age_dim, None))
     found = []
     for _, d, wide in sorted(options, key=lambda x: x[0]):
         if wide is None:
@@ -437,7 +467,7 @@ def wider_text(parsed: dict, spec: dict) -> str:
 
 
 def _suppressed_from(parsed: dict, tbl_id: str, step: dict) -> dict:
-    """비공개(X)로 끝난 계산 단계(_try_once 의 step)의 비공개 안내"""
+    """비공개(X)로 끝난 계산 단계(_try_once 의 step)의 비공개 안내."""
     cells = step.get("hidden_cells") or step.get("cells") or ""
     extra = {"guide": step["wider"]} if step.get("wider") else {}
     if step.get("x_reason"):
@@ -446,8 +476,10 @@ def _suppressed_from(parsed: dict, tbl_id: str, step: dict) -> dict:
 
 
 def _swapped_before_suppressed(res: dict, swap: substitute.Swap) -> dict:
-    """조건을 가장 가까운 칸으로 바꿔 봤는데 그 칸도 비공개(X)다: 바꿔 본 사실을 첫 줄에 밝힌다
-    ('17~19세' → '15~19세' 칸이 X). 밝히지 않으면 안내의 칸이 질문과 다른 까닭을 알 수 없다"""
+    """바꿔 본 가까운 칸도 비공개(X)면 바꿔 본 사실을 첫 줄에 밝힌다.
+
+    밝히지 않으면 안내의 칸이 질문과 다른 까닭을 알 수 없다.
+    """
     lead = f"표에 {swap.before} 칸이 없어 가장 가까운 {swap.after} 칸을 보았습니다."
     res["answer"] = f"{lead} {res.get('answer') or ''}".strip()
     if isinstance(res.get("result"), dict):

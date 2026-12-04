@@ -1,28 +1,26 @@
-"""복합 질문의 계산 계획 실행기.
+"""복합 질문의 계산 계획을 실행한다.
 
-계획은 연산(step)의 순서다. 모든 step의 결과는 같은 모양 — 지역 × 시점 표(Table) — 라 서로 이어진다.
-LLM은 계획만 적고 숫자는 여기(코드)가 낸다. 값을 가져오는 get 은 바깥에서 받는다(사전 · 표 경로).
+계획은 연산(step)의 순서다. 모든 단계의 결과는 지역과 시점의 표(Table)로 모양이 같아 서로 이어진다.
+LLM은 계획만 적고 숫자는 코드가 낸다. 값을 가져오는 get은 바깥에서 받는다.
 
-연산(닫힌 목록 8개)
-- get     : indicator · regions · years · (sex) → 표              (바깥의 getter 가 가져옴)
-- change  : 두 시점의 변화 (diff · rate · ratio)                   → 지역 × 1
-- combine : 두 step 을 같은 지역 · 시점끼리 (diff · ratio · sum · which_larger)
-- rank    : 상위 N (top 또는 top_pct, ascending)                  → 지역 × 1 (순서 있음)
-- filter  : 조건을 만족하는 지역만 (ge · gt · le · lt · above · below · top_pct · bottom_pct).
-            every=true 면 모든 시점이 조건을 만족해야 한다 (매년). above · below 의 기준은
-            지역 이름 또는 {"from_step": k} (그 step 의 값 하나, 예: 지역 평균)
-- pick    : 앞 step 이 남긴 지역만
-- aggregate: 값 여럿을 하나로 (mean · sum · max · min). over="regions" 면 지역들을 하나로
-            (상위 3곳 평균), over="years" 면 지역마다 시점들을 하나로 (5년 합)
-- parent  : 앞 step 이 남긴 시군구를 그 시군구가 속한 시도로 (겹치면 한 번). 값은 없고 지역 목록만
-            남는다 → 다음 get 이 regions {"from_step": k} 로 그 시도들의 값을 가져온다
-            ("그 시군구들이 속한 시도의 …"). 시도 이름은 바깥(up)이 알려 준다
+연산은 다음 여덟 개뿐이다.
 
-regions 는 "all" · 지역 이름 목록 · {"from_step": k} 셋 중 하나. years 는 숫자 연도 문자열 또는
-"latest" · "latest-N" 상대 표현, 또는 구간 "latest-4~latest" · "2016~2020" (그 사이 모든 해).
-실제 연도는 getter(자료 범위)가 정한다.
+- get: indicator, regions, years, sex로 값을 가져온다.
+- change: 두 시점의 변화(diff, rate, ratio)를 구한다.
+- combine: 두 단계를 같은 지역과 시점끼리 계산한다(diff, ratio, sum, which_larger).
+- rank: 상위 N곳이나 N%를 고른다. 결과에 순서가 있다.
+- filter: 조건을 만족하는 지역만 남긴다. every=true면 모든 시점이 만족해야 한다.
+  above와 below의 기준은 지역 이름이나 앞 단계의 값 하나({"from_step": k})다.
+- pick: 앞 단계가 남긴 지역만 고른다.
+- aggregate: 값 여럿을 하나로 모은다(mean, sum, max, min). over가 "regions"면 지역들을,
+  "years"면 지역마다 시점들을 모은다.
+- parent: 앞 단계가 남긴 시군구를 속한 시도로 바꾼다. 지역 목록만 남으며, 다음 get이
+  그 시도들의 값을 가져온다.
 
-값 하나인 두 결과(모은 값 · 순위 1곳)는 지역이 달라도 combine 한다 ('3곳 평균 − 세종')."""
+regions는 "all", 지역 이름 목록, {"from_step": k} 가운데 하나다. years는 연도 문자열, "latest"와
+"latest-N", 또는 "2016~2020" 같은 구간이다. 실제 연도는 getter가 자료 범위로 정한다. 값이 하나인 두
+결과는 지역이 달라도 combine한다.
+"""
 
 from __future__ import annotations
 
@@ -52,10 +50,10 @@ AGG_OVER = ("regions", "years")
 AGG_KO = {"mean": "평균", "sum": "합", "max": "최댓값", "min": "최솟값"}
 
 
-MAX_RANGE_YEARS = 11  # 구간 시점 "latest-10~latest" 까지
+MAX_RANGE_YEARS = 11
 
 
-MAX_STEPS = 8  # 걸러내기 둘 + 변화 둘 + 합 + 순위
+MAX_STEPS = 8
 
 
 MAX_GETS = 4
@@ -77,8 +75,11 @@ COND_WORDS = {
 
 
 def describe_step(s: dict, t: plan_validation.Table) -> str:
-    """실행한 step 하나를 그 결과 표로 적는다. 계획이 적은 설명(why)이 아니라 코드가 실제로 한
-    일이라야 판정과 답이 계산을 바로 읽는다 (두 시점 값의 증감률을 '증가율의 변화'로 적지 않게)"""
+    """실행한 단계 하나를 그 결과 표로 설명한다.
+
+    계획이 적은 설명(why)이 아니라 코드가 실제로 한 일을 적는다. 두 시점 값의 증감률을 '증가율의
+    변화'로 적지 않게 한다.
+    """
     name = t.label or t.indicator or "값"
     op = s["op"]
     if op in ("get", "change"):
@@ -112,7 +113,10 @@ def describe_steps(steps: list[dict], results: list[plan_validation.Table]) -> s
 
 
 def parent(t: plan_validation.Table, up: plan_validation.Up | None) -> plan_validation.Table:
-    """지역들을 속한 시도로 (순서는 처음 나온 순, 겹치면 한 번). meta parent = {시도: [시군구 …]}"""
+    """지역들을 속한 시도로 바꾼다.
+
+    순서는 처음 나온 순이고 겹치면 한 번만 남긴다. 시도마다의 시군구는 meta의 parent에 담는다.
+    """
     if up is None:
         raise plan_validation.PlanError("bad_plan", None, "상위 지역을 찾을 수 없음 (up 없음)")
     members: dict[str, list[str]] = {}
@@ -135,10 +139,8 @@ def parent(t: plan_validation.Table, up: plan_validation.Up | None) -> plan_vali
     return out
 
 
-# ---------------------------------------------------------------- 실행
-# ---------------------------------------------------------------- 시점 맞추기
 class _Realign(Exception):
-    """combine 의 두 쪽 최신 해가 달라 같은 해로 다시 계산해야 함"""
+    """combine 의 두 쪽 최신 해가 달라 같은 해로 다시 계산해야 함."""
 
     def __init__(self, step: int, year: int, gets: set[int], latest: dict[str, int]):
         super().__init__(f"step {step}: {year}")
@@ -146,13 +148,16 @@ class _Realign(Exception):
 
 
 def _year_of(period: str) -> int:
-    """시점 이름의 해 ("2025" · "2026.10" · "2021~2025" 의 끝 해)"""
+    """시점 이름의 해 ("2025" · "2026.10" · "2021~2025" 의 끝 해)."""
     digits = "".join(ch for ch in str(period).split("~")[-1].split("→")[-1] if ch.isdigit())
     return int(digits[:4]) if len(digits) >= 4 else 0
 
 
 def _feeds(steps: list[dict], i: int) -> set[int]:
-    """step i 의 값에 들어간 get step 번호들 (지역만 고르는 regions · pick 기준은 빼고)"""
+    """한 단계의 값에 들어간 get 단계의 번호를 모은다.
+
+    지역만 고르는 regions와 pick의 기준은 뺀다.
+    """
     s = steps[i]
     if s["op"] == "get":
         return {i}
@@ -167,9 +172,13 @@ def _feeds(steps: list[dict], i: int) -> set[int]:
 def _asked_regions(
     steps: list[dict], i: int, asked: dict[int, list[str] | None]
 ) -> list[str] | None:
-    """step i 의 표에 있어야 할 지역 목록. get 이 지역을 정해 가져왔고(이름 목록 · 앞 step 이
-    고른 지역) 그 뒤로 지역을 줄이는 step(순위 · 걸러내기 · 고르기)이 없을 때만 안다.
-    전체 지역("all")을 가져왔거나 중간에 지역이 줄었으면 None"""
+    """한 단계의 표에 있어야 할 지역 목록을 구한다.
+
+    get이 지역을 정해 가져왔고 그 뒤로 지역을 줄이는 단계가 없을 때만 알 수 있다.
+
+    Returns:
+        지역 목록. 전체 지역("all")을 가져왔거나 중간에 줄었으면 None.
+    """
     s = steps[i]
     if s["op"] == "get":
         return asked.get(i)
@@ -179,8 +188,6 @@ def _asked_regions(
         a, b = (_asked_regions(steps, s[k], asked) for k in ("a", "b"))
         if a is None or b is None:
             return None
-        # combine 은 두 쪽에 다 있는 지역만 남긴다: 있어야 할 지역도 그 공통 지역이다. 한쪽 목록을
-        # 그대로 쓰면 다른 쪽에 없는 지역을 '자료 없음'으로 보고 공통 지역의 값까지 못 낸다
         return [r for r in a if r in b] or None
     return None
 
@@ -190,7 +197,7 @@ def _relative(years: list[str]) -> bool:
 
 
 def _pin_years(years: list[str], year: int) -> list[str]:
-    """상대 시점("latest" · "latest-N" · "latest-2~latest")을 기준 해로 고정한다"""
+    """상대 시점("latest" · "latest-N" · "latest-2~latest")을 기준 해로 고정한다."""
 
     def one(e: str) -> str:
         e = e.strip()
@@ -202,8 +209,10 @@ def _pin_years(years: list[str], year: int) -> list[str]:
 def _check_times(
     steps: list[dict], i: int, a: plan_validation.Table, b: plan_validation.Table, done: bool
 ) -> None:
-    """같은 '최신'을 물은 두 쪽의 끝 해가 다르면(출생아 2025 · 1인 가구 2020) 함께 있는 해로
-    다시 계산한다. 질문이 연도를 정했거나 일부러 다른 시점(latest · latest-5)이면 그대로"""
+    """최신 값끼리 견줄 때 두 쪽의 끝 해가 다르면 함께 있는 해로 다시 계산한다.
+
+    질문이 연도를 정했거나 일부러 다른 시점을 고른 계획은 그대로 둔다.
+    """
     if done:
         return
     ya, yb = _year_of(a.last_period()), _year_of(b.last_period())
@@ -227,9 +236,17 @@ async def run(
     trace: dict | None = None,
     up: plan_validation.Up | None = None,
 ) -> tuple[plan_validation.Table, list[plan_validation.Table]]:
-    """steps 를 순서대로. (답 step 의 표, 모든 step 의 표). 실패하면 PlanError(step 번호 포함).
-    combine 의 두 쪽 최신 해가 다르면 한 번만, 두 자료가 함께 있는 가장 최근 해로 다시 계산한다.
-    그 해로도 못 하면 처음 계산대로 두고 각 해를 밝힌다 (meta aligned · mixed)"""
+    """계획의 단계를 순서대로 실행한다.
+
+    combine의 두 쪽 최신 해가 다르면 한 번만, 두 자료가 함께 있는 가장 최근 해로 다시 계산한다. 그
+    해로도 하지 못하면 처음 계산대로 두고 각 해를 밝힌다(meta의 aligned와 mixed).
+
+    Returns:
+        답 단계의 표와 모든 단계의 표.
+
+    Raises:
+        PlanError: 단계가 값을 내지 못한 경우. 단계 번호를 담는다.
+    """
     try:
         return await _run(plan, get, trace, up=up)
     except _Realign as r:
@@ -256,7 +273,7 @@ async def _run(
     if problems:
         raise plan_validation.PlanError("bad_plan", None, " · ".join(problems))
     results: list[plan_validation.Table] = []
-    asked: dict[int, list[str] | None] = {}  # get step → 정해서 가져온 지역 목록 (전체면 None)
+    asked: dict[int, list[str] | None] = {}
     log: list[dict] = []
     if trace is not None:
         trace["plan_exec"] = log

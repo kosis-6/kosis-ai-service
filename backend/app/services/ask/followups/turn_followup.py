@@ -1,5 +1,3 @@
-"""이전 대화가 있는 질문에서 변경 조건과 요청 방식을 읽는다."""
-
 from __future__ import annotations
 
 import asyncio
@@ -79,18 +77,15 @@ async def continue_turn(state, question, selections, user_id, has_talk_request, 
         else None
     )
     if by_sex:
-        view = None  # 그림만 바꿀 수 없다: 남녀로 나눠 다시 계산한다
+        view = None
     elif has_last and (
         asked := await asyncio.to_thread(turn_measure_changes.sex_split_question, question, state)
     ):
-        # 새 질문으로 둔다: 성별이 있는 통계표는 새 질문만 찾는다 (ungrounded)
         flow.add("후속 질문", "새 질문으로", asked)
         res, sources, notice = await ask_session._new(asked, state)
         res["question"] = asked
         return res, sources, notice
     if has_last and view is None and has_talk_request:
-        # 대화 정리 말이 있으면 LLM 이 요청 목록으로 나눈다: 정리만이면 정리, 정리 + 새
-        # 질문이면 둘 다 (정규식은 어순이 섞인 말을 놓친다). LLM 이 실패하면 규칙대로
         split_trace: dict = {}
         reqs = await ask_session.split_talk(question, split_trace)
         flow.add(
@@ -104,8 +99,6 @@ async def continue_turn(state, question, selections, user_id, has_talk_request, 
             turn_summary.whole_talk_summary_request, question, state.get("answered")
         )
         if reqs is None or not asks:
-            # 정리만인지는 규칙을 따른다: LLM 은 '서울 인구 전체 정리해줘'(지표 · 지역이 있는
-            # 말)도 대화 정리로 읽는다. LLM 은 정리 + 질문을 나누는 데만 쓴다
             wants, asks = whole, []
         if wants and not asks:
             res, sources, notice = await ask_session._talk_summary(state, question)
@@ -189,7 +182,6 @@ async def continue_turn(state, question, selections, user_id, has_talk_request, 
         elif turn_measure_changes.period_length_reply(
             question
         ) or turn_measure_changes.recent_trend_reply(question, state["conditions"]):
-            # 기간 길이는 아래 recent_years가 읽어 '자료 마지막 해까지 N년'으로 바꾼다
             delta = turn_measure_requests._change({})
             flow.add("후속 질문", "기간 길이 변경", f"{periods.recent_years(question)}년")
         elif order := turn_measure_changes.order_changes(question, state["conditions"]):
@@ -217,9 +209,6 @@ async def continue_turn(state, question, selections, user_id, has_talk_request, 
         ):
             delta = turn_measure_requests._change(region_only)
         else:
-            # 차트 말과 조건이 섞인 말은 조건 부분만 변경 추출에 준다. 섞인 채로 주면 HCX가
-            # '그림 바꾸기'로 읽어 조건을 버리거나('남성만 막대로') 새 질문으로 읽는다.
-            # 그림 모양은 아래에서 다시 계산한 답에 코드가 붙인다
             asked = (
                 chart_views.condition_part(question)
                 if chart_views.chart_shape(question)
@@ -253,7 +242,6 @@ async def continue_turn(state, question, selections, user_id, has_talk_request, 
                 and delta["changes"].get("indicator") in (None, now)
                 and dynamic_indicator.one_of_joined(question, now)
             ):
-                # '통근·통학 인구' 뒤의 '서울 통근하는 사람 수': 앞 지표의 지역만 바꾼 것이 아니다
                 flow.add("후속 질문", turn_request_kinds.NEW, "앞 지표가 합친 둘 중 하나만 물음")
                 delta["request_type"] = turn_request_kinds.NEW
             if delta["unclear"] and await asyncio.to_thread(
@@ -266,9 +254,6 @@ async def continue_turn(state, question, selections, user_id, has_talk_request, 
             ] == turn_request_kinds.CHANGE and turn_measure_changes.asks_new_view(
                 question, delta["changes"]
             ):
-                # '시도별 출생아 수 순위는?': 지표와 보는 방식(순위 · 추이 …)을 함께 말했는데 변경
-                # 추출이 유형을 놓쳤다. 앞 조건에 지표만 바꿔 넣으면 앞 질문의 모양(값 · 묶음)으로
-                # 답한다: 새 질문으로 읽고 지역 · 기간만 이어받는다
                 flow.add(
                     "후속 질문", turn_request_kinds.NEW, "지표와 보는 방식을 함께 말함 → 새 질문"
                 )
@@ -278,7 +263,6 @@ async def continue_turn(state, question, selections, user_id, has_talk_request, 
                 and (delta.get("changes") or {}).get("sex") in ("남", "여")
                 and turn_measure_changes.says_both_sexes(question)
             ):
-                # '남녀'를 한 성별로 적었다: 남녀로 나눠 다시 계산한다
                 rest = {k: v for k, v in delta["changes"].items() if k != "sex"}
                 delta["changes"] = {**rest, "split_sex": True}
             changes = delta.get("changes") or {}
@@ -288,8 +272,6 @@ async def continue_turn(state, question, selections, user_id, has_talk_request, 
                 and (low := qa.said_order(question)) is not None
                 and changes.get("ascending") is not low
             ):
-                # 새 질문처럼 순서는 질문 말로 정한다: 변경 추출이 순서를 빼면 앞 질문의 순서가
-                # 남는다 ('하위 3곳' 뒤 '상위 5곳은?')
                 delta["changes"] = {**changes, "ascending": low}
                 flow.add("후속 질문", "순위 순서", "낮은 순" if low else "높은 순")
             if delta["request_type"] == turn_request_kinds.CHANGE:
@@ -353,7 +335,6 @@ async def continue_turn(state, question, selections, user_id, has_talk_request, 
                 delta.update(request_type=turn_request_kinds.CHANGE, unclear=None, changes=changes)
             read_months = not (anchor or recent)
         if read_months and (months := qa.months_asked(question)):
-            # 변경 추출에 없는 월 조건은 질문에서 읽어 넣는다.
             delta["changes"] = {**(delta.get("changes") or {}), "months_each": months}
         if delta["unclear"]:
             return turn_responses._unclear(state, delta["unclear"]), state["sources"], None
@@ -366,7 +347,6 @@ async def continue_turn(state, question, selections, user_id, has_talk_request, 
 
     if has_last and (view or (delta and delta["request_type"] == turn_request_kinds.CHART)):
         last = state["last"]
-        # 변경 추출이 모양을 비워 두면('그림 바꿔줘') 직전 차트의 기본 모양
         chart, text = chart_views.redraw(
             last.get("chart"), view or "chart", last.get("status"), last.get("split_by")
         )

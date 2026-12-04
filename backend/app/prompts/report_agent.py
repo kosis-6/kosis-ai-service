@@ -1,16 +1,3 @@
-"""보고서 에이전트: 다음 행동 하나 고르기 (명세서 7.4)
-
-수치는 주지 않는다 (도구 결과의 value 는 코드가 포맷한 글이고, 에이전트는 그것을 옮겨 말할 수만 있다).
-핵심 답(action)을 맨 뒤에 둔다: 응답이 잘려도 행동은 읽히게.
-
-v0.3 (2026-11-27): 사용자 입장의 규칙 나열을 입력 필드 → 행동의 판단 순서로 바꿨다.
-규칙 0("넣어 → add_item 까지")과 확인 뒤 만들기가 부딪혀 담기만 하고 끝나던 것 (개발셋 v0.3 R16),
-되물은 뒤의 답을 원래 요청 없이 읽어 다시 묻던 것 (R13 · R17 · R18)을 고친다.
-같은 구조의 영어판 · 한국어판을 각 2회 돌려 영어판을 골랐다 (한국어판은 출력을 읽지 못하는 일 ·
-"N번째" 오독 · "왜"에 거절이 반복됨, docs/report_devset_v0.3_2026-11-27.md). 사용자에게 보이는 글 ·
-ask_stat 질문은 한국어로 쓰게 한다.
-"""
-
 SYSTEM_EN = """You are the action selector of the "report" feature in a Korean population-statistics chatbot.
 Each call, you read one JSON input and output exactly ONE next action. Tools run in code and return
 results to you; you call again until you output an ending action.

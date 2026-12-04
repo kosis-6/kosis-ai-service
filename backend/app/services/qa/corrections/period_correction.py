@@ -34,7 +34,7 @@ def _over_period(question: str, parsed: dict) -> bool:
 
 
 def _last_of_years(question, parsed, fix):
-    """연령대별 인구는 한 해씩 보인다: 여러 해를 말했으면 마지막 해로 답하고 그 사실을 밝힌다"""
+    """연령대별 인구는 한 해씩 보인다: 여러 해를 말했으면 마지막 해로 답하고 그 사실을 밝힌다."""
     years = sorted({int(y) for y in YEAR.findall(question)})
     if len(years) > 1:
         fix("year", years[-1], "연령대별 인구는 한 해씩")
@@ -42,8 +42,13 @@ def _last_of_years(question, parsed, fix):
 
 
 def _each_month_end(q, spans):
-    """인구 계산 지표는 한 시점(그달 말)의 값이라 달을 더하지 않는다: 달 범위('1~3월')는
-    달마다 그달 말 값이다. 추이는 그대로. 나눌 것이 없으면 None"""
+    """인구 지표의 달 범위를 달마다 그달 말 값을 묻는 조건으로 나눈다.
+
+    인구는 한 시점의 값이라 달을 더하지 않는다. 추이는 그대로 둔다.
+
+    Returns:
+        달마다 나눈 조건. 나눌 것이 없으면 None.
+    """
     sp = indicators.spec(q.get("indicator") or "")
     if not (sp and sp.get("method") == "computed") or q.get("type") == "trend":
         return None
@@ -53,8 +58,10 @@ def _each_month_end(q, spans):
 
 
 def _stock_months(parsed, fix):
-    """한 해 안의 달 범위를 물은 인구 질문 ('2024년 1~3월 서울 인구') → 달마다 그달 말 값.
-    해를 넘는 연월 범위는 그대로"""
+    """한 해 안의 달 범위를 물은 인구 질문을 달마다 그달 말 값으로 바꾼다.
+
+    해를 넘는 연월 범위는 그대로 둔다.
+    """
     spans = [parsed["months"][:2]] if parsed.get("months") else []
     spans += list(parsed.get("months_each") or [])
     y0, y1 = parsed.get("start_year"), parsed.get("end_year")
@@ -70,8 +77,10 @@ def _stock_months(parsed, fix):
 
 
 def _one_region_years(question, parsed, fix):
-    """두 연도 비교를 추이로 해석해 화면에도 기간을 표시한다. 지역이 여럿이면 지역별 추이로
-    (끝 해 하나만 견주면 물은 시작 해가 말없이 빠진다)"""
+    """두 연도 비교를 추이로 해석해 화면에도 기간을 표시한다.
+
+    지역이 여럿이면 지역별 추이로 (끝 해 하나만 견주면 물은 시작 해가 말없이 빠진다).
+    """
     y0, y1 = parsed.get("start_year"), parsed.get("end_year")
     if not (
         parsed.get("type") == "compare"
@@ -113,9 +122,6 @@ def correct_years(question, parsed, kind, today, by_region_change, fix):
         and (m := SPAN.search(question))
         and int(m[1]) != int(m[3])
     ):
-        # (12/01) 'A년과 B년 비교'인데 질문 이해가 연도 하나만 준 경우: 두 연도는 질문에 글자로
-        # 있으니 코드가 읽는다. 같은 질문에 질문 이해가 한 번은 기간으로, 한 번은 연도 하나로 읽어
-        # 답이 '한 해 값'으로 흔들렸다. 뒤의 _one_region_years 가 추이(두 시점 비교)로 바꾼다
         y0, y1 = sorted((int(m[1]), int(m[3])))
         fix("start_year", y0, "질문의 두 연도")
         fix("end_year", y1, "질문의 두 연도")
@@ -144,9 +150,6 @@ def correct_years(question, parsed, kind, today, by_region_change, fix):
             and not SPAN.search(question)
             and len(parsing._word_years(parsed)) < 2
         ):
-            # 한 시점('작년에')만 말하고 변화를 묻지 않았는데 HCX가 추이로 읽은 경우
-            # ("작년에 이사 들어온 사람이 나간 사람보다 많아?").
-            # 낱말 시점이 둘("작년에 … 재작년이랑 비교하면")이면 _apply_time 의 시작 · 끝을 둔다
             fix("type", "value", "한 시점만 물음 (변화를 묻는 말 없음)")
             kind = "value"
             if parsed.get("year") != ref.year:
@@ -156,8 +159,6 @@ def correct_years(question, parsed, kind, today, by_region_change, fix):
             and not SPAN.search(question)
             and parsing._word_years(parsed) == {ref.year}
         ):
-            # 낱말 시점 하나에 변화를 물었다('작년에 얼마나 줄었어?' · '작년 한 해 감소 폭'):
-            # 그해 한 해의 변화 = 전년 대비
             if parsed.get("year") != ref.year:
                 fix("year", ref.year, ref.describe(today))
             if parsed.get("start_year") != ref.year - 1:
@@ -179,7 +180,7 @@ def correct_years(question, parsed, kind, today, by_region_change, fix):
             fix("year", None, "질문의 연대")
     born = slots.birth_years(question) - {int(y) for y in YEAR.findall(question)}
     if indicator_correction._about_births(parsed):
-        born = set()  # 출생 지표는 '년생'의 연도가 조회 연도 (지우지 않는다)
+        born = set()
     born_keys = [k for k in ("year", "start_year", "end_year") if parsed.get(k) in born]
     for key in born_keys:
         fix(key, None, "'년생'은 출생 연도 → 자료 마지막 해")
@@ -219,7 +220,6 @@ def correct_months(question, parsed, mref, fix):
         _stock_months(parsed, fix)
         return
     many_regions = len(parsed.get("regions") or []) > 1
-    # 묶음마다 달을 정했으면 ('2020년 3월 서울 … 2025년 5월 부산') 질문 전체의 달로 다시 읽지 않는다
     pair_months = any(len(p) > 2 for p in parsed.get("pairs") or [])
     if parsed.get("months") and (parsed.get("type") != "value" or many_regions):
         fix("months_each", [list(parsed["months"][:2])], "달 범위를 지역 비교 · 순위에도")

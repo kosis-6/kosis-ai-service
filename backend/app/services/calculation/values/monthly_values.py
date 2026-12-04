@@ -43,7 +43,7 @@ MONTH_END = re.compile(r"(?<![\d개])(\d{1,2})\s*월\s*(?:말|기준|현재)")
 
 
 def _month_ends(question, parsed):
-    """인구 계산 지표는 한 시점의 값이라 '3월 말 · 3월 기준 · 3월 현재'도 그달 말 값을 묻는다"""
+    """인구 계산 지표는 한 시점의 값이라 '3월 말 · 3월 기준 · 3월 현재'도 그달 말 값을 묻는다."""
     sp = indicators.spec(parsed.get("indicator") or "")
     if not (sp and sp.get("method") == "computed"):
         return []
@@ -52,8 +52,11 @@ def _month_ends(question, parsed):
 
 
 def _month_points_ok(question, parsed):
-    """질문의 달을 계산에 붙이는가. 인구 계산 지표는 한 시점의 값이라 '3월' · '3월 말' 모두 그달
-    말 값이다 (KOSIS 월별 인구). 다른 지표의 '3월 말 · 3월 기준'은 그달의 값이 아니라 시점 말이다"""
+    """질문의 달을 계산에 붙이는가.
+
+    인구 계산 지표는 한 시점의 값이라 '3월' · '3월 말' 모두 그달 말 값이다 (KOSIS 월별 인구). 다른
+    지표의 '3월 말 · 3월 기준'은 그달의 값이 아니라 시점 말이다.
+    """
     sp = indicators.spec(parsed.get("indicator") or "")
     if sp and sp.get("method") == "computed":
         return True
@@ -65,9 +68,11 @@ def _month_label(m0, m1):
 
 
 def _annual_only(name):
-    """인구 계산 지표: 한 달을 물으면 KOSIS 월별 자료의 그달 말 값이고(기준 시점 as_of),
-    그 값을 받지 못했거나 여러 달을 물으면 연간(12월 말) 값이다 (lookup 지표는 월별 자료를
-    쓰거나 값 없음으로 끝난다)"""
+    """한 달의 값을 연간 값으로만 답해야 하는 인구 지표인지 본다.
+
+    한 달을 물으면 월별 자료의 그달 말 값을 쓰고, 받지 못했거나 여러 달을 물으면 연간(12월 말) 값을
+    쓴다.
+    """
     if name in ("인구 구성", indicators.AGE_BANDS):
         return True
     sp = indicators.spec(name or "")
@@ -75,7 +80,10 @@ def _annual_only(name):
 
 
 def _annual_note(r, name, months=None):
-    """달을 물었는데 연간 값으로 답했다고 밝힌다. 인구는 한 시점의 값이라 여러 달을 더하지 않는다"""
+    """달을 물었는데 연간 값으로 답했다고 밝힌다.
+
+    인구는 한 시점의 값이라 여러 달을 더하지 않는다.
+    """
     if months and months[0] != months[1]:
         why = f"한 시점의 값이라 여러 달({_month_label(*months[:2])})을 더할 수 없어"
     else:
@@ -107,7 +115,6 @@ def _with_months(q):
         lookup.MONTHS.reset(token)
     for r in indicator_values._leaves(result):
         if r.get("year") and _annual_only(r.get("indicator")):
-            # 인구 계산 지표의 실제 시점은 기준 시점(as_of: 그달 말)이다. 없으면 연간 값이다
             if not r.get("as_of"):
                 _annual_note(r, r.get("indicator") or "", (m0, m1))
         elif r.get("year"):

@@ -70,9 +70,6 @@ class Unbound:
     cond: str
     value: str
     why: str
-    # 칸을 골라 달라고 되물을 수 있으면 그 분류와 후보 칸.
-    # said = 질문이 이 분류를 가리켰는데 칸이 여럿 (바로 되묻기).
-    # 아니면 질문이 말하지 않은 분류에 합계 칸이 없음 (recell이 먼저, 못 하면 되묻기)
     dim: int | None = None
     dim_name: str = ""
     options: list[tuple[str, str]] = field(default_factory=list)
@@ -191,11 +188,7 @@ def bind(
     hits = di._text_hits(question, dims, skip)
     used: set[tuple[int, str]] = set()
 
-    # 한 분류에서 낱말이 든 칸들의 합 ('개 키우는 가구' · '강아지나 고양이 키우는 집'):
-    # 그 낱말인 조건들을 칸 묶음 하나에 잇는다 (조건마다 따로 이으면 같은 분류에 칸이 둘로 갈린다)
     summed = di._category_words(question, dims, skip, info.get("tbl_nm") or "")
-    # 세대구성 일상어('부부와 결혼 안 한 형제자매' · '부부만')는 이름이 정확히 같은 칸 하나에 잇고,
-    # 그 말을 이룬 조건은 쓴 것으로 본다: '부부'만 따로 이으면 부부가 든 칸이 모두 더해진다
     asked_items = list(cond.get("items") or [])
     if comp := binding_items._composition_cell(question, dims, skip | set(forced)):
         no, code, span = comp
@@ -227,7 +220,6 @@ def bind(
         elif b is None:
             out.unbound.append(Unbound("item", item, "맞는 칸 없음"))
 
-    # 질문의 단위 구간 · 정의어가 덮는 칸들 ('2.5kg 미만' → 체중별 칸 셋)
     bands = {
         u.dim_no: u
         for u in band.find(
@@ -249,7 +241,6 @@ def bind(
                 )
             ]
         if d is not None and (u := bands.get(d.no)):
-            # 구간이 좁힌 분류는 나눠 볼 분류가 아니다: 그 구간의 칸들을 잇는다 (합)
             names = [d.codes[c] for c in u.codes]
             out.bound.append(Bound("class", cls, "band", d.no, list(u.codes), names, u.label))
             continue
@@ -266,8 +257,6 @@ def bind(
 
     taken = {b.dim for b in out.bound if b.dim is not None}
     multi = di._multi_op(question)
-    # 낱말이 든 칸 합(_category_words: '고양이 키우는 가구')이 맡은 분류. '기타' 같은 두루 쓰는
-    # 말로 걸린 묶음은 그 대상을 말한 것이 아니다
     claimed = summed[0] if summed and set(summed[2]) - di.GENERIC_WORDS else None
     for d in dims:
         if d.no in skip or d.no in taken:
@@ -338,7 +327,6 @@ def _bind_sex_default(d, codes, couple, age, out) -> None:
         out.bound.append(Bound("word", d.codes[others[0]], "value", d.no, others[:1]))
         return
     if len(named := [c for c in codes if c in sex_set]) == 1:
-        # 질문 낱말이 성별 칸 하나를 이름으로 말했다 ('미혼모 몇 명'): 남녀로 나누지 않는다
         name = d.codes[named[0]]
         out.bound.append(Bound("word", name, "value", d.no, named, [name]))
         return

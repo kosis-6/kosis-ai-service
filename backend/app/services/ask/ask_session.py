@@ -116,11 +116,9 @@ PREV_ROUTE = ("grounded", "ungrounded_by", "gate_reasons", "other_cell", "dynami
 SHAPED_KINDS = (turn_request_kinds.NEW, turn_request_kinds.CHANGE)
 
 
-# 계산하지 못한 답: 호출 제한에 걸린 단계가 있었다면 그 때문일 수 있다
 UNCOMPUTED = ("tables", "partial_match", "no_joint_table")
 
 
-# 답이 정해진 뒤의 LLM 단계: 이 단계가 호출 제한에 걸려도 값을 못 낸 까닭이 아니다
 AFTER_ANSWER_STAGES = ("refusal_reason", "report_agent", "report_write")
 
 
@@ -132,8 +130,19 @@ async def handle(
     listed: bool = True,
     chart_view: str | None = None,
 ) -> dict:
-    """listed=False: 지난 대화 목록에 남기지 않는다 (보고서 에이전트가 따로 조회할 때).
-    chart_view: 로그인하지 않은 화면이 보낸 마지막 차트의 보기 (로그인하면 저장한 보기를 읽는다)"""
+    """질문 한 턴을 처리하고 답과 대화 상태를 저장한다.
+
+    Args:
+        session_id: 대화 세션 ID. 없으면 새로 만든다.
+        question: 사용자 질문.
+        user_id: 로그인한 사용자 ID.
+        selections: 되묻기에서 고른 값.
+        listed: False면 지난 대화 목록에 남기지 않는다.
+        chart_view: 로그인하지 않은 화면이 보낸 마지막 차트 모양. 로그인하면 저장한 모양을 읽는다.
+
+    Returns:
+        화면에 보낼 응답.
+    """
     sid = session_id or new_id()
     said, question = question, indicators.spell_out_regions(question)
     steps = flow.start()
@@ -149,10 +158,7 @@ async def handle(
         if user_id is not None and state is not None:
             await turn_state._restore_chart_view(sid, state, user_id)
         elif state is not None:
-            # 로그인하지 않은 대화는 보기를 저장할 곳이 없어 화면이 질문과 함께 보낸다.
-            # 없으면 막대로 바꾼 뒤 '자세히 말해줘'가 처음 모양(꺾은선)으로 돌아갔다
             turn_state._show_chart_as(state, chart_view)
-        # 보고서 말은 에이전트로 (보고서를 만드는 길은 여기 하나). 정리 · 요약은 _turn 에서 글로
         if listed and report_router.wants(question, state):
             standalone_stat = bool(
                 report_router.STAT_REQUEST.search(question)
@@ -189,13 +195,11 @@ async def handle(
                     retry_after=limited.get("retry_after"),
                 )
         if res.get("request_type") in SHAPED_KINDS:
-            # 함께 말한 차트 모양 ('부산 출생아 수 최근 5년 막대그래프로', '남자만 막대로').
-            # 표 경로에서 답이 바뀔 수 있어 마지막 답에 한 번 붙인다
             told = chart_views.with_asked_shape(res, asked, read)
             notice = " ".join(filter(None, [notice, told])) or None
         display.apply(res, asked)
         progress.now(progress.WRAP_UP)
-        if "summary" not in res:  # 직전 답을 다시 쓴 응답(_reuse)은 그 요약을 이미 들고 있다
+        if "summary" not in res:
             res["summary"] = turn_answer_merge._summary(res.get("result"))
         turn_answer_merge._attach_figure(res)
         if ask_conditions.sex_not_split(res.get("parsed") or {}, res.get("result") or {}):

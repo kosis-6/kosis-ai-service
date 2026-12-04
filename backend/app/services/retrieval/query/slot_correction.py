@@ -36,8 +36,6 @@ def correct(question: str, slots: dict[str, Any]) -> dict[str, Any]:
         fix("year", ref.year, ref.describe(today))
         fix("year_end", None, ref.describe(today))
     else:
-        # '2025년 기준 … 입국연도가 2024년인': 2024는 분류 값(항목)이지 조회 기간이 아니다.
-        # 다른 연도가 있을 때만 뺀다 (입국연도만 말했으면 그 해를 그대로 둔다)
         observed = [y for y in years if y not in cohort_terms.cohort_years(question)] or years
         fix("year", observed[0] if observed else None, "질문의 연도")
         fix("year_end", observed[-1] if len(observed) > 1 else None, "질문의 기간")

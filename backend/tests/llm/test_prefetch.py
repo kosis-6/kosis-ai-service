@@ -1,4 +1,4 @@
-"""질문 이해와 함께 미리 시작하는 Gemma 호출 (app/services/llm/prefetch.py, 11/29)"""
+"""질문 이해와 함께 미리 시작하는 Gemma 호출을 확인한다."""
 
 import asyncio
 import json
@@ -35,9 +35,9 @@ def test_prefetched_slots_are_asked_once_and_given_to_every_caller(monkeypatch):
         async with prefetch.request():
             sl.begin("부산 출생아 수")
             trace = {}
-            first = await sl.extract("부산 출생아 수", {})  # 사전 문지기
-            first["conditions"]["region"] = "바뀜"  # 받는 곳이 고쳐도 다음 받는 곳에 번지지 않는다
-            second = await sl.extract("부산  출생아 수", trace)  # 통계표 탐색 (띄어쓰기만 다름)
+            first = await sl.extract("부산 출생아 수", {})
+            first["conditions"]["region"] = "바뀜"
+            second = await sl.extract("부산  출생아 수", trace)
             return second, trace
 
     second, trace = asyncio.run(run())
@@ -68,7 +68,6 @@ def test_failed_prefetch_falls_back_to_a_direct_call(monkeypatch):
             return await sl.extract("부산 출생아 수")
 
     out = asyncio.run(run())
-    # 미리 한 호출(온도 2번)이 JSON 을 못 내 받는 곳이 직접 다시 부른다 (온도 2번)
     assert len(calls) == 4
     assert out.get("parse_error") is True
 

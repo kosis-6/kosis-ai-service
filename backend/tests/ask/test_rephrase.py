@@ -1,4 +1,4 @@
-"""일상 말 · 앞 대화에 기대는 말을 통계 질문으로 풀어 쓴 문장이 사용자의 말을 지켰는지 본다"""
+"""일상 말 · 앞 대화에 기대는 말을 통계 질문으로 풀어 쓴 문장이 사용자의 말을 지켰는지 본다."""
 
 import asyncio
 
@@ -125,8 +125,8 @@ def test_read_returns_the_restated_question(monkeypatch):
     [
         RuntimeError("연결 실패"),
         {"relation": "other", "question": ""},
-        {"relation": "new", "question": "서울 출생아 수는?"},  # 말하지 않은 지역
-        {"relation": "new", "question": "요즘 애 얼마나 태어나?"},  # 바뀐 것이 없음
+        {"relation": "new", "question": "서울 출생아 수는?"},
+        {"relation": "new", "question": "요즘 애 얼마나 태어나?"},
     ],
 )
 def test_read_falls_back_to_the_user_words(monkeypatch, answer):

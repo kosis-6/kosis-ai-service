@@ -9,7 +9,9 @@ MOVE_TABLE = "DT_1B26003_A01"
 
 def _movement_rank(q, kind, sex, ages):
     """전출지(또는 전입지) 하나를 정하고 다른 쪽 시도를 이동자 수로 줄 세운다.
-    전출지 · 전입지별 이동자수 표에서 다른 쪽 시도마다 값을 읽는다 (자기 시도 안 이동은 뺀다)"""
+
+    전출지 · 전입지별 이동자수 표에서 다른 쪽 시도마다 값을 읽는다 (자기 시도 안 이동은 뺀다).
+    """
     from app.services.table_binding import dynamic_indicator as di
 
     origin, destination = q["movement_route"]
@@ -39,10 +41,8 @@ def _movement_rank(q, kind, sex, ages):
         if code == "00" or code == reg["region_code"]:
             continue
         if origin:
-            # 전출지(표의 지역)를 정하고 전입지 칸마다
             src, where = {**base, "filters": {f"c{other.no}_id": code}}, reg["display"]
         else:
-            # 전입지 칸을 정하고 전출지(표의 지역)마다
             src, where = {**base, "filters": {f"c{other.no}_id": reg["region_code"]}}, name
         got = lookup.value({**sp, "sources": [src], "monthly_sources": []}, where, when, sex)
         if got.get("status") != "ok" or got.get("value") is None:
@@ -101,7 +101,7 @@ def _compute_movement(q, kind, sex, ages):
 
 
 def _routes_compared(parts):
-    """경로마다 낸 이동자 수를 지역 비교 꼴로 견준다 ('부산 → 경남'과 '경남 → 부산')"""
+    """경로마다 낸 이동자 수를 지역 비교 결과로 묶는다."""
     if bad := next((p for p in parts if p.get("status") != "ok"), None):
         return bad
     ordered = sorted(parts, key=lambda p: (p.get("value") is None, -(p.get("value") or 0)))

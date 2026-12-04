@@ -29,7 +29,6 @@ def _components(codes, y0, y1, sex, band=None, area=False, ind=None):
     ind = ind or {}
     monthly = indicator_periods._month_comps(codes, sex, y0, y1, ind)
     if monthly and indicator_periods._asked_month(ind):
-        # 특정 월의 비교에는 같은 월에 조회된 값만 쓴다. 월별 값이 모두 없을 때만 연간을 쓴다.
         out.clear()
     for (year, code), m in monthly.items():
         out[(year, code)] = {
@@ -87,7 +86,7 @@ def _attach_sexes(comps, codes, y0, y1):
                 else got.get((year, code, s))
             )
         if None not in (comp["male"], comp["female"]):
-            comp["both"] = comp["male"] + comp["female"]  # 물은 성별과 관계없는 전체
+            comp["both"] = comp["male"] + comp["female"]
 
 
 def _attach_median(comps, codes, y0, y1, sex):
@@ -150,8 +149,6 @@ def _years_of(ind):
     return lo, hi, True
 
 
-# 1세별 주민등록인구 표(POP_TABLE)보다 앞선 해의 총인구: 같은 주민등록인구의 시군구 총인구 표
-# (1992년부터, 두 표가 겹치는 해의 값이 같다)
 OLDER_TOTAL = {
     "name": "총인구",
     "unit": "명",
@@ -170,8 +167,11 @@ OLDER_TOTAL = {
 
 
 def _older_total(name, ind, bad, y0, ages) -> bool:
-    """1세별 표보다 앞선 해를 물은 총인구인가 (연령 · 면적 없이). 그러면 시군구 총인구 표로 답한다.
-    그해에 없던 지역(region_not_in_year)처럼 다른 까닭의 거절은 그대로 둔다"""
+    """1세별 표보다 앞선 해를 물은 총인구인가 (연령 · 면적 없이).
+
+    그러면 시군구 총인구 표로 답한다. 그해에 없던 지역(region_not_in_year)처럼 다른 까닭의 거절은
+    그대로 둔다.
+    """
     if name != "총인구" or ages or ind.get("band") or ind.get("area"):
         return False
     lo, _, _ = indicators._years_of(ind)

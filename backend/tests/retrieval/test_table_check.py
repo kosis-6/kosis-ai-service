@@ -12,8 +12,6 @@ DIMS = [
     Dim(2, "행정구역별", {"00": "전국"}),
 ]
 
-# ------------------------------------------------------------------ 검사
-
 
 @pytest.mark.parametrize(
     ("question", "unit", "ok"),
@@ -23,8 +21,8 @@ DIMS = [
         ("인구 천 명당 출생아 수는?", "명", False),
         ("쌍둥이 출생아는 몇 명?", "명", True),
         ("쌍둥이 비중은?", "%", True),
-        ("출생아 추이", "%", True),  # 수를 묻는 말이 없으면 비율 단위도 맞다고 본다
-        ("쌍둥이 비율은?", None, True),  # 단위를 모르면 참
+        ("출생아 추이", "%", True),
+        ("쌍둥이 비율은?", None, True),
     ],
 )
 def test_kind_ok(question: str, unit: str | None, ok: bool) -> None:
@@ -40,7 +38,7 @@ def bound(monkeypatch: pytest.MonkeyPatch) -> dict:
 
 
 def test_bound_cells_that_differ_from_the_answer(bound: dict) -> None:
-    """앞 답은 '쌍태아', 질문은 전체(계) → 칸 잇기만으로 다른 답"""
+    """앞 답과 다른 칸에 이어지면 칸 잇기만으로 다른 답임을 안다."""
     bound["b"] = Binding("X", bound=[Bound("다태아별", "계", "total", 1, ["0"], ["계"])])
     c = table_check.check("X", "출생아 수", {}, used={(1, "2")})
     assert c.cells_ok and c.differs and c.cells
@@ -54,7 +52,7 @@ def test_value_cell_without_known_used_cells_counts_as_different(bound: dict) ->
 
 
 def test_unbound_everyday_word_still_has_cells(bound: dict) -> None:
-    """'세쌍둥이'는 글자로 안 닿지만 표에 고를 칸이 있다 → recell 여지 (cells_exist)"""
+    """글자로 이어지지 않은 일상어에도 고를 칸이 있음을 남긴다."""
     bound["b"] = Binding("X", unbound=[Unbound("item", "세쌍둥이", "맞는 칸 없음")])
     c = table_check.check("X", "세쌍둥이 출생아", {})
     assert not c.cells_ok and c.cells_exist and c.cells and c.topic_ok

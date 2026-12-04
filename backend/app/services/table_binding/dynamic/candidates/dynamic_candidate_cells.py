@@ -32,7 +32,6 @@ class CandidateCells:
             and entry.get("kind") == "picked"
             and bool(sub["dynamic"])
             and bool(sub["dynamic"][-1].get("skip"))
-            # 질문한 칸이 비공개(X)면 그 표의 답은 비공개 안내다: 다른 칸을 이어 더하지 않는다
             and sub["dynamic"][-1].get("flag") != "X"
         )
 
@@ -48,9 +47,6 @@ class CandidateCells:
             dynamic_schema.logger.exception("잇기로 다시 계산할 칸 만들기 실패: %s", tbl_id)
             return None, None
         if plan is not None and dynamic_schema.only_counted_unit(b, entry.get("tbl_nm") or ""):
-            # (12/01) 잇기가 이은 것이 표가 세는 대상의 합계 칸뿐이다 ('가구 수'의 '가구' →
-            # '가구-계'). 무엇을 세는지 말했을 뿐 질문의 조건을 이은 것이 아니다: 이 칸으로 답하면
-            # 조건을 버린 전체 값이 나간다. 규칙 칸 고르기와 같은 기준으로 칸 고르기 LLM 에 넘긴다
             sub["dynamic"][-1]["binding_skip"] = "세는 대상의 합계 칸만 이어짐"
             return None, None
         if plan is None:
@@ -94,11 +90,11 @@ class CandidateCells:
     async def first_option(
         self, entry, q_used, sub, slots, notice, ask: dynamic_selection.Ask, by: str
     ):
-        """칸을 못 골랐을 때 되묻지 않는다: 첫 후보 칸으로 답하고 후보를 settled 에
-        남긴다.
-        표를 건너뛰면 정답 표를 두고 떠나는 것이라 그렇게도 하지 않는다"""
+        """칸을 못 골랐을 때 되묻지 않는다: 첫 후보 칸으로 답하고 후보를 settled 에 남긴다.
+
+        표를 건너뛰면 정답 표를 두고 떠나는 것이라 그렇게도 하지 않는다.
+        """
         if slots.get("table_chosen"):
-            # 통계표를 찾던 질문이다: 아무 칸 값이나 내지 않고 고른 표를 안내한다
             sub["dynamic"][-1]["first_skip"] = f"고른 표의 {ask.dim_name}을 정하지 못함 → 표 안내"
             return None, None
         code, name = ask.options[0]
@@ -126,7 +122,7 @@ class CandidateCells:
         )
         sub["dynamic"][-1]["by"] = by
         sub["dynamic"][-1]["first_option"] = f"{ask.dim_name}: {name} (후보 {len(ask.options)})"
-        return res, None  # 되묻기는 내지 않는다
+        return res, None
 
     async def with_recell(self, entry: dict, q_used: dict, sub: dict, slots: dict, notice):
         from app.core.config import get_settings
@@ -136,8 +132,6 @@ class CandidateCells:
         if partial is None:
             return None, None
         b, step = partial
-        # recell이 뜻으로도 잇지 못하면, 남은 조건이 모두 칸 고르기일 때 첫 후보로 답한다
-        # (되묻지 않음)
         fallback = binding.ask_of(b, unsaid=True)
 
         async def no_recell():
@@ -253,8 +247,6 @@ class CandidateCells:
             sub["dynamic"][-1]["cell_llm_dropped"] = dropped
         together = None
         if picked.together is not None:
-            # 한 분류의 칸 여럿을 함께 골랐다 ('낮 인구가 밤 인구의 몇 배' → 주간 · 상주 인구):
-            # 질문의 말이 견주기 · 더하기일 때만 그 칸들로 계산한다
             op = dynamic_selection._multi_op(self.question)
             if op not in dynamic_answer.TOGETHER_OPS:
                 sub["dynamic"][-1]["cell_llm_skip"] = "칸 여럿을 골랐는데 견주거나 더하는 말이 없음"
@@ -266,12 +258,8 @@ class CandidateCells:
             sub["dynamic"][-1]["cell_llm_skip"] = "고른 표의 칸을 정하지 못함 → 표 안내"
             return None, None
         if picked.unsure:
-            # 칸 고르기 LLM 이 못 고른 분류: 묻지 않고 표도 버리지 않는다.
-            # 합계로 채우면 비율의 분자까지 합계가 되어 100%가 되므로(통근 중 자가용) 합계가
-            # 아니라 첫 후보 칸으로 답하고 후보를 settled 에 남긴다. 후보가 없는 분류면 건너뛴다
             cut = (sub["dynamic"][-1].get("cell_llm") or {}).get("result") == cell_pick.UNSURE_CUT
             if cut or any(not g.cells for g in picked.unsure):
-                # 응답이 잘려 아무 정보도 없거나 후보가 없는 분류: 첫 후보를 고를 근거가 없다
                 sub["dynamic"][-1]["cell_llm_skip"] = "정하지 못한 분류: " + ", ".join(
                     g.name for g in picked.unsure
                 )

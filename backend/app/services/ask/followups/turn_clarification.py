@@ -1,5 +1,3 @@
-"""되묻기 응답에서 다음 조회에 사용할 조건을 확정한다."""
-
 from __future__ import annotations
 
 import asyncio
@@ -40,7 +38,7 @@ SEX_CHOICE = {"남": ("남자", "남성"), "여": ("여자", "여성")}
 
 
 def is_choice_reply(question: str, options: list[str]) -> bool:
-    """통계표 되묻기에 고른 답인가: 선택지 · 연도 · '아무거나'를 빼면 남는 말이 없다"""
+    """통계표 되묻기에 고른 답인가: 선택지 · 연도 · '아무거나'를 빼면 남는 말이 없다."""
     if not options:
         return False
     said = CHOICE_SPACE.sub("", question)
@@ -152,7 +150,7 @@ async def _after_asking(original: str, kind: str, user_id: int | None):
 
 
 async def _with_understanding(pending: dict | None) -> dict | None:
-    """'… 통계 있어?'처럼 표만 찾은 질문은 질문 이해를 거치지 않았다: 고른 표로 계산하도록 채운다"""
+    """표만 찾은 질문에 질문 이해를 채워 고른 표로 계산할 수 있게 한다."""
     if not (pending and pending.get("original_question")) or pending.get("parsed"):
         return pending
     try:
@@ -179,7 +177,6 @@ async def _after_table_choice(pending: dict | None, found: dict) -> dict | None:
         return None
     if not computed or computed.get("status") != "ok":
         return None
-    # 고른 표의 계산 방법이다: 원래 질문의 것으로 저장하면 다음에는 되묻지 않고 이 표로 답한다
     trace.pop("plan_cache_candidates", None)
     res = dict(computed)
     res["chart"] = charts.build(res.get("result"))
@@ -189,13 +186,16 @@ async def _after_table_choice(pending: dict | None, found: dict) -> dict | None:
 
 
 def _chosen_period(found: dict) -> tuple[int | None, int | None, int | None]:
-    """되묻기에서 고르거나 말한 연도 (시작, 끝, 최근 N년의 N). 한 해면 끝은 None"""
+    """되묻기에서 고르거나 말한 연도 (시작, 끝, 최근 N년의 N).
+
+    한 해면 끝은 None.
+    """
     cond = (found.get("parsed") or {}).get("conditions") or {}
     return cond.get("year"), cond.get("year_end"), cond.get("recent")
 
 
 def _chosen_sources(pending: dict, found: dict) -> dict[str, str]:
-    """되묻기에서 고른 조건은 기본값이 아니라 사용자가 말한 것이다"""
+    """되묻기에서 고른 조건은 기본값이 아니라 사용자가 말한 것이다."""
     sources = ask_conditions.sources_of(pending["original_question"], pending["parsed"])
     if any(_chosen_period(found)):
         sources["period"] = "user"
@@ -205,8 +205,10 @@ def _chosen_sources(pending: dict, found: dict) -> dict[str, str]:
 
 
 def _with_chosen_period(parsed: dict, found: dict) -> dict:
-    """되묻기에서 기간('2007~2015년' · '최근 5년')을 골랐으면 마지막 해의 값 하나가 아니라 그 기간의
-    추이를 본다. 순위 · 비교처럼 보는 방식을 말한 질문은 그대로 둔다"""
+    """되묻기에서 기간을 골랐으면 값 하나가 아니라 그 기간의 추이로 본다.
+
+    순위나 비교처럼 보는 방식을 말한 질문은 그대로 둔다.
+    """
     start, end, recent = _chosen_period(found)
     if parsed.get("type") not in (*ask_conditions.NO_CONDITIONS, "value"):
         return parsed

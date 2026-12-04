@@ -30,7 +30,6 @@ AGE_DEFINED = {
     "고령인구 비율": ([(65, None)], PCT_ASK, None),
     "유소년인구 비율": ([(0, 14)], PCT_ASK, None),
     "노령화지수": ([(0, 14), (65, None)], re.compile(r"몇\s*배|대비"), (0, 14)),
-    # 부양비는 15~64세 N명당 부양할 나이의 인구다 ('일하는 연령 100명이 부양하는 노인 수')
     "노년부양비": ([(15, 64), (65, None)], PER_BASE_ANY, (15, 64)),
     "유소년부양비": ([(0, 14), (15, 64)], PER_BASE_ANY, (15, 64)),
     "총부양비": ([(0, 14), (15, 64), (65, None)], PER_BASE_ANY, (15, 64)),
@@ -65,7 +64,6 @@ def _band_spans(question):
 
 BASE_MARK = re.compile(
     r"\s*(?:이|가|은|는|들)?\s*(?:보다|대비|에\s*비해|에\s*비하면)"
-    # 기준 N명: '일하는 연령 100명이 …' · '어린이 100명당 …'
     rf"|\s*(?:인구\s*)?{PER_BASE_NUMBER}\s*명"
 )
 
@@ -88,7 +86,6 @@ def _age_grounded(question, name):
     return base is None or said is None or said == base
 
 
-# 두 성별의 비로 정해지는 지표와 그 기준(분모) 성별: '여성 100명에 남성 몇 명꼴' = 성비
 SEX_DEFINED = {"성비": "여"}
 
 
@@ -104,18 +101,20 @@ def _sex_ratio_grounded(question, name):
 
 
 def defined_grounded(question, name):
-    """이름 대신 지표를 정하는 집단(연령 구간 · 성별)과 값의 꼴(기준 N명당 · 몇 배)을 말했는가"""
+    """이름 대신 지표를 정하는 집단(연령 구간 · 성별)과 값의 꼴(기준 N명당 · 몇 배)을 말했는가."""
     return _age_grounded(question, name) or _sex_ratio_grounded(question, name)
 
 
 def sex_ratio_indicators(question):
-    """질문의 두 성별과 기준 N명으로 정해지는 사전 지표"""
+    """질문의 두 성별과 기준 N명으로 정해지는 사전 지표."""
     return {name for name in SEX_DEFINED if _sex_ratio_grounded(question, name)}
 
 
 def age_ratio_indicators(question):
-    """질문의 두 연령 구간과 값의 꼴(기준 N명당 · 몇 배)로 정해지는 사전 지표. 기준 구간이 있는
-    지표만 보고, 하나로 정해질 때만 돌려준다"""
+    """두 연령 구간과 값의 꼴로 하나로 정해지는 사전 지표를 찾는다.
+
+    기준 구간이 있는 지표만 보고, 여럿이면 고르지 않는다.
+    """
     found = {
         name
         for name, (_, _, base) in AGE_DEFINED.items()
@@ -189,7 +188,6 @@ def _age_population(question, parsed, fix):
     parsed.pop("unsupported", None)
 
 
-# 인구 앞에 붙어도 다른 집단을 만들지 않는 말 (범위 · 시점 · 꾸밈)
 PLAIN_POPULATION_WORDS = re.compile(
     r"전체|전국|우리나라|대한민국|한국|국내|총|전|현재|지금|요즘|최근|주민등록|주민|등록|거주|사는|"
     r"사람|인원|수|명|의|은|는|이|가|을|를|에|별"
@@ -197,12 +195,13 @@ PLAIN_POPULATION_WORDS = re.compile(
 
 
 def _qualified_population(phrase: str, spans: list[tuple[int, int]]) -> bool:
-    """(12/01) 총인구 표현 앞뒤에 다른 집단을 가리키는 말이 남는가 ('장애인 인구'의 '장애인').
-    '전체 인구' · '주민등록 인구'처럼 범위 · 꾸밈 말만 남으면 그냥 총인구다"""
+    """총인구 표현에 다른 집단을 가리키는 말이 붙었는지 본다.
+
+    '장애인 인구'의 '장애인'이 해당한다. '전체 인구'나 '주민등록 인구'는 총인구다.
+    """
     rest = phrase
     for a, b in sorted(spans, reverse=True):
         rest = rest[:a] + " " + rest[b:]
-    # 변화 · 순위를 묻는 말('인구 증감률' · '인구 추이')은 집단이 아니라 답의 형태다
     rest = CHANGE_ASK.sub(" ", rest)
     rest = PLAIN_POPULATION_WORDS.sub(" ", rest)
     return any(len(w) >= 2 for w in re.findall(r"[가-힣]+", rest))
@@ -238,7 +237,6 @@ def _guard_indicator(question, parsed, names, fix):
     for start, end, name in indicators.find_in_text(question):
         if name == sp["name"]:
             rest = rest[:start] + " " * (end - start) + rest[end:]
-    # 'N명당 몇 명' · '100명이 부양하는 노인 몇 명'의 '몇 명'은 기준에 견준 값이다 (건수가 아님)
     asks_count = COUNT_ASK.search(rest) and not patterns.asks_rate(rest)
     ungrounded = (
         sp["method"] == "computed"
@@ -267,8 +265,10 @@ MULTIPLE_BIRTH_WORDS = re.compile(r"둥이|태아|한\s*(?:번|꺼번|배)에|�
 
 
 def _single_birth(question, parsed, fix):
-    """한 번에 여럿 태어났다는 말이 없으면 출생아 수다. 질문 이해가 '3.2kg 이상'의 '이상'을
-    '삼태아 이상'으로 읽을 때가 있다"""
+    """한 번에 여럿 태어났다는 말이 없으면 출생아 수다.
+
+    질문 이해가 '3.2kg 이상'의 '이상'을 '삼태아 이상'으로 읽을 때가 있다.
+    """
     if indicators.canonical_name(parsed.get("indicator") or "") != MULTIPLE_BIRTH:
         return
     if not MULTIPLE_BIRTH_WORDS.search(question):

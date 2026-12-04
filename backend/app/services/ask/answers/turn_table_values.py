@@ -1,5 +1,3 @@
-"""같은 표나 다른 표에서 추가 조건에 맞는 값을 조회한다."""
-
 from __future__ import annotations
 
 from starlette.concurrency import run_in_threadpool
@@ -176,7 +174,6 @@ async def _cross_dynamic(res: dict, state: dict | None, asked: str, user_id: int
         if kind == "value" and not q.get("year") and got[side].get("year"):
             q["year"] = got[side]["year"]
             if not got[side].get("as_of"):
-                # 연간 표와 맞출 때 사전 쪽을 최신 월로 다시 돌리지 않는다.
                 q["asked"] = {k: v for k, v in (q.get("asked") or {}).items() if k != "latest"}
     for side in ("num", "den"):
         if side in got:
@@ -265,8 +262,6 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
     if res.get("status") == "ok" and turn_answer_merge.same_number(
         res.get("result"), (computed or {}).get("result")
     ):
-        # 바로 계산이 다른 표에서 같은 값 · 단위 · 연도를 다시 냈다: 사전 답을 둔다 (이름이 깔끔하고
-        # 부부 단위 같은 안내가 붙는다). 값이 다르면 바꾼다
         trace["dynamic_kept"] = {
             "indicator": parsed.get("indicator"),
             "same_value": (res.get("result") or {}).get("value"),
@@ -284,13 +279,9 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
         trace["dynamic_kept"] = {"indicator": parsed.get("indicator"), "months": list(months)}
         return False
     if computed is None and (reason := _dictionary_kept_without_value(res, found)):
-        # 다른 표가 값을 내지 못했으면 사전의 대안 답변 · 장래추계 대체 · 지표와 상관없는 거절을
-        # 둔다. 근거 있는 질문에서는 그대로 나가는 답이다 (대안 답변은 사전 게이트를 건너뛰고,
-        # 장래추계 대체는 searchable_after 가 표 찾기로 보내지 않는다)
         kept = {"indicator": parsed.get("indicator"), "kept": reason}
         res.setdefault("trace", trace)["dynamic_kept"] = kept
         return False
-    # 바꾼 원래 답 (요청 기록·회귀 평가에서 사전 지표 답과 비교한다)
     trace["replaced"] = {
         "indicator": parsed.get("indicator"),
         "answer": turn_summary.lead(res.get("answer") or ""),
@@ -307,10 +298,12 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
 
 
 def _exact_over_alternative(res: dict, computed: dict | None) -> bool:
-    """사전 답은 물은 조건 그대로 값을 냈는데 다른 표는 조건을 바꿔서야(대안 답변) 값을 냈는가.
-    그러면 사전 답을 둔다 ('중년층 인구': 사전 40~64세 값 · 표 40~59세 대안).
-    물은 칸이 아닌 다른 칸('혼인 귀화자' → 귀화자 전체)이나 다른 사람들('장애인 인구' → 총인구)의
-    사전 값은 물은 조건 그대로가 아니다"""
+    """조건 그대로 낸 사전 답을 조건을 바꾼 표 답보다 앞세울지 정한다.
+
+    '중년층 인구'의 사전 값은 40~64세이고 표의 대안은 40~59세다. 물은 칸이 아닌 다른 칸('혼인
+    귀화자'와 귀화자 전체)이나 다른 사람들('장애인 인구'와 총인구)의 사전 값은 물은 조건 그대로가
+    아니다.
+    """
     parsed = res.get("parsed") or {}
     return (
         res.get("status") == "ok"
@@ -323,16 +316,17 @@ def _exact_over_alternative(res: dict, computed: dict | None) -> bool:
 
 
 def _dictionary_kept_without_value(res: dict, found: dict | None) -> str | None:
-    """다른 표가 값을 못 냈을 때 둘 사전 답의 종류. 없으면 None (전처럼 표 결과로 바꾼다)
+    """다른 표가 값을 내지 못했을 때 남길 사전 답의 종류를 정한다.
 
-    - changed_condition: 그해에 없던 지역이라 연도를 바꾼 대안 답변 (그 뒤 사전 자료가 그해부터라
-      한 번 더 바꿨어도)
-    - suggestion: 아직 없는 해를 장래추계 값으로 대신한 답
-    - 거절 status: 다른 표도 못 찾았을 때, 지표와 상관없이 참인 사유만 (그해에 없던 지역 ·
-      올해보다 뒤의 해)
+    지표와 상관없이 참인 답만 남긴다. 지표마다 다른 까닭(사전 자료의 시작 해, 표의 연령 구간, 읍면동
+    단위)으로 바꾼 대안과 거절은 지표가 틀렸을 수 있어 바꾼다.
 
-    지표마다 다른 까닭(사전 자료가 그해부터 · 표의 연령 구간 · 읍면동 단위)으로 바꾼 대안
-    답변과 거절은 지표가 틀렸을 수 있어 바꾼다
+    - changed_condition: 그해에 없던 지역이라 연도를 바꾼 대안 답변.
+    - suggestion: 아직 없는 해를 장래추계 값으로 대신한 답.
+    - 거절 status: 그해에 없던 지역과 올해보다 뒤의 해.
+
+    Returns:
+        남길 답의 종류. 표 결과로 바꿔도 되면 None.
     """
     status = res.get("status")
     result = res.get("result") or {}

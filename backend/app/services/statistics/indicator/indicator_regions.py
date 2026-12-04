@@ -13,7 +13,7 @@ from app.services.statistics.indicator import indicator_components, indicator_re
 
 
 class RegionSet(NamedTuple):
-    """한 덩어리로 보는 지역들 ('수도권' = 서울 · 인천 · 경기): 계산 함수에 지역 이름 대신 준다"""
+    """한 덩어리로 보는 지역들 ('수도권' = 서울 · 인천 · 경기): 계산 함수에 지역 이름 대신 준다."""
 
     name: str
     members: tuple[str, ...]
@@ -24,8 +24,11 @@ def member_names(region):
 
 
 def _merge_components(comps, codes, ind):
-    """지역들의 인구 칸을 해마다 더한다. 비율 · 밀도도 더한 칸으로 다시 나눠야 묶음의 값이다.
-    지역이 하나라도 빠졌거나 기준 시점이 다른 해는 더하지 않는다"""
+    """지역들의 인구 칸을 해마다 더한다.
+
+    비율 · 밀도도 더한 칸으로 다시 나눠야 묶음의 값이다. 지역이 하나라도 빠졌거나 기준 시점이 다른
+    해는 더하지 않는다.
+    """
     out = {}
     for year in sorted({y for y, _ in comps}):
         each = [comps.get((year, code)) for code in codes]
@@ -46,7 +49,7 @@ def _merge_components(comps, codes, ind):
     return out
 
 
-MERGED = "+"  # 더한 지역의 코드 자리
+MERGED = "+"
 
 
 MERGED_CELLS = {
@@ -56,7 +59,10 @@ MERGED_CELLS = {
 
 
 def _as_one(region, regs, comps, ind):
-    """계산할 지역 하나: (코드, 보일 이름, 그 코드로 찾는 칸). 묶음이면 지역들을 더한 칸"""
+    """계산할 지역 하나: (코드, 보일 이름, 그 코드로 찾는 칸).
+
+    묶음이면 지역들을 더한 칸.
+    """
     if not isinstance(region, RegionSet):
         return regs[0]["region_code"], regs[0]["display"], comps
     return MERGED, region.name, _merge_components(comps, [r["region_code"] for r in regs], ind)
@@ -262,7 +268,6 @@ def resolve_region(name, year=None, sigungu=False):
         found = [r for r in found if r["valid_to"] is None] or found
 
     if len(found) > 1 and len({indicator_result._display(r) for r in found}) == 1:
-        # 시도와 그 안의 시군구가 같은 이름이면(세종특별자치시) 고를 것이 없다
         found = [r for r in found if r["kind"] == "시도"][:1] or found
 
     if not found:

@@ -19,7 +19,7 @@ TARGET_PARTS = re.compile(r"[,·/()]|\s및\s")
 
 
 def mentioned_whole(names: list[str], said: str) -> list[str]:
-    """이름 그대로 말한 대상 (더 긴 이름의 일부로만 걸린 것은 뺀다)"""
+    """이름 그대로 말한 대상 (더 긴 이름의 일부로만 걸린 것은 뺀다)."""
     whole = [t for t in names if norm(t) in said]
     return [t for t in whole if not any(norm(t) in norm(o) and t != o for o in whole)]
 
@@ -108,8 +108,6 @@ def _child_count_values(t: dict[str, Any]) -> set[tuple[int, int | None]]:
 def keyword_query(slots: dict[str, Any]) -> str:
     question = slots.get("question") or slots["topic"]
     question = timeref.RECENT_N_YEARS.sub(" ", question)
-    # 정의어('고령산모' = 모의 연령 35세 이상)는 한 낱말이고 그 축으로 나뉜 표에서 찾는다:
-    # 안의 말('고령')을 동의어로 펼치지 않고 축 이름을 더한다 (그러지 않으면 고령인구 표가 앞선다)
     defined = [w.word for w in band.asked_words([question])]
     text = synonyms.keyword_text(question, exclude=slots.get("exclude") or None, whole=defined)
     return " ".join([text, *band.defined_axes([question])])

@@ -14,12 +14,18 @@ from app.services.table_binding.rules import binding_items
 
 
 def ask_of(b: binding.Binding, unsaid: bool = False) -> di.Ask | None:
-    """못 이은 조건이 모두 '칸 고르기'면 첫 분류를 되묻는다.
+    """잇지 못한 조건이 모두 칸 고르기면 첫 분류를 되묻는다.
 
-    이은 칸은 고정해 두고, 답을 받은 뒤 다시 계산한다.
+    이은 칸은 고정해 두고 답을 받은 뒤 다시 계산한다. 맞는 칸이 없는 조건이 하나라도 있으면 골라도
+    답이 나오지 않으므로 되묻지 않는다.
 
-    맞는 칸이 없는 조건이 하나라도 있으면 되묻지 않는다 (골라도 답이 안 나오므로 답변 불가 쪽).
-    unsaid=False면 질문이 가리킨 분류만 되묻는다. 합계 칸이 없는 분류는 recell이 먼저 본다.
+    Args:
+        b: 칸 잇기 결과.
+        unsaid: 질문이 가리키지 않은 분류도 되물을지 여부. False면 합계 칸이 없는 분류는 recell이
+            먼저 본다.
+
+    Returns:
+        되묻기. 되물을 것이 없으면 None.
     """
     if not b.unbound or any(not u.options or not (u.said or unsaid) for u in b.unbound):
         return None
@@ -132,9 +138,14 @@ class Retry:
 
 
 def _subject_part(tbl_id: str, d: di.Dim, codes: list[str], question: str) -> str | None:
-    """항목에서 표가 세는 대상 칸과 다른 칸 둘이 걸렸고 질문이 두 칸을 더하라고 하지 않았으면
-    다른 칸 ('농사짓거나 어업 하는 남자가 외국 여자랑' → '외국인 아내'). 규칙 칸 고르기
-    (dynamic_indicator.build)와 같은 판단이다: '-거나'가 두 칸을 잇지 않으면 합이 아니다"""
+    """표가 세는 대상 칸과 다른 칸이 함께 걸렸으면 다른 칸을 고른다.
+
+    '농사짓거나 어업 하는 남자가 외국 여자랑'은 '외국인 아내' 칸이다. '-거나'가 두 칸을 잇지 않으면
+    합이 아니다. 규칙 칸 고르기(dynamic_indicator.build)와 같은 판단이다.
+
+    Returns:
+        다른 칸의 코드. 해당하지 않으면 None.
+    """
     if d.no != 0 or len(codes) != 2:
         return None
     if di.ADD_WORDS.search(question) or di._or_links(question, d, codes):
@@ -143,7 +154,6 @@ def _subject_part(tbl_id: str, d: di.Dim, codes: list[str], question: str) -> st
         part = di._subject_part(d, codes, lookup._table(tbl_id).get("tbl_nm") or "")
         if part is None:
             return None
-        # 다른 칸이 대상 칸 안의 값인지 자료로 확인한다 (다른 분류는 모두 계 칸으로)
         dims, region_dim, _ = di.schema(tbl_id)
         fixed = {}
         for o in dims:
@@ -156,7 +166,7 @@ def _subject_part(tbl_id: str, d: di.Dim, codes: list[str], question: str) -> st
         src = {"table": tbl_id, "item_id": whole, "filters": fixed}
         return part if di.part_within_whole(src, "item_id", [part], whole) is None else None
     except (StatsTableMissing, StatsNotLoadedError):
-        return None  # 표 정보 · 자료를 읽지 못하면 좁히지 않는다 (지금처럼 합 · 비교)
+        return None
 
 
 def retry_plan(
@@ -189,8 +199,6 @@ def retry_plan(
                 or bool(RANK_ASK.search(question))
             )
             codes = [c for c in di._leaf_codes(d) if not (rank and RANK_SKIP.search(d.codes[c]))]
-            # '국적별 이혼 통계'처럼 분류를 통째로 물은 말은 비교가 아니라 목록이다. 비교 말이
-            # 없는데 compare 로 두면 가장 큰 칸과 가장 작은 칸을 견준 답이 나갔다 (11/30 S-40)
             compare = di._multi_op(question) == "compare"
             group = (x.dim, codes, "rank" if rank else "compare" if compare else "list")
         elif len(x.codes) > 1:

@@ -1,5 +1,7 @@
 """어느 해인지 묻는 질문: 변화가 가장 컸던 해 · 기준을 넘거나 밑돈 첫 해 · 늘거나 줄기 시작한 해.
-질문에서 무엇을 찾는지 읽고(read), 추이 결과의 연도별 값에서 그 해를 찾아(found) 문장으로 쓴다"""
+
+질문에서 무엇을 찾는지 읽고(read), 추이 결과의 연도별 값에서 그 해를 찾아(found) 문장으로 쓴다.
+"""
 
 import re
 
@@ -37,7 +39,10 @@ NOT_FIRST = re.compile(r"가장|제일|연속|꼴찌|1위")
 
 
 def read(question: str) -> dict | None:
-    """무엇을 만족하는 해를 묻는가. 값이 가장 크거나 작은 해는 patterns.YEAR_EXTREME 이 읽는다"""
+    """무엇을 만족하는 해를 묻는가.
+
+    값이 가장 크거나 작은 해는 patterns.YEAR_EXTREME 이 읽는다.
+    """
     if not ASKS.search(question):
         return None
     if m := BIGGEST.search(question):
@@ -62,7 +67,7 @@ def read(question: str) -> dict | None:
 
 
 def _run(flags: list[bool]) -> int | None:
-    """마지막 해까지 이어진 참의 첫 자리"""
+    """마지막 해까지 이어진 참의 첫 자리를 찾는다."""
     start = None
     for i in range(len(flags) - 1, -1, -1):
         if not flags[i]:
@@ -73,7 +78,9 @@ def _run(flags: list[bool]) -> int | None:
 
 def found(r: dict) -> dict | None:
     """연도별 값에서 찾은 해 (문장은 wording._year_text 가 쓴다).
-    first: 찾은 해 · still: 그 뒤 마지막 해까지 이어짐 · again: 끊겼다가 다시 이어지기 시작한 해"""
+
+    first: 찾은 해 · still: 그 뒤 마지막 해까지 이어짐 · again: 끊겼다가 다시 이어지기 시작한 해.
+    """
     want = (r.get("asked") or {}).get("year_of")
     series = [s for s in r.get("series") or [] if s.get("value") is not None]
     if not want or len(series) < 2:
