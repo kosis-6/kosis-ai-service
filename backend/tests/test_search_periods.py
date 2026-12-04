@@ -1,7 +1,7 @@
 import asyncio
 
 from app.services import lookup
-from app.services import search as se
+from app.services.retrieval import search as se
 
 
 def table(tbl_id, family, start, end):
