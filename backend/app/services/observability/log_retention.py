@@ -31,7 +31,8 @@ async def purge() -> None:
 
 
 async def purge_files() -> None:
-    from app.services import file_logs, qa
+    from app.services import qa
+    from app.services.observability import file_logs
 
     cutoff = datetime.now(UTC) - timedelta(days=KEEP_DAYS)
     for path in (qa.REQUEST_LOG, qa.MISSING_LOG):
