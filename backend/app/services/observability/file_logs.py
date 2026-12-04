@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from app.services.log_redaction import redact
+from app.services.observability.log_redaction import redact
 
 
 @contextmanager
