@@ -42,6 +42,7 @@ def parse(content: str) -> Plan:
 def correct(question: str, p: Plan, today: date | None = None) -> Plan:
     p["_dropped"] = ground_plan(question, p)
     p["_fixed"] = fix_periods_and_level(question, p, today) + fix_indicators(question, p)
+    p["_fixed"] += merge_sexes(question, p)
     p["_fixed"] += merge_same_measure(question, p) + count_within_whole(question, p)
     fill_dict(p)
     return p
@@ -73,6 +74,35 @@ def explicit_operand_years(question: str, spans: list[str], op: str) -> tuple[in
     if len(left) == len(right) == 1 and left != right:
         return int(left[0]), int(right[0])
     return None
+
+
+SEX_HEAD = re.compile(r"^\s*(?:남성|여성|남자|여자)\s+")
+
+
+def merge_sexes(question: str, p: Plan) -> list[tuple]:
+    """'남녀 ○○'를 '남성 ○○' · '여성 ○○' 두 지표로 나눈 계획을 ○○ 한 지표로 합친다.
+    둘로 두면 성별마다 따로 표를 찾아 서로 다른 통계의 값이 섞인다"""
+    inds = p.get("indicators") or []
+    if (p.get("combine") or {}).get("op") not in (None, "none") or not slot_parser.BOTH_SEX.search(
+        question
+    ):
+        return []
+    groups: dict[str, list[dict]] = {}
+    for ind in inds:
+        span = ind.get("span") or ""
+        if ind.get("scope") != "out" and (bare := SEX_HEAD.sub("", span)) != span:
+            groups.setdefault(bare.strip(), []).append(ind)
+    fixes: list[tuple] = []
+    for bare, same in groups.items():
+        rest = [{k: v for k, v in (i.get("override") or {}).items() if k != "sex"} for i in same]
+        if len(same) != 2 or rest[0] != rest[1] or bare not in question:
+            continue
+        spans = [i.get("span") for i in same]
+        same[0].update(span=bare, override=rest[0])
+        p["indicators"] = inds = [i for i in inds if i is not same[1]]
+        p["shared"] = {**(p.get("shared") or {}), "sex": "남녀"}
+        fixes.append(("남녀 합침", spans, bare))
+    return fixes
 
 
 def merge_same_measure(question: str, p: Plan) -> list[tuple]:
@@ -360,6 +390,16 @@ def _text(ind: dict[str, Any]) -> str:
     return f"{ind.get('span') or ''} {ind.get('search') or ''}"
 
 
+def _inside_span(question: str, term: re.Match, inds: list[dict[str, Any]]) -> bool:
+    """찾은 지표 말이 더 긴 대상의 끝부분인가 ('기타 외국인 수'의 '외국인 수'): 빠진 지표가 아님"""
+    for ind in inds:
+        span = SEX_HEAD.sub("", ind.get("span") or "").strip()
+        at = question.find(span) if span else -1
+        if 0 <= at < term.start() < at + len(span):
+            return True
+    return False
+
+
 def fix_indicators(question: str, p: Plan) -> list[tuple]:
     fixes: list[tuple] = []
     shared = p["shared"] = p.get("shared") or {}
@@ -368,7 +408,7 @@ def fix_indicators(question: str, p: Plan) -> list[tuple]:
     covered = " ".join(_text(i) for i in inds)
     for m in INDICATOR_TERMS.finditer(question):
         term = m[0]
-        if search.norm(term) not in search.norm(covered):
+        if search.norm(term) not in search.norm(covered) and not _inside_span(question, m, inds):
             inds.append(
                 {"span": term, "search": term, "scope": "in", "role": "measure", "override": {}}
             )
