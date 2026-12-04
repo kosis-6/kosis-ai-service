@@ -34,8 +34,7 @@ import {
   fitsLabel,
   formatValue,
   labelWidth,
-  mapName,
-  mapScale,
+  mapLayout,
   maxAbs,
   pairRows,
   panels,
@@ -46,6 +45,7 @@ import {
   seriesRows,
   shortRegion,
   shortUnit,
+  showsAll,
   withUnit,
   type PairRow,
 } from "./chartFormat";
@@ -555,7 +555,8 @@ type SliceLabel = {
 };
 
 function PieView({ chart }: { chart: Chart }) {
-  const rows = chart.rows.filter((r) => r.value != null && r.value > 0);
+  // 항목이 많은 구성비는 작은 항목을 묶은 조각(chart.pie)으로 그린다
+  const rows = (chart.pie ?? chart.rows).filter((r) => r.value != null && r.value > 0);
   const describe = (i: number) => {
     const r = rows[i];
     const count = r.count == null ? "" : ` (${formatValue(r.count)}${chart.count_unit ?? ""})`;
@@ -743,20 +744,6 @@ function ScatterView({ chart }: { chart: Chart }) {
   );
 }
 
-/** 지도의 경로에서 꼭짓점 범위를 읽는다 (한 시도 안 시군구만 있으면 그 시도로 확대) */
-function bounds(paths: string[]): [number, number, number, number] {
-  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
-  for (const d of paths) {
-    const nums = d.match(/-?\d+(?:\.\d+)?/g) ?? [];
-    for (let i = 0; i + 1 < nums.length; i += 2) {
-      const x = Number(nums[i]);
-      const y = Number(nums[i + 1]);
-      [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
-    }
-  }
-  return [x0, y0, x1, y1];
-}
-
 type MapHover = { name: string; value: number | null | undefined; x: number; y: number };
 
 function MapView({ chart }: { chart: Chart }) {
@@ -778,38 +765,22 @@ function MapView({ chart }: { chart: Chart }) {
   if (failed) return <p className="chart-note">지도를 불러오지 못했습니다. 막대나 표로 봐 주세요.</p>;
   if (!shape) return <p className="chart-note map-loading" aria-busy="true">지도를 불러오는 중입니다.</p>;
 
-  const values = new Map(map.rows.map((r) => [mapName(r.label), r.value]));
-  const known = map.rows.map((r) => r.value).filter((v): v is number => v != null);
-  const scale = mapScale(known, chart.unit);
-  // 시군구가 모두 한 시도 안이면 그 시도만 그린다 ('서울 구별' 지도를 전국 지도로 그리면 보이지 않는다)
-  const sido = new Set([...values.keys()].map((n) => n.split(" ")[0]));
-  const regions =
-    shape.level === "시군구" && sido.size === 1
-      ? shape.regions.filter((r) => r.name.split(" ")[0] === [...sido][0])
-      : shape.regions;
-  let viewBox = shape.viewBox;
-  if (regions.length !== shape.regions.length) {
-    const [x0, y0, x1, y1] = bounds(regions.map((r) => r.d));
-    const pad = Math.max(x1 - x0, y1 - y0) * 0.04;
-    viewBox = `${x0 - pad} ${y0 - pad} ${x1 - x0 + 2 * pad} ${y1 - y0 + 2 * pad}`;
-  }
-  const missing = regions.some((r) => !values.has(r.name));
-  const strokeWidth = regions.length === shape.regions.length ? 0.6 : 0.6 * (Number(viewBox.split(" ")[2]) / 568);
+  const { regions, values, viewBox, stroke, legend, missing, color } = mapLayout(chart, shape)!;
   const hovered = hover && regions.find((r) => r.name === hover.name);
   const summary = map.rows.map((r) => `${r.label} ${withUnit(r.value, chart.unit)}`).join(", ");
 
   return (
     <div className="map">
       <div className="map-frame" onMouseLeave={() => setHover(null)}>
-        <svg viewBox={viewBox} role="img" aria-label={`${chart.title} 지도: ${summary}`}>
+        <svg viewBox={viewBox.join(" ")} role="img" aria-label={`${chart.title} 지도: ${summary}`}>
           {regions.map((r) => (
             <path
               key={r.code}
               d={r.d}
-              fill={scale.color(values.get(r.name))}
+              fill={color(r)}
               fillRule="evenodd"
               stroke={SURFACE}
-              strokeWidth={strokeWidth}
+              strokeWidth={stroke}
               aria-hidden="true"
               onMouseMove={(e) => {
                 const box = (e.currentTarget.ownerSVGElement?.parentElement as HTMLElement).getBoundingClientRect();
@@ -817,7 +788,7 @@ function MapView({ chart }: { chart: Chart }) {
               }}
             />
           ))}
-          {hovered && <path d={hovered.d} fill="none" stroke={INK} strokeWidth={strokeWidth * 2.5} pointerEvents="none" />}
+          {hovered && <path d={hovered.d} fill="none" stroke={INK} strokeWidth={stroke * 2.5} pointerEvents="none" />}
         </svg>
         {hover && (
           <div className="chart-tip map-tip" style={{ left: hover.x, top: hover.y }}>
@@ -827,7 +798,7 @@ function MapView({ chart }: { chart: Chart }) {
         )}
       </div>
       <ul className="parts-legend map-legend">
-        {scale.legend.map((item) => (
+        {legend.map((item) => (
           <li key={item.label}>
             <span className="parts-key" style={{ background: item.color }} />
             {item.label}
@@ -970,7 +941,7 @@ export default function ChartCard({ chart, onViewChange }: { chart: Chart; onVie
       <div className="chart-body" key={view}>
         <ChartBody chart={chart} view={view} crowded={crowded} />
       </div>
-      {chart.note && <p className="chart-note">{chart.note}</p>}
+      {chart.note && !showsAll(chart, view) && <p className="chart-note">{chart.note}</p>}
     </figure>
   );
 }
