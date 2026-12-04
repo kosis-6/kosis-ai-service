@@ -4,7 +4,7 @@ import asyncio
 import json
 
 from app.services import ask_session, composite, prefetch
-from app.services import slots as sl
+from app.services.retrieval import slots as sl
 
 SLOT_JSON = json.dumps(
     {"topic": "출생아 수", "search_query": "출생아 수", "conditions": {"region": "부산"}},
