@@ -818,7 +818,7 @@ def test_split_table_answer_keeps_each_measure_for_follow_ups() -> None:
         )
         for span, v in (("강아지 키우는 집", 1), ("고양이 키우는 집", 2))
     ]
-    res = multi_indicator._side_by_side("q", parsed, ok, [], {})
+    res = multi_indicator._side_by_side(parsed, ok, [], {})
     assert res["parsed"]["type"] == "value"
     assert list(res["parsed"]["measure_conditions"]) == ["강아지 키우는 집", "고양이 키우는 집"]
 
@@ -828,11 +828,11 @@ def test_a_measure_that_could_not_be_computed_is_recorded_on_the_answer() -> Non
     본다"""
     ok = [_measure("출생아 수", 47445, None)]
     failed = [{"span": "고령자 가구 비율", "candidates": [], "failure_message": None}]
-    res = multi_indicator._side_by_side("q", dict(BASE), ok, failed, {})
+    res = multi_indicator._side_by_side(dict(BASE), ok, failed, {})
     assert res["result"]["missed"] == ["고령자 가구 비율"]
     assert "고령자 가구 비율은 통계표에서 바로 계산하지 못했습니다" in res["answer"]
     assert "missed" not in ok[0][1]["result"]  # 지표 답 자체는 바꾸지 않는다
-    whole = multi_indicator._side_by_side("q", dict(BASE), ok, [], {})
+    whole = multi_indicator._side_by_side(dict(BASE), ok, [], {})
     assert "missed" not in whole["result"]
 
 
@@ -890,13 +890,13 @@ def test_dictionary_and_table_measures_keep_each_condition() -> None:
     이름만으로 다시 찾지 못한다. 사전 지표만이면 남기지 않는다 (qa.compute 가 이름으로 계산)"""
     spec = {"name": "1인 가구 수"}
     ok = [_measure("출생아 수", 1, None), _measure("1인 가구 수", 2, spec)]
-    res = multi_indicator._side_by_side("q", dict(BASE), ok, [], {})
+    res = multi_indicator._side_by_side(dict(BASE), ok, [], {})
     measures = res["parsed"]["measure_conditions"]
     assert list(measures) == ["출생아 수", "1인 가구 수"]
     assert measures["1인 가구 수"]["dynamic_spec"] == spec
     assert measures["출생아 수"]["indicator"] == "출생아 수"
     plain = [_measure("출생아 수", 1, None), _measure("사망자 수", 2, None)]
-    res = multi_indicator._side_by_side("q", dict(BASE), plain, [], {})
+    res = multi_indicator._side_by_side(dict(BASE), plain, [], {})
     assert "measure_conditions" not in res["parsed"]
 
 
@@ -906,12 +906,12 @@ def test_measure_conditions_left_in_parsed_do_not_win() -> None:
     spec = {"name": "1인 가구 수"}
     ok = [_measure("출생아 수", 1, None), _measure("1인 가구 수", 2, spec)]
     old = {"1인 가구 수": {**BASE, "indicator": "1인 가구 수", "dynamic_spec": None, "year": 2015}}
-    res = multi_indicator._side_by_side("q", {**BASE, "measure_conditions": old}, ok, [], {})
+    res = multi_indicator._side_by_side({**BASE, "measure_conditions": old}, ok, [], {})
     measures = res["parsed"]["measure_conditions"]
     fresh = measures["1인 가구 수"]
     assert fresh["dynamic_spec"] == spec and fresh["year"] == 2020
     plain = [_measure("출생아 수", 1, None), _measure("사망자 수", 2, None)]
-    res = multi_indicator._side_by_side("q", {**BASE, "measure_conditions": old}, plain, [], {})
+    res = multi_indicator._side_by_side({**BASE, "measure_conditions": old}, plain, [], {})
     assert "measure_conditions" not in res["parsed"]
 
 
