@@ -5,7 +5,8 @@ import asyncio
 
 import pytest
 
-from app.services import ask_session, dynamic_indicator, flow, table_guide
+from app.services import ask_session, dynamic_indicator, flow
+from app.services.retrieval import table_guide
 
 
 def _alt_answer() -> dict:
