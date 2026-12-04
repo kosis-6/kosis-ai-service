@@ -13,7 +13,7 @@ from sqlalchemy import text
 from app.agent import report_agent as ra
 from app.agent import report_router as router
 from app.agent import report_tools as tools
-from app.services import reports
+from app.services.reporting import reports
 
 FIG = {
     "label": "2020년 서울특별시 1인가구",
@@ -1145,7 +1145,7 @@ def test_code_writes_when_the_llm_finishes_after_adding(db, monkeypatch):
 
 def _fake_generate(monkeypatch, calls):
     """보고서 문장 생성(LLM) 흉내: 받은 style 을 기록하고 ready 로 둔다"""
-    from app.services import reports
+    from app.services.reporting import reports
 
     async def generate(user_id, report_id, style=None):
         from app.core.db import engine
