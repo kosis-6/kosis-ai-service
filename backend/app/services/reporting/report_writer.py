@@ -18,7 +18,7 @@ from app.prompts import report as prompt
 from app.services import figure as figure_mod
 from app.services import indicators, llm_calls, llm_json, search_llm
 from app.services.josa import josa, ro
-from app.services.reporting import report_compare
+from app.services.reporting import report_compare, report_overview
 
 logger = logging.getLogger(__name__)
 
@@ -154,7 +154,7 @@ def _series_statement(it: dict, d: dict) -> dict | None:
     change = (
         f"{target}까지 같은 값이었습니다."
         if d["direction"] == "같음"
-        else f"{target}으로 {d['direction']}했습니다 (증감 {{{d['id']}.value}})."
+        else f"{target}으로 {d['direction']}했습니다. 증감은 {{{d['id']}.value}}입니다."
     )
     middle = ""
     if 2 < len(rows) <= MAX_LISTED_ROWS:
@@ -174,8 +174,11 @@ def _gap_statement(by_id: dict, d: dict) -> dict:
     def side(it: dict) -> str:
         return report_compare.gap_side(it, key)
 
+    when, rows = ca.get("period"), a["figure"].get("rows") or []
+    if a["figure"].get("kind") == "series" and rows:
+        when = rows[-1]["label"]  # 추이끼리는 마지막 시점의 값을 견준 것이다
     common = figure_mod.name_of(
-        ca.get("period"),
+        when,
         None if key == "region" else ca.get("region"),
         None if key == "sex" else ca.get("sex"),
         ca.get("ages"),
@@ -225,7 +228,7 @@ def _change_statements(items: list[dict], cmp: dict) -> dict[str, dict]:
         change = (
             f"{target}까지 같은 값이었습니다."
             if d["direction"] == "같음"
-            else f"{target}으로 {d['direction']}했습니다 (증감 {{{d['id']}.value}})."
+            else f"{target}으로 {d['direction']}했습니다. 증감은 {{{d['id']}.value}}입니다."
         )
         statements[d["id"]] = {
             "text": f"{josa(subject, '은는')} {source}에서 {change}",
@@ -260,6 +263,13 @@ def check(
         if d["kind"] == "series_change" and d["id"] in statements
     }
     used_statements: set[str] = set()
+    # 값이 여럿인 결과(순위 · 비교 · 구성비)의 문장도 코드가 쓴다: 모델은 값을 받지 않아
+    # '순위 결과입니다'처럼 내용 없는 문장만 쓴다
+    insides = {
+        i: text
+        for i, it in by_id.items()
+        if it["figure"].get("value") is None and (text := report_overview.inside(it))
+    }
     blocked = [set(x["pair"]) for x in cmp["not_comparable"]]
     steady = {d["id"] for d in cmp["derived"] if d.get("steady")}
     problems: list[str] = []
@@ -297,6 +307,11 @@ def check(
                 if key not in used_statements:
                     kept[section].append(statements[key])
                     used_statements.add(key)
+                continue
+            if refs and refs <= insides.keys():
+                for key in sorted(refs - used_statements):
+                    kept[section].append({"text": insides[key], "refs": [key]})
+                used_statements |= refs
                 continue
             if any(ref not in directions for ref in direction_refs):
                 bad(text, "계산된 증감 방향이 없는 자리표시자를 썼습니다.")
@@ -351,6 +366,11 @@ def check(
                 dropped.append({"text": text, "why": "비교할 수 없는 두 결과를 한 문장에 씀"})
                 continue
             kept[section].append({"text": text, "refs": sorted(refs)})
+    told = {u for x in kept["summary"] for u in PLACEHOLDER.findall(x["text"])}
+    # 요약에서 값을 말한 결과 하나를 분석에서 다시 소개하는 문장은 뺀다
+    kept["analysis"] = [
+        x for x in kept["analysis"] if len(x["refs"]) > 1 or not set(x["refs"]) <= told
+    ]
     if not problems and not kept["summary"]:
         problems.append("summary 가 비었습니다.")
     if missing := unvalued(kept, items):
@@ -577,6 +597,8 @@ async def write(
     if not items:
         raise ValueError("담긴 결과가 없습니다")
     cmp = report_compare.compare(items)
+    if title == report_overview.DEFAULT_TITLE:
+        title = report_overview.title_of(items)
     allowed = _allowed_numbers(title, purpose, items, cmp)
     messages = [
         {"role": "system", "content": prompt.SYSTEM},
@@ -634,6 +656,9 @@ async def write(
         "title": title,
         "purpose": purpose,
         "generated_by": how,
+        "scope": report_overview.scope_of(items),
+        "overview": report_overview.overview(items, cmp),
+        "charts": report_overview.comparison_charts(items),
         "summary": [
             {**s, "text": fill(s["text"], values, units, subjects)} for s in sections["summary"]
         ],
