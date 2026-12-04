@@ -15,7 +15,7 @@ from importlib import import_module
 
 # 테스트·호출부가 qa.indicators 처럼 qa 를 거쳐 쓰는 모듈
 from app.core.config import get_settings  # noqa: F401
-from app.services import agegroup, ask_followup, indicators, lookup, slots  # noqa: F401
+from app.services import agegroup, ask_followup, indicators, lookup  # noqa: F401
 from app.services.hcx_client import HcxClient  # noqa: F401
 from app.services.qa import (  # noqa: F401
     computing,
@@ -31,6 +31,7 @@ from app.services.qa import (  # noqa: F401
     understanding,
     wording,
 )
+from app.services.retrieval import slots  # noqa: F401
 
 # 바깥(app·tests·scripts)에서 qa.이름 으로 쓰는 이름과 그 이름이 정의된 하위 모듈
 _EXPORTS = {
