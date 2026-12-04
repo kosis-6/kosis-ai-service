@@ -275,7 +275,7 @@ def has_values(pg: psycopg.Connection) -> bool:
 async def embed(limiter, records: list[dict[str, Any]]) -> tuple[list[str], np.ndarray, list[str]]:
     """검색 문서와 벡터. 만들지 못한 표는 records에서 빼고 그 표 ID를 준다"""
     from app.services import embedding
-    from app.services.vector_search import CLOVA_MODEL
+    from app.services.retrieval.vector_search import CLOVA_MODEL
 
     docs, vectors, failed = [], [], []
     for r in list(records):
