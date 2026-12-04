@@ -1,6 +1,7 @@
 import pytest
 
 from app.services import ask_session, indicators, qa
+from app.services.ask import conditions as ask_conditions
 
 
 @pytest.fixture(autouse=True)
@@ -20,7 +21,7 @@ def no_statistics_db(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_year_change_keeps_survey():
     previous = parsed(year=2025, asked={"survey": "인구총조사", "recent": 5})
-    changed, _ = ask_session.apply_changes(previous, {"year": 2020})
+    changed, _ = ask_conditions.apply_changes(previous, {"year": 2020})
     assert changed["year"] == 2020
     assert changed["asked"] == {"survey": "인구총조사"}
     assert previous["asked"]["recent"] == 5
@@ -30,14 +31,14 @@ def test_year_change_keeps_the_explicit_registration_basis():
     previous = qa.correct(
         "2025년 경기도 주민등록인구를 알려줘", parsed(indicator="총인구", regions=["경기도"])
     )
-    changed, _ = ask_session.apply_changes(previous, {"year": 1970})
+    changed, _ = ask_conditions.apply_changes(previous, {"year": 1970})
     assert changed["year"] == 1970
     assert changed["asked"] == {"registered_population": True}
 
 
 def test_saved_trend_keeps_survey():
     previous = parsed(type="trend", asked={"survey": "인구총조사", "recent": 5})
-    saved = ask_session.effective(
+    saved = ask_conditions.effective(
         previous,
         {"status": "ok", "series": [{"year": 2020, "value": 1}, {"year": 2025, "value": 2}]},
     )
