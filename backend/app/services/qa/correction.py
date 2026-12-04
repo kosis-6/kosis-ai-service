@@ -9,7 +9,6 @@ from app.services import (
     indicators,
     lookup,
     monthref,
-    slots,
     substitute,
     timeref,
 )
@@ -77,6 +76,7 @@ from app.services.qa.patterns import (
     YEAR,
     YEAR_ASKED,
 )
+from app.services.retrieval import slots
 
 
 def _code_of(name):
