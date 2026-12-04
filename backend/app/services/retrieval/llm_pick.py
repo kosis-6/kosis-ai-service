@@ -23,7 +23,8 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.prompts.llm_pick import SYSTEM, SYSTEM_GEMMA, TOGETHER_SYSTEM
-from app.services import llm_calls, search, search_llm
+from app.services import llm_calls, search_llm
+from app.services.retrieval import search
 
 logger = logging.getLogger(__name__)
 
@@ -213,7 +214,7 @@ SIBLING_NAME_SIM = 0.75
 
 
 def siblings(picked: dict[str, Any], cands: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    from app.services import search as se
+    from app.services.retrieval import search as se
 
     return [
         c
@@ -398,7 +399,7 @@ async def _review(
         }
     if pick == "__unknown__":
         return {**result, "llm_pick": trace["llm_pick"]}
-    from app.services import search as se
+    from app.services.retrieval import search as se
 
     mode = pick_mode(answered)
     undecided = result["status"] == "clarify"
