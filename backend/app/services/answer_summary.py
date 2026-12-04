@@ -30,6 +30,8 @@ def _trend_headline(r: dict) -> str:
     name, unit, c = qa._subject(r), r.get("unit", ""), r["change"]
     if not c:
         return qa._trend_text(r)
+    if found := qa._year_text(r):
+        return _sentences(found)[0]
     first, last = r["series"][0]["value"], r["series"][-1]["value"]
     span = f"{c['from_year']}~{c['to_year']}년"
     ends = f"{qa._val(first, unit, full=True)} → {qa._val(last, qa._tail(unit))}"
@@ -48,7 +50,7 @@ def _trend_points(r: dict) -> list[str]:
     asked, unit, c = r.get("asked") or {}, r.get("unit", ""), r["change"]
     if not c:
         return []
-    points = _sentences(qa._trend_answer(r))
+    points = [*_sentences(qa._year_text(r))[1:], *_sentences(qa._trend_answer(r))]
     steps = _steps(r["series"])
     dirs = {d for _, d in steps}
     steady = len(dirs) == 1 and "같음" not in dirs
