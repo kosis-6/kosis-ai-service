@@ -2,7 +2,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.app import AdminAudit, User
-from app.services.log_redaction import redact
+from app.services.observability.log_redaction import redact
 
 MAX_VALUE = 200
 
