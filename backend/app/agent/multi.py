@@ -10,9 +10,10 @@ from langgraph.types import Send
 
 from app.agent import graph as base
 from app.agent import plan as planner
-from app.services import asked, search
-from app.services import slots as slot_parser
+from app.services import asked
 from app.services.hcx_client import HcxError
+from app.services.retrieval import search
+from app.services.retrieval import slots as slot_parser
 
 logger = logging.getLogger(__name__)
 
