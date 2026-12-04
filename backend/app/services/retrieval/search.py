@@ -10,9 +10,10 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services import agegroup, band, indicators, search_llm, synonyms, timeref, vector_search
-from app.services import slots as slot_parser
-from app.services import slots as slots_mod
+from app.services import agegroup, band, indicators, search_llm, synonyms, timeref
+from app.services.retrieval import slots as slot_parser
+from app.services.retrieval import slots as slots_mod
+from app.services.retrieval import vector_search
 
 logger = logging.getLogger(__name__)
 startup_log = logging.getLogger("uvicorn.error")
@@ -1295,7 +1296,7 @@ async def search(
         tables, slots, allow_clarify, dense, scope_by_llm=vector_search.get_settings().llm_pick
     )
     searched = time.perf_counter()
-    from app.services import llm_pick
+    from app.services.retrieval import llm_pick
 
     result = await llm_pick.review(question, result, tables, trace)
     trace["timings"] = {
