@@ -115,6 +115,24 @@ def age_spans(question):
     return sorted(found, key=lambda x: x[0])
 
 
+MEANING_TAIL = re.compile(
+    r"(?:이?란|[이가은는]|의|을|를)?(?:무슨|어떤)?(?:뭐|무엇|뭔|뭘|뜻|의미|정의|말이|개념|설명)"
+)
+
+
+def asks_meaning(question: str) -> str | None:
+    """값이 아니라 뜻을 물은 사전 지표 ('합계출산율이 뭐야?')"""
+    text = "".join(question.split())
+    return next(
+        (
+            name
+            for _, end, name in indicators.find_in_text(question)
+            if MEANING_TAIL.match(text[end:])
+        ),
+        None,
+    )
+
+
 def birth_ratio_count(text: str) -> int:
     text = re.sub(r"[\s,]", "", text)
     sign = -1 if text.startswith("-") else 1
