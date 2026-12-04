@@ -12,10 +12,11 @@ import asyncio
 
 import pytest
 
-from app.services import agent_action, answer_judge, ask_session, binding, recell, table_check
+from app.services import agent_action, answer_judge, ask_session, binding, recell
 from app.services import dynamic_indicator as di
 from app.services.binding import Binding, Bound
 from app.services.dynamic_indicator import Dim
+from app.services.retrieval import table_check
 
 VERDICT = {"reason": "조건이 빠짐", "missing": "여자만 물었는데 전체", "verdict": "retry"}
 
