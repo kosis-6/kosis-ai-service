@@ -34,8 +34,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.services import dialog, search
-from app.services import slots as slot_parser
+from app.services import dialog
+from app.services.retrieval import search
+from app.services.retrieval import slots as slot_parser
 
 ROOT = Path(__file__).resolve().parent.parent
 SCENARIOS = ROOT / "eval" / "clarification_scenarios.jsonl"
