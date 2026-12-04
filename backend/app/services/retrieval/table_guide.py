@@ -22,7 +22,8 @@ OFF_DOMAIN_EARLY = re.compile(
     r"(?:아파트|주택|집|빌라|오피스텔|땅|토지|부동산)\S*\s*(?:평균\s*|매매\s*)?(?:가격|시세)|"
     r"실업률|취업률|고용률|연봉|급여|최저임금|"
     r"미세먼지|오염|날씨|강수량|폭염|공기\s*질|공기\S*\s*(?:제일\s*|가장\s*)?(?:안\s*좋|나쁜|나빠)|"
-    r"경제\s*성장|GDP|국내총생산|물가|금리|환율|교통량",
+    r"경제\s*성장|GDP|국내총생산|물가|금리|환율|교통량|"
+    r"사망(?:의)?\s*원인|맞벌이\s*(?:가구|부부|가정)?|귀[농촌](?:하는|한)?\s*(?:인구|사람|가구)?|주택\s*보급률|(?:인구|지방|지역)\s*소멸|소멸\s*위험",
     re.IGNORECASE,
 )
 POPULATION_SIGNAL = re.compile(
@@ -241,7 +242,10 @@ async def off_domain_early(question: str) -> dict | None:
     rest = question
     for word in words:
         rest = re.sub(rf"\S*\s*{re.escape(word)}", " ", rest)
-    population = bool(POPULATION_SIGNAL.search(rest) or indicators.find_in_text(question))
+    beside = question
+    for word in words:
+        beside = beside.replace(word, " ")
+    population = bool(POPULATION_SIGNAL.search(rest) or indicators.find_in_text(beside))
     asked = coordinated_words(question, words) if population else {}
     if population and not asked:
         return None
