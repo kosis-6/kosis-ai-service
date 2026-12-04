@@ -3,7 +3,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services.log_redaction import mask, redact
+from app.services.observability.log_redaction import mask, redact
 
 TITLE_MAX = 60
 REPLAY_KEYS = (
