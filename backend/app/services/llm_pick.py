@@ -317,6 +317,22 @@ async def _condition_only(question: str, parsed: dict[str, Any] | None) -> str |
     return code if code in CONDITION_CODES else None
 
 
+def drops_target(
+    slots: dict[str, Any], current: dict[str, Any] | None, picked: dict[str, Any]
+) -> bool:
+    """검색이 고른 표에는 질문에서 말한 대상이 있는데 검토가 고른 표에는 없는가
+    ('기타 외국인' → 외국인 전체를 센 표). 목록의 분류 값은 일부뿐이라 표의 칸도 본다"""
+    from app.services import dynamic_indicator as di
+
+    target = search.norm(slots.get("target") or "")
+    if not current or not target or target not in search.norm(slots.get("question") or ""):
+        return False
+    if not search.check(current, slots).get("target") or search.check(picked, slots).get("target"):
+        return False
+    cells = (n for d in di.schema(picked["tbl_id"])[0] for n in d.codes.values())
+    return not any(target in search.norm(n) for n in cells)
+
+
 async def review(
     question: str, result: dict[str, Any], tables: list[dict[str, Any]], trace: dict[str, Any]
 ) -> dict[str, Any]:
@@ -399,6 +415,10 @@ async def _review(
     if picked["family_id"] == current and not undecided:
         return {**result, "llm_pick": trace["llm_pick"]}
     slots = dict(result["slots"])
+    if drops_target(slots, by.get((result.get("table") or {}).get("tbl_id")), picked):
+        return {**result, "llm_pick": {**trace["llm_pick"], "ignored": "물은 대상이 없는 표"}}
+    if not undecided and search.unasked_area(picked, slots):
+        return {**result, "llm_pick": {**trace["llm_pick"], "ignored": "묻지 않은 지역의 표"}}
     if undecided:
         from app.services import synonyms
 
