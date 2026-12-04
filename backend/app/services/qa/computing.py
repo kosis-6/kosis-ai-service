@@ -6,15 +6,7 @@ from uuid import uuid4
 
 from app.core.config import get_settings
 from app.core.stats_db import StatsTableMissing
-from app.services import (
-    agegroup,
-    cross_indicator,
-    flow,
-    indicators,
-    lookup,
-    slots,
-    substitute,
-)
+from app.services import agegroup, cross_indicator, flow, indicators, lookup, substitute
 from app.services.josa import josa, ro
 from app.services.qa import correction, figures, parsing, wording
 from app.services.qa.patterns import (
@@ -32,6 +24,7 @@ from app.services.qa.patterns import (
     TFR_MEANING,
     _josa,
 )
+from app.services.retrieval import slots
 
 logger = logging.getLogger(__name__)
 
