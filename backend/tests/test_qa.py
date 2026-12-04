@@ -1126,3 +1126,14 @@ def test_which_larger_verdict_carries_the_line_for_the_judge() -> None:
     assert out["verdict"]["line"] == out["lead"]
     assert "(None)" not in (answer_judge.describe(out) or "")
     assert out["lead"] in (answer_judge.describe(out) or "")
+
+
+def test_sources_show_both_tables_when_each_sex_has_its_own() -> None:
+    def one(sex: str, tbl_id: str) -> dict:
+        source = {"source": f"기타 외국인({sex})", "basis": "공표 값", "url": f"u/{tbl_id}"}
+        return {"status": "ok", "sex": sex, "value": 1, "tbl_id": tbl_id, **source}
+
+    both = {"status": "ok", "split": [one("남", "M"), one("여", "F")]}
+    assert [x["tbl_id"] for x in qa.sources(both)] == ["M", "F"]
+    same = {"status": "ok", "split": [one("남", "M"), one("여", "M")]}
+    assert [x["tbl_id"] for x in qa.sources(same)] == ["M"]
