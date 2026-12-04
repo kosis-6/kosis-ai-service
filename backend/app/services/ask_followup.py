@@ -1,7 +1,8 @@
 import re
 from typing import Any
 
-from app.services import slots, timeref
+from app.services import timeref
+from app.services.retrieval import slots
 
 VAGUE_PAST = re.compile(r"과거|예전|옛날|옛적")
 FROM_PAST = re.compile(r"(과거|예전|옛날|옛적)\s*부터")
