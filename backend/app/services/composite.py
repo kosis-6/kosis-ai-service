@@ -22,6 +22,7 @@ from app.services import flow, llm_calls, plan_exec, prefetch, progress, search_
 from app.services.hcx_client import HcxError
 from app.services.josa import josa
 from app.services.plan_exec import PlanError, Table
+from app.services.qa.patterns import KOREAN_NUMBER
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +39,44 @@ RANKED_SCOPE = re.compile(
 # ('사망자 수보다 많은 시도는', '전국보다 높은 시도', '0.8 이상인 시도', '100만 명 넘는 시군구')
 FILTER_SCOPE = re.compile(
     r"(?:보다\s*(?:\S{1,8}\s+)?(?:더\s*)?(?:많|높|크|적|낮|작)|\d[\d.,]*\s*(?:만|천|억)?\s*"
-    r"(?:명|건|가구|%|퍼센트|배)?\s*(?:이상|이하|초과|미만|넘))\S*\s*"
+    r"(?:명|건|가구|%|퍼센트|프로|배)?\s*(?:[을를이가]\s*)?(?:이상|이하|초과|미만|넘|웃도|밑도"
+    r"|못\s*미치|안\s*되))\S*\s*"
     r"(?:시도|시군구|지역|곳|도시|구|군|시)(?:들)?(?:은|는|이|가|을|를)?(?=\s|[?.!]|$)"
 )
+
+# 값 하나의 기준 ('20%를 넘는' · '100만 명 이상인' · '1명이 안 되는')
+CUT = re.compile(
+    rf"(?P<n>\d+\.\d+|{KOREAN_NUMBER})\s*(?P<unit>%|퍼센트|프로|명|건|가구|세대|세)?\s*(?:[을를이가]\s*)?"
+    r"(?:(?P<ge>이상)|(?P<le>이하)|(?P<gt>초과|넘|웃도)|(?P<lt>미만|밑도|못\s*미치|안\s*되))"
+    r"[가-힣]*(?=\s*(?:시도|시군구|지역|곳|도시)(?![가-힣]{2}))"
+)
+
+
+def fixed_plan(question: str, parsed: dict) -> dict | None:
+    """사전 지표 하나의 값이 기준을 넘는(밑도는) 지역을 묻는 질문의 계획. 할 일이 정해져 있어 LLM
+    없이 세운다. 기준이 둘이거나 다른 조건이 있으면 None (LLM이 계획한다)"""
+    from app.services import indicators, qa, rephrase
+
+    name = str(parsed.get("indicator") or "")
+    spec = indicators.spec(name) if name else None
+    if spec is None or parsed.get("type") != "rank" or parsed.get("start_year"):
+        return None
+    if len(parsed.get("indicators") or []) > 1 or not FILTER_SCOPE.search(question):
+        return None
+    cut = CUT.search(question)
+    if cut is None or not rephrase.plain(CUT.sub(" ", question)):
+        return None
+    unit = "%" if cut["unit"] in ("퍼센트", "프로") else cut["unit"]
+    if unit and (unit == "%") != (spec.get("unit") == "%"):
+        return None  # '고령인구가 20% 넘는': 수에 비율 기준을 대지 않는다
+    value = float(cut["n"]) if "." in cut["n"] else qa.birth_ratio_count(cut["n"])
+    key = next(k for k in ("ge", "le", "gt", "lt") if cut[k])
+    years = [str(parsed["year"])] if parsed.get("year") else ["latest"]
+    steps = [
+        {"op": "get", "indicator": 0, "regions": "all", "years": years},
+        {"op": "filter", "of": 0, "cond": {key: value}},
+    ]
+    return {"steps": steps, "answer": {"step": 1, "with": []}}
 
 
 # ---------------------------------------------------------------- 복합 판별
@@ -83,7 +119,7 @@ def busy(e: BaseException) -> bool:
 def begin(question: str) -> None:
     """질문 이해(HCX)와 함께 복합 판별을 미리 시작한다 (prefetch). '상위 N개 지역의'처럼
     판별 없이 복합으로 가는 질문은 부르지 않는다 (ask_session._composite)"""
-    if not RANKED_SCOPE.search(question):
+    if not RANKED_SCOPE.search(question) and not CUT.search(question):
         prefetch.begin(prefetch.COMPOSITE_GATE, question, lambda: _gate(question))
 
 
@@ -637,8 +673,17 @@ def _cell(t: Table, region: str) -> str:
 
 
 # ---------------------------------------------------------------- 들어가는 곳
-async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict | None:
-    """복합 질문의 답. 계획을 못 세우거나 값을 못 내면 None (지금 경로의 답이 그대로 나간다)"""
+def dictionary_handoff(name: str) -> dict:
+    """사전 지표 하나만 쓰는 계획의 꾸러미 (통계표를 찾지 않는다)"""
+    target = {"span": name, "dict": name, "question": name, "scope": "in"}
+    return {"handoff": {"status": "ok", "targets": [target]}}
+
+
+async def answer(
+    question: str, parsed: dict, found: dict, trace: dict, fixed: dict | None = None
+) -> dict | None:
+    """복합 질문의 답. 계획을 못 세우거나 값을 못 내면 None (지금 경로의 답이 그대로 나간다).
+    fixed: LLM 없이 세운 계획 (fixed_plan)"""
     from app.services import qa
 
     progress.now(progress.COMPUTE)
@@ -669,7 +714,7 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
     record: dict[str, Any] = {"spans": spans}
     trace["composite"] = record
     try:
-        p = await plan(question, spans, record)
+        p = fixed or await plan(question, spans, record)
     except Exception as e:  # LLM 실패
         if busy(e):
             raise
