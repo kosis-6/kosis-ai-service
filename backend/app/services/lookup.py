@@ -542,6 +542,40 @@ def _fetch(src, codes, y0, y1, age_codes=None, parts=None):
     }
 
 
+def _as_one(spec, src, region, regs, vals, parts):
+    """계산할 지역 하나: (코드, 보일 이름, {(연도, 코드): 값}). 묶음(RegionSet)이면 건수는 더하고,
+    두 칸을 나눈 비율은 분자끼리 · 분모끼리 더해 다시 나눈다 (parts에도 더한 두 값을 담는다).
+    공표된 비율 · 평균은 지역끼리 더할 수 없어 빈 값"""
+    if not isinstance(region, ind_mod.RegionSet):
+        return regs[0]["region_code"], regs[0]["display"], vals
+    codes = [r["region_code"] for r in regs]
+
+    def total(cells):
+        years = {y for y, _ in cells}
+        each = {y: [cells.get((y, c)) for c in codes] for y in years}
+        return {(y, ind_mod.MERGED): sum(v) for y, v in each.items() if None not in v}
+
+    if not _additive(spec, src):
+        return ind_mod.MERGED, region.name, {}
+    if not parts:
+        return ind_mod.MERGED, region.name, total(vals)
+    num, den = total(parts["num"]), total(parts["den"])
+    parts.update(num=num, den=den)
+    scale = src.get("den_scale", 100)
+    merged = {k: analysis.share(v, den[k]) * scale / 100 for k, v in num.items() if den.get(k)}
+    return ind_mod.MERGED, region.name, merged
+
+
+def _not_additive(spec, region):
+    """지역끼리 더할 수 없는 지표를 묶음으로 물었다 (합계출산율 · 조출생률 · 평균 연령)"""
+    return {
+        "status": "not_additive",
+        "indicator": spec["name"],
+        "region": region.name,
+        "reason": f"{josa(spec['name'], '은는')} 지역끼리 더하거나 평균할 수 없는 값입니다.",
+    }
+
+
 def _diff(base, current, spec):
     fn = analysis.point_change if kind_of(spec) == "ratio" else analysis.change
     return fn(base, current)
@@ -862,13 +896,18 @@ def _operands(src, num, den, formula=None):
 
 
 def value(spec, region, year, sex="계", ages=None):
-    prep = _prepare(spec, [region], year, year, sex, ages)
+    prep = _prepare(spec, ind_mod.member_names(region), year, year, sex, ages)
     if isinstance(prep, dict):
         return prep
-    (reg,), src, age_codes, label, notes = prep
-    key = (year, reg["region_code"])
+    regs, src, age_codes, label, notes = prep
+    if isinstance(region, ind_mod.RegionSet) and not _additive(spec, src):
+        return _not_additive(spec, region)
     parts: dict = {}
-    v = _fetch(src, [reg["region_code"]], year, year, age_codes, parts).get(key)
+    codes = [r["region_code"] for r in regs]
+    vals = _fetch(src, codes, year, year, age_codes, parts)
+    code, shown, vals = _as_one(spec, src, region, regs, vals, parts)
+    key = (year, code)
+    v = vals.get(key)
     extra = {}
     if v is not None and parts:  # 분자 ÷ 분모 지표 (den_item_id): 나눈 두 값을 답에 보여 준다
         num, den = parts["num"].get(key), parts["den"].get(key)
@@ -878,13 +917,13 @@ def value(spec, region, year, sex="계", ages=None):
         formula = spec.get("formula") if src.get("table") == first else None
         extra["operands"] = _operands(src, num, den, formula)
         extra["scale"] = src.get("den_scale", 100)
-    elif v is not None:
-        extra["source_cell"] = _source_cell(src, reg["region_code"], year, year, age_codes)
+    elif v is not None and code != ind_mod.MERGED:
+        extra["source_cell"] = _source_cell(src, code, year, year, age_codes)
     return _base(
         spec,
         src,
         label=label,
-        region=reg["display"],
+        region=shown,
         year=year,
         sex="계" if src.get("label") else sex,
         value=_round(v, spec),
@@ -923,10 +962,14 @@ def _source_info(src):
     }
 
 
-def _trend_series(spec, reg, start_year, end_year, sex, ages, out_of_range):
-    spans = _spans(spec, REGION_LEVEL.get(reg["kind"], "시군구"), start_year, end_year, sex)
+def _trend_series(spec, regs, start_year, end_year, sex, ages, out_of_range, whole=None):
+    """whole: 한 지역처럼 묶어 계산할 지역들 (RegionSet)"""
+    spans = _spans(spec, _level(regs), start_year, end_year, sex)
+    codes = [r["region_code"] for r in regs]
     if len(spans) < 2:
-        return {**out_of_range, "region": reg["display"]}
+        return {**out_of_range, "region": ", ".join(r["display"] for r in regs)}
+    if whole and not all(_additive(spec, s) for s, _, _ in spans):
+        return _not_additive(spec, whole)
     spans.sort(key=lambda s: s[1])
     vals, notes, label = {}, [], ""
     by_note = {}
@@ -940,7 +983,10 @@ def _trend_series(spec, reg, start_year, end_year, sex, ages, out_of_range):
                 "reason": josa(spec["name"], "은는")
                 + " 질문한 연령 구간으로 나눈 자료가 없습니다.",
             }
-        got = _fetch(src, [reg["region_code"]], a, b, age_codes)
+        parts: dict = {}
+        got = _fetch(src, codes, a, b, age_codes, parts)
+        if whole:
+            _, _, got = _as_one(spec, src, whole, regs, got, parts)
         vals.update({k: v for k, v in got.items() if k not in vals})
         notes += [n for n in age_notes if n not in notes]
         if src.get("note") and src is not spans[-1][0]:
@@ -953,24 +999,29 @@ def _trend_series(spec, reg, start_year, end_year, sex, ages, out_of_range):
 
 
 def trend(spec, region, start_year, end_year, sex="계", ages=None):
-    prep = _prepare(spec, [region], start_year, end_year, sex, ages)
+    names = ind_mod.member_names(region)
+    prep = _prepare(spec, names, start_year, end_year, sex, ages)
     earlier = []
     if isinstance(prep, dict):
         if prep.get("status") != "out_of_range":
             return prep
-        regs = _resolve(spec, [region], end_year)
+        regs = _resolve(spec, names, end_year)
         if isinstance(regs, dict):
             return regs
-        reg = regs[0]
-        joined = _trend_series(spec, reg, start_year, end_year, sex, ages, prep)
+        whole = region if isinstance(region, ind_mod.RegionSet) else None
+        joined = _trend_series(spec, regs, start_year, end_year, sex, ages, prep, whole)
         if isinstance(joined, dict):
             return joined
         src, label, notes, vals, earlier = joined
-        notes += [reg["note"]] if reg.get("note") else []
+        notes += [r["note"] for r in regs if r.get("note")]
+        shown = region.name if isinstance(region, ind_mod.RegionSet) else regs[0]["display"]
     else:
-        (reg,), src, age_codes, label, notes = prep
-        vals = _fetch(src, [reg["region_code"]], start_year, end_year, age_codes)
-    code = reg["region_code"]
+        regs, src, age_codes, label, notes = prep
+        if isinstance(region, ind_mod.RegionSet) and not _additive(spec, src):
+            return _not_additive(spec, region)
+        parts: dict = {}
+        vals = _fetch(src, [r["region_code"] for r in regs], start_year, end_year, age_codes, parts)
+        _, shown, vals = _as_one(spec, src, region, regs, vals, parts)
     series = [
         {"year": y, "value": _round(v, spec)} for (y, _), v in sorted(vals.items()) if v is not None
     ]
@@ -980,8 +1031,8 @@ def trend(spec, region, start_year, end_year, sex="계", ages=None):
             src,
             "missing_data",
             label=label,
-            region=reg["display"],
-            reason=f"{reg['display']} {start_year}~{end_year}년 {spec['name']} 자료가 부족합니다.",
+            region=shown,
+            reason=f"{shown} {start_year}~{end_year}년 {spec['name']} 자료가 부족합니다.",
         )
     raw = [v for (_, _), v in sorted(vals.items()) if v is not None]
     first, last = raw[0], raw[-1]
@@ -1005,11 +1056,18 @@ def trend(spec, region, start_year, end_year, sex="계", ages=None):
         spec,
         src,
         label=label,
-        region=reg["display"],
+        region=shown,
         sex="계" if src.get("label") else sex,
         series=series,
         change=change,
-        notes=notes + ind_mod._change_notes(code, start_year, end_year),
+        notes=notes
+        + list(
+            dict.fromkeys(
+                n
+                for r in regs
+                for n in ind_mod._change_notes(r["region_code"], start_year, end_year)
+            )
+        ),
         **({"extra_sources": earlier} if earlier else {}),
     )
 
