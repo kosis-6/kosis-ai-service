@@ -259,6 +259,20 @@ def test_composition_switches_to_bars_past_six_parts() -> None:
     assert chart["type"] == "bar" and chart["rows"][0]["label"] == f"항목{charts.MAX_PARTS + 1}"
 
 
+def test_pie_of_many_parts_groups_the_small_ones() -> None:
+    result = {"status": "ok", "indicator": "가구원수별 가구", "unit": "%", "year": 2024}
+    parts = [{**p, "count": i} for i, p in enumerate(_whole(9), 1)]
+    chart = charts.build({**result, "parts": parts})
+    assert "pie" in chart["views"] and len(chart["rows"]) == 9
+    assert [r["label"] for r in chart["pie"]] == [*(f"항목{i}" for i in range(5, 10)), "그 밖 4개"]
+    assert chart["pie"][-1]["count"] == 1 + 2 + 3 + 4
+    assert abs(sum(r["value"] for r in chart["pie"]) - 100) < 0.1
+    Chart(**chart)
+    # 합이 100%가 아니면 전체를 나눈 것이 아니라 원그래프로 그리지 않는다
+    part = charts.build({**result, "parts": parts[:8]})
+    assert "pie" not in part["views"] and "pie" not in part
+
+
 def test_many_parts_are_cut_to_fifteen_bars() -> None:
     """11/27 차트 점검: 구성 항목이 7개를 넘어 막대로 바뀌면 15개 제한이 없었다"""
     result = {"status": "ok", "indicator": "연령별 인구 구성", "unit": "%", "year": 2024}
@@ -637,3 +651,29 @@ def test_split_that_is_not_by_sex_is_not_paired() -> None:
     result = _by_sex(_ranked(경기=3, 서울=2), _ranked(경기=3, 서울=2), year=2025)
     result["split"][1]["sex"] = "남"  # 같은 성별 두 묶음 (연령 구간으로 나눈 답)
     assert charts.build(result) is None
+
+
+def _cells(op: str, *pairs, **kw) -> dict:
+    cells = [{"label": label, "value": v} for label, v in pairs]
+    return {
+        "status": "ok",
+        "indicator": "등록외국인 수",
+        "region": "전국",
+        "year": 2025,
+        "unit": "명",
+        "categories": cells,
+        "parts_op": {"op": op, **kw},
+    }
+
+
+def test_ranked_cells_are_drawn_from_the_largest() -> None:
+    chart = charts.build(_cells("rank", ("중국", 2), ("베트남", 5), ("몽골", 3)))
+    assert chart["type"] == "bar"
+    assert [r["label"] for r in chart["rows"]] == ["베트남", "몽골", "중국"]
+    low = charts.build(_cells("rank", ("중국", 2), ("베트남", 5), low=True))
+    assert [r["label"] for r in low["rows"]] == ["중국", "베트남"]
+
+
+def test_age_bands_keep_their_order_in_a_ranking() -> None:
+    chart = charts.build(_cells("rank", ("20~29세", 2), ("30~39세", 5), ("40~49세", 3)))
+    assert [r["label"] for r in chart["rows"]] == ["20~29세", "30~39세", "40~49세"]
