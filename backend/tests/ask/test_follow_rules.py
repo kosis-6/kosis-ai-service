@@ -5,7 +5,6 @@ import pytest
 from app.services.ask import ask_session as s
 from app.services.ask import periods
 from app.services.calculation import multi_indicator
-from app.services.language import timeref
 from app.services.qa.patterns import REGION_GROUPS
 
 VALUE = {"type": "value", "indicator": "출생아 수", "regions": ["전국"], "year": 2025}
@@ -75,29 +74,6 @@ def test_choosing_every_candidate(reply, every):
 )
 def test_asking_for_the_tables_themselves(question, wanted):
     assert s.wants_table_list(question) is wanted
-
-
-def answered(result, text="답"):
-    return {"status": "ok", "answer": text, "result": {"status": "ok", **result}}
-
-
-def test_top_place_in_the_first_sentence_is_the_asked_form():
-    ranking = [{"region": "경상북도", "value": 28}, {"region": "세종특별자치시", "value": 13}]
-    res = answered({"ranking": ranking}, "고령인구 비율이 가장 높은 시도는 경상북도입니다.\n…")
-    wrong = {"reason": "형태가 다름"}
-    assert s._told_top(res, "제일 높은 곳은 어디야?", wrong)
-    assert not s._told_top(res, "시도별 순위 알려줘", wrong)
-    assert not s._told_top(res, "제일 높은 곳은 어디야?", {"reason": "대상이 다름"})
-
-
-def test_latest_data_answers_a_question_without_a_period(monkeypatch):
-    monkeypatch.setattr(timeref, "data_end", lambda today=None: 2025)
-    wrong = {"reason": "기간이 다름"}
-    res = answered({"value": 1, "year": 2025})
-    assert s._told_latest(res, "서울 인구 알려줘", wrong)
-    assert not s._told_latest(res, "최근 5년 서울 인구", wrong)
-    assert not s._told_latest(res, "2020년 서울 인구", wrong)
-    assert not s._told_latest(answered({"value": 1, "year": 2020}), "서울 인구 알려줘", wrong)
 
 
 def test_measures_that_differ_only_in_sex_are_one_statistic():

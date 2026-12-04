@@ -4,7 +4,6 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.config import get_settings
 from app.core.stats_db import StatsNotLoadedError
 from app.main import app
 from app.services import qa
@@ -16,9 +15,6 @@ client = TestClient(app)
 
 
 def test_ask(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def unexpected_review(*args):
-        pytest.fail("일반 질문에서 답변 후 판정고리가 실행됐습니다")
-
     cache_finishes = []
 
     def finish_understanding(res, accepted):
@@ -36,8 +32,6 @@ def test_ask(monkeypatch: pytest.MonkeyPatch) -> None:
             "sources": [{"name": "출처", "basis": "기준", "tbl_id": "DT_TEST", "url": None}],
         }
 
-    monkeypatch.setattr(get_settings(), "agent_on_failure", False)
-    monkeypatch.setattr(ask_session, "_judged", unexpected_review)
     monkeypatch.setattr(qa, "finish_understand_cache", finish_understanding)
     monkeypatch.setattr(dynamic_indicator, "finish_plan_cache", finish_plan)
     monkeypatch.setattr(qa.service, "ask", fake_ask)

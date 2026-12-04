@@ -301,7 +301,8 @@ def why_not(res: dict) -> str | None:
     return None
 
 
-def _judge_ok(res: dict) -> bool:
+def _legacy_judge_ok(res: dict) -> bool:
+    """예전 대화에 저장된 판정 기록이 있으면 당시의 보고서 포함 기준을 적용한다."""
     record = (res.get("trace") or {}).get("answer_judge")
     if not record:  # 판정을 끈 경우 · 판정 대상이 아닌 답
         return True
@@ -330,4 +331,4 @@ def reportable(res: dict) -> bool:
                 return False
         if any(o["value"] is None for o in fig["operands"]):
             return False
-    return _judge_ok(res)
+    return _legacy_judge_ok(res)

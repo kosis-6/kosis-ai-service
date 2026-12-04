@@ -7,7 +7,6 @@ from datetime import date
 import pytest
 
 from app.services import qa
-from app.services.ask import ask_session
 from app.services.statistics import indicators, lookup
 
 
@@ -129,15 +128,6 @@ def test_projection_is_not_used_for_one_sex_or_age_band(monkeypatch) -> None:
     r = _trend(2025)
     qa._period_tail(r, SPEC, "전국", 2024, 2027, "남", None)
     assert not called and r["changed_condition"]["to"] == "2024~2026년"
-
-
-def test_judge_period_reason_on_a_filled_tail_is_a_disclosed_change() -> None:
-    res = {"result": {**_trend(2025), "projection": {"series": [{"year": 2027, "value": 1}]}}}
-    assert ask_session._disclosed_change(res, {"reason": "기간이 다름"}) is True
-    assert ask_session._disclosed_change(res, {"reason": "대상이 다름"}) is False
-    assert (
-        ask_session._disclosed_change({"result": _trend(2025)}, {"reason": "기간이 다름"}) is False
-    )
 
 
 @pytest.mark.needs_data

@@ -445,7 +445,6 @@ def test_handle_pdf_as_source_is_a_statistics_question(ask_sessions, monkeypatch
     monkeypatch.setattr(s, "_turn", turn)
     monkeypatch.setattr(s, "_agent_turn", agent_turn)
     monkeypatch.setattr(s, "_attach_tables", no_tables)
-    monkeypatch.setattr(s, "_judged", no_tables)
     q = "KOSIS PDF 자료 기준으로 2024년 전국 출생아 수 알려줘"
     res = asyncio.run(s.handle(None, q, None))
     assert asked == [q] and res["answer"] != tools.REFUSE_WHY["login"]

@@ -93,15 +93,6 @@ def test_no_table_value_keeps_the_alternative(
     assert res["answer"].startswith("미혼 인구는 2022년부터")
 
 
-def test_judge_reason_about_the_changed_condition_is_a_disclosed_alternative() -> None:
-    res = _alt_answer()
-    assert ask_session._disclosed_change(res, {"reason": "기간이 다름"})
-    assert not ask_session._disclosed_change(res, {"reason": "계산이 빠짐"})
-    res["result"]["changed_condition"]["name"] = "연령"
-    assert ask_session._disclosed_change(res, {"reason": "조건이 빠짐"})
-    assert not ask_session._disclosed_change({"result": {}}, {"reason": "기간이 다름"})
-
-
 def test_dictionary_alternative_is_off_inside_a_table_candidate() -> None:
     """표 경로의 후보 표 하나를 계산하는 중(dynamic_spec)에는 사전 대안을 하지 않는다.
     후보를 모두 정확히 계산해 본 뒤 표 경로의 대안 단계로 간다 (11/28)"""

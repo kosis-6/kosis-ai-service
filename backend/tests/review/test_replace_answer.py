@@ -84,7 +84,6 @@ def test_empty_or_missing_trace_keeps_only_earlier_diagnostics(cards, include_tr
         new["trace"] = {}
     asyncio.run(s._replace_answer(res, new, "q"))
     assert res["trace"] == {"hcx_raw": "{...}", "understand_ms": 10, "replaced": {"by": "tables"}}
-    assert not s.judgeable(res)
 
 
 def test_unless_clarify_and_if_ok(cards):
@@ -97,36 +96,6 @@ def test_unless_clarify_and_if_ok(cards):
     new = {"status": "missing_data", "result": {"status": "missing_data"}, "trace": {}}
     asyncio.run(s._replace_answer(res, new, "q", chart="if_ok", cards="if_ok"))
     assert res["chart"] is None and cards == []
-
-
-def test_judged_refuse_keeps_earlier_trace(monkeypatch):
-    """판정 refuse → 답변 불가 (_judged): 질문은 처음 말, 세션 없음, 앞 기록 · 판정 기록이 남는다"""
-    from app.services.observability import flow
-    from app.services.review import answer_judge, refusal
-
-    async def verdict(question, parsed, result):
-        return {"reason": "통계 질문 아님", "missing": "", "verdict": "refuse"}
-
-    monkeypatch.setattr(answer_judge, "enabled", lambda: True)
-    monkeypatch.setattr(answer_judge, "verdict", verdict)
-    res = {
-        "status": "ok",
-        "answer": "서울 인구는 933만 명입니다.",
-        "parsed": {"indicator": "총인구", "dynamic_spec": None},
-        "result": {"status": "ok", "value": 9330000},
-        "sources": [],
-        "request_type": s.NEW,
-        "question": "서울 인구",
-        "trace": {"hcx_raw": "{...}"},
-    }
-    flow.start()
-    asyncio.run(s._judged(res, None, "서울 인구", None))
-    assert res["status"] == "out_of_scope" and res["answer"] == refusal.TEMPLATES["out_of_scope"]
-    assert res["question"] == "서울 인구" and res["request_type"] == s.NEW
-    assert "search_session" not in res and "chart" not in res
-    t = res["trace"]
-    assert t["hcx_raw"] == "{...}" and t["refusal"]["to"] == "out_of_scope"
-    assert t["answer_judge"]["first"]["verdict"] == "refuse"
 
 
 def test_axis_rank_replaces_with_cards_and_session(monkeypatch, cards):

@@ -53,7 +53,7 @@ def empty_plan(error: str) -> dict[str, Any]:
 
 async def plan(s: State) -> dict[str, Any]:
     """계획: 질문을 지표로 나누고 공통 조건·지표별 조건·결합 방식을 정한다 (HCX-007 1회).
-    계획이 미리 들어와 있으면(재계획, agent/replan.py) LLM 을 부르지 않고 그대로 쓴다"""
+    계획이 미리 들어와 있으면 LLM 호출 없이 사용한다."""
     if s.get("plan"):
         return {"plan": {**s["plan"], "_given": True}}
     start = time.perf_counter()
@@ -183,7 +183,7 @@ async def handoff(s: State, config: RunnableConfig) -> dict[str, Any]:
             "error": p.get("_error"),
             "ms": p.get("_ms"),
             "given": bool(p.get("_given")),
-            # 지표 목록까지 남긴다: 재계획(agent/replan.py)이 처음 계획으로 쓴다
+            # 표 연결과 계산에 쓸 지표 목록
             "indicators": [
                 {k: i.get(k) for k in planner.IND_KEYS if i.get(k) is not None}
                 for i in p.get("indicators") or []

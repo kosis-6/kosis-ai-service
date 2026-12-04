@@ -40,9 +40,6 @@ def follow_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "follow_restate", False)
     monkeypatch.setattr(settings, "follow_sure_rules", False)
     monkeypatch.setattr(settings, "follow_llm", "hcx")
-    # .env 에 GEMMA_BASE_URL 이 있으면 답 판정(Gemma)이 실제로 불려 답을 버리기도 한다.
-    # 대화 단위 테스트는 판정 없이 돈다 (판정 경로는 test_answer_judge · test_judged_* 몫)
-    monkeypatch.setattr(settings, "answer_judge", False)
 
 
 @pytest.fixture(autouse=True)
@@ -1072,15 +1069,9 @@ def test_chart_with_a_sex_change_recomputes_and_keeps_the_shape(talk: Talk) -> N
     assert talk.answered[-1]["sex"] == "여" and res["chart"]["view"] == "bar"
 
 
-def test_new_question_with_a_chart_shape_keeps_the_shape(
-    talk: Talk, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_new_question_with_a_chart_shape_keeps_the_shape(talk: Talk) -> None:
     """차트 말과 함께 새 질문을 하면 새 질문 경로가 말한 모양을 버렸다 (11/26 점검)"""
 
-    async def accept_answer(_text: str) -> dict[str, str]:
-        return {"verdict": "ok", "reason": "없음", "missing": ""}
-
-    monkeypatch.setattr(s.answer_judge, "_ask", accept_answer)
     first = talk.say("부산 출생아 최근 5년 막대그래프로 보여 줘")  # 첫 질문
     assert first["request_type"] == "new" and first["chart"]["view"] == "bar"
 
@@ -1859,22 +1850,19 @@ def test_choice_reply_reads_one_place_of_a_joined_option() -> None:
 
 
 @pytest.mark.parametrize(
-    ("chosen", "kind", "expected", "shown"),
+    ("chosen", "kind", "expected"),
     [
-        ({"year": 2007, "year_end": 2015}, "value", ("trend", 2007, 2015, None), "2007~2015년"),
-        ({"recent": 5}, "value", ("trend", None, None, 5), "최근 5년"),
-        ({"year": 2015, "year_end": None}, "value", ("value", None, None, None), "2015년"),
-        ({"year": 2007, "year_end": 2015}, "rank", ("rank", None, None, None), "2007~2015년"),
+        ({"year": 2007, "year_end": 2015}, "value", ("trend", 2007, 2015, None)),
+        ({"recent": 5}, "value", ("trend", None, None, 5)),
+        ({"year": 2015, "year_end": None}, "value", ("value", None, None, None)),
+        ({"year": 2007, "year_end": 2015}, "rank", ("rank", None, None, None)),
     ],
 )
-def test_period_chosen_in_the_card_is_the_period_of_the_answer(
-    chosen, kind, expected, shown
-) -> None:
+def test_period_chosen_in_the_card_is_the_period_of_the_answer(chosen, kind, expected) -> None:
     found = {"parsed": {"conditions": chosen}, "recommendations": [{"tbl_nm": "고른 표"}]}
     parsed = s._with_chosen_period({"type": kind, "indicator": "귀화자"}, found)
     recent = (parsed.get("asked") or {}).get("recent")
     assert (parsed["type"], parsed.get("start_year"), parsed.get("end_year"), recent) == expected
-    assert s._table_choice_text({"type": kind}, found) == f"{shown}, '고른 표' 통계표로"
 
 
 def test_conditions_chosen_in_the_card_are_not_shown_as_defaults() -> None:
@@ -2897,9 +2885,6 @@ def test_after_table_choice_computes_with_original_question(monkeypatch) -> None
     res = asyncio.run(s._after_table_choice(pending, found))
     assert res["question"] == "원래 질문" and res["request_type"] == s.REPLY
     assert seen == ["원래 질문"]
-    # 판정은 되묻기에서 고른 것까지 본다. 고른 표의 계산 방법은 원래 질문의 것으로 저장하지 않는다
-    shown, asked = s.judge_question(res, None, "혼인 귀화자, 2010년")
-    assert shown == "원래 질문 → 이어서: 2010년, '고른 표' 통계표로" and asked == "원래 질문"
     assert "plan_cache_candidates" not in res["trace"]
     assert asyncio.run(s._after_table_choice({"missing": "table"}, {"status": "ok"})) is None
 
@@ -4319,7 +4304,7 @@ def test_lost_measures_are_table_measures_compute_cannot_redo() -> None:
     assert s.lost_measures(conditions) == ["개 키우는 가구 수"]
 
 
-def test_split_measure_follow_up_keeps_the_recent_period_and_is_judged(
+def test_split_measure_follow_up_keeps_the_recent_period(
     talk: Talk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     talk.user_id = None
@@ -4346,22 +4331,14 @@ def test_split_measure_follow_up_keeps_the_recent_period_and_is_judged(
         res["result"]["sex"] = "계"
         return res
 
-    judged = []
-
-    async def verdict(question, parsed, result):
-        judged.append((question, parsed["type"], [len(p["series"]) for p in result["split"]]))
-        return {"reason": "없음", "missing": "", "verdict": "ok"}
-
     monkeypatch.setattr(qa.service, "ask", ask)
-    monkeypatch.setattr(s.answer_judge, "enabled", lambda: True)
-    monkeypatch.setattr(s.answer_judge, "verdict", verdict)
 
     res = talk.say("최근 5년은?")
 
     assert res["status"] == "ok" and res["request_type"] == s.CHANGE
-    assert res["changed"] == ["period", "type"]
+    assert res["parsed"]["type"] == "trend"
     assert talk.asked[1:] == ["최근 5년 부산 출생아 수 추이", "최근 5년 부산 개 보유 가구 추이"]
-    assert judged == [(f"{first} → 이어서: 최근 5년은?", "trend", [5, 5])]
+    assert [len(p["series"]) for p in res["result"]["split"]] == [5, 5]
 
 
 def test_measure_question_does_not_inherit_the_previous_indicator() -> None:
@@ -4479,12 +4456,12 @@ def test_unanswered_turn_after_a_rate_limit_asks_to_retry(talk: Talk, monkeypatc
 def test_rate_limit_after_the_answer_does_not_replace_a_table_guide(
     talk: Talk, monkeypatch
 ) -> None:
-    """답이 정해진 뒤의 단계(답 판정)만 호출 제한에 걸렸으면 통계표 안내 답을 그대로 둔다"""
+    """답이 정해진 뒤의 단계(거절 사유 안내)만 호출 제한에 걸렸으면 통계표 안내 답을 그대로 둔다"""
     from app.services.llm import llm_calls
     from app.services.llm.hcx_client import HcxError
 
     async def turn(state, question, selections=None, user_id=None):
-        with llm_calls.stage("answer_judge"):
+        with llm_calls.stage("refusal_reason"):
             limited = HcxError("42901", "Too many requests", 429, retry_after=38.0)
             llm_calls.record(
                 llm="gemma", model="m", ms=1, options={}, attempts=1, waited_ms=0, error=limited
@@ -4718,7 +4695,7 @@ def test_follow_up_dictionary_swap_that_passes_the_gate_stays_a_change(
 
 
 def _shape_turn(monkeypatch, kind: str, read: str | None) -> None:
-    """_turn 은 꺾은선 답을, 판정 고리는 다시 계산한 꺾은선 답(모양 없음)으로 바꾼다"""
+    """표 검색이 처음 답을 모양이 없는 새 답으로 바꾸는 상황을 재현한다."""
 
     def line() -> dict:
         return {"type": "line", "series": [{"name": "부산", "points": []}]}
@@ -4730,7 +4707,7 @@ def _shape_turn(monkeypatch, kind: str, read: str | None) -> None:
             res[s.CHART_READ] = read
         return res, {}, None
 
-    async def judged(res, state, question, user_id):
+    async def attach_tables(res, state, question, user_id):
         kept = res.get("request_type")
         res.clear()
         res.update({"status": "ok", "answer": "다시 한 답", "trace": {}, "chart": line()})
@@ -4740,16 +4717,14 @@ def _shape_turn(monkeypatch, kind: str, read: str | None) -> None:
         return None
 
     monkeypatch.setattr(s, "_turn", turn)
-    monkeypatch.setattr(s, "_judged", judged)
-    monkeypatch.setattr(s, "_attach_tables", nothing)
+    monkeypatch.setattr(s, "_attach_tables", attach_tables)
     monkeypatch.setattr(s.refusal, "finalize", nothing)
 
 
-def test_asked_shape_survives_a_judge_replacement(monkeypatch, ask_sessions) -> None:
-    """'부산 출생아 수 최근 5년 막대그래프로': 판정 고리가 답을 바꿔도 말한 모양(막대)으로.
+def test_asked_shape_survives_a_table_answer_replacement(monkeypatch, ask_sessions) -> None:
+    """'부산 출생아 수 최근 5년 막대그래프로': 표 검색이 답을 바꿔도 말한 모양(막대)으로.
     전에는 모양을 붙인 뒤에 답이 바뀌어 기본 모양(꺾은선)으로 돌아갔다"""
     _shape_turn(monkeypatch, s.NEW, None)
-    monkeypatch.setattr(s.answer_judge, "enabled", lambda: True)
     res = asyncio.run(s.handle(None, "부산 출생아 수 최근 5년 막대그래프로"))
     assert res["answer"].startswith("다시 한 답") and res["chart"]["view"] == "bar"
     assert s.CHART_READ not in res
@@ -4763,7 +4738,7 @@ def test_change_shape_read_by_extraction_is_kept_to_the_end(monkeypatch, ask_ses
 
 
 def test_no_joint_each_value_is_built_from_the_classified_parts(monkeypatch) -> None:
-    """거절 사유 분류가 낸 두 질문을 각각 계산해 나란히 보이고, 그 대안은 판정하지 않는다"""
+    """거절 사유 분류가 낸 두 질문을 각각 계산해 나란히 보인다"""
     values = {"등록외국인 수": 1604920, "미혼모 수": 20074}
 
     async def new(question, state, **_):
@@ -4787,7 +4762,6 @@ def test_no_joint_each_value_is_built_from_the_classified_parts(monkeypatch) -> 
     assert each["status"] == "ok" and each["request_type"] == "new"
     assert "그 수는 알 수 없습니다" in each["answer"].split("\n")[0]
     assert "1,604,920" in each["answer"] and "20,074" in each["answer"]
-    assert not s.judgeable(each)
     res["trace"]["refusal_reason"]["parts"] = ["등록외국인 수"]
     assert asyncio.run(s._each_instead(res, "q")) is None  # 조건이 둘이 아니면 거절 그대로
 

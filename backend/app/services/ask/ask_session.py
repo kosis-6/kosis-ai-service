@@ -5,7 +5,6 @@ import json
 import logging
 import math
 import re
-import time
 from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
@@ -15,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
-from app.agent import replan, report_offer, report_router
+from app.agent import report_offer, report_router
 from app.core.config import get_settings
 from app.prompts.qa import FOLLOW_SYSTEM, RESTATE_SYSTEM, TALK_SPLIT_SYSTEM
 from app.services import qa
@@ -43,8 +42,8 @@ from app.services.qa import understand_merged
 from app.services.qa.patterns import CAUSE, SEX_SPLIT, SEX_TOTAL
 from app.services.qa.patterns import LATEST as LATEST_WORD
 from app.services.reporting import reports
-from app.services.retrieval import search, table_check, table_guide
-from app.services.review import agent_action, answer_judge, refusal, substitute
+from app.services.retrieval import search, table_guide
+from app.services.review import refusal, substitute
 from app.services.statistics import indicators, lookup
 from app.services.table_binding import dynamic_indicator
 
@@ -1951,7 +1950,7 @@ def indicator_names(conditions: dict) -> list[str]:
 
 async def _follow_chat(prompt: str, system: str) -> str:
     """이어 묻기 복원 LLM (FOLLOW_LLM). hcx 는 변경 추출과 같은 _chat, gemma 는
-    재계획 · 판정과 같은 GemmaClient. gemma 실패를 HCX 로 넘기지 않는다
+    GemmaClient를 쓴다. gemma 실패를 HCX로 넘기지 않는다
     (부른 쪽이 실패로 처리한다)"""
     if get_settings().follow_llm != "gemma":
         return await _chat(prompt, system)
@@ -2335,7 +2334,7 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
         if fixed:
             found = composite.dictionary_handoff(parsed["indicator"])
         else:
-            found = _keep(await table_guide.find_tables(question, sid, None, None))
+            found = await table_guide.find_tables(question, sid, None, None)
         alt = await composite.answer(question, parsed, found, trace, fixed)
     except Exception as e:
         if composite.busy(e):
@@ -2551,9 +2550,8 @@ async def _movement(question: str, scope: str, user_id: int | None, told: str | 
     return await _movement_tables(question_clarify.merge_scope(question, scope), user_id, told)
 
 
-# 풀어 쓴 질문을 응답에 담아 두는 자리 (표 찾기 · 거절 이유 · 판정이 이 질문으로 본다)
+# 표 찾기와 거절 안내에 쓸 질문을 담는다.
 READ_AS = "read_as"
-INHERITED = "inherited"  # 앞 질문의 조건을 이어받아 답했나 (판정에 앞 질문을 함께 보인다)
 
 
 def talk_text(state: dict | None) -> str:
@@ -3188,11 +3186,6 @@ async def _turn(
                     elif status in table_guide.SEARCH_INSTEAD or retry_region or retry_period:
                         res["search_question"] = inherited_question(conditions)
                 res["request_type"] = CHANGE
-                # 판정 대상 고르기(judgeable)에 쓴다. apply_changes 가 따라 바꾼 것
-                # (지역이 늘어 값 → 비교)은 changed 에 안 남아 앞 · 뒤 조건을 견준다
-                res["changed"] = changed_for_judge(
-                    state["conditions"], conditions, changed, delta.get("changes") or {}
-                )
                 res[CHART_READ] = delta.get("chart")  # 말한 모양은 handle 이 마지막에 붙인다
                 return res, sources, None
             delta["request_type"] = NEW
@@ -3217,7 +3210,6 @@ async def _turn(
     if asked := other_subject_question(question, state["conditions"]):
         flow.add("다른 지표 후속 질문", "직전 지역 · 기간을 붙임", asked)
         res, sources, notice = await _new(asked, state, said_alone=question)
-        res["follow_restated"] = asked  # 판정 · 다시 계산이 앞 대화의 지역 · 기간을 보게
         return res, sources, notice
     return await _new(question, state)
 
@@ -3455,7 +3447,7 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
             await _replace_answer(res, computed, asked, sid=sid, chart="unless_clarify")
             return
         try:
-            found = _keep(await table_guide.find_tables(searched, sid, None, user_id))
+            found = await table_guide.find_tables(searched, sid, None, user_id)
         except Exception:
             logger.exception("통계표 찾기 실패")
             return
@@ -3512,7 +3504,7 @@ async def _share_from_tables(res: dict, asked: str, user_id: int | None) -> bool
     trace: dict = {}
     try:
         sid = table_guide.new_search_session()
-        found = _keep(await table_guide.find_tables(question, sid, None, user_id))
+        found = await table_guide.find_tables(question, sid, None, user_id)
         computed = await dynamic_indicator.compute_from_handoff(question, counted, found, trace)
         result = (computed or {}).get("result") or {}
         leaves = qa._leaves(result)
@@ -3557,7 +3549,7 @@ async def _table_for_asked_year(
     # 응답의 parsed 에는 대안이 바꾼 조건이 덮여 있다: 물은 조건으로 되돌려 찾는다
     parsed = {**(res.get("parsed") or {}), **(cc.get("asked") or {})}
     try:
-        found = _keep(await table_guide.find_tables(searched or asked, sid, None, user_id))
+        found = await table_guide.find_tables(searched or asked, sid, None, user_id)
         computed = await dynamic_indicator.compute_from_handoff(
             searched or asked, parsed, found, trace
         )
@@ -3666,7 +3658,7 @@ async def _search_after(
     trace = res.setdefault("trace", {})
     parsed = res.get("parsed") or {}
     try:
-        found = _keep(await table_guide.find_tables(searched or asked, sid, None, user_id))
+        found = await table_guide.find_tables(searched or asked, sid, None, user_id)
         computed = await dynamic_indicator.compute_from_handoff(
             searched or asked, parsed, found, trace
         )
@@ -3918,7 +3910,7 @@ def _change(changes: dict) -> dict:
     return {"request_type": CHANGE, "changes": changes, "chart": None, "unclear": None}
 
 
-# 갈아 끼운 답에 앞 기록을 채울 때 옮기지 않는 키: 뒤 단계(판정 고리 · 다음 턴)가 판단에 읽는다.
+# 다음 처리 단계가 판단에 사용하는 기록은 바뀐 답의 기록으로만 남긴다.
 # 옮기면 답이 바뀔 수 있어 새 답의 것만 둔다
 _DECIDING_TRACE_KEYS = frozenset(
     {
@@ -4017,72 +4009,6 @@ DICTIONARY_ANSWERED = (
 )
 
 
-# 이 턴의 통계표 찾기 결과 (답 판정이 다시 계산할 때 다시 찾지 않게). handle 이 턴마다 비운다
-_found_now: ContextVar[dict | None] = ContextVar("ask_found_now", default=None)
-
-
-class Tried(tuple):
-    """다시 계산 한 번의 결과. (답, 방법) 으로 풀어 쓸 수 있다 (again, how = tried).
-    outcome  값을 못 냈을 때 그 이유 (_outcome_of: status · 되묻기). _judged 가 읽는다
-    found    다시 계산이 새로 찾은 꾸러미 (replan 의 새 계획으로 찾은 것). 그 답을 다음 회차에
-             고칠 때 _now_fixing 이 이 턴의 꾸러미로 삼는다 (repick 이 옛 꾸러미의 1위 표로 가지
-             않게). 값을 냈을 때만 둔다"""
-
-    outcome: dict | None
-    found: dict | None
-
-    def __new__(
-        cls,
-        answer: dict | None,
-        how: str,
-        *,
-        outcome: dict | None = None,
-        found: dict | None = None,
-    ) -> "Tried":
-        self = super().__new__(cls, (answer, how))
-        self.outcome, self.found = outcome, found
-        return self
-
-    @property
-    def answer(self) -> dict | None:
-        return self[0]
-
-    @property
-    def how(self) -> str:
-        return self[1]
-
-
-def _tried(result: tuple) -> Tried:
-    """행동이 돌려준 (답, 방법) 을 Tried 로 (이유 · 꾸러미 없이 돌려준 행동도 같은 모양으로)"""
-    return result if isinstance(result, Tried) else Tried(*result)
-
-
-# 고리 끝 경우 1 (값은 냈는데 판정이 거절, 처음 답 유지)에 붙이는 한 줄
-CAUTION = "※ 이 답은 질문의 조건과 다를 수 있습니다."
-NO_VALUE_ENTRY = "값 없음"  # 판정 고리에 값 없는 실패로 들어온 답 (record["entry"])
-# 물은 것의 일부만 모자란 판정 이유: 처음 답을 답변 불가로 덮지 않는다 (안전장치 B)
-PARTIAL_REASONS = {"기간이 다름"}
-
-
-def _keep(found: dict) -> dict:
-    _found_now.set(found)
-    return found
-
-
-# 대안 답변에서 바꾼 조건 → 그 조건 때문에 판정이 낼 이유
-# 바꾼 값을 판정 글이 짚었으면 밝힌 대안으로 보는 이유 이름표 (_disclosed_change)
-SHAPE_OR_TARGET = frozenset({"조건이 빠짐", "대상이 다름", "형태가 다름"})
-CHANGE_REASONS = {
-    "연도": {"기간이 다름"},
-    "연령": {"조건이 빠짐", "대상이 다름"},
-    "지역": {"조건이 빠짐", "대상이 다름"},
-    # 기간 · 숫자 구간을 가장 가까운 칸으로 바꾸고 첫 줄에 밝힘 ('7년 6개월' → '7년' 칸)
-    "구간": {"조건이 빠짐", "대상이 다름"},
-    # 배우자를 물었는데 아내 · 남편 한쪽 표로 답하고 첫 줄에 밝힘 (dynamic_indicator._spouse_side)
-    "배우자": {"조건이 빠짐", "대상이 다름"},
-}
-
-
 async def _each_instead(res: dict, question: str) -> dict | None:
     """거절 사유 분류가 '함께 집계한 표 없음'으로 보고 두 조건을 각각 묻는 질문을 냈으면 조건마다의
     값을 새로 계산해 나란히 보인다 (multi_indicator.each_instead). 계산하지 못하면 None"""
@@ -4100,1082 +4026,6 @@ async def _each_instead(res: dict, question: str) -> dict | None:
         return None
     flow.add("함께 집계한 표 없음", "조건마다의 값", " · ".join(parts))
     return {**res, **done, "request_type": res.get("request_type"), "question": res.get("question")}
-
-
-def _disclosed_change(res: dict, verdict: dict) -> bool:
-    """판정 '다시'의 이유가 대안 답변에서 밝히고 바꾼 조건에 관한 것인가. 지표 여럿 · 남녀 따로로
-    나눈 답은 값마다 같은 조건을 바꿨을 때 (substitute.common_change)"""
-    cc = substitute.common_change(res.get("result")) or {}
-    if verdict.get("reason") in CHANGE_REASONS.get(cc.get("name"), set()):
-        return True
-    # 이유 이름표는 다르게 붙였지만('형태가 다름') 판정 글이 바꾼 값을 짚었다 ('청주시를 물었으나
-    # 충청북도 전체 값으로 답함'): 밝힌 대안에 관한 것이다
-    said = f"{verdict.get('missing') or ''} {verdict.get('reason') or ''}"
-    if (
-        cc.get("to")
-        and verdict.get("reason") in SHAPE_OR_TARGET
-        and str(cc["to"]).replace("년", "") in said
-    ):
-        return True
-    # 질문 조건보다 넓은 칸으로 답하고 밝혔다 (조정 이혼 → 재판이혼, di._mark_broader)
-    if (res.get("result") or {}).get("broader") and verdict.get("reason") in {
-        "조건이 빠짐",
-        "대상이 다름",
-    }:
-        return True
-    # 물은 기간의 끝이 연간 자료 뒤라 올해 월별 합 · 장래추계로 따로 채우고 첫 문장에 밝혔다
-    # (qa._period_tail): 판정이 "실적 기간과 다르다"고 거는 것은 밝힌 대안이다
-    filled = any(
-        p.get("this_year") or p.get("projection") for p in qa._leaves(res.get("result") or {})
-    )
-    if filled and verdict.get("reason") in CHANGE_REASONS["연도"]:
-        return True
-    # 그 해에 아직 없던 지역(2010년 세종)을 빼고 있는 지역만 답하고 밝혔다: 판정이 그 지역이
-    # 빠졌다 · 비교가 빠졌다고 거는 것은 밝힌 대안이다 (판정 이유에 그 지역이 나올 때만)
-    said = f"{verdict.get('missing') or ''} {verdict.get('reason') or ''}"
-    return any(
-        str(gone.get("region") or "")[:2] in said
-        for gone in (res.get("result") or {}).get("absent_regions") or []
-        if gone.get("region")
-    )
-
-
-def _disclosed_left_out(res: dict, verdict: dict) -> bool:
-    """판정 '다시'가 짚은 빠진 것이 범위 밖이라 밝히고 뺀 지표인가 (질문 분해 2단계)"""
-    spans = (res.get("result") or {}).get("left_out") or []
-    said = indicators._norm(f"{verdict.get('missing') or ''} {verdict.get('reason') or ''}")
-    return any(indicators._norm(s) and indicators._norm(s) in said for s in spans)
-
-
-TOP_ASKED = re.compile(r"(?:가장|제일|최고|최다|최저|최소)|1\s*위|꼴찌")
-
-
-def _told_top(res: dict, shown: str, verdict: dict) -> bool:
-    """가장 높은(낮은) 곳을 물었고 첫 문장이 그곳을 말했는데, 나머지 순위를 함께 보였다고 걸었나"""
-    ranking = (res.get("result") or {}).get("ranking") or []
-    if verdict.get("reason") != "형태가 다름" or len(ranking) < 2 or not TOP_ASKED.search(shown):
-        return False
-    first = (res.get("answer") or "").split("입니다", 1)[0]
-    return str(ranking[0].get("region") or "") in first
-
-
-def _told_latest(res: dict, shown: str, verdict: dict) -> bool:
-    """시점을 말하지 않은 질문에 최신 자료로 답했는데 기간이 다르다고 걸었나"""
-    if verdict.get("reason") != "기간이 다름" or qa.patterns._says_year(shown):
-        return False
-    spans = (qa.patterns.SPAN, qa.patterns.SINCE, qa.patterns.RECENT, VIEW_ASK)
-    if any(p.search(shown) for p in spans) or timeref.find(shown):
-        return False
-    years = [p.get("year") for p in answer_judge.leaves(res.get("result") or {})]
-    return bool(years) and all(y and y >= timeref.data_end() for y in years)
-
-
-def _told_apart(res: dict, verdict: dict) -> bool:
-    """합칠 수 없는 지표를 묶음('영남 합계출산율')으로 물어 지역마다 답했는데, 묶음 하나의 값이
-    없다고 걸었나"""
-    if verdict.get("reason") not in ("계산이 빠짐", "형태가 다름"):
-        return False
-    return any(p.get("apart") for p in answer_judge.leaves(res.get("result") or {}))
-
-
-def _disclosed_missed(res: dict, verdict: dict) -> bool:
-    """판정 '다시'가 짚은 빠진 것이 계산하지 못했다고 답 끝에 밝힌 지표인가"""
-    spans = (res.get("result") or {}).get("missed") or []
-    said = indicators._norm(f"{verdict.get('missing') or ''} {verdict.get('reason') or ''}")
-    return any(indicators._norm(s) and indicators._norm(s) in said for s in spans)
-
-
-def judgeable(res: dict) -> bool:
-    """판정할 답: 새 질문 · 되묻기에 답해 완성된 질문 · 조건을 바꾼 이어 묻기에 값으로 답한 것.
-    이어 묻기는 그 말만으로는 질문 전체를 알 수 없어 앞 질문과 함께 판정한다(judge_question).
-    함께 집계한 표가 없어 조건마다의 값으로 답한 대안은 판정하지 않는다 (판정은 늘 '두 조건을
-    함께 가진 수가 아니다'로 건다)"""
-    if (res.get("result") or {}).get("no_joint_each"):
-        return False
-    if not (
-        res.get("status") == "ok"
-        and res.get("request_type") in (NEW, REPLY, CHANGE)
-        and not res.get("clarification")
-        and (res.get("result") or {}).get("status") == "ok"
-    ):
-        return False
-    if res.get("request_type") != CHANGE:
-        return True
-    # 이어 묻기: 지표나 묻는 방식(비교 · 순위 · 구성 …)까지 바꾼 말, 또는 복원 문장
-    # (FOLLOW_RESTATE)이 있는 말만. 지역 · 연도 · 성별 · 연령만 바꾼 짧은 말('부산은?')은
-    # 앞 질문의 모양을 따르면 되는데, 판정이 앞 질문의 형태를 다시 요구해 맞는 답을 걸었다
-    restated = bool((res.get("trace") or {}).get("restate"))
-    return restated or bool(set(res.get("changed") or ()) & JUDGED_CHANGES)
-
-
-# 이어 묻기에서 판정할 만큼 질문이 바뀐 것: 지표 · 묻는 방식
-JUDGED_CHANGES = frozenset(
-    {"indicator", "term", "type", "top", "ascending", "by", "cross", "indicators"}
-)
-
-
-def changed_for_judge(before: dict, after: dict, changed: set[str], said: dict) -> list[str]:
-    """이어 묻기에서 바뀐 조건 (판정 대상 고르기용). apply_changes 가 따라 바꾼 것(지역이 늘어
-    값 → 비교)은 changed 에 안 남아 앞 · 뒤 조건을 직접 견준다. 다만 지역 수만 바뀌어 값 ↔ 비교가
-    따라 바뀐 것('부산은?')은 묻는 방식을 바꾼 말이 아니라 뺀다. said: 변경 추출이 읽은 바뀐 것"""
-    form = {k for k in JUDGED_CHANGES if after.get(k) != before.get(k)}
-    if "type" in form and "type" not in said:
-        n0, n1 = len(before.get("regions") or []), len(after.get("regions") or [])
-        if n0 != n1 and {before.get("type"), after.get("type")} <= {"value", "compare"}:
-            form.discard("type")
-    return sorted(set(changed) | form)
-
-
-def asked_before(state: dict) -> str:
-    """판정에 보일 앞 질문. 그것도 이어 물은 짧은 말('합계출산율은?')이면 이어받은 조건을 붙인다:
-    말만 보이면 지역 · 기간이 어디서 왔는지 몰라 '묻지 않은 기간으로 답함'으로 건다"""
-    last, c = state["recent"][-1], state.get("conditions") or {}
-    if "inherited" not in (state.get("sources") or {}).values():
-        return last
-    view = {"trend": " 추이", "rank": " 순위", "composition": " 구성비"}.get(c.get("type"), "")
-    read = inherited_question(c)
-    return f"{last} (= {read}{view})" if read else last
-
-
-def judge_question(res: dict, state: dict | None, question: str) -> tuple[str, str]:
-    """판정에 보여 줄 질문 · 다시 계산에서 찾을 질문.
-    새 질문은 둘 다 그 질문. 되묻기에서 통계표를 골랐으면 판정에 고른 것도 보인다.
-    이어 묻기는 복원 문장(FOLLOW_RESTATE)이 있으면 그것, 없으면 판정에는 '앞 질문 → 이어서:
-    이번 말'(우리가 이어받은 조건이 맞는지를 사용자 말로 보도록), 다시 계산의 표 찾기에는 이어받은
-    조건으로 만든 질문(search_question).
-    짧은 말('부산은?')로 찾으면 앞 조건을 잃는다"""
-    asked = res.get("question") or question
-    recent = [asked_before(state)] if (state or {}).get("recent") else []
-    if read := res.get(READ_AS):
-        before = f"{recent[-1]} → 이어서: " if recent and res.get("request_type") == CHANGE else ""
-        return f"{before}{question} (풀어 쓴 질문: {read})", read
-    if res.get(INHERITED) and recent and asked == question:
-        # 통계 이름만 말한 질문('합계출산율은?')에 앞 질문의 지역 · 기간을 이어받아 계산했다
-        searched = res.get("search_question") or inherited_question(res.get("parsed") or {})
-        return f"{recent[-1]} → 이어서: {question}", searched or question
-    if restated := res.get("follow_restated"):
-        # 다른 지표 이어 묻기('이혼은?'): 앞 대화의 지역 · 기간을 붙여 계산했다. 말만 보이면 판정이
-        # "단순히 건수를 물었는데 기간 변화로 답함"으로 막는다
-        return (f"{recent[-1]} → 이어서: {question}" if recent else restated), restated
-    if chosen := res.get(TABLE_CHOICE):
-        return f"{asked} → 이어서: {chosen}", asked
-    if res.get("request_type") == REPLY and recent and asked == question:
-        # 되묻기에 고른 말('광역시')만 있으면 무엇을 물었는지 모른다
-        searched = inherited_question(res.get("parsed") or {})
-        return f"{recent[-1]} → 되물어 고른 조건: {question}", searched or question
-    if res.get("request_type") != CHANGE or asked != question:
-        return asked, asked
-    shown = f"{recent[-1]} → 이어서: {question}" if recent else question
-    searched = res.get("search_question") or inherited_question(res.get("parsed") or {}) or question
-    return shown, searched
-
-
-def without_tables(found: dict, used: set[str], strict: bool = True) -> dict | None:
-    """찾은 후보에서 이미 쓴 표를 뺀 꾸러미 (다른 표로 다시 계산할 때). 남는 후보가 없거나 지표가
-    여럿인 질문이면 None. strict: 쓴 표가 후보에 없어도(뺀 것이 없어도) None — 표 경로 답은
-    그 답의 표가 후보에 있어야 한다. 사전 답 · 값 없는 실패는 strict=False (사전 표는 후보에
-    없을 수 있다)"""
-    targets = (found.get("handoff") or {}).get("targets") or []
-    if len(targets) != 1:
-        return None
-    cands = targets[0].get("candidates") or []
-    rest = [{**c, "picked": False, "review": None} for c in cands if c.get("tbl_id") not in used]
-    if not rest or (strict and len(rest) == len(cands)):
-        return None
-    if len(rest) == len(cands):
-        return found
-    out = copy.deepcopy(found)
-    out["handoff"]["targets"][0]["candidates"] = rest
-    return out
-
-
-def _valued(res: dict) -> bool:
-    return (res.get("result") or {}).get("status") == "ok"
-
-
-def used_tables(res: dict) -> set[str]:
-    """retable 이 뺄 표: 답에 쓴 표 · repick 이 본 표 · 사전 지표의 출처 표 ·
-    (값 없는 실패면) 이미 계산해 본 후보 (검토가 다른 표를 골라 건너뛴 표는 빼지 않는다)"""
-    parsed = res.get("parsed") or {}
-    trace = res.get("trace") or {}
-    used = {s.get("tbl_id") for s in res.get("sources") or [] if s.get("tbl_id")}
-    judged = trace.get("answer_judge") or {}
-    if repicked := (judged.get("repick") or {}).get("tbl_id"):
-        used.add(repicked)
-    used |= set(judged.get("tried_tables") or [])  # 앞 회차에 판정에 걸린 답들의 표 (_now_fixing)
-    if not parsed.get("dynamic_spec"):
-        spec = indicators.spec(parsed.get("indicator") or "")
-        used |= {src.get("table") for src in (spec or {}).get("sources") or [] if src.get("table")}
-    if not _valued(res):
-        used |= {
-            st.get("tbl_id")
-            for st in trace.get("dynamic") or []
-            if st.get("tbl_id") and st.get("skip") != dynamic_indicator.EXACT_SKIP
-        }
-    return {t for t in used if t}
-
-
-async def _retable(
-    res: dict, state: dict | None, asked: str, user_id: int | None
-) -> tuple[dict | None, str]:
-    """retable: 쓴 표를 빼고 다른 표로 한 번 다시 계산한 답 → (답, 방법). 못 하면 (None, 방법).
-    꾸러미가 있으면 남은 후보로, 없으면 원래 질문 그대로 통계표 찾기 (검색어를 새로 쓰면 정답 표를
-    덜 찾는다). retable(다음 후보) · reroute(사전 답 → 통계표 찾기로)를 합친 것 (설계 2-2 · 2-3)"""
-    parsed = res.get("parsed") or {}
-    via_search = bool(parsed.get("dynamic_spec"))
-    if _valued(res) and not via_search and not indicators.spec(parsed.get("indicator") or ""):
-        return None, "다시 계산할 방법 없음"
-    sid = res.get("search_session") or (state or {}).get("search_session")
-    sid = sid or table_guide.new_search_session()
-    found = _found_now.get()
-    how = "다음 후보 표" if found is not None else "통계표 찾기로"
-    if found is None:
-        found = _keep(await table_guide.find_tables(asked, sid, None, user_id))
-    rest = without_tables(found, used_tables(res), strict=via_search and _valued(res))
-    if rest is None:
-        return None, how
-    trace: dict = {}
-    base = {**parsed, "dynamic_spec": None}
-    computed = await dynamic_indicator.compute_from_handoff(asked, base, rest, trace)
-    if not computed or computed.get("status") != "ok" or computed.get("clarification"):
-        return Tried(None, how, outcome=_outcome_of(computed))
-    again = dict(computed)
-    again.setdefault("trace", trace)
-    again["search_session"] = sid
-    return again, how
-
-
-def _settled_options(res: dict) -> list[dict]:
-    """합계 · 첫 후보로 답하고 남긴 후보 칸 (dynamic_indicator.settled_options)"""
-    return [st for st in (res.get("result") or {}).get("settled") or [] if st.get("options")]
-
-
-def repick_target(res: dict, found: dict | None) -> tuple[dict, str] | None:
-    """repick 이 다시 볼 표 하나 → (후보 표, 고른 이유). 없으면 None.
-    표 경로    값을 낸 표. 아래 순위 표가 값을 냈으면 1위 표 (1위가 칸에서 막혔던 것)
-    사전 경로  사전 지표의 출처 표 (칸은 고정하지 않고 칸 잇기 → recell 로 다시 고른다)
-    값 없음    1위 후보 표
-    설계: docs/agent_redesign_2026-11-26.md 2-5 '검사할 표' · 2-7"""
-    parsed = res.get("parsed") or {}
-    trace = res.get("trace") or {}
-    sources = [s.get("tbl_id") for s in res.get("sources") or [] if s.get("tbl_id")]
-    if not _valued(res):
-        # 값 없는 실패: 1위 후보 표 (칸에서 막힌 표를 칸 잇기 → recell 로 다시)
-        top = agent_action.picked_candidate(found)
-        return (dict(top), "값 없음: 1위 후보 표") if top else None
-    if parsed.get("dynamic_spec"):
-        used = ((trace.get("handoff") or {}).get("used") or {}).get("tbl_id") or next(
-            iter(sources), None
-        )
-        top = agent_action.picked_candidate(found)
-        if top and used and top.get("tbl_id") != used:
-            return dict(top), "아래 순위 표가 답함 → 1위 표"
-        if not used:
-            return None
-        cands = (((found or {}).get("handoff") or {}).get("targets") or [{}])[0].get("candidates")
-        cand = next((c for c in cands or [] if c.get("tbl_id") == used), None)
-        return (dict(cand) if cand else {"tbl_id": used}), "값을 낸 표"
-    spec = indicators.spec(parsed.get("indicator") or "")
-    tables = [src.get("table") for src in (spec or {}).get("sources") or [] if src.get("table")]
-    tbl = next((t for t in sources if t in tables), None) or next(iter(tables), None)
-    if not tbl:
-        return None
-    return {"tbl_id": tbl}, "사전 지표의 출처 표"
-
-
-def wrong_cells(res: dict, tbl_id: str) -> str | None:
-    """틀렸다고 판정된 답이 그 표에서 쓴 칸 (계산 기록의 cells). 사전 답이면 None"""
-    steps = (res.get("trace") or {}).get("dynamic") or []
-    return next(
-        (
-            st["cells"]
-            for st in reversed(steps)
-            if st.get("tbl_id") == tbl_id and st.get("cells") and st.get("status") == "ok"
-        ),
-        None,
-    )
-
-
-# 칸만 바꿔서는 못 만드는 지적 (나누기 · 더하기 · 견주기 · 빼기가 필요): repick 하지 않는다.
-# 그 말이 칸 이름에도 있으면(예: '출생성비' 칸) 계산이 아니라 그 칸을 가리킨 것으로 본다
-CALC_ASKED = re.compile(
-    r"비율|비중|배수|성비|차이|격차|비교|견주|합산|합계를|더해|더하|나누|나눠|빼고|빼야|제외|"
-    r"중에서만|증감|변화량|상승폭|감소분"
-)
-_UNIT_TAIL = re.compile(r"\s*\([^)]*\)\s*$")
-
-
-def _used_codes(res: dict, tbl_id: str, dims: list) -> set[tuple[int, str]]:
-    """틀렸다고 판정된 답이 그 표에서 쓴 칸 (분류 번호, 코드).
-    표 경로는 계산 기록의 칸 이름으로, 사전 답은 사전 지표의 출처 항목(item_id)으로"""
-    out: set[tuple[int, str]] = set()
-    wrong = wrong_cells(res, tbl_id) or ""
-    spec = indicators.spec((res.get("parsed") or {}).get("indicator") or "")
-    items = {
-        str(src.get("item_id"))
-        for src in (spec or {}).get("sources") or []
-        if src.get("table") == tbl_id and src.get("item_id")
-    }
-    for d in dims:
-        for code, name in d.codes.items():
-            if (wrong and name and name in wrong) or code in items:
-                out.add((d.no, code))
-    return out
-
-
-def _fix_cells(res: dict, tbl_id: str, missing: str) -> list[str]:
-    """판정이 빠졌다고 본 말이 닿는 그 표의 칸 이름 (합계 · 지역 제외). 아래는 근거로 치지 않는다:
-      앞 답이 쓴 칸     지적이 틀린 칸을 말한 것 ('남자 조건만 반영됨', '무국적자 수로 답함')
-      지표 이름 같은 칸  주제어에 닿은 것 ('조사망률을 사용함')
-      칸이 하나뿐인 분류 다시 고를 칸이 없다 ('혼인' 항목 하나짜리 표)
-    표 이름은 보지 않는다: 여러 항목을 나열한 표 이름(출생아수 · 출생성비 …)이 맞는 칸까지 가린다"""
-    dims, region_dim, _ = dynamic_indicator.schema(tbl_id)
-    used = _used_codes(res, tbl_id, dims)
-    topic = indicators._norm((res.get("parsed") or {}).get("indicator") or "")
-    by_no = {d.no: d for d in dims}
-    out = []
-    for no, codes in dynamic_indicator._text_hits(missing, dims, {region_dim}).items():
-        for code in codes:
-            name = by_no[no].codes[code]
-            n = indicators._norm(_UNIT_TAIL.sub("", name))
-            if (no, code) in used or not n or len(by_no[no].codes) == 1:
-                continue  # 칸이 하나뿐인 분류는 다시 고를 칸이 없다 (계산 기록에도 안 남는다)
-            if topic and (n in topic or topic in n):
-                continue
-            out.append(name)
-    return out
-
-
-def repick_blocked(res: dict) -> str | None:
-    """여러 지표 · 복합 답은 표 하나로 다시 계산하면 나머지 지표가 사라진다."""
-    parsed = res.get("parsed") or {}
-    if (
-        (res.get("result") or {}).get("split_by") == "indicator"
-        or parsed.get("composite")
-        or len(parsed.get("indicators") or []) > 1
-    ):
-        return "여러 지표 · 복합 답"
-    return None
-
-
-def _check_table(res: dict, entry: dict, found: dict | None, asked: str, hits: list[str]):
-    """다시 볼 표 하나를 검사 (table_check). 질문 조건은 꾸러미의 해석을 칸 잇기에 넘긴다"""
-    parsed = res.get("parsed") or {}
-    u = ((found or {}).get("handoff") or {}).get("understanding") or {}
-    q = parsed
-    if u:
-        with contextlib.suppress(Exception):
-            q, _ = dynamic_indicator.to_parsed(u, parsed, question=asked)
-    slots = {
-        "conditions": u.get("conditions") or {},
-        "topic": u.get("topic"),
-        "table_words": [entry.get("tbl_nm"), entry.get("target")],
-        **dynamic_indicator.table_scope(entry, u.get("conditions") or {}),
-    }
-    dims, _, _ = dynamic_indicator.schema(entry["tbl_id"])
-    used = _used_codes(res, entry["tbl_id"], dims)
-    return table_check.check(entry["tbl_id"], asked, q, slots, used, hits)
-
-
-async def repick_cells(
-    res: dict, verdict: dict, found: dict | None, asked: str | None = None
-) -> dict:
-    """행동 고르기의 근거: 다시 볼 표를 검사(table_check)해 칸을 다시 고르면 고칠 수 있나
-    → {"cells", "fits", "blocked", "tbl_id", "by", "check", "hits"}.
-      cells   검사의 differs · cells_exist, 또는 판정 지적이 칸에 닿음(앞 답 칸 · 주제어 빼고),
-              또는 아래 순위 표가 답했고 1위가 칸에서 막힘
-      fits    값 종류 · 주제가 맞음 ('대상이 다름'일 때 repick 조건). 판정 지적이 그 표의 칸에
-              닿으면 주제는 맞다고 본다
-      blocked 여러 지표 · 복합 답, 또는 계산이 필요한 판정 지적 → repick 안 함"""
-    if why_not := repick_blocked(res):
-        return {"cells": False, "fits": True, "blocked": why_not, "by": why_not}
-    picked = repick_target(res, found)
-    if picked is None:
-        return {"cells": False, "fits": True, "blocked": None, "by": "다시 볼 표 없음"}
-    entry, why = picked
-    tbl_id = entry["tbl_id"]
-    out: dict = {"tbl_id": tbl_id, "why": why}
-    judged = str(verdict.get("reason") or "") not in agent_action.NO_VALUE
-    missing = str(verdict.get("missing") or "").strip() if judged else ""
-    calc = [m.group(0) for m in CALC_ASKED.finditer(missing)]
-    hits: list[str] = []
-    checked = None
-    try:
-        if missing:
-            hits = await run_in_threadpool(_fix_cells, res, tbl_id, missing)
-        checked = await run_in_threadpool(_check_table, res, entry, found, asked or "", hits)
-    except Exception:
-        logger.info("검사 못 함: 표 구조 없음 %s", tbl_id)
-    out["hits"] = hits[:5]
-    if checked is not None:
-        out["check"] = checked.as_trace()
-    if calc and not any(word in indicators._norm(h) for word in calc for h in hits):
-        return {**out, "cells": False, "fits": True, "blocked": f"계산이 필요한 지적 ({calc[0]})"}
-    # 주제: 질문의 일상어('애 많이 낳는')가 칸에 글자로 안 닿아도, 판정 지적이 그 표의 칸을
-    # 가리키면(합계출산율) 표는 맞다고 본다
-    fits = checked is None or (checked.kind_ok and (checked.topic_ok or bool(hits)))
-    if checked is not None and checked.cells:
-        by = "검사: 앞 답과 다른 칸으로 이어짐" if checked.differs else "검사: 고를 칸이 있음"
-        return {**out, "cells": True, "fits": fits, "blocked": None, "by": by}
-    if hits:
-        return {**out, "cells": True, "fits": fits, "blocked": None, "by": "판정 지적이 칸에 닿음"}
-    if why.startswith("아래 순위") and agent_action.failed_at_cell(res.get("trace")):
-        return {**out, "cells": True, "fits": fits, "blocked": None, "by": "1위 표가 칸에서 막힘"}
-    return {**out, "cells": False, "fits": fits, "blocked": None, "by": "고칠 칸을 못 찾음"}
-
-
-async def _repick_compute(
-    res: dict, verdict: dict, asked: str, llm_ok: bool = True
-) -> tuple[dict | None, str]:
-    """repick: 표는 맞는데 칸이 틀린 답을 같은 표에서 칸만 다시 골라 계산한 답 → (답, 방법).
-    칸 잇기 → (판정 지적을 넘긴) recell 순서. recell 은 replan 의 LLM 한도와 따로 센다
-    (llm_ok=False 는 시험 · 끄기용). 칸 잇기가 되묻기만 남기면 그 되묻기를 결과로 남긴다.
-    다시 고르지 못하면 (None, 방법) → _retry 가 대체 행동으로 간다.
-    기록: res["trace"]["answer_judge"]["repick"] (표 · 고른 이유 · 앞 칸 · 칸 잇기 · recell)
-    설계: docs/agent_redesign_2026-11-26.md 2-2 · 2-7"""
-    if _settled_options(res):
-        # 합계 · 첫 후보로 답하고 후보를 남긴 답: 후보를 하나씩 넣어 판정이 고른다
-        again, how = await _repick_candidates(res, asked)
-        if again is not None:
-            return again, how
-    how = "같은 표에서 칸 다시"
-    record = res.setdefault("trace", {}).setdefault("answer_judge", {})
-    found = _found_now.get()
-    picked = repick_target(res, found)
-    if picked is None:
-        record["repick"] = {"skip": "다시 볼 표 없음"}
-        return None, how
-    entry, why = picked
-    if not entry.get("tbl_nm"):
-        with contextlib.suppress(Exception):
-            entry["tbl_nm"] = (await run_in_threadpool(lookup._table, entry["tbl_id"]))["tbl_nm"]
-    wrong = wrong_cells(res, entry["tbl_id"])
-    hint = {"reason": verdict.get("reason"), "missing": verdict.get("missing"), "wrong": wrong}
-    log: dict = {"tbl_id": entry["tbl_id"], "why": why, "wrong": wrong}
-    record["repick"] = log
-    flow.add("다시 계산", "repick", f"{entry['tbl_id']} ({why})")
-    parsed = res.get("parsed") or {}
-    base = {**parsed, "dynamic_spec": None}
-    # 사전 답은 꾸러미가 없을 수 있다: 해석은 비워 두고 질문 · parsed 로만 잇는다
-    usable = found if (found or {}).get("handoff") else {"handoff": {"understanding": {}}}
-    trace: dict = {}
-    computed = await dynamic_indicator.compute_from_handoff(
-        asked,
-        base,
-        usable,
-        trace,
-        repick={
-            "entry": entry,
-            "hint": hint,
-            "llm": llm_ok,
-            "same": lambda result: same_number(res.get("result"), result),
-        },
-    )
-    log.update(trace.get("repick") or {})
-    log["llm"] = bool((log.get("recell_log") or {}).get("recell"))
-    if not computed or computed.get("status") != "ok" or computed.get("clarification"):
-        return Tried(None, how, outcome=_outcome_of(computed))
-    again = dict(computed)
-    again.setdefault("trace", trace)
-    sid = res.get("search_session") or (found or {}).get("search_session")
-    again["search_session"] = sid or table_guide.new_search_session()
-    return again, how
-
-
-async def _repick_candidates(res: dict, asked: str) -> tuple[dict | None, str]:
-    """합계로 둔 분류의 후보 칸을 하나씩 강제로 넣어 다시 계산하고, 답 판정을 통과하는 첫 답을
-    돌려준다 (사용자에게 묻는 대신 판정이 고른다). 없으면 (None, 방법).
-    repick 의 첫 단계: 후보를 남긴 답(settled)만. 없거나 모두 걸리면 _repick_compute 가 칸 잇기 →
-    recell 로 간다"""
-    how = "후보 칸 다시"
-    result = res.get("result") or {}
-    settled = [st for st in result.get("settled") or [] if st.get("options")]
-    tbl_id = result.get("tbl_id") or next(
-        (s.get("tbl_id") for s in res.get("sources") or [] if s.get("tbl_id")), None
-    )
-    if not settled or not tbl_id:
-        return None, how
-    parsed = {**(res.get("parsed") or {}), "dynamic_spec": None}
-    org_id = None
-    for t in ((_found_now.get() or {}).get("handoff") or {}).get("targets") or []:
-        for c in t.get("candidates") or []:
-            if c.get("tbl_id") == tbl_id:
-                org_id = c.get("org_id")
-    st = settled[0]
-    tried: list[dict] = []
-    res.setdefault("trace", {}).setdefault("answer_judge", {})["repick_candidates"] = tried
-    for code, name in st["options"]:
-        if code == st.get("chosen"):
-            continue
-        trace: dict = {"dynamic": []}
-        try:
-            again, _ask = await dynamic_indicator._try(
-                tbl_id, org_id, asked, parsed, trace, {int(st["dim_no"]): code}
-            )
-        except Exception:
-            logger.exception("후보 칸 다시 계산 실패: %s %s", tbl_id, code)
-            again = None
-        if not again or again.get("status") != "ok" or again.get("clarification"):
-            tried.append({"cell": name, "status": (again or {}).get("status") or "못 함"})
-            continue
-        shown = ((res.get("trace") or {}).get("answer_judge") or {}).get("shown") or asked
-        verdict = await answer_judge.verdict(shown, again.get("parsed"), again.get("result"))
-        tried.append({"cell": name, "status": "ok", "verdict": (verdict or {}).get("verdict")})
-        if verdict and verdict["verdict"] == "ok":
-            again = dict(again)
-            again.setdefault("trace", trace)
-            again["_prejudged"] = verdict
-            flow.add("후보 칸", name, "판정 통과")
-            return again, f"{how} ({name})"
-    shown = " · ".join(f"{t['cell']}: {t.get('verdict') or t['status']}" for t in tried)
-    flow.add("후보 칸", "없음", shown[:160])
-    return None, how
-
-
-async def _replan_compute(
-    res: dict, verdict: dict, asked: str, user_id: int | None
-) -> tuple[dict | None, str]:
-    """replan: 처음 계획 + 판정의 지적으로 계산 계획을 다시 세워(Gemma 1회) 그 계획으로 표를 찾고
-    계산한 답 → (답, 방법). 새 계획을 못 세웠거나 계산하지 못하면 (None, 방법).
-    이유는 res["trace"]["answer_judge"]["replan"] 에 남는다 (agent/replan.py)"""
-    parsed = res.get("parsed") or {}
-    found = _found_now.get()
-    first = replan.first_plan_of(found, parsed)
-    record = res.setdefault("trace", {}).setdefault("answer_judge", {})
-    tried = list(
-        dict.fromkeys(
-            [s.get("tbl_id") for s in res.get("sources") or [] if s.get("tbl_id")]
-            + list(record.get("tried_tables") or [])  # 앞 회차에 걸린 답들의 표도 해 본 표
-        )
-    )
-    new_plan = await replan.call(asked, first, verdict, parsed, tried, record)
-    how = "계획 다시"
-    if new_plan is None:
-        return None, how
-    if (new_plan.get("combine") or {}).get("op") == replan.NOT_COMPUTABLE:
-        # 공표되지 않고 만들 수도 없는 값: 숫자를 만들지 않고 답변 불가 사유로 (설계서 B-1 예외)
-        if (found or {}).get("status") == "out_of_scope" and found.get("answer"):
-            # 이 질문의 통계표 찾기가 이미 '제공 범위 밖'으로 판정했다: 그 사유가 맞는 사유다.
-            # 계획 다시의 '공표되지 않는 값'으로 덮지 않는다
-            return _out_of_scope_answer(res, found, new_plan.get("changed") or ""), how
-        return _refusal_answer(res, replan.REFUSAL_CODE, new_plan.get("changed") or ""), how
-    sid = table_guide.new_search_session()  # 새 계획은 새 질문처럼 찾는다 (되묻기 상태를 잇지 않음)
-    found2 = await table_guide.find_tables(asked, sid, None, user_id, plan=new_plan)
-    trace: dict = {}
-    base = replan.apply_to_parsed(new_plan, {**parsed, "dynamic_spec": None}, asked)
-    computed = None
-    if base.get("rank_axis") and base["rank_axis"] != parsed.get("rank_axis"):
-        # 지역이 아닌 분류의 순위(rank axis): 사전 지표의 표에서 (_dynamic_instead와 같은 길).
-        # 원래 해석에 축('나라')이 있었어도 재계획이 다른 축('국적')을 적었으면 그 축으로
-        computed = await _axis_rank(asked, base, trace)
-    targets = (found2.get("handoff") or {}).get("targets") or []
-    live = [i for i in new_plan.get("indicators") or [] if i.get("scope") != "out"]
-    if computed is None and len(live) == 1 and not targets and live[0].get("dict"):
-        # 표 찾기가 후보를 못 냈어도(꾸러미 비어 있음) 계획이 사전 지표를 적었으면 사전으로 계산한다
-        targets = [{"span": live[0].get("span"), "dict": live[0]["dict"], "candidates": []}]
-    if computed is None and len(live) == 1 and len(targets) == 1:
-        # 지표 하나: 사전에 있으면 사전으로(sido · aggregate · months 같은 해석 칸을 qa 가 읽는다),
-        # 없으면 표로. compute_from_handoff 의 지표 하나 길은 표로만 가서 사전 지표의 시도 안 순위를
-        # 놓쳤다. 지표 하나짜리 꾸러미(single)에는 계획의 dict · span 이 없어 여기서 붙인다
-        target = {**targets[0], "span": live[0].get("span"), "dict": live[0].get("dict")}
-        computed, sub = await multi_indicator._one(asked, base, found2, target)
-        trace["dynamic"] = sub.get("dynamic") or []
-        trace["by"] = sub.get("by")
-    if computed is None:
-        computed = await dynamic_indicator.compute_from_handoff(asked, base, found2, trace)
-    if not computed or computed.get("status") != "ok" or computed.get("clarification"):
-        record["replan"]["computed"] = {
-            "via": trace.get("by") or ("handoff" if targets else "none"),
-            "targets": len(targets),
-            "indicator": base.get("indicator"),
-            "status": (computed or {}).get("status"),
-            "reason": str((computed or {}).get("reason") or (computed or {}).get("answer") or "")[
-                :160
-            ],
-            "clarification": bool((computed or {}).get("clarification")),
-            "dynamic": [d.get("skip") or d.get("reason") for d in trace.get("dynamic") or []][-3:],
-        }
-        return Tried(None, how, outcome=_outcome_of(computed))
-    again = dict(computed)
-    again.setdefault("trace", trace)
-    again["search_session"] = sid
-    # 꾸러미는 값을 냈을 때만 (같은 회 대체 행동이 이 꾸러미를 잇지 않게)
-    return Tried(again, how, found=found2)
-
-
-def _outcome_of(computed: dict | None) -> dict:
-    """다시 계산이 값을 못 낸 결과의 요약: 실패 사유 코드와, 되묻기였으면 그 답 전체"""
-    if not computed:
-        return {"status": None, "clarification": None}
-    return {
-        "status": computed.get("status"),
-        "clarification": computed if computed.get("clarification") else None,
-    }
-
-
-def _loop_end(res: dict, record: dict, how: str, asked_back: dict | None, asked: str) -> None:
-    """고리가 답을 바꾸지 못하고 끝났을 때(give_up · timeout) 처음 답을 어떻게 낼지:
-      경우 3  다시 계산이 되묻기를 냈다           → 그 되묻기를 전달
-      경우 2  어느 시도도 대신 낼 값을 못 냈다    → 답변 불가 (마지막 실패 사유, 없으면
-                                                 partial_match)
-      경우 1  값은 냈는데 그 값도 판정에 걸렸다   → 처음 답 그대로 + 주의 한 줄 (판정이 맞는
-                                                 답을 걸 수도 있어 지우지 않는다)
-    시도가 하나도 없었으면(첫 행동이 give_up) 경우 1처럼 둔다. 예외로 끝난 고리는 부르지 않는다.
-    (#292 의 '거부된 값은 답변 불가'는 받지 않음 — 11/30 세진: 안전장치 B · keep_first 유지)"""
-    attempts = record.get("attempts") or []
-    real = [a for a in attempts if a.get("how") not in (None, "give_up", "timeout")]
-    if record.get("keep_first"):
-        asked_back, real = None, []  # 되묻기 · 답변 불가로 바꾸지 않고 아래 '처음 답 + 주의'로
-    if record.get("entry") == NO_VALUE_ENTRY and asked_back is None:
-        # 값 없는 실패로 들어왔다: 처음 답(통계표 안내 · 사유)을 그대로 낸다. 주의 문구 · 다른
-        # 답변 불가로 바꾸지 않는다
-        record["end"] = {"how": how, "case": "처음 답 그대로 (값 없음)"}
-        flow.add("고리 끝", "처음 답 그대로", f"{how}: 값 없는 실패를 고치지 못함")
-        return
-    if asked_back is not None:
-        record["end"] = {"how": how, "case": "되묻기"}
-        flow.add("고리 끝", "되묻기", f"{how}: 다시 계산이 낸 되묻기를 전달")
-        _swap_answer(res, asked_back, asked)
-        res.setdefault("trace", {})["answer_judge"] = record
-        return
-    if _disclosed_missed(res, record.get("first") or {}):
-        # 판정이 짚은 것은 계산하지 못했다고 이미 밝힌 지표다. 다시 계산해도 못 구했으니 답한
-        # 지표의 값과 그 안내를 버리지 않는다 (Gemma 판정이 없을 때 나가는 답과 같다)
-        record["end"] = {"how": how, "case": "처음 답 그대로 (밝히고 못 구한 지표)"}
-        flow.add("고리 끝", "처음 답 그대로", f"{how}: 판정이 짚은 지표는 못 구했다고 밝힌 지표")
-        return
-    if real and not any(a.get("computed") for a in real):
-        last = next((a.get("fail_status") for a in reversed(real) if a.get("fail_status")), None)
-        code = last if last in refusal.TEMPLATES else "partial_match"
-        record["end"] = {"how": how, "case": "답변 불가", "code": code, "last_status": last}
-        flow.add(
-            "고리 끝", "답변 불가",
-            f"{how}: 판정이 틀렸다 했고 대신 낼 값이 없음 → {refusal.NAMES.get(code, code)}",
-        )  # fmt: skip
-        why = f"답 판정 뒤 다시 계산 {len(real)}회 모두 값 없음 ({how}, 마지막 {last or '-'})"
-        again = _refusal_answer(res, code, why)
-        _swap_answer(res, again, asked)
-        res.setdefault("trace", {})["answer_judge"] = record
-        return
-    record["end"] = {"how": how, "case": "처음 답 + 주의"}
-    flow.add("고리 끝", "처음 답 + 주의", f"{how}: 다시 한 답이 판정을 통과하지 못함")
-    answer = res.get("answer") or ""
-    caution = _partial_caution(record) if record.get("keep_partial") else CAUTION
-    if caution not in answer:
-        res["answer"] = f"{answer}\n\n{caution}".strip()
-
-
-def _partial_caution(record: dict) -> str:
-    """안전장치 B 로 지킨 처음 답의 주의: 무엇이 빠졌는지(판정의 missing)를 밝힌다"""
-    missing = str((record.get("first") or {}).get("missing") or "").strip().rstrip(".")
-    if not missing:
-        return CAUTION
-    return f"※ 질문과 다른 점: {missing}. 자료가 있는 범위로 답했습니다."
-
-
-def _refusal_answer(res: dict, code: str, why: str) -> dict:
-    """다시 계산 대신 답변 불가 사유로 끝낸 답 (refusal.TEMPLATES 의 문장, 숫자 없음)"""
-    return {
-        "status": code,
-        "answer": refusal.TEMPLATES[code],
-        "parsed": dict(res.get("parsed") or {}),
-        "result": {"status": code, "refusal": code, "why": why},
-        "sources": [],
-        "trace": {"refusal": {"from": res.get("status"), "to": code, "why": why}},
-    }
-
-
-def _out_of_scope_answer(res: dict, found: dict, why: str) -> dict:
-    """다시 계산 대신 통계표 찾기의 '제공 범위 밖' 답으로 끝낸 답 (그 찾기의 문장, 숫자 없음)"""
-    return {
-        "status": "out_of_scope",
-        "answer": found["answer"],
-        "parsed": dict(res.get("parsed") or {}),
-        "result": {"status": "out_of_scope", "refusal": "out_of_scope", "why": why},
-        "sources": [],
-        "trace": {"refusal": {"from": res.get("status"), "to": "out_of_scope", "why": why}},
-    }
-
-
-# 다시 계산이 이것으로 끝나면 판정 없이 그 사유로 바꾼다 (설계서 4절 B-1 예외)
-REFUSAL_ENDS = {*refusal.TEMPLATES, "out_of_scope"}
-
-
-async def _act(
-    name: str, res: dict, verdict: dict, state: dict | None, asked: str, user_id: int | None
-) -> tuple[dict | None, str]:
-    """행동 하나 실행 (설계 2-3: 행동마다 함수)"""
-    if name == agent_action.REPICK:
-        return await _repick_compute(res, verdict, asked)
-    if name == agent_action.REPLAN:
-        return await _replan_compute(res, verdict, asked, user_id)
-    return await _retable(res, state, asked, user_id)
-
-
-async def _retry(
-    action,
-    res: dict,
-    verdict: dict,
-    state: dict | None,
-    asked: str,
-    user_id: int | None,
-    done: set[str] | None = None,
-) -> Tried:
-    """행동대로 한 번 다시 계산. 다시 계산하지 못하면 같은 회에 대체 행동(action.fallback)을 한다.
-    done: 쓴 행동 (대체도 적는다)"""
-    tried = _tried(await _act(action.name, res, verdict, state, asked, user_id))
-    if tried.answer is not None or action.fallback is None:
-        return tried
-    how = tried.how
-    flow.add("다시 계산", "대체", f"{how}: 다시 계산하지 못함 → {action.fallback}")
-    if done is not None:
-        done.add(action.fallback)  # 대체 행동으로 떨어졌다: 그 행동도 쓴 것으로
-    first = tried.outcome or {}
-    try:
-        tried = _tried(await _act(action.fallback, res, verdict, state, asked, user_id))
-    except Exception:
-        if not first.get("clarification"):
-            raise
-        logger.exception("대체 계산 실패 → 먼저 찾은 되묻기 유지")
-        return Tried(None, how, outcome=first)
-    if tried.answer is None:
-        last = tried.outcome or first
-        if first.get("clarification"):
-            # 앞 행동(더 좁은 것)의 되묻기를 남긴다: 대체 행동의 되묻기로 덮지 않는다
-            last = {**last, "clarification": first["clarification"]}
-        return Tried(None, tried.how, outcome=last)
-    return tried
-
-
-FROM_TABLES = "tables"
-
-
-def _now_fixing(cur: dict, again: dict, record: dict, found: dict | None = None) -> dict:
-    """다시 한 답(again)이 판정에 걸렸다: 다음 회차는 이 답을 고친다 (_judged 의 cur).
-    지금까지 걸린 답들의 표를 record["tried_tables"] 에 모아 retable · replan 이 다시 고르지 않게
-    하고, again 의 기록 칸을 같은 판정 기록으로 이어 행동들의 기록이 한곳에 남게 한다.
-    replan 이 새로 찾은 꾸러미(found = Tried.found)로 낸 답이면 그 꾸러미를 이 턴의 꾸러미로
-    삼는다"""
-    tried = record.setdefault("tried_tables", [])
-    for tbl in sorted(t for t in used_tables(cur) if t):
-        if tbl not in tried:
-            tried.append(tbl)
-    again.setdefault("trace", {})["answer_judge"] = record
-    if found is not None:
-        _keep(found)
-    return again
-
-
-def failed_retryable(res: dict) -> str | None:
-    """값 없는 실패 입구 (설계 2-8): 표 경로가 값을 못 내고 통계표 안내로 끝난 새 질문 → 실패 이유.
-    refusal.finalize 가 통계표 안내를 partial_match(후보 조건 일부 ✘)로 바꾼 것도 들인다.
-    되묻기 · 진짜 답변 불가(비공개 · 범위 밖 · 모집단 · 연령 구간) · 사전 경로 실패 · 여러 지표 ·
-    계산을 시도하지 않은 통계표 안내는 들이지 않는다.
-    꾸러미(_found_now)와 계산 기록이 있어야 한다"""
-    if res.get("request_type") not in (NEW, REPLY) or res.get("clarification"):
-        return None
-    status = res.get("status")
-    came = ((res.get("trace") or {}).get("refusal") or {}).get("from")
-    if not (status == FROM_TABLES or (status == "partial_match" and came == FROM_TABLES)):
-        return None
-    if repick_blocked(res):
-        return None
-    found = _found_now.get()
-    if agent_action.picked_candidate(found) is None:
-        return None
-    steps = (res.get("trace") or {}).get("dynamic") or []
-    if not steps:
-        return None  # 계산을 시도하지 않은 통계표 안내 (통계표 자체를 물음 · 고정 안내 · 표 고르기)
-    tried = [st for st in steps if st.get("skip") != dynamic_indicator.EXACT_SKIP]
-    if status == "partial_match" or (
-        tried and all(str(st.get("skip") or "").startswith("통계표 찾기 조건") for st in tried)
-    ):
-        return agent_action.NO_VALUE_CHECKS
-    # 실패 종류로 행동을 나눈다: 칸과 무관한 실패까지 '칸 다시'로 보내면 값이 비공개 · 결측인
-    # 질문에 다른 칸 값을 답으로 낼 수 있다. 종류가 없으면 칸 실패로 본다
-    d = dynamic_indicator
-    kinds = {st.get("skip_kind") or d.SKIP_CELLS for st in tried if st.get("skip")}
-    kinds.discard(d.SKIP_CHECKS)  # 조건 ✘ 후보는 다시 볼 거리가 아니다 (다른 실패가 정한다)
-    if d.SKIP_CELLS in kinds or not kinds:
-        return agent_action.NO_VALUE_CELLS
-    if d.SKIP_TABLE in kinds:
-        return agent_action.NO_VALUE_TABLE  # 값이 없던 표가 섞여도 다른 표에는 있을 수 있다
-    if d.SKIP_PLAN in kinds:
-        return agent_action.NO_VALUE_PLAN
-    return None  # 모두 값이 비공개 · 결측: 칸을 바꾸면 다른 값을 답하게 되니 처음 안내 그대로
-
-
-def _failure_missing(res: dict) -> str:
-    """값 없는 실패의 '빠진 것': 계산 기록의 실패 이유 (recell 에 판정 지적 대신 넘긴다)"""
-    steps = (res.get("trace") or {}).get("dynamic") or []
-    skips = [str(st["skip"]) for st in steps if st.get("skip")]
-    return " · ".join(dict.fromkeys(skips))[:200]
-
-
-async def _finish_unreviewed_caches(res: dict) -> None:
-    qa.finish_understand_cache(res, None)
-    await dynamic_indicator.finish_plan_cache(res, None)
-
-
-async def _judged(res: dict, state: dict | None, question: str, user_id: int | None) -> None:
-    """답 판정 (ANSWER_JUDGE=true): 이 답이 질문에 맞는지 Gemma 가 보고, 틀렸다고 보면 행동을 골라
-    다시 계산한다 (값 없는 실패는 판정 없이 실패 이유로 행동을 고른다, AGENT_ON_FAILURE).
-    다시 한 답이 판정을 통과하면 그 답으로 바꾼다. 통과하지 못하고 끝나면 _loop_end 가 정한다:
-    다시 계산이 되묻기를 냈으면 되묻기, 어느 시도도 값을 못 냈으면 답변 불가, 값은 냈지만 판정에
-    걸렸으면 처음 답 + 주의 한 줄. 이어 묻기(CHANGE)는 되묻기 · 답변 불가로 바꾸지 않고 처음 답
-    + 주의 (keep_first). 값 있는 처음 답을 판정이 '기간이 다름'으로 걸었으면(안전장치 B,
-    PARTIAL_REASONS) 다시 계산이 답변 불가로 끝나도 처음 답 + 빠진 부분 주의 (keep_partial).
-    판정 내용은 trace["answer_judge"]"""
-    judging = answer_judge.enabled()
-    failure = None
-    if not (judging and judgeable(res)):
-        failure = failed_retryable(res) if get_settings().agent_on_failure else None
-        if failure is None:
-            await _finish_unreviewed_caches(res)
-            return
-    shown, asked = judge_question(res, state, question)
-    original = res.get("question") or question  # 응답의 question 은 사용자 말 그대로
-    if failure is None:
-        progress.now(progress.CHECK)
-        first = await answer_judge.verdict(shown, res.get("parsed"), res.get("result"))
-        if first is None:
-            await _finish_unreviewed_caches(res)
-            return
-        record: dict = {"first": first}
-        flow.add("답 판정", first["verdict"], f"{first['reason']} · {first['missing']}")
-    else:
-        # 값 없는 실패 (설계 2-8): Gemma 판정 없이 코드의 실패 이유로 행동을 고른다
-        first = {"verdict": "retry", "reason": failure, "missing": _failure_missing(res)}
-        record = {"first": first, "entry": NO_VALUE_ENTRY}
-        flow.add("값 없는 실패", failure, first["missing"] or "-")
-    chosen = bool(res.get(TABLE_CHOICE))
-    if res.get("request_type") == CHANGE or chosen:
-        # 이어 묻기 · 고른 통계표의 답: 판정이 걸어도 처음 답을 버리지 않는다 (고친 값이 판정을
-        # 통과할 때만 바꾼다)
-        record["keep_first"] = True
-    elif failure is None and first["verdict"] == "retry" and first.get("reason") in PARTIAL_REASONS:
-        # 안전장치 B (11/30): 값이 있는 처음 답을 판정이 '기간이 다름'(물은 기간 일부만 자료가
-        # 있음)으로 걸었다. 다시 계산이 답변 불가로 끝나도 처음 답을 지우지 않고, 고리 끝에 빠진
-        # 부분을 밝혀 대안으로 낸다 ('2018년부터 10년간 출생아수 변화'가 replan 답변 불가로
-        # 덮이던 것). 지표 · 표가 틀렸다는 이유는 지금처럼 답변 불가로 바뀔 수 있다
-        record["keep_first"] = record["keep_partial"] = True
-    if first["verdict"] == "retry" and _disclosed_missed(res, first):
-        # 못 구했다고 밝힌 지표를 다시 찾아 본다. 다시 찾은 것이 답변 불가로 끝나도 답한 지표를
-        # 버리지 않는다 (고리 끝에서 처음 답을 그대로 낸다)
-        record["keep_first"] = True
-    record["shown"] = shown  # 후보 칸 다시가 후보마다 같은 질문 글로 판정한다
-    res.setdefault("trace", {})["answer_judge"] = record
-    qa.finish_understand_cache(res, first["verdict"] == "ok" if failure is None else None)
-    await dynamic_indicator.finish_plan_cache(res, first["verdict"])
-    if first["verdict"] == "retry" and _disclosed_change(res, first):
-        # 대안 답변: 자료가 없어 조건 하나를 바꾸고 첫 문장에 밝혔다. 판정이 그 조건을 걸면 잘못이
-        # 아니라 밝힌 대안이다
-        flow.add("답 판정", "대안 답변", f"판정 이유 '{first['reason']}'는 밝히고 바꾼 조건")
-        record["disclosed_change"] = True
-        return
-    if first["verdict"] == "retry" and _told_top(res, shown, first):
-        flow.add("답 판정", "통과로 봄", "물은 1위를 첫 문장에 답하고 나머지 순위를 함께 보임")
-        record["overruled"] = "top"
-        return
-    if first["verdict"] == "retry" and _told_latest(res, shown, first):
-        flow.add("답 판정", "통과로 봄", "시점을 말하지 않은 질문에 최신 자료로 답함")
-        record["overruled"] = "latest"
-        return
-    if first["verdict"] == "retry" and _told_apart(res, first):
-        flow.add("답 판정", "통과로 봄", "묶음 하나로 합칠 수 없는 지표라 지역마다 답함")
-        record["overruled"] = "apart"
-        return
-    if first["verdict"] == "retry" and _disclosed_left_out(res, first):
-        # 범위 밖 지표: 표를 찾지 않고 빼고 답 끝에 밝혔다. 다시 찾아도 범위 밖이다
-        flow.add("답 판정", "밝히고 뺀 지표", f"판정이 짚은 '{first['missing']}'는 범위 밖")
-        record["disclosed_left_out"] = True
-        return
-    if first["verdict"] == "refuse" and chosen:
-        return _loop_end(res, record, "refuse", None, original)
-    if first["verdict"] == "refuse":
-        code = "out_of_scope"
-        why = f"답 판정: {first.get('reason')} · {first.get('missing') or '-'}"
-        flow.add("답변 불가 사유", code, why)
-        refused = _refusal_answer(res, code, why)
-        _swap_answer(res, refused, original)
-        res.setdefault("trace", {})["answer_judge"] = record
-        return
-    if first["verdict"] != "retry":
-        return
-    # 행동 고르기 (agent_action 3-3, 코드 규칙): 판정 · 실패 이유 × 검사(table_check)로 행동을
-    # 정한다. 행동 넷 repick(칸) → retable(표) → replan(계획) → give_up, 좁은 것부터.
-    # 첫 행동이 실패하거나 다시 한 답도 판정에 걸리면 다음 행동으로 이어 간다.
-    # 상한은 agent_action(다시 2회 · replan 1회 · repick recell 은 따로 1회)과 60초.
-    # 검사는 이유가 '조건이 빠짐 · 대상이 다름 · 값 없음(칸)'일 때만 돌린다
-    verdict = first
-    tried = llm_tried = 0
-    no_value = failure is not None
-    # 사용자가 고른 통계표는 다른 표로 바꾸지 않는다 (그 표의 칸만 다시 고른다)
-    done: set[str] = {agent_action.RETABLE, agent_action.REPLAN} if chosen else set()
-    attempts: list[dict] = []
-    record["attempts"] = attempts
-    asked_back: dict | None = None  # 다시 계산이 낸 되묻기 (고리 끝 경우 3)
-    # 지금 고치는 답: 처음엔 처음 답, 다시 한 답이 판정에 걸리면 그 답. 다음 행동의 검사 · 실행은
-    # 이 답을 본다 (verdict 가 이 답의 판정이다). 고리가 실패로 끝나면 내는 것은 처음 답(res)이다
-    cur = res
-    started = time.monotonic()
-
-    def left() -> float:
-        return agent_action.MAX_SECONDS - (time.monotonic() - started)
-
-    def timed_out():
-        flow.add("다시 계산", "중단", f"{agent_action.MAX_SECONDS}초 넘음")
-        return _loop_end(res, record, "timeout", asked_back, original)
-
-    while True:
-        cells, fits, blocked = False, True, False
-        if verdict.get("reason") in agent_action.REPICK_REASONS and agent_action.REPICK not in done:
-            try:
-                async with asyncio.timeout(left()):
-                    evidence = await repick_cells(cur, verdict, _found_now.get(), asked)
-            except TimeoutError:
-                return timed_out()
-            cells, fits = bool(evidence["cells"]), bool(evidence.get("fits", True))
-            blocked = bool(evidence.get("blocked"))
-            if not blocked and _settled_options(cur):
-                # 칸을 정하지 못해 후보를 남긴 답: 고칠 칸이 있다 (후보 칸 다시)
-                cells, fits = True, True
-            record.setdefault("repick_cells", []).append(evidence)
-        llm_tried = int(agent_action.REPLAN in done)  # 대체로 돈 replan 도 센다
-        action = agent_action.choose(
-            verdict,
-            tried,
-            llm_tried,
-            frozenset(done),
-            cells=cells,
-            fits=fits,
-            repick_ok=not blocked,
-        )
-        attempt: dict = {"action": action.as_trace()}
-        attempts.append(attempt)
-        if len(attempts) == 1:
-            record["action"] = action.as_trace()  # 첫 시도는 전처럼 action · retry · second 칸에도
-        flow.add("행동 고르기", action.name, action.why)
-        if action.name == agent_action.GIVE_UP:
-            attempt["how"], attempt["computed"] = "give_up", False
-            record.setdefault("retry", {"how": "give_up", "computed": False})
-            return _loop_end(res, record, "give_up", asked_back, original)
-        if left() <= 0:
-            attempt["how"], attempt["computed"] = "timeout", False
-            return timed_out()
-        done.add(action.name)
-        tried += 1
-        # 행동 하나에 남은 시간만 준다: 상한 확인이 행동을 시작할 때만이면, 시작한 행동(표 여러 개를
-        # 새로 불러오는 retable 등)이 몇 분을 써도 끊기지 않는다 (11/30: 한 행동이 250초)
-        try:
-            # 상한은 시작 전에만 보면 그 안의 일(후보 칸마다 계산 · 판정)이 상한을 넘긴다
-            async with asyncio.timeout(left()):
-                step = _tried(await _retry(action, cur, verdict, state, asked, user_id, done))
-        except TimeoutError:
-            attempt["how"], attempt["computed"] = "timeout", False
-            return timed_out()
-        except Exception:
-            logger.exception("답 판정 뒤 다시 계산 실패")
-            attempt.update(how=action.name, computed=False, error=True)
-            record.setdefault("retry", {"error": True})
-            flow.add("다시 계산", "실패", f"{action.name}: 예외 발생 → 다음 행동")
-            continue
-        again, how = step
-        attempt.update(how=how, computed=again is not None)
-        if again is not None:  # 버려도 무엇이었는지 · 판정이 무엇을 봤는지 남긴다
-            attempt["answer"] = lead(again.get("answer") or "")[:200]
-            attempt["summary"] = answer_judge.describe(again.get("result"), again.get("parsed"))
-        if len(attempts) == 1:
-            record["retry"] = {k: v for k, v in attempt.items() if k != "action"}
-        if again is None:
-            outcome = step.outcome or {}
-            if outcome.get("status"):
-                attempt["fail_status"] = outcome["status"]
-            if outcome.get("clarification"):
-                # 뒤에 성공한 답이 없으면 이 되묻기를 낸다. 먼저 나온(더 좁은 행동의) 되묻기를
-                # 뒤 행동의 되묻기로 덮지 않는다
-                asked_back = asked_back or outcome["clarification"]
-                attempt["clarification"] = True
-                flow.add("다시 계산", "되묻기", f"{how}: 되물어야 함 → 다음 행동, 없으면 전달")
-                continue
-            flow.add("다시 계산", "실패", f"{how}: 계산하지 못함 → 다음 행동")
-            continue
-        if not no_value and same_answer(cur.get("result"), again.get("result")):
-            # 다른 칸 · 계획으로 다시 했는데 숫자도 출처 표도 지금 답과 같다: 판정을 다시 부르지
-            # 않고 다음 행동으로. 숫자가 같아도 출처 표가 바뀌었으면 다른 답이라 아래에서 다시
-            # 판정한다 (틀린 표의 답을 맞는 표에서 다시 계산한 답이 버려졌다, #297 리뷰)
-            flow.add("다시 계산", "같은 답", f"{how}: 숫자가 지금 답과 같음 → 다음 행동")
-            attempt["same"] = True
-            continue
-        if no_value and again.get("status") != "ok":
-            # 값 없는 실패를 다른 답변 불가 · 값 없는 답으로 바꾸지 않는다 (처음 답이 이미 표 안내)
-            flow.add("다시 계산", "실패", f"{how}: {again.get('status')} → 다음 행동")
-            attempt["fail_status"] = again.get("status")
-            continue
-        if again.get("status") in REFUSAL_ENDS:
-            if no_value or record.get("keep_first"):
-                # 값 없는 실패를 다른 답변 불가로 바꾸지 않는다 (처음 답이 이미 표 안내 · 사유)
-                flow.add(
-                    "다시 계산", "실패", f"{how}: 답변 불가 사유 {again['status']} → 다음 행동"
-                )
-                attempt["fail_status"] = again["status"]
-                continue
-            # 다시 계산이 답변 불가 사유로 끝남: 판정 없이 그 사유로 바꾼다 (설계서 4절 B-1 예외)
-            flow.add(
-                "답변 불가 사유", again["status"], f"{how}: {refusal.NAMES.get(again['status'])}"
-            )
-            second = None
-        elif no_value and not judging:
-            # 판정을 끈 채 값 없는 실패를 고쳤다: 값이 없던 답을 그 값으로 바꾼다
-            flow.add("다시 계산", "판정 없이 받음", f"{how}: 처음 답에 값이 없었음")
-            second = None
-        else:
-            progress.now(progress.CHECK)
-            # 후보 칸 다시(_repick_candidates)는 후보마다 판정을 이미 받았다: 다시 부르지 않는다
-            second = again.pop("_prejudged", None)
-            try:
-                async with asyncio.timeout(left()):
-                    second = second or await answer_judge.verdict(
-                        shown, again.get("parsed"), again.get("result")
-                    )
-            except TimeoutError:
-                attempt["timed_out"] = True
-                await dynamic_indicator.finish_plan_cache(again, None)
-                return timed_out()
-            attempt["second"] = second
-            if len(attempts) == 1:
-                record["second"] = second
-            if not second or second["verdict"] != "ok":
-                await dynamic_indicator.finish_plan_cache(
-                    again, second["verdict"] if second else None
-                )
-                why = f"{second['reason']} · {second['missing']}" if second else "판정하지 못함"
-                flow.add(
-                    "다시 계산", "버림", f"{how}: 다시 한 답도 판정에 걸림 ({why}) → 다음 행동"
-                )
-                if second and second["verdict"] == "refuse" and verdict["verdict"] != "refuse":
-                    # 처음 판정은 '틀린 답'(답할 수 있는 질문)이었는데 다시 한 답을 '답할 수
-                    # 없는 질문'이라 함: 질문은 그대로이니 둘 중 하나는 틀렸다. refuse 를 믿고 바로
-                    # 끝내면 처음 답이 나가므로 처음 이유로 다음 행동을 고른다
-                    flow.add("다시 계산", "refuse 무시", "처음 판정은 답할 수 있는 질문")
-                elif second:
-                    verdict = second  # 새 판정 이유로 다음 행동을 고른다
-                    # 그 판정을 받은 답을 고친다
-                    cur = _now_fixing(cur, again, record, step.found)
-                continue
-        await dynamic_indicator.finish_plan_cache(
-            again, "ok" if second and second.get("verdict") == "ok" else None
-        )
-        record["replaced"] = {
-            "indicator": (res.get("parsed") or {}).get("indicator"),
-            "answer": lead(res.get("answer") or ""),
-            "attempt": len(attempts),
-        }
-        flow.add("다시 계산", "ok", f"{how}: {lead(again.get('answer') or '')}")
-        await _replace_answer(res, again, original, cards="never")
-        await _attach_cards(res, asked)  # 카드는 고쳐 물은 말(asked)로, 질문은 처음 말(original)
-        res.setdefault("trace", {})["answer_judge"] = record
-        return
 
 
 def ungrounded(res: dict) -> bool:
@@ -5209,7 +4059,7 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
     try:
         computed = await dynamic_indicator.cached_answer(asked, parsed, trace)
         if computed is None:
-            found = _keep(await table_guide.find_tables(asked, sid, None, user_id))
+            found = await table_guide.find_tables(asked, sid, None, user_id)
             computed = await dynamic_indicator.compute_from_handoff(asked, parsed, found, trace)
     except Exception:
         logger.exception("근거 없는 지표의 바로 계산 실패")
@@ -5412,7 +4262,7 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
     if need["out"]:
         res["answer"] = f"{res.get('answer') or ''}\n※ {asked_mod.out_note(need['out'])}"
         if isinstance(res.get("result"), dict):
-            res["result"]["left_out"] = need["out"]  # 판정이 밝히고 뺀 지표로 본다
+            res["result"]["left_out"] = need["out"]
         res["also_missing"] = res.get("also_missing") or need["out"][0]
         res["reportable"] = False
         res["unreportable"] = figure.ALSO_MISSING
@@ -5532,9 +4382,6 @@ def _also_asked_note(also: str, found: dict | None) -> str:
     return f"함께 물은 {said} 맞는 통계표를 찾지 못해 답에 넣지 못했습니다."
 
 
-TABLE_CHOICE = "table_choice"  # 되묻기에서 고른 통계표로 낸 답: 고른 것을 판정에 보일 말
-
-
 async def _with_understanding(pending: dict | None) -> dict | None:
     """'… 통계 있어?'처럼 표만 찾은 질문은 질문 이해를 거치지 않았다: 고른 표로 계산하도록 채운다"""
     if not (pending and pending.get("original_question")) or pending.get("parsed"):
@@ -5563,14 +4410,12 @@ async def _after_table_choice(pending: dict | None, found: dict) -> dict | None:
         return None
     if not computed or computed.get("status") != "ok":
         return None
-    _keep(found)
     # 고른 표의 계산 방법이다: 원래 질문의 것으로 저장하면 다음에는 되묻지 않고 이 표로 답한다
     trace.pop("plan_cache_candidates", None)
     res = dict(computed)
     res["chart"] = charts.build(res.get("result"))
     await _attach_cards(res, original)
     res.update(request_type=REPLY, question=original, trace=trace)
-    res[TABLE_CHOICE] = _table_choice_text(parsed, found)
     return res
 
 
@@ -5601,18 +4446,6 @@ def _with_chosen_period(parsed: dict, found: dict) -> dict:
     if not (start and end):
         return parsed
     return {**parsed, "type": "trend", "year": None, "start_year": start, "end_year": end}
-
-
-def _table_choice_text(parsed: dict, found: dict) -> str:
-    """고른 통계표와, 되묻기에 답하며 고르거나 말한 연도"""
-    recs = found.get("recommendations") or [{}]
-    text = f"'{recs[0].get('tbl_nm') or '고른'}' 통계표로"
-    start, end, recent = _chosen_period(found)
-    if recent:
-        return f"최근 {recent}년, {text}"
-    if end:
-        return f"{start}~{end}년, {text}"
-    return f"{start}년, {text}" if start and start != parsed.get("year") else text
 
 
 async def _axis_rank(asked: str, parsed: dict, trace: dict) -> dict | None:
@@ -5675,7 +4508,7 @@ def _source_tables(result: dict | None) -> frozenset:
     """결과가 값을 읽은 통계표들 (지표 · 지역마다 나눈 답은 부분마다)"""
     return frozenset(
         str(p.get("tbl_id") or p.get("source"))
-        for p in answer_judge.leaves(result or {})
+        for p in qa._leaves(result or {})
         if p.get("tbl_id") or p.get("source")
     )
 
@@ -5736,8 +4569,7 @@ def _summary(result: dict | None) -> dict | None:
 # 계산하지 못한 답: 호출 제한에 걸린 단계가 있었다면 그 때문일 수 있다
 UNCOMPUTED = ("tables", "partial_match", "no_joint_table")
 # 답이 정해진 뒤의 LLM 단계: 이 단계가 호출 제한에 걸려도 값을 못 낸 까닭이 아니다
-# (판정은 답을 그대로 두고, 사유 문장 · 보고서는 답을 바꾸지 않는다)
-AFTER_ANSWER_STAGES = ("answer_judge", "refusal_reason", "report_agent", "report_write")
+AFTER_ANSWER_STAGES = ("refusal_reason", "report_agent", "report_write")
 
 
 async def handle(
@@ -5780,7 +4612,6 @@ async def handle(
                 )
             if state and (agent := report_router.agent_state(state)).get("pending"):
                 state = {**state, "report_agent": {**agent, "pending": None, "candidates": []}}
-        _found_now.set(None)
         res, sources, notice = await _turn(state, question, selections, user_id)
         talk = res.get("talk_summary")
         asked = talk["asked"] if talk else question
@@ -5791,14 +4622,8 @@ async def handle(
         await refusal.finalize(res, meant)
         if res.get("status") == "no_joint_table" and (each := await _each_instead(res, meant)):
             res, sources = each, each.get("sources") or {}
-        if answer_judge.enabled() or get_settings().agent_on_failure:
-            if read_as:
-                res[READ_AS] = read_as  # 답을 통계표에서 다시 만들면 지워진다
-            res[INHERITED] = "inherited" in sources.values()
-            await _judged(res, state, asked, user_id)
-            res.pop(INHERITED, None)
-        else:
-            await _finish_unreviewed_caches(res)
+        qa.finish_understand_cache(res, None)
+        await dynamic_indicator.finish_plan_cache(res, None)
         res.pop(READ_AS, None)
         if res.get("status") in UNCOMPUTED:
             computing = [c for c in calls if c.get("stage") not in AFTER_ANSWER_STAGES]
@@ -5811,7 +4636,7 @@ async def handle(
                 )
         if res.get("request_type") in SHAPED_KINDS:
             # 함께 말한 차트 모양 ('부산 출생아 수 최근 5년 막대그래프로', '남자만 막대로').
-            # 답이 _attach_tables · _judged 에서 바뀔 수 있어 마지막 답에 한 번 붙인다
+            # 표 경로에서 답이 바뀔 수 있어 마지막 답에 한 번 붙인다
             told = chart_views.with_asked_shape(res, asked, read)
             notice = " ".join(filter(None, [notice, told])) or None
         display.apply(res, asked)

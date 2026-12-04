@@ -397,7 +397,7 @@ def test_getter_fetches_one_sex_when_the_step_says_so(monkeypatch) -> None:
 
 
 def test_result_gives_tied_regions_the_same_rank_and_says_so() -> None:
-    from app.services.review import answer_judge
+    from app.services.presentation import result_description
 
     class G:
         sources = []
@@ -408,12 +408,12 @@ def test_result_gives_tied_regions_the_same_rank_and_says_so() -> None:
     r = composite._result(t, G(), "시도")
     assert [(x["rank"], x["region"]) for x in r["ranking"]] == [(1, "전북"), (1, "전남")]
     assert "공동 1위" in qa.summary(r) and "2곳은" not in qa.summary(r)
-    assert "공동 1위" in answer_judge.describe(r, {"type": "rank", "top": 1})
+    assert "공동 1위" in result_description.describe(r, {"type": "rank", "top": 1})
 
 
 def test_filter_result_is_a_condition_list_not_a_ranking() -> None:
     """조건 걸러내기(filter) 결과: 순위 문장이 아니라 조건을 만족하는 지역 목록, 0곳이면 없다고"""
-    from app.services.review import answer_judge
+    from app.services.presentation import result_description
 
     class G:
         sources = []
@@ -427,7 +427,7 @@ def test_filter_result_is_a_condition_list_not_a_ranking() -> None:
     text = qa.summary(r)
     assert "30% 이상인 시군구는 전체 230곳 중 2곳입니다" in text and "가장 높은" not in text
     assert "김해시(141.5%)" in text and "- 김해시: 141.5%" in qa.render(r)
-    judge = answer_judge.describe(r, {"type": "rank"})
+    judge = result_description.describe(r, {"type": "rank"})
     assert "조건 걸러내기" in judge and "순위가 아님" in judge
     empty = Table({}, unit="건", label="황혼이혼 변화")
     empty.meta.update(cond={"gt": 0}, total_regions=16, period="2021→2025")
@@ -440,7 +440,6 @@ def test_filter_result_is_a_condition_list_not_a_ranking() -> None:
 def test_answer_without_a_year_says_it_used_the_latest_data(monkeypatch) -> None:
     """연도를 말하지 않은 질문은 단순 답처럼 가장 최근 자료로 답했다고 밝히고, 판정도 그 시점을
     본다"""
-    from app.services.review import answer_judge
 
     found = {"handoff": {"status": "ok", "targets": [{"span": "고령인구 비율", "scope": "in"}]}}
 
@@ -466,8 +465,6 @@ def test_answer_without_a_year_says_it_used_the_latest_data(monkeypatch) -> None
     q = "고령인구 비율이 전국보다 높은 시도는?"
     out = asyncio.run(composite.answer(q, {"level": "시도"}, found, {}))
     assert note in out["result"]["notes"] and note in out["answer"]
-    judged = answer_judge.user_text(q, {}, out["result"])
-    assert f"실제로 쓴 자료 시점: {note}" in judged
 
     said = "2025년 고령인구 비율이 전국보다 높은 시도는?"
     out = asyncio.run(composite.answer(said, {"level": "시도", "year": 2025}, found, {}))
@@ -683,7 +680,7 @@ def test_parent_note_and_leads_skip_the_parent_step() -> None:
 
 
 def test_answer_from_parent_regions_is_a_value_list_not_a_ranking() -> None:
-    from app.services.review import answer_judge
+    from app.services.presentation import result_description
 
     steps = [
         {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"], "why": "사망자 수"},
@@ -702,7 +699,7 @@ def test_answer_from_parent_regions_is_a_value_list_not_a_ranking() -> None:
         "ranking": [{"rank": 1, "region": "충청북도", "value": 0.96}],
         "listed": {"by": "사망자 수 상위 5개 시군구가 속한 시도", "count": 1},
     }
-    assert "순위가 아님" in answer_judge._shape(r, None)[0]
+    assert "순위가 아님" in result_description._shape(r, None)[0]
     assert qa._rank_text(r).startswith(
         "2025년 사망자 수 상위 5개 시군구가 속한 시도의 합계출산율은"
     )

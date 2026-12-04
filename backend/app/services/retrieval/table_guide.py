@@ -68,7 +68,7 @@ async def find_tables(
     plan: dict[str, Any] | None = None,
 ) -> dict:
     """통계표 찾기 한 턴. 되묻기 중이면 이어서 처리한다.
-    plan: 재계획(agent/replan.py)이 세운 계획. 있으면 계획 LLM 없이 그 계획으로 지표를 찾는다
+    plan: 이미 확정한 계획이 있으면 그 계획의 지표를 찾는다.
 
     /search와 같은 검색 흐름(app/agent/graph.py)을 사용한다.
     새 질문이면 계획이 질문을 지표로 나누고, 지표가 여럿이면 지표마다 찾은 표를
@@ -464,7 +464,7 @@ def build_handoff(
             "out_of_scope": outside,
             # 계획은 범위 밖으로 봤지만 표 찾기 검토가 맞는 표를 골라 버린 것 (plan_outside)
             **({"scope_overruled": overruled} if overruled else {}),
-            # 재계획(agent/replan.py)이 내는 칸: which_larger의 pair, sum의 over, rank의 within·axis
+            # which_larger의 pair, sum의 over, rank의 within·axis
             **{
                 k: combine.get(k)
                 for k in ("pair", "over", "within", "axis", "scale", "by_change")

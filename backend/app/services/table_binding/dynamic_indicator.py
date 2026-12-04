@@ -255,7 +255,6 @@ class Plan:
     # multi 가 한 분류를 빠짐없이 나눈 칸들일 때(구성비) 그 합계 칸
     share_total: str | None = None
     # 칸을 정하지 못해 합계로 둔 분류: 분류 번호 → 질문에 걸린 (코드, 이름)들 (묻지 않음)
-    # 답 판정이 거절하면 후보를 하나씩 다시 계산한다 (ask_session._repick_compute)
     settled: dict[int, list[tuple[str, str]]] = field(default_factory=dict)
 
 
@@ -1528,7 +1527,6 @@ def _settle(plan: Plan, d: Dim, codes: list[str], tbl_nm: str, household_table) 
     plan.settled[d.no] = [(c, d.codes[c]) for c in codes]
     if total is None:
         # 합계 칸이 없어도 표를 버리지 않는다: 첫 후보로 답하고 후보를 남겨 판정이
-        # 거절하면 repick 이 나머지 후보를 하나씩 계산한다
         plan.pick[d.no] = codes[0]
         plan.defaults.append(
             f"{d.name}: {d.codes[codes[0]]} (질문의 '{names}' 중 하나를 정하지 못해 첫 후보)"
@@ -3981,24 +3979,11 @@ def answered_scope(h: dict) -> dict:
 
 
 async def compute_from_handoff(
-    question: str, parsed: dict, found: dict, trace: dict, repick: dict | None = None
+    question: str, parsed: dict, found: dict, trace: dict
 ) -> dict | None:
-    """꾸러미(표 찾기 결과)로 계산한 답. 못 하면 None.
-
-    repick: 판정 고리의 '같은 표에서 칸 다시' {"entry": 후보 표 하나, "hint": 판정 지적,
-    "llm": recell 을 불러도 되나, "same": 결과가 앞 답과 같은 값인가(선택)}.
-    주면 그 표 하나만, 규칙 칸 고르기 없이 칸 잇기 → recell 순서로 계산한다
-    (_compute_target 의 repick_one). recell 은 표 경로의 질문당 상한(_recell_budget)을 쓰지 않는다:
-    판정 고리 몫은 repick 한 번에 1회 (docs/agent_redesign_2026-11-26.md 2-2)"""
+    """검색에서 선택한 표와 항목으로 계산한다."""
     progress.now(progress.COMPUTE)
     spouse_not_sex(parsed, (found.get("handoff") or {}).get("understanding") or {})
-    if repick is not None:
-        trace.setdefault("dynamic", [])
-        h = found.get("handoff") or {}
-        entry = {"checks": {}, **repick["entry"], "picked": True}
-        target = {"candidates": [entry]}
-        one = {**found, "handoff": {**h, "status": "ok", "targets": [target]}}
-        return await _compute_target(question, parsed, one, target, trace, repick=repick)
     h = found.get("handoff")
     if not h:
         return await answer(question, parsed, found, trace)
@@ -4114,7 +4099,6 @@ async def _compute_target(
     target: dict,
     trace: dict,
     multi: bool = False,
-    repick: dict | None = None,
 ) -> dict | None:
     h = found["handoff"]
     trace.setdefault("dynamic", [])
@@ -4261,7 +4245,7 @@ async def _compute_target(
 
     async def first_option(entry, q_used, sub, slots, notice, ask: Ask, by: str):
         """칸을 못 골랐을 때 되묻지 않는다: 첫 후보 칸으로 답하고 후보를 settled 에
-        남긴다. 판정이 거절하면 repick(ask_session._repick_compute)이 나머지 후보를 하나씩 계산한다.
+        남긴다.
         표를 건너뛰면 정답 표를 두고 떠나는 것이라 그렇게도 하지 않는다"""
         if slots.get("table_chosen"):
             # 통계표를 찾던 질문이다: 아무 칸 값이나 내지 않고 고른 표를 안내한다
@@ -4564,101 +4548,6 @@ async def _compute_target(
                             outs[k] = (got[0], got[1], sub)
                         break
         return outs
-
-    async def repick_one(entry: dict) -> dict | None:
-        """판정 고리 repick: 이 표 하나에서 칸만 다시 고른 답. 칸 잇기가 앞 답과 다른 칸으로
-        계산하면 그 답, 아니면(못 이음 · 같은 칸 · 값 없음) 판정 지적을 넘겨 recell 1회.
-        규칙 칸 고르기는 건너뛴다: 앞 답이 규칙으로 고른 칸이 틀렸다고 판정됐다"""
-        from app.core.config import get_settings
-        from app.services.table_binding import binding, recell
-
-        hint = repick.get("hint") or {}
-        wrong = str(hint.get("wrong") or "")
-        record: dict = {"tbl_id": entry["tbl_id"]}
-        trace["repick"] = record
-        sub: dict = {"dynamic": []}
-        slots, notice = context(entry)
-
-        def fresh(res, by: str) -> bool:
-            last = sub["dynamic"][-1] if sub["dynamic"] else {}
-            if not is_ok(res) or not has_values(res.get("result") or {}):
-                record[by] = (res or {}).get("status") or last.get("skip") or "못 함"
-                return False
-            if wrong and (cells := last.get("cells")):
-                if cells == wrong:
-                    record[by] = "앞 답과 같은 칸"
-                    return False
-            elif (same := repick.get("same")) and same(res.get("result")):
-                record[by] = "앞 답과 같은 값"  # 칸 기록이 없을 때만 값으로 견준다
-                return False
-            record[by] = "ok"
-            return True
-
-        try:
-            try:
-                b = await run_in_threadpool(binding.bind, entry["tbl_id"], question, q, slots, {})
-            except StatsTableMissing:
-                # 큰 표는 첫 계산 때 칸만 받았고 그 범위가 끝났다: 한 번 받아 온 뒤 다시 잇는다
-                await _try(
-                    entry["tbl_id"], entry.get("org_id"), question, q, sub, {}, slots, notice, sem
-                )
-                b = await run_in_threadpool(binding.bind, entry["tbl_id"], question, q, slots, {})
-            plan = await run_in_threadpool(binding.retry_plan, b, question, q)
-        except Exception:
-            logger.exception("repick 칸 잇기 실패: %s", entry["tbl_id"])
-            record["binding"] = "잇기 실패"
-            return None
-        record["bound"] = b.status
-        if plan is not None:
-            res, _ = await run_binding(entry, plan, q, sub, slots, notice, "repick")
-            if fresh(res, "binding"):
-                merge(sub)
-                return res
-        else:
-            record["binding"] = f"다시 계산할 칸 없음 ({b.status})"
-
-        def ask_or_none() -> dict | None:
-            """칸을 다시 고르지 못했다: 못 이은 조건이 모두 칸 고르기면 되묻기 (판정 고리가
-            다른 행동도 실패하면 이 되묻기를 낸다. 고리 끝 경우 3), 아니면 None"""
-            merge(sub)
-            ask = binding.ask_of(b, unsaid=True)
-            if ask is None:
-                return None
-            record["ask"] = ask.dim_name
-            name = entry.get("tbl_nm") or entry["tbl_id"]
-            return ask_answer(question, q, entry["tbl_id"], name, ask)
-
-        if not repick.get("llm", True) or not get_settings().binding_recell:
-            record["recell"] = "LLM 상한" if not repick.get("llm", True) else "꺼짐"
-            return ask_or_none()
-        step: dict = {}
-        record["recell_log"] = step
-        try:
-            fixed = await recell.fix(question, entry.get("tbl_nm"), b, u.get("topic"), step, hint)
-            plan = None
-            if fixed is not None:
-                plan = await run_in_threadpool(binding.retry_plan, fixed.binding, question, q, True)
-        except Exception:
-            logger.exception("repick recell 실패: %s", entry["tbl_id"])
-            record["recell"] = "오류"
-            return ask_or_none()
-        if plan is None:
-            record["recell"] = "뜻으로도 잇지 못함"
-            return ask_or_none()
-        notice = ". ".join(n for n in (notice, fixed.notice) if n) or None
-        res, _ = await run_binding(entry, plan, q, sub, slots, notice, "repick+recell")
-        res = _mark_broader(res, fixed.broad)
-        merge(sub)
-        return res if fresh(res, "recell") else None
-
-    if repick is not None:
-        entry = entries[0]
-        trace["handoff"]["tried"] = 1
-        with partial_table.shared_tables():
-            res = await repick_one(entry)
-        if is_ok(res):
-            trace["handoff"]["used"] = {"tbl_id": entry["tbl_id"], "kind": "repick"}
-        return res
 
     outcomes = await run_round(list(range(len(entries))), picked_exact)
     if picked_exact and not any(is_ok(res) or ask is not None for res, ask, _ in outcomes):

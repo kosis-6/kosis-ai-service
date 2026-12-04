@@ -291,13 +291,12 @@ class Getter:
         return r
 
     def _keep_time_notes(self, r: dict) -> None:
-        """'가장 최근 연간 자료인 2025년 기준으로 답했습니다' 같은 시점 안내를 복합 답에 옮긴다.
-        없으면 판정이 "올해(월별) 값이 아니라 지난해 값"이라고 건다"""
-        from app.services.review import answer_judge
+        """실제로 쓴 자료의 시점 안내를 복합 답에 옮긴다."""
+        from app.services.presentation import result_description
 
         for n in r.get("notes") or []:
             n = str(n)
-            if any(k in n for k in answer_judge.DATA_TIME_NOTE) and n not in self.time_notes:
+            if any(k in n for k in result_description.DATA_TIME_NOTE) and n not in self.time_notes:
                 self.time_notes.append(n)
 
     async def _values(self, ind: int, years: list[str], sex: str | None, name: str) -> Table:

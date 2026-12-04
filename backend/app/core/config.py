@@ -24,11 +24,6 @@ class Settings(BaseSettings):
     question_cache: bool = True
     plan_cache: bool = False
     understand_merged: Literal["off", "gemma"] = "off"
-    # 기존 Gemma 답 판정·재계산 경로. 비교 평가에만 ANSWER_JUDGE=true 로 켠다.
-    # GEMMA_BASE_URL 이 없으면 판정하지 않는다.
-    answer_judge: bool = False
-    # 값이 없는 실패를 재시도하는 기존 경로. 비교 평가에만 AGENT_ON_FAILURE=true 로 켠다.
-    agent_on_failure: bool = False
     # 표 경로 지표 이름: 칸 이름을 이어 붙인 이름이 뜻이 어긋나기 쉬우면 HCX-DASH-002 가 다시
     # 짓는다 (app/services/table_binding/cell_name.py, 11/30 시험). 끄면 규칙 이름만
     cell_name_llm: bool = False
@@ -41,14 +36,6 @@ class Settings(BaseSettings):
     # 말이고 답의 지표는 시스템 이름이라, 끄면 규칙이 못 잡는 말을 빠진 대상으로 세어 다른 표 값을
     # 덧붙인다. Gemma 를 못 쓰면 묻지 않는다 (ASKED_SAME_LLM=false 로 끔)
     asked_same_llm: bool = True
-    # 답 판정 입력에 "고른 항목이 그 표의 합계 칸일 때 같은 축의 다른 칸 이름"을 더한다. 판정은 고른
-    # 칸 이름만 봐서, 조건을 버린 전체 값('가구-계')을 표 제목만 보고 통과시켰다
-    # (JUDGE_SIBLING_CELLS)
-    judge_sibling_cells: bool = True
-    # 답 판정 입력에 "표에서 바로 계산한 답이 쓴 통계표의 집계 대상(통계표 주석)"을 더한다. 판정은
-    # 표 이름만 봐서, 질문의 기준('90일 초과')과 표의 기준('1년 초과')이 다른 답을 통과시켰다
-    # (JUDGE_TABLE_SCOPE)
-    judge_table_scope: bool = True
     # 이어 묻는 말 판단을 LLM이 먼저: 직전 질문 · 조건 · 답을 주고
     # followup / new / unclear 와 혼자 서는 완전한 질문 한 문장을 받아 새 질문 경로에 넣는다.
     # 되묻기 답과 차트·요약 같은 표시 요청은 코드가 처리한다. 복원 모델이 없거나 실패하면

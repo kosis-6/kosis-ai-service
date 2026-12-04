@@ -5,8 +5,7 @@ import pytest
 from app.services import qa
 from app.services.ask import ask_session as s
 from app.services.ask import conditions as ask_conditions
-from app.services.presentation import charts
-from app.services.review import answer_judge
+from app.services.presentation import charts, result_description
 
 pytestmark = pytest.mark.needs_data
 
@@ -52,7 +51,7 @@ def test_age_bands_say_which_region_and_year_they_show() -> None:
         ):
             result = qa.compute({**q, "by": by, **more})
             assert "지역 하나 · 한 해씩 보입니다 (서울특별시 2024년)" in qa.render(result)
-            assert "조건 누락 · 기간 오류 아님" in answer_judge.describe(result)
+            assert "조건 누락 · 기간 오류 아님" in result_description.describe(result)
 
 
 def test_an_age_after_age_bands_asks_that_age() -> None:

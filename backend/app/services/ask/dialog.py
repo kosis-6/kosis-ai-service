@@ -226,39 +226,3 @@ async def owned_session(session_id: str, user_id: int | None) -> tuple[str, dict
 
 def owned_result(result: dict, user_id: int | None) -> dict:
     return {**result, "slots": {**result["slots"], OWNER_KEY: user_id}}
-
-
-async def handle(
-    question: str,
-    session_id: str,
-    selections: dict[str, Any] | None = None,
-    trace: dict[str, Any] | None = None,
-    user_id: int | None = None,
-) -> dict[str, Any]:
-    session_id, state = await owned_session(session_id, user_id)
-    if trace is not None:
-        trace["search_session_id"] = session_id
-    result = None
-    turns = 0
-    if state and state["status"] in ("clarify", "ambiguous"):
-        dense = None
-        if state["status"] == "ambiguous":
-            dense = await search.dense_scores(state["slots"]["question"])
-        result = follow_up(await search.load_tables(), state, question, selections, dense)
-        if result is not None:
-            turns = state["clarify_turns"] + 1
-            if trace is not None:
-                trace["follow_up"] = True
-    if result is None:
-        result = await search.search(question, trace)
-        if state and state["status"] in ("clarify", "ambiguous") and result["status"] in REJECTED:
-            retry = await search.search(f"{state['slots']['question']} {question}", trace)
-            if retry["status"] not in REJECTED:
-                result = retry
-                turns = state["clarify_turns"] + 1
-                if trace is not None:
-                    trace["follow_up_merged"] = True
-    waiting = result["status"] in ("clarify", "ambiguous")
-    await save_state(session_id, owned_result(result, user_id), turns if waiting else 0)
-    result["turn"] = turns
-    return result

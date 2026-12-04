@@ -382,7 +382,24 @@ def test_adapter_scores_match_reference() -> None:
     assert vs.scores(base, base[1])[1] > 0.999
 
 
-def test_clear_first_table_skips_llm_review_without_answer_judge(monkeypatch) -> None:
+def test_sure_first_needs_all_checks_and_a_clear_gap() -> None:
+    from app.services.retrieval import llm_pick
+
+    tables = [{"tbl_id": "A", "family_id": "FA"}, {"tbl_id": "B", "family_id": "FB"}]
+    first = {"tbl_id": "A", "score": 0.8, "checks": {"year": True}}
+    second = {"tbl_id": "B", "score": 0.5, "checks": {}}
+    result = {"status": "ok", "table": tables[0], "candidates": [first, second]}
+    assert llm_pick.sure_first(result, tables)
+    assert not llm_pick.sure_first({**result, "status": "partial_match"}, tables)
+    assert not llm_pick.sure_first({**result, "table": tables[1]}, tables)
+    second["score"] = 0.7
+    assert not llm_pick.sure_first(result, tables)
+    assert llm_pick.sure_first(result, tables[:1])
+    first["checks"]["sex"] = False
+    assert not llm_pick.sure_first(result, tables[:1])
+
+
+def test_clear_first_table_skips_llm_review(monkeypatch) -> None:
     import asyncio
 
     from app.services.retrieval import llm_pick

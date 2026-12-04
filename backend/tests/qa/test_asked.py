@@ -344,17 +344,11 @@ def test_also_asked_word_is_matched_to_an_out_of_scope_target():
     )
 
 
-def test_judge_sees_and_passes_the_disclosed_left_out_indicator():
-    from app.services.ask import ask_session
-    from app.services.review import answer_judge
+def test_description_includes_the_disclosed_left_out_indicator():
+    from app.services.presentation import result_description
 
     result = {"status": "ok", "indicator": "출생아 수", "value": 1, "left_out": ["난임 시술 건수"]}
-    assert "함께 물었지만 뺀 지표: '난임 시술 건수'" in answer_judge.describe(result)
-    res = {"result": result}
-    assert ask_session._disclosed_left_out(
-        res, {"reason": "조건이 빠짐", "missing": "난임 시술 건수"}
-    )
-    assert not ask_session._disclosed_left_out(res, {"reason": "조건이 빠짐", "missing": "성별"})
+    assert "함께 물었지만 뺀 지표: '난임 시술 건수'" in result_description.describe(result)
 
 
 def _one(name, value, cell=None):

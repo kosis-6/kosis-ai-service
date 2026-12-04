@@ -295,18 +295,15 @@ def test_split_answer_with_one_changed_part_keeps_its_own_lead() -> None:
     assert sb.common_change(split) is None  # 한 값만 바꿨으면 답 전체의 대안이 아니다
 
 
-def test_judge_sees_the_shared_change_of_a_split_answer() -> None:
-    from app.services.ask import ask_session
-    from app.services.review import answer_judge
+def test_description_includes_the_shared_change_of_a_split_answer() -> None:
+    from app.services.presentation import result_description
 
     split = {
         "status": "ok",
         "split_by": "indicator",
         "split": [_part("총인구", CC), _part("세대수", dict(CC))],
     }
-    assert "바꾼 조건: 연도 1980년 → 2012년" in answer_judge.describe(split, {})
-    res = {"result": split}
-    assert ask_session._disclosed_change(res, {"reason": "기간이 다름"})
+    assert "바꾼 조건: 연도 1980년 → 2012년" in result_description.describe(split, {})
 
 
 # ---- 생활권 이름과 같은 이름의 동 (11/29 PR 검토 #268) ---------------------------------------

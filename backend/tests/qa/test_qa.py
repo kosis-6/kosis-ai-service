@@ -1134,8 +1134,8 @@ def test_movement_routes_both_directions_are_compared(monkeypatch) -> None:
 def test_which_larger_verdict_carries_the_line_for_the_judge() -> None:
     """사전 경로의 남녀 비교도 판정 요약에 '큰 쪽 판정' 문장을 넘긴다 (없으면 '(None)'으로 보여
     판정이 '계산이 빠짐'으로 막았다)"""
+    from app.services.presentation import result_description
     from app.services.qa import figures
-    from app.services.review import answer_judge
 
     part = {"status": "ok", "indicator": "미혼 인구", "unit": "명", "year": 2010, "region": "전국"}
     result = {
@@ -1144,8 +1144,8 @@ def test_which_larger_verdict_carries_the_line_for_the_judge() -> None:
     }
     out = figures._with_larger(result, {"asked": {"which_larger": True}})
     assert out["verdict"]["line"] == out["lead"]
-    assert "(None)" not in (answer_judge.describe(out) or "")
-    assert out["lead"] in (answer_judge.describe(out) or "")
+    assert "(None)" not in (result_description.describe(out) or "")
+    assert out["lead"] in (result_description.describe(out) or "")
 
 
 def test_sources_show_both_tables_when_each_sex_has_its_own() -> None:

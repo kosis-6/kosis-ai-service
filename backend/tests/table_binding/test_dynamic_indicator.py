@@ -753,8 +753,7 @@ def test_list_shows_every_cell_and_drops_empty_same_name() -> None:
 
 def test_spouse_question_on_one_side_table_says_which_side() -> None:
     # 11/30 S-40: '외국인 배우자'를 물었는데 아내 표로만 답했다 → 첫 줄에 밝히고 바꾼 조건으로
-    from app.services.ask import ask_session
-    from app.services.review import answer_judge
+    from app.services.presentation import result_description
 
     s = d._spouse_side("외국인 배우자 국적별 이혼 통계", "외국인 아내의 국적별")
     assert s is not None and s["name"] == "배우자" and s["to"] == "외국인 아내"
@@ -767,9 +766,7 @@ def test_spouse_question_on_one_side_table_says_which_side() -> None:
     assert d._spouse_side("배우자 국적별 이혼", "국적별") is None
     s.pop("lead")
     res = {"result": {"status": "ok", "indicator": "이혼", "changed_condition": s}}
-    assert "바꾼 조건: 배우자" in answer_judge.describe(res["result"])
-    assert ask_session._disclosed_change(res, {"reason": "조건이 빠짐"})
-    assert not ask_session._disclosed_change(res, {"reason": "계산이 빠짐"})
+    assert "바꾼 조건: 배우자" in result_description.describe(res["result"])
 
 
 @pytest.mark.usefixtures("commute")
@@ -999,23 +996,23 @@ def test_rank_within_classification_skips_totals() -> None:
 @pytest.mark.usefixtures("commute")
 def test_judge_summary_says_which_parts_calculation(question, over, shape) -> None:
     """구분 합 · 비교 · 순위 답을 판정이 '구분별 값'으로 보지 않는다 (11/27 거짓 거절 10건)"""
-    from app.services.review import answer_judge
+    from app.services.presentation import result_description
 
     res = answer_for(question, **over)
-    text = answer_judge.describe(res["result"], res["parsed"])
+    text = result_description.describe(res["result"], res["parsed"])
     assert shape in text and "형태: 구분별 값" not in text
 
 
 @pytest.mark.usefixtures("commute")
 def test_sum_over_years_shows_the_period_not_one_year() -> None:
-    from app.services.review import answer_judge
+    from app.services.presentation import result_description
 
     res = answer_for(
         "2005~2010년 걸어서나 자전거로 출퇴근 통학한 사람은 모두 몇 명이야?",
         start_year=2005,
         end_year=2010,
     )
-    text = answer_judge.describe(res["result"], res["parsed"])
+    text = result_description.describe(res["result"], res["parsed"])
     assert "기간: 2005~2010년의 값을 모두 더함" in text and "연도: 2010년" not in text
 
 

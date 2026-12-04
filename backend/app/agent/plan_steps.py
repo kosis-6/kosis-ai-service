@@ -100,7 +100,7 @@ ANSWER_SCHEMA: dict[str, Any] = {
 
 
 def schema(base: dict[str, Any]) -> dict[str, Any]:
-    """계획 스키마(prompts.plan.SCHEMA · replan.SCHEMA)에 steps · answer 를 더한다"""
+    """계획 스키마에 steps와 answer를 더한다."""
     s = copy.deepcopy(base)
     s["properties"]["steps"] = {"type": "array", "items": STEP_SCHEMA, "maxItems": pe.MAX_STEPS}
     s["properties"]["answer"] = ANSWER_SCHEMA

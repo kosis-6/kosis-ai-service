@@ -305,11 +305,11 @@ async def _same_llm(text: str) -> dict[str, Any] | None:
 
 def _answer_text(part: dict[str, Any], parsed: dict[str, Any]) -> str:
     """뜻을 물을 때 보여 줄 답의 내용. 지표 이름만 보여 주면 조건이 실린 답('총인구' 이름의
-    65세 이상 값)을 다른 것으로 본다: 판정에 보여 주는 요약(지표 · 계산 · 연령 · 성별 · 지역 ·
+    65세 이상 값)을 다른 것으로 본다: 답의 요약(지표 · 계산 · 연령 · 성별 · 지역 ·
     연도)을 그대로 쓰고, 사전 지표면 정의를 붙인다"""
-    from app.services.review import answer_judge
+    from app.services.presentation import result_description
 
-    text = answer_judge._part(part, parsed.get("top"))
+    text = result_description._part(part, parsed.get("top"))
     spec = indicators.spec(str(part.get("indicator") or "")) or {}
     if definition := spec.get("definition") or spec.get("desc"):
         text += f" / 정의: {definition}"

@@ -1,6 +1,8 @@
 import pytest
 
+from app.agent import graph
 from app.services.ask import dialog as dl
+from app.services.retrieval import llm_pick
 from app.services.retrieval import search as se
 from app.services.retrieval import slots as sl
 from tests.retrieval.test_search import _naturalized, _t
@@ -86,7 +88,8 @@ def test_handle_retries_rejected_answer_with_previous_question(monkeypatch) -> N
              "clarify_turns": 0}  # fmt: skip
     asked: list[str] = []
 
-    async def fake_search(question, trace=None, allow_clarify=True):
+    def fake_find(tables, slots, **kwargs):
+        question = slots["question"]
         asked.append(question)
         status = "out_of_scope" if question == "초혼" else "ambiguous"
         return {"status": status, "slots": sl.empty_slots(question)}
@@ -105,17 +108,26 @@ def test_handle_retries_rejected_answer_with_previous_question(monkeypatch) -> N
 
     monkeypatch.setattr(dl, "load_state", load_state)
     monkeypatch.setattr(dl, "save_state", save_state)
-    monkeypatch.setattr(dl.search, "search", fake_search)
+
+    async def extract(question, trace=None):
+        return sl.empty_slots(question)
+
+    async def review(question, result, tables, trace):
+        return result
+
+    monkeypatch.setattr(sl, "extract", extract)
+    monkeypatch.setattr(se, "find", fake_find)
+    monkeypatch.setattr(llm_pick, "review", review)
     monkeypatch.setattr(dl.search, "dense_scores", no_dense)
     monkeypatch.setattr(dl.search, "load_tables", no_tables)
 
     trace: dict = {}
-    result = asyncio.run(dl.handle("초혼", "S1", trace=trace))
+    result = asyncio.run(graph.handle("초혼", "S1", trace=trace))
     assert asked == ["초혼", "신혼부부 나이 차이 초혼"]
     assert result["status"] == "ambiguous" and result["turn"] == 1 and trace["follow_up_merged"]
 
     asked.clear()
-    result = asyncio.run(dl.handle("누적 혼인", "S1"))
+    result = asyncio.run(graph.handle("누적 혼인", "S1"))
     assert asked == ["누적 혼인"] and result["turn"] == 0
 
 
