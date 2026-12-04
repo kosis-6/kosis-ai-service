@@ -12,11 +12,11 @@ from sqlalchemy import text
 
 from app.services import charts, figure
 from app.services.observability.log_redaction import mask
+from app.services.reporting.report_overview import DEFAULT_TITLE
 
 TITLE_MAX = 80
 PURPOSE_MAX = 300
 MAX_ITEMS = 8
-DEFAULT_TITLE = "통계 분석 보고서"
 SNAPSHOT_KEYS = (
     "status",
     "answer",
@@ -155,6 +155,7 @@ async def _add(
         raise ReportError(FULL, f"보고서에는 수치를 {MAX_ITEMS}개까지 담을 수 있습니다.")
     await _same_talk(conn, report_id, turn["session_id"])
     snapshot = snapshot_of(turn)
+    chart_view = await _redrawn_view(conn, user_id, turn) or chart_view
     if chart_view and (chart := snapshot.get("chart")) and charts.view_fits(chart, chart_view):
         snapshot["chart"] = {**chart, "view": chart_view}
     await conn.execute(
@@ -170,6 +171,24 @@ async def _add(
         },
     )
     return True
+
+
+async def _redrawn_view(conn, user_id: int, turn: dict) -> str | None:
+    """이 답의 그래프를 뒤에서 말로 다시 그렸으면('원그래프로 보여줘') 마지막에 그린 모양.
+    표로 본 것은 그래프를 빼 달라는 말이 아니다: 값은 보고서의 표에 늘 있다"""
+    if not (turn["response"] or {}).get("chart"):
+        return None
+    return await conn.scalar(
+        text(
+            "select t.response->'chart'->>'view' from app.chat_turns t, app.chat_turns o"
+            " where o.id = :tid and t.session_id = o.session_id and t.user_id = :uid"
+            " and t.id > o.id and t.response->>'request_type' = 'chart'"
+            " and (t.response->'chart') - 'view' = (o.response->'chart') - 'view'"
+            " and t.response->'chart'->>'view' <> 'table'"
+            " order by t.id desc limit 1"
+        ),
+        {"tid": turn["id"], "uid": user_id},
+    )
 
 
 async def _same_talk(conn, report_id: int, session_id: str) -> None:
@@ -201,8 +220,14 @@ async def _full(conn, user_id: int, report_id: int) -> dict:
     if report is None:
         raise ReportError(NOT_FOUND, "보고서가 없습니다.")
     report.pop("user_id", None)
+    report["title"] = _shown_title(report["title"], (report.get("content") or {}).get("title"))
     report["items"] = await _items(conn, report_id)
     return report
+
+
+def _shown_title(title: str, made: str | None) -> str:
+    """사용자가 정한 제목. 정하지 않았으면 만든 보고서가 내용에서 정한 제목"""
+    return made if made and title == DEFAULT_TITLE else title
 
 
 async def create(
@@ -247,14 +272,18 @@ async def listing(user_id: int, limit: int = 30, offset: int = 0) -> dict[str, A
         ).scalar()
         rows = await conn.execute(
             text(
-                "select r.id, r.title, r.status, r.created_at, r.updated_at,"
+                "select r.id, r.title, r.content->>'title' as made_title, r.status,"
+                " r.created_at, r.updated_at,"
                 " (select count(*) from app.report_items i where i.report_id = r.id) as items"
                 " from app.reports r where r.user_id = :uid"
                 " order by r.updated_at desc limit :limit offset :offset"
             ),
             {"uid": user_id, "limit": limit, "offset": offset},
         )
-        return {"total": total, "reports": [dict(r) for r in rows.mappings().all()]}
+        found = [dict(r) for r in rows.mappings().all()]
+        for r in found:
+            r["title"] = _shown_title(r["title"], r.pop("made_title"))
+        return {"total": total, "reports": found}
 
 
 async def detail(user_id: int, report_id: int) -> dict | None:
