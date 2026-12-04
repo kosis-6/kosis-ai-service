@@ -326,3 +326,39 @@ def test_ratio_plan_is_kept_when_a_share_is_asked(question: str, num: str, den: 
     p = _share_plan(num, den)
     assert pl.count_within_whole(question, p) == []
     assert p["combine"]["op"] == "ratio" and len(p["indicators"]) == 2
+
+
+def _by_sex_plan(*spans: str, **combine) -> dict:
+    sexes = {"남성": "남", "여성": "여"}
+    inds = [
+        {"span": x, "search": "성별 기타 외국인", "scope": "in", "role": "measure",
+         "override": {"sex": sexes[x.split()[0]]} if x.split()[0] in sexes else {}}
+        for x in spans
+    ]  # fmt: skip
+    return {"shared": {}, "indicators": inds, "combine": {"op": "none", **combine}}
+
+
+def test_indicator_split_only_by_sex_becomes_one() -> None:
+    q = "2024년 남녀 기타 외국인 수"
+    p = pl.correct(q, _by_sex_plan("남성 기타 외국인", "여성 기타 외국인"))
+    assert [i["span"] for i in p["indicators"]] == ["기타 외국인"]
+    assert p["shared"]["sex"] == "남녀" and not p["indicators"][0]["override"].get("sex")
+
+
+@pytest.mark.parametrize(
+    ("question", "plan"),
+    [
+        ("남녀 유학생과 결혼이민자 수", _by_sex_plan("남성 유학생", "여성 결혼이민자")),
+        ("미혼 남성과 미혼 여성", _by_sex_plan("남성 미혼", "여성 미혼")),
+        ("남녀 기타 외국인 비율", _by_sex_plan("남성 기타 외국인", "여성 기타 외국인", op="ratio")),
+    ],
+)
+def test_different_measures_by_sex_are_not_merged(question, plan) -> None:
+    assert pl.merge_sexes(question, plan) == [] and len(plan["indicators"]) == 2
+
+
+def test_tail_of_a_longer_span_is_not_a_missing_indicator() -> None:
+    p = pl.correct("2024년 기타 외국인 수", _by_sex_plan("기타 외국인"))
+    assert [i["span"] for i in p["indicators"]] == ["기타 외국인"]
+    p = pl.correct("2024년 유학생과 외국인 수", _by_sex_plan("유학생"))
+    assert [i["span"] for i in p["indicators"]] == ["유학생", "외국인 수"]
