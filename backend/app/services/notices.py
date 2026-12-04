@@ -1,7 +1,7 @@
 import re
 from typing import Any
 
-from app.services.search import norm
+from app.services.retrieval.search import norm
 
 MAX_NOTICES = 5
 MAX_SCOPE = 2
