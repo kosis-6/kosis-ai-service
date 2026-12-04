@@ -83,8 +83,25 @@ def _value_kind(r: dict) -> str:
     return "value"
 
 
+def _cells(r: dict) -> tuple[str, Any, list[dict], dict | None] | None:
+    """한 분류의 칸끼리 견준 답(연령대 순위 · 남녀 비교 · 응답 비율): 칸마다 한 줄.
+    답의 대표 값은 1위 칸의 값이나 두 칸의 차이라, 그대로 두면 지표 전체의 값처럼 읽힌다"""
+    op = r.get("parts_op") or {}
+    cells = [c for c in r["categories"] if c.get("value") is not None]
+    if len(cells) < 2 or any("values" in c for c in r["categories"]):
+        return None
+    if op["op"] != "rank":
+        return "compare", None, [{"label": c["label"], "value": c["value"]} for c in cells], None
+    kept = [c for c in cells if c["label"] in (op.get("ranked") or [x["label"] for x in cells])]
+    kept.sort(key=lambda c: c["value"] if op.get("low") else -c["value"])
+    rows = [{"label": c["label"], "value": c["value"], "rank": i} for i, c in enumerate(kept, 1)]
+    return "ranking", None, rows, None
+
+
 def _shape(r: dict) -> tuple[str, Any, list[dict], dict | None] | None:
     """(kind, 대표 값, rows, change). 모르는 모양이면 None"""
+    if r.get("categories") and (r.get("parts_op") or {}).get("op") in ("rank", "list", "compare"):
+        return _cells(r)
     if r.get("series"):
         rows = [{"label": f"{s['year']}년", "value": s.get("value")} for s in r["series"]]
         return "series", rows[-1]["value"], rows, r.get("change")
@@ -207,7 +224,9 @@ def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
         unit = "%"
     period = _when(r)
     if kind == "series" and rows:
-        period = f"{rows[0]['label']}~{rows[-1]['label']}"
+        first, last = rows[0]["label"], rows[-1]["label"]
+        plain = all(re.fullmatch(r"\d{4}년", label) for label in (first, last))
+        period = f"{first[:-1] if plain else first}~{last}"
     sex = r.get("sex")
     conditions = {
         "region": _region(r, rows),
@@ -233,6 +252,8 @@ def figure_of(result: dict | None, parsed: dict | None = None) -> dict | None:
         "rows": rows,
         "change": change,
         "tbl_ids": list(dict.fromkeys(tbl_ids)),
+        # 줄이 지역이 아니라 표의 칸일 때 그 분류 ('연령대' · '국적')
+        **({"axis": axis} if (axis := (r.get("parts_op") or {}).get("axis")) and rows else {}),
     }
 
 
@@ -285,6 +306,8 @@ def _judge_ok(res: dict) -> bool:
     if not record:  # 판정을 끈 경우 · 판정 대상이 아닌 답
         return True
     if record.get("replaced"):  # 다시 계산한 답이 판정을 통과해 처음 답을 바꿨다
+        return True
+    if record.get("overruled"):  # 판정이 건 까닭이 틀렸음을 코드가 확인했다
         return True
     first = record.get("first") or {}
     return first.get("verdict") == "ok"
