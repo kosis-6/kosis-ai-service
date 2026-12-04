@@ -6,9 +6,10 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
-from app.services import search, timeref
-from app.services.log_retention import KEEP_DAYS
-from app.services.search import norm
+from app.services import timeref
+from app.services.observability.log_retention import KEEP_DAYS
+from app.services.retrieval import search
+from app.services.retrieval.search import norm
 
 MAX_CLARIFY_TURNS = 2
 REJECTED = ("out_of_scope", "not_statistics")
