@@ -156,3 +156,42 @@ def test_table_band_mismatch_tries_the_nearest_band() -> None:
     assert dynamic_indicator._band_mismatch_swap({"ages": [[23, 27]]}, {"status": "ok"}) is None
     same = {**res, "result": {**res["result"], "available_band_ranges": [[23, 27]]}}
     assert dynamic_indicator._band_mismatch_swap({"ages": [[23, 27]]}, same) is None
+
+
+def _found_without_the_year(**over) -> dict:
+    first = {
+        "tbl_nm": "한국국적을 취득한 자-혼인 귀화자(계)",
+        "period": "2007~2015",
+        "checks": {"target": True, "year": False},
+        **over,
+    }
+    return {
+        "status": "partial_match",
+        "answer": "표 안내",
+        "recommendations": [first],
+        "handoff": {"understanding": {"conditions": {"year": 2022}}},
+    }
+
+
+def test_guide_says_which_years_the_asked_statistics_has() -> None:
+    expected = (
+        "'한국국적을 취득한 자-혼인 귀화자(계)' 통계는 2007~2015년 자료만 있어 "
+        "2022년 값은 없습니다."
+    )
+    found = _found_without_the_year()
+    assert table_guide.year_missing(found) == expected
+    refused = {"parsed": {"gate_reasons": ["다른 칸으로 낸 사전 값"]}}
+    assert table_guide.tables_answer(found, refused)["answer"].startswith(expected)
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"checks": {"target": True, "year": True}},
+        {"checks": {"target": True, "year": False, "sex": False}},  # 해 말고도 맞지 않는다
+        {"checks": {"year": False}},  # 물은 대상의 표인지 모른다
+        {"period": None},
+    ],
+)
+def test_guide_does_not_blame_the_year_for_other_reasons(over) -> None:
+    assert table_guide.year_missing(_found_without_the_year(**over)) is None
