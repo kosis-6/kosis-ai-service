@@ -1,8 +1,8 @@
 import pytest
 
 from app.services import dialog as dl
-from app.services import search as se
-from app.services import slots as sl
+from app.services.retrieval import search as se
+from app.services.retrieval import slots as sl
 from tests.test_search import _naturalized, _t
 
 ASKED = [
