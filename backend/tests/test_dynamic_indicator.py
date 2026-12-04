@@ -2,7 +2,8 @@ import asyncio
 
 import pytest
 
-from app.services import cell_pick, indicators, lookup, qa, search
+from app.schemas.ask import Chart
+from app.services import cell_pick, charts, indicators, lookup, qa, search
 from app.services import dynamic_indicator as d
 from app.services import slots as search_slots
 
@@ -4366,7 +4367,7 @@ def test_table_area_is_only_a_target_made_of_regions(monkeypatch, target, area) 
         return {"status": "ok", "kind": kind} if kind else {"status": "unknown_region"}
 
     monkeypatch.setattr(indicators, "resolve_region", resolve)
-    assert d.table_area(target) == area
+    assert search.table_area(target) == area
 
 
 def test_total_row_of_an_area_table_is_not_called_the_whole_country() -> None:
@@ -4404,17 +4405,231 @@ def test_chosen_table_answers_with_its_total_when_no_word_names_a_cell(
     assert spec["sources"][0]["filters"] == {"c2_id": "T"}
 
 
-def test_chosen_table_without_a_total_is_not_answered_by_any_cell(fake_table, monkeypatch) -> None:
-    used = [
-        d.Dim(0, "항목", {"T1": "비율"}),
-        d.Dim(1, "이용 여부", {"0": "사례수", "1": "이용함", "2": "이용 안 함"}),
+SURVEY = [
+    d.Dim(0, "항목", {"T1": "비율"}),
+    d.Dim(
+        1, "특성별", {"00": "전체", "01": "남성", "02": "여성", "08": "입소 시설", "03": "사할린"}
+    ),
+    d.Dim(2, "이용 여부", {"0": "사례수", "1": "이용한 적 있음", "2": "이용한 적 없음"}),
+]
+SURVEY_NAME = "기관 및 시설 이용 여부 - 보건소"
+
+
+@pytest.fixture
+def survey(fake_table, monkeypatch) -> dict:
+    fake_table["tables"]["USE"] = (SURVEY, None, "전국")
+
+    def unit(tbl_id, item, cells=None):
+        return ("명", True) if (cells or {}).get(2) == ["0"] else ("%", False)
+
+    monkeypatch.setattr(d, "_unit", unit)
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": SURVEY_NAME})
+    monkeypatch.setattr(indicators, "_survey_of", lambda tbl_id: "사할린동포실태조사")
+    return {**BASE, "indicator": "", "term": "", "regions": []}
+
+
+def _survey_spec(parsed: dict, question: str = "통계 찾아줘", **slots) -> dict:
+    spec, why = d.build("USE", question, parsed, slots={"table_chosen": True, **slots})
+    assert spec is not None, why
+    return spec
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "통계 찾아줘",
+        "기관 및 시설 이용 여부 통계 찾아줘",  # 표 이름의 '시설'은 '입소 시설' 칸이 아니다
+        "사할린동포 시설 이용 여부 알려줘",  # 조사 이름의 '사할린동포'는 '사할린' 칸이 아니다
+    ],
+)
+def test_chosen_survey_is_answered_with_every_answer_share(survey, question) -> None:
+    spec = _survey_spec(survey, question)
+    op = spec["parts_op"]
+    assert spec["name"] == SURVEY_NAME
+    assert op["op"] == "list" and op["labels"] == ["이용한 적 있음", "이용한 적 없음"]
+    assert op["others"] == [["0", "사례수", "명"]]
+    assert spec["sources"][0]["by_sex"]["계"] == {"filters": {"c1_id": "00"}}
+
+
+def test_survey_is_answered_only_for_a_chosen_or_fully_named_table(survey) -> None:
+    assert d.build("USE", "시설 이용 통계", survey)[0] is None
+    spec, why = d.build("USE", "2025년 기관 및 시설 이용 여부 - 보건소", survey)
+    assert spec is not None and spec["parts_op"]["survey"], why
+
+
+def test_survey_with_a_named_answer_is_not_listed(survey) -> None:
+    spec = d.build("USE", "이용한 적 없음 통계", survey, slots={"table_chosen": True})[0]
+    assert not (spec or {}).get("parts_op")
+
+
+SHARES = {"계": {"1": 80.0, "2": 17.2, "0": 2434}, "남": {"1": 78.3, "2": 18.4, "0": 830}}
+SHARES["여"] = {"1": 80.9, "2": 16.5, "0": 1604}
+
+
+def _survey_values(monkeypatch) -> None:
+    def value(spec, region, year, sex="계", ages=None):
+        code = spec["sources"][0]["filters"]["c2_id"]
+        return {
+            "status": "ok", "value": SHARES[sex][code], "unit": spec["unit"], "year": year,
+            "region": "전국", "source": "재외동포청", "basis": "공표 값", "tbl_id": "USE",
+            "url": "u",
+        }  # fmt: skip
+
+    monkeypatch.setattr(lookup, "value", value)
+    monkeypatch.setattr(lookup, "_years", lambda src: (2025, 2025))
+
+
+def test_survey_answer_shows_shares_and_the_number_of_cases(survey, monkeypatch) -> None:
+    _survey_values(monkeypatch)
+    res = d.parts_answer({**survey, "year": 2025}, _survey_spec(survey), "통계 찾아줘")
+    lines = res["answer"].splitlines()
+    assert lines[0].endswith("응답 비율이 가장 높은 것은 '이용한 적 있음'(80%)입니다.")
+    assert lines[2:5] == ["- 이용한 적 있음: 80%", "- 이용한 적 없음: 17.2%", "- 사례수: 2,434명"]
+    chart = charts.build(res["result"])
+    assert chart["unit"] == "%" and [r["value"] for r in chart["rows"]] == [80.0, 17.2]
+
+
+@pytest.mark.parametrize(("question", "split"), [("남녀 비교해줘", False), ("나눠서 보여줘", True)])
+def test_survey_answer_puts_both_sexes_side_by_side(survey, monkeypatch, question, split) -> None:
+    _survey_values(monkeypatch)
+    parsed = {**survey, "year": 2025, "split_sex": split}
+    res = d.parts_answer(parsed, _survey_spec(survey), question)
+    assert "- 이용한 적 있음: 남성 78.3%, 여성 80.9%" in res["answer"]
+    assert "- 사례수: 남성 830명, 여성 1,604명" in res["answer"]
+    chart = charts.build(res["result"])
+    assert chart["type"] == "group" and chart["series"] == ["남성", "여성"]
+    assert chart["rows"][0]["values"] == [78.3, 80.9]
+    Chart(**chart)
+
+
+def test_long_survey_lists_only_the_largest_answers(survey, fake_table, monkeypatch) -> None:
+    cells = {"0": "사례수", **{str(i): f"바라는 점 {i}" for i in range(1, 31)}}
+    fake_table["tables"]["USE"] = ([*SURVEY[:2], d.Dim(2, "바라는 점", cells)], None, "전국")
+    _survey_values(monkeypatch)
+    monkeypatch.setitem(SHARES, "계", {"0": 2434, **{str(i): 31.0 - i for i in range(1, 31)}})
+    res = d.parts_answer({**survey, "year": 2025}, _survey_spec(survey), "통계 찾아줘")
+    assert "- 그 밖의 응답 10개" in res["answer"]
+    assert len(res["result"]["categories"]) == 30
+
+
+def test_not_doing_cell_needs_a_question_that_says_so(fake_table, monkeypatch) -> None:
+    commute = [
+        d.Dim(
+            0, "항목", {"T0": "12세 이상 인구-계", "T1": "통근·통학 안함", "T2": "통근·통학함-계"}
+        ),
+        d.Dim(1, "행정구역별", {"00": "전국", "11": "서울특별시"}),
     ]
-    fake_table["tables"]["USE"] = (used, None, "전국")
-    fake_table["units"]["USE"] = ("%", False)
-    monkeypatch.setattr(lookup, "_table", lambda tbl_id: {"tbl_nm": "이용 여부 - 보건소"})
-    parsed = {**BASE, "indicator": "", "term": "", "regions": []}
-    spec, _ = d.build("USE", "통계 찾아줘", parsed, slots={"table_chosen": True})
-    assert spec is None
+    fake_table["tables"]["GO"] = (commute, 1, "시군구")
+    fake_table["units"]["GO"] = ("명", True)
+    title = {"tbl_nm": "통근·통학 유형별 인구(12세 이상)"}
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: title)
+
+    def item(question: str) -> str:
+        spec, why = d.build("GO", question, {**BASE, "indicator": "", "term": ""})
+        assert spec is not None, why
+        return spec["sources"][0]["item_id"]
+
+    assert item("2025년 통근·통학 인구") == "T2"
+    assert item("2025년 통근·통학 안함 인구") == "T1"
+
+
+def test_word_naming_a_cell_of_another_axis_is_not_part_of_an_item_name() -> None:
+    dims = [
+        d.Dim(0, "항목", {"T1": "승용차", "T2": "통근·통학차량"}),
+        d.Dim(1, "통근·통학여부별", {"0": "계", "1": "통근", "2": "통학"}),
+    ]
+    title = "통근·통학별/이용 교통수단별 인구"
+    assert d._text_hits("2025년 통근 인구", dims, set(), title) == {1: ["1"]}
+    assert d._text_hits("2025년 통근·통학차량 인구", dims, set(), title)[0] == ["T2"]
+
+
+def test_table_of_one_region_is_read_for_that_region(monkeypatch) -> None:
+    kinds = {"서울특별시": "시도", "서울": "시도", "경기": "시도"}
+
+    def resolve(name):
+        kind = kinds.get(name)
+        return {"status": "ok", "kind": kind} if kind else {"status": "unknown_region"}
+
+    monkeypatch.setattr(indicators, "resolve_region", resolve)
+    cells = {"11": "서울특별시", "11010": "종로구"}
+    monkeypatch.setattr(d, "schema", lambda t: ([d.Dim(1, "행정구역별", cells)], 1, "시군구"))
+    assert d.only_region("S", "서울특별시") == "서울특별시"
+    assert d.only_region("S", "서울·경기") is None
+    assert d.only_region("S", "유학생") is None
+    whole = {"00": "전국", **cells}
+    monkeypatch.setattr(d, "schema", lambda t: ([d.Dim(1, "행정구역별", whole)], 1, "시군구"))
+    assert d.only_region("S", "서울특별시") is None
+
+
+@pytest.mark.parametrize(
+    ("question", "parsed", "slots", "unasked"),
+    [
+        ("2025년 통근 인구", {}, {}, True),
+        ("2025년 경기 통근 인구", {}, {}, False),
+        ("2025년 통근 인구", {"regions": ["서울"]}, {}, False),
+        ("2025년 통근 인구", {}, {"table_chosen": True}, False),
+        ("2025년 통근 인구", {}, {"table_target": "유학생"}, False),
+    ],
+)
+def test_partial_area_table_does_not_answer_a_nationwide_question(
+    monkeypatch, question, parsed, slots, unasked
+) -> None:
+    def resolve(name):
+        known = name in ("서울", "경기")
+        return {"status": "ok", "kind": "시도"} if known else {"status": "unknown_region"}
+
+    monkeypatch.setattr(indicators, "resolve_region", resolve)
+    slots = {"table_target": "서울·경기", **slots}
+    assert d._unasked_area(question, parsed, slots) is unasked
+
+
+def _sex_table_list(monkeypatch, tables: dict[str, str]) -> None:
+    async def load_tables():
+        return [{"tbl_id": t, "sex_tables": tables} for t in tables.values()]
+
+    monkeypatch.setattr(d.search, "load_tables", load_tables)
+
+
+def _nationality(tbl_id: str) -> tuple:
+    code = {"ALL": "T", "M": "T", "F": "S"}[tbl_id]  # 여자 표만 합계 코드가 다르다
+    cells = {code: "합계", "CN": "중국", **({"VN": "베트남"} if tbl_id == "M" else {})}
+    return [d.Dim(0, "항목", {"A1": "외국인"}), d.Dim(2, "국적별", cells)], None, "시도"
+
+
+def test_statistics_split_into_sex_tables_read_the_same_cell_per_sex(monkeypatch) -> None:
+    _sex_table_list(monkeypatch, {"계": "ALL", "남": "M", "여": "F"})
+    monkeypatch.setattr(d, "schema", _nationality)
+    source = {"table": "ALL", "item_id": "A1", "filters": {"c2_id": "T"}}
+    spec = {"name": "기타 외국인 수", "kind": "count", "sources": [source], "fixed": {"sex": "계"}}
+    got = asyncio.run(d.with_sex_tables(spec, "ALL"))
+    by_sex = got["sources"][0]["by_sex"]
+    assert by_sex["남"] == {"table": "M", "filters": {"c2_id": "T"}, "item_id": "A1"}
+    assert by_sex["여"] == {"table": "F", "filters": {"c2_id": "S"}, "item_id": "A1"}
+    assert by_sex["계"] == {} and "sex" not in got["fixed"]
+    assert spec["fixed"] == {"sex": "계"} and "by_sex" not in source
+
+
+def test_sex_tables_without_the_same_cell_are_not_paired(monkeypatch) -> None:
+    _sex_table_list(monkeypatch, {"남": "M", "여": "F"})
+    monkeypatch.setattr(d, "schema", _nationality)
+    source = {"table": "M", "item_id": "A1", "filters": {"c2_id": "VN"}}  # 여자 표에 없는 칸
+    spec = {"name": "n", "kind": "count", "sources": [source], "fixed": {"sex": "남"}}
+    assert asyncio.run(d.with_sex_tables(spec, "M")) is spec
+
+
+def test_words_of_the_table_group_do_not_pick_a_cell(fake_table, monkeypatch) -> None:
+    cells = [*NATURALIZED[:2], d.Dim(2, "국적별", {"T": "합계", "CN": "중국", "ET": "기타"})]
+    fake_table["tables"]["OTH"] = (cells, 1, "시군구")
+    fake_table["units"]["OTH"] = ("명", True)
+    title = {"tbl_nm": "한국국적을 가지지 않은 자-기타 외국인(남)"}
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: title)
+    parsed = {**BASE, "indicator": "", "term": ""}
+    slots = {"table_target": "기타 외국인"}
+    spec, why = d.build("OTH", "2024년 기타 외국인 수", parsed, slots=slots)
+    assert spec is not None, why
+    assert spec["sources"][0]["filters"] == {"c2_id": "T"}
+    spec, _ = d.build("OTH", "2024년 기타 외국인 중 중국 국적", parsed, slots=slots)
+    assert spec["sources"][0]["filters"] == {"c2_id": "CN"}
 
 
 GROUP_CELLS = [
@@ -4451,3 +4666,74 @@ def test_group_name_keeps_the_narrowed_cell() -> None:
     assert d._group_name("기타 외국인", "중국 국적자 수", title, False) == (
         "기타 외국인 중 중국 국적자 수"
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("통근·통학 인구(12세 이상) 통근 수", "통근 인구(12세 이상) 수"),
+        ("통근함 통근·통학 인구", "통근 인구"),
+        ("통근·통학함 통근·통학 인구", "통근·통학 인구"),
+        ("통근·통학 인구(12세 이상) 수", "통근·통학 인구(12세 이상) 수"),
+        ("유학생 수", "유학생 수"),
+    ],
+)
+def test_name_keeps_only_the_picked_one_of_two(name, shown) -> None:
+    assert d._one_of_joined(name) == shown
+
+
+@pytest.mark.parametrize(
+    ("question", "found"),
+    [
+        ("2025년 통근 인구", ("통근", "통근·통학지")),
+        ("2025년 통학 인구", ("통학", "통근·통학지")),
+        ("2025년 통근통학 인구", None),
+        ("2025년 12세 이상 인구", None),
+    ],
+)
+def test_question_naming_one_of_two_joined(question, found) -> None:
+    assert d.one_of_joined(question, "통근·통학지-계") == found
+
+
+def test_joined_total_does_not_answer_for_one_of_the_two(fake_table, monkeypatch) -> None:
+    places = {"0": "통근·통학 인구(12세 이상)-계", "11": "서울특별시"}
+    going = [
+        d.Dim(0, "항목", {"T": "인구(계)"}),
+        d.Dim(1, "행정구역별", {"00": "전국", "11": "서울특별시"}),
+        d.Dim(2, "통근통학지", places),
+    ]
+    fake_table["tables"]["GO"] = (going, 1, "시군구")
+    fake_table["units"]["GO"] = ("명", True)
+    title = {"tbl_nm": "통근·통학지별 통근·통학 인구(12세 이상)"}
+    monkeypatch.setattr(lookup, "_table", lambda tbl_id: title)
+    parsed = {**BASE, "indicator": "", "term": ""}
+    spec, why = d.build("GO", "2025년 통근 인구", parsed, {0: "T", 2: "0"})
+    assert spec is None and why == "질문은 '통근'만 물었는데 둘을 합친 '통근·통학' 칸"
+    spec, why = d.build("GO", "2025년 통근통학 인구", parsed, {0: "T", 2: "0"})
+    assert spec is not None, why
+
+
+RIDES = [("T0", "통근·통학 인구(12세 이상)-계"), ("T1", "승용차"), ("T3", "복합수단")]
+
+
+@pytest.mark.parametrize(
+    ("question", "item", "read_as", "kept"),
+    [
+        ("2025년 통학 인구", "T3", [], "T0"),  # 물은 말은 다른 칸이 다 담았다
+        ("2025년 승용차 통학 인구", "T1", [], "T1"),
+        ("2025년 자가용 통학 인구", "T1", [], "T1"),  # 남은 말 '자가용'을 이 칸으로 읽었다
+        ("2025년 통학 인구", "T1", [("통학", "승용차")], "T1"),
+        ("2025년 통학 인구", "T0", [], "T0"),
+    ],
+)
+def test_cell_the_question_did_not_ask_for_goes_back_to_the_total(
+    question, item, read_as, kept
+) -> None:
+    groups = [
+        cell_pick.Group(0, "항목", RIDES),
+        cell_pick.Group(2, "통근·통학여부별", [("0", "계"), ("1", "통근"), ("2", "통학")]),
+    ]
+    picked = cell_pick.Picked(forced={0: item, 2: "2"}, read_as=read_as)
+    dropped = d.drop_unasked_picks(question, picked, groups, "이용 교통수단별 인구(12세 이상)")
+    assert picked.forced == {0: kept, 2: "2"}
+    assert dropped == ([] if kept == item else ["복합수단"])
