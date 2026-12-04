@@ -3,9 +3,10 @@ import asyncio
 import pytest
 
 from app.schemas.ask import Chart
-from app.services import cell_pick, charts, indicators, lookup, qa, search
+from app.services import cell_pick, charts, indicators, lookup, qa
 from app.services import dynamic_indicator as d
-from app.services import slots as search_slots
+from app.services.retrieval import search
+from app.services.retrieval import slots as search_slots
 
 AGES = {
     "000": "합계",
