@@ -592,7 +592,7 @@ async def table_scope(result: dict[str, Any] | None) -> str:
     if not parts:
         return ""
     try:
-        from app.services import search
+        from app.services.retrieval import search
 
         tables = await search.load_tables()
     except Exception as e:
