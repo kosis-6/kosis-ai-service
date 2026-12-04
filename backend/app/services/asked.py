@@ -147,6 +147,10 @@ def _same(a: str | None, b: str | None) -> bool:
     return na == nb or (bool(ca) and ca == cb)
 
 
+# 남편 · 아내를 따로 공표하는 지표의 이름 꼬리 ('평균 초혼연령(남편)')
+SIDE_TAIL = re.compile(r"\((?:남편|아내|남자|여자|남성|여성)\)$")
+
+
 def match(
     parts: list[dict[str, Any]], asked: list[dict[str, Any]]
 ) -> tuple[list[tuple[dict, dict | None]], list[dict]]:
@@ -154,7 +158,7 @@ def match(
     left = list(asked)
     pairs = []
     for part in parts:
-        name = part.get("indicator") or part.get("subject")
+        name = SIDE_TAIL.sub("", part.get("indicator") or part.get("subject") or "")
         # 여러 지역을 함께 답한 값(비교 · 순위)은 지역마다 물은 대상을 채운다
         # ('서울 인구와 부산 인구')
         room = max(1, len(part.get("ranking") or part.get("values") or []))
@@ -183,8 +187,8 @@ def answered(result: dict[str, Any] | None) -> list[dict[str, Any]]:
     # 한 지표를 남 · 여나 지역으로 나눠 답한 것: 맨 위에 지표 이름이 없어도 그 지표를 답했다.
     # 나눈 값마다 물은 대상 하나를 채운다 ('남자 인구와 여자 인구')
     leaves = [p for p in _flat(r) if p.get("status") == "ok"]
-    names = {p.get("indicator") or p.get("subject") for p in leaves}
-    return leaves if len(names) == 1 and None not in names else []
+    names = {SIDE_TAIL.sub("", p.get("indicator") or p.get("subject") or "") for p in leaves}
+    return leaves if len(names) == 1 and "" not in names else []
 
 
 def _flat(r: dict[str, Any]) -> list[dict[str, Any]]:
