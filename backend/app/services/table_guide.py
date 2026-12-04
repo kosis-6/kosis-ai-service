@@ -15,6 +15,7 @@ from app.services import (
     synonyms,
 )
 from app.services import slots as slot_parser
+from app.services.josa import josa
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +155,21 @@ def indicator_tables(multi_result: dict | None, tables: list[dict]) -> dict | No
     }
 
 
+def year_missing(found: dict) -> str | None:
+    """첫 통계표가 물은 대상은 맞는데 물은 해만 없으면 어느 해까지 있는지 알리는 문장"""
+    first = next(iter(found.get("recommendations") or []), None) or {}
+    checks = first.get("checks") or {}
+    cond = ((found.get("handoff") or {}).get("understanding") or {}).get("conditions") or {}
+    start, end = cond.get("year"), cond.get("year_end")
+    if not start or not first.get("period") or not checks.get("target"):
+        return None
+    if [k for k, ok in checks.items() if not ok] != ["year"]:
+        return None
+    asked = f"{start}~{end}" if end and end != start else start
+    name = f"'{first['tbl_nm']}' 통계"
+    return f"{josa(name, '은는')} {first['period']}년 자료만 있어 {asked}년 값은 없습니다."
+
+
 def tables_answer(found: dict, refused: dict | None = None) -> dict:
     parsed = (refused or {}).get("parsed") or {}
     lines = [found["answer"]]
@@ -168,7 +184,7 @@ def tables_answer(found: dict, refused: dict | None = None) -> dict:
         ]
     elif parsed.get("gate_reasons") and found["status"] in ("ok", "partial_match"):
         lines = [
-            "질문의 모든 조건을 충족하는 수치를 확인하지 못했습니다.",
+            year_missing(found) or "질문의 모든 조건을 충족하는 수치를 확인하지 못했습니다.",
             "아래는 관련 통계표입니다.",
         ]
         found = {**found, "answer": "\n".join(lines)}
