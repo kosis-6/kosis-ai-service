@@ -6,7 +6,8 @@ from datetime import date
 import pytest
 
 from app.core.config import get_settings
-from app.services import answer_judge, ask_session, llm_pick
+from app.services import answer_judge, ask_session
+from app.services.retrieval import llm_pick
 
 
 def trend(first: int, last: int) -> dict:
@@ -611,7 +612,7 @@ def test_table_scope_line_for_an_answer_computed_from_a_table(monkeypatch) -> No
     없는 표 · 설정을 끈 경우는 더하지 않는다"""
     import asyncio
 
-    from app.services import search
+    from app.services.retrieval import search
 
     note = (
         "장기국제인구이동은 체류기간 1년을 초과하여 상주지를 옮긴 내·외국인 입국자와 출국자를 "
@@ -649,7 +650,7 @@ def test_table_scope_line_for_each_part_of_a_split_answer(monkeypatch) -> None:
     지표의 표인지와 함께 더한다. 맨 위만 보면 다른 지표와 함께 물은 답에서 빠진다 (#302 리뷰)"""
     import asyncio
 
-    from app.services import search
+    from app.services.retrieval import search
 
     note = "체류기간 1년을 초과하여 상주지를 옮긴 내·외국인 입국자와 출국자를 대상으로 집계합니다."
 
