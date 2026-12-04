@@ -5,6 +5,7 @@ import logging
 import re
 import time
 import unicodedata
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -522,6 +523,17 @@ def _whole(word: str) -> str:
     return pattern
 
 
+# '통근·통학 안함' · '일하지 않았음' 칸은 하지 않는다고 말한 질문에만 고른다
+NOT_DOING_CELL = re.compile(r"(?:안함|못함|않(?:음|았음|은사람|는다))$")
+NOT_DOING_SAID = re.compile(r"안\s*(?:하|해|한|함)|않|못|없|아닌|아니")
+
+
+def _not_asked(question: str, name: str) -> bool:
+    """질문은 하는 쪽을 말했는데 하지 않는 쪽의 칸인가"""
+    cell = TOTAL_SUFFIX.sub("", _norm(name))
+    return bool(NOT_DOING_CELL.search(cell)) and not NOT_DOING_SAID.search(question)
+
+
 def _text_hits(
     question: str, dims: list[Dim], skip: set[int], subject: str = ""
 ) -> dict[int, list[str]]:
@@ -539,7 +551,10 @@ def _text_hits(
             if len(n) < 2 or n in TOTAL_NAMES:
                 continue
             bare = TOTAL_SUFFIX.sub("", n)
-            for word in {n, bare} if len(bare) >= 2 else {n}:
+            words = {n, bare} if len(bare) >= 2 else {n}
+            if len(bare) > 2 and bare.endswith("함") and not NOT_DOING_SAID.search(question):
+                words.add(bare[:-1])  # '통근·통학' ↔ '통근·통학함-계'
+            for word in words:
                 found = [(m.start(), m.end(), d.no, code) for m in re.finditer(_whole(word), q)]
                 if found and word == bare != n and bare == counted:
                     weak.add((d.no, code))
@@ -560,10 +575,13 @@ def _text_hits(
             hits[no] = strong  # 칸 이름을 그대로 말했다 ('단일 고양이 가구 수')
         elif not strong and _points_inside(question, d, set(codes), counted):
             hits.pop(no)  # 다른 말이 칸을 가리킨다 ('고양이 키우는 가구 수')
+    # 항목 이름의 일부로만 걸린 낱말이 다른 분류의 칸 이름 그대로면 그 칸을 말한 것이다
+    # ('통근' ↔ 통근·통학여부의 '통근', 이용 교통수단의 '통근·통학차량'이 아님)
+    named = {_norm(d.codes[c]) for d in dims if d.no for c in hits.get(d.no, [])}
     for d in dims:
         if d.no in skip or d.no in hits:
             continue
-        if found := _word_hits(question, d, subject):
+        if found := _word_hits(question, d, subject, named if d.no == 0 else frozenset()):
             hits[d.no] = found
     for no, codes in _entry_year_cells(
         dims, subject, qa.slots.entry_cohort_years(question)
@@ -750,7 +768,9 @@ def _held(label: str) -> str:
     return DENIED.sub("", label)
 
 
-def _word_hits(question: str, d: Dim, subject: str = "") -> list[str]:
+def _word_hits(
+    question: str, d: Dim, subject: str = "", named: Collection[str] = frozenset()
+) -> list[str]:
     """질문 낱말이 칸 이름에 들어 있으면 그 칸을 말한 것으로 본다.
     표 이름(subject)에도 있는 낱말은 표의 주제다. 그런 낱말은 다음일 때 칸을 고른 말로 보지 않는다
     - 칸 여러 개에 걸림: 주제를 말한 것 ('한국' → '중국(한국계)' · '러시아(한국계)',
@@ -759,17 +779,22 @@ def _word_hits(question: str, d: Dim, subject: str = "") -> list[str]:
       ('외국인' → '외국인근로자', '주민' → '주민등록인구', '국적' → '무국적', '연령' → '연령미상')
     분류 칸 이름에 낱말 그대로 있거나('혼인' → '미혼→혼인 변화') 지역 칸이면('인천' → '인천광역시',
     지역 규칙이 맡음) 센다. 항목(0번)은 '주제 + 단위' 이름이 흔해 하나에만 걸리면 센다
-    ('이혼' → '이혼건수', '다문화가구' → '다문화가구 현황')"""
+    ('이혼' → '이혼건수', '다문화가구' → '다문화가구 현황')
+    named: 다른 분류의 칸 이름으로 이미 쓴 낱말 (이 분류에서는 보지 않음)"""
     topic = _norm(subject)
     words = []
     for token in question.split():
         w = _norm(JOSA_TAIL.sub("", token))
-        if len(w) >= 2 and w not in GENERIC_WORDS and not w.isdigit():
+        if len(w) >= 2 and w not in GENERIC_WORDS and w not in named and not w.isdigit():
             words.append(w)
     whole = {d.total()} | {
         c for c, n in d.codes.items() if is_subtotal(n) or _norm(n).endswith("전체")
     }
-    cells = [(c, _norm(_held(n))) for c, n in d.codes.items() if c not in whole]
+    cells = [
+        (c, _norm(_held(n)))
+        for c, n in d.codes.items()
+        if c not in whole and not _not_asked(question, n)
+    ]
     out: list[str] = []
     for w in words:
         found = [
@@ -1201,7 +1226,8 @@ def choose(
     bands: dict[int, tuple[list[str], str]] | None = None,
     chosen: bool = False,
 ):
-    """chosen: 사용자가 되묻기에서 고른 표다. 질문의 말이 칸 이름에 없어도 표의 합계로 답한다"""
+    """chosen: 사용자가 되묻기에서 골랐거나 대상을 그대로 말한 표다.
+    질문의 말이 칸 이름에 없어도 표의 합계로 답한다"""
     forced = forced or {}
     plan = Plan()
     sex = parsed.get("sex") or "계"
@@ -1567,6 +1593,30 @@ def llm_groups(question: str, dims: list[Dim], region_dim: int | None) -> list[c
         cells = list(d.codes.items())
         out.append(cell_pick.Group(d.no, d.name, cell_pick.narrow(question, cells), len(cells)))
     return out
+
+
+def drop_unasked_picks(
+    question: str, picked: cell_pick.Picked, groups: list[cell_pick.Group], tbl_nm: str
+) -> list[str]:
+    """질문의 낱말을 표 이름과 다른 칸이 이미 다 담았는데 LLM 이 한 분류를 더 좁혀 골랐으면
+    그 분류의 합계 칸으로 되돌린다 ('통학 인구'에 교통수단 '복합수단'). 되돌린 칸 이름을 준다"""
+    words = [_norm(JOSA_TAIL.sub("", w)) for w in re.findall(r"[가-힣]+", question)]
+    words = [w for w in words if len(w) >= 2 and w not in GENERIC_WORDS]
+    words = [w for w in words if not indicators.find_regions(w)]
+    names = {g.no: _norm(dict(g.cells).get(picked.forced.get(g.no), "")) for g in groups}
+    read = {_norm(b) for _, b in picked.read_as}
+    dropped = []
+    for g in groups:
+        name = names[g.no]
+        total = next((c for c, n in g.cells if _norm(n).endswith(("계", "전체"))), None)
+        if not name or total in (None, picked.forced[g.no]) or any(r in name for r in read):
+            continue
+        rest = [_norm(tbl_nm), *(n for no, n in names.items() if no != g.no)]
+        if words and all(any(w in n for n in rest) for w in words):
+            if not any(w in name for w in words):
+                picked.forced[g.no] = total
+                dropped.append(name)
+    return dropped
 
 
 @dataclass
@@ -2548,6 +2598,50 @@ def other_population(question: str, tbl_id: str) -> str | None:
     return None
 
 
+JOINED_NAMES = re.compile(r"([가-힣]{2,})[·ㆍ]([가-힣]{2,})")
+
+
+def one_of_joined(question: str, name: str) -> tuple[str, str] | None:
+    """둘을 합친 이름('통근·통학 인구')에서 질문이 하나만 말했으면 (말한 것, 합친 이름)"""
+    asked = _norm(question)
+    for pair in JOINED_NAMES.findall(name):
+        # '통근·통학지' · '통근·통학함'의 끝 글자는 '통학'을 말한 질문과 견줄 때 뗀다
+        said = [
+            x
+            for w in pair
+            if (x := next((v for v in (w, w[:-1]) if len(v) > 1 and v in asked), None))
+        ]
+        if len(said) == 1:
+            return said[0], "·".join(pair)
+    return None
+
+
+def _joined_total(question: str, plan: Plan, dims: list[Dim], region_dim: int | None) -> str | None:
+    """둘을 합친 합계 칸('통근·통학 인구-계')인데 질문은 그중 하나만('통근 인구') 말했으면 그 이유.
+    다른 분류에서 그 하나의 칸을 골랐으면('통근·통학여부별 통근') 합계로 세지 않은 값이다"""
+    cells = [d.codes[c] for d in dims if d.no != region_dim and (c := plan.pick.get(d.no))]
+    for name in cells:
+        found = one_of_joined(question, name) if _norm(name).endswith("계") else None
+        if found and not any(found[0] in n for n in cells if n != name):
+            return f"질문은 '{found[0]}'만 물었는데 둘을 합친 '{found[1]}' 칸"
+    return None
+
+
+def _one_of_joined(name: str) -> str:
+    """둘을 합친 이름에서 고른 하나만 남긴다
+    ('통근·통학 인구(12세 이상) 통근 수' → '통근 인구(12세 이상) 수',
+    '통근함 통근·통학 인구' → '통근 인구', '통근·통학함 통근·통학 인구' → '통근·통학 인구')"""
+    words = name.split()
+    for i, word in enumerate(words):
+        pair = JOINED_NAMES.match(word)
+        for k, other in enumerate(words) if pair else []:
+            one = other.removesuffix("함")
+            if k != i and one in (*pair.groups(), pair[0]):
+                words[i] = word.replace(pair[0], one, 1)
+                return " ".join(w for n, w in enumerate(words) if n != k)
+    return name
+
+
 def build(
     tbl_id: str,
     question: str,
@@ -2579,6 +2673,14 @@ def build(
         tbl_nm = ""
     if subset := _unasked_subset(question, tbl_nm):
         return None, f"질문에 없는 '{subset}' 대상으로 좁힌 통계표"
+    group = (slots or {}).get("table_target")
+    chosen = bool((slots or {}).get("table_chosen"))
+    named = _says_table(question, tbl_nm)
+    if _is_group(group) and _norm(group) in _norm(question):
+        # 질문이 표의 대상을 그대로 말했다: 고른 표와 같고, 대상 이름의 낱말로 칸을 고르지 않는다
+        # ('기타 외국인' 표의 국적 '기타')
+        chosen = True
+        question = re.sub(r"\s*".join(map(re.escape, _norm(group))), " ", question)
     if agegroup.child_counts(question):
         divorce_count = DIVORCE_COUNT.search(question) or parsed.get("indicator") == "이혼 건수"
         divorce_table = "이혼" in tbl_nm or any("이혼" in name for name in dims[0].codes.values())
@@ -2628,6 +2730,16 @@ def build(
     if multi and any(d.no == multi[0] and not set(multi[1]) <= d.codes.keys() for d in dims):
         multi = None
     quiet = (slots or {}).get("binding_quiet")
+    answers = None
+    if (chosen or named) and multi is None:
+        # 표 · 조사 이름의 말은 표를 찾은 말이라 칸을 고르지 않는다
+        # ('기관 및 시설 이용 여부'의 '시설' ↔ '입소 시설', '사할린동포'실태조사 ↔ '사할린')
+        found_by = _norm(f"{tbl_nm} {indicators._survey_of(tbl_id) or ''} 통계표 자료 조사")
+        rest = " ".join(w for w in question.split() if _norm(w) not in found_by)
+        said = {*_text_hits(rest, dims, {region_dim}, tbl_nm), *(forced or {})}
+        said |= {u.dim_no for u in band.find([rest], dims, region_dim, tbl_nm)}
+        if answers := _answer_cells(tbl_id, dims, region_dim, said):
+            multi, question = (answers["dim"], answers["codes"], "list"), rest
     if entry_dim is not None:
         forced = {no: code for no, code in (forced or {}).items() if no != entry_dim}
         if len(entry_codes) == 1:
@@ -2731,7 +2843,7 @@ def build(
         multi,
         quiet,
         bands or None,
-        chosen=bool((slots or {}).get("table_chosen")),
+        chosen=chosen,
     )
     if plan and category and plan.multi and list(plan.multi[1]) == list(multi[1]):
         plan.multi_word = category
@@ -2774,6 +2886,8 @@ def build(
         if not expr or not any(expr in n for n in names):
             return None, "질문의 연령 조건을 표의 칸에 반영할 수 없음"
     if why := uncovered(slots, plan, dims, parsed, region_dim, question, tbl_nm):
+        return None, why
+    if why := _joined_total(question, plan, dims, region_dim):
         return None, why
     miss = _band_miss([question], dims, region_dim)
     if miss and not ({miss.dim_no} & (set(plan.matched) | set(plan.bands) | set(plan.settled))):
@@ -2846,7 +2960,7 @@ def build(
         target,
         counted,
     )
-    group = (slots or {}).get("table_target")
+    name = _one_of_joined(name)
     whole_table = _whole_table(plan, dims, region_dim)
     by_group = counted and display_unit in ("명", "천명") and _is_group(group)
     by_group = by_group and (whole_table or _norm(group) not in _norm(name))
@@ -2877,7 +2991,12 @@ def build(
     if plan.split_sex and (plan.multi or kind == "composition" or PCT_ASK.search(question)):
         return None, f"{plan.sex_dim.name}에서 칸을 고르지 못함"
     if plan.multi:
-        return _parts_spec(spec, src, plan, dims, tbl_nm)
+        made, why = _parts_spec(spec, src, plan, dims, tbl_nm)
+        if made and answers:
+            # 조사 문항의 응답 비율: 이름은 고른 표 이름이다 (문항과 물은 대상이 표 이름에 있음)
+            made["name"] = tbl_nm
+            made["parts_op"].update(survey=True, others=answers["others"])
+        return made, why
     if kind == "composition" or PCT_ASK.search(question):
         made = _composition(spec, src, plan, dims, question) if kind == "composition" else None
         if made is None and kind == "composition":
@@ -2943,6 +3062,44 @@ def build(
     if PAIRS_ASKED.search(question) and not pair_unit:
         return None, "질문은 '쌍' 단위인데 표의 칸은 다른 단위"
     return spec, None
+
+
+def _says_table(question: str, tbl_nm: str) -> bool:
+    """질문이 표 이름의 낱말을 모두 말했는가. 낱말 하나짜리 이름('연령')은 표를 말한 것이 아니다"""
+    words = [w for w in map(_norm, tbl_nm.split()) if w]
+    return len(words) >= 2 and all(w in _norm(question) for w in words)
+
+
+SHOWN_ANSWERS = 20
+
+
+def _answer_cells(
+    tbl_id: str, dims: list[Dim], region_dim: int | None, settled: set[int]
+) -> dict | None:
+    """고른 표의 조사 문항 분류(합계 칸 없이 응답마다 비율이 있는 분류)와 그 응답 칸들.
+    단위가 다른 칸(사례수 · 평균)은 others로 나눈다. 그런 분류가 하나가 아니거나 질문의 말로
+    칸이 정해진 분류면 None"""
+    others = [d for d in dims if d.no != region_dim and len(d.codes) > 1]
+    open_dims = [d for d in others if not (d.total() or d.default() or d.sex_codes())]
+    if len(open_dims) != 1 or open_dims[0].no in settled:
+        return None
+    d = open_dims[0]
+    whole = {o.no: o.total() or o.default() for o in others if o is not d}
+    if None in whole.values():
+        return None
+    item = whole.get(0) or next(iter(dims[0].codes))
+    units = {
+        code: _unit(tbl_id, code if d.no == 0 else item, {} if d.no == 0 else {d.no: [code]})[0]
+        for code in d.codes
+    }
+    codes = [c for c, u in units.items() if u == "%"]
+    if len(codes) < 2:
+        return None
+    return {
+        "dim": d.no,
+        "codes": codes,
+        "others": [[c, d.codes[c], u or ""] for c, u in units.items() if u != "%"],
+    }
 
 
 def _parts_spec(spec: dict, src: dict, plan: Plan, dims: list[Dim], tbl_nm: str):
@@ -4184,6 +4341,8 @@ async def _compute_target(
         )
         if picked is None:
             return None, None
+        if dropped := drop_unasked_picks(question, picked, groups, entry.get("tbl_nm") or ""):
+            sub["dynamic"][-1]["cell_llm_dropped"] = dropped
         together = None
         if picked.together is not None:
             # 한 분류의 칸 여럿을 함께 골랐다 ('낮 인구가 밤 인구의 몇 배' → 주간 · 상주 인구):
@@ -5004,6 +5163,15 @@ async def _try_once(
     table_sex = (slots or {}).get("table_sex")
     if table_sex and parsed.get("sex") == table_sex:
         parsed = {**parsed, "sex": None}  # 표가 이미 그 성별만 세었다: 칸에서 찾지 않는다
+    target = (slots or {}).get("table_target")
+    if await run_in_threadpool(_unasked_area, question, parsed, slots):
+        step["skip"] = f"지역을 말하지 않았는데 '{target}'만 담은 통계표"
+        step["skip_kind"] = SKIP_TABLE
+        return None, None
+    if not parsed.get("regions") and (
+        region := await run_in_threadpool(only_region, tbl_id, target)
+    ):
+        parsed = {**parsed, "regions": [region]}
     spec, why = await _build(tbl_id, org_id, question, parsed, step, forced, slots, **extra)
     band_changed = None
     if spec is not None:
@@ -5042,7 +5210,7 @@ async def _try_once(
     notice = table_notice(notice, bool(spec.get("couple")))
     if notice and (notice := notice.strip(" .")):
         spec["note"] = f"{spec['note'].rstrip(' .')}. {notice}"
-    if area := await run_in_threadpool(table_area, (slots or {}).get("table_target")):
+    if area := await run_in_threadpool(search.table_area, (slots or {}).get("table_target")):
         spec["area"] = area
     if spec.get("parts_op"):
         res = await run_in_threadpool(parts_answer, parsed, spec, question)
@@ -5063,6 +5231,7 @@ async def _try_once(
             if got.get("reason"):
                 step["x_reason"] = got["reason"]
         return None, None
+    spec = await with_sex_tables(spec, tbl_id)
     if table_sex:
         spec, parsed = _one_sex_table(spec, table_sex), {**parsed, "sex": table_sex}
     flags: list = []
@@ -5166,8 +5335,60 @@ def _latest_filled_year(spec: dict, op: dict, region: str, sex: str, last: int) 
     return last
 
 
+def survey_by_sex(spec: dict | None) -> bool:
+    """조사 문항의 응답 비율을 남 · 여로도 낼 수 있는 계산 방법인가"""
+    return bool(
+        spec
+        and (spec.get("parts_op") or {}).get("survey")
+        and {"남", "여"} <= set(spec["sources"][0].get("by_sex") or {})
+    )
+
+
+def _survey_sexes(parsed: dict, spec: dict) -> dict:
+    """조사 문항의 남녀 응답 비율을 나란히. 한쪽이라도 값이 없으면 그 결과를 그대로 돌려준다"""
+    both = []
+    for sex in ("남", "여"):
+        one = parts_answer({**parsed, "sex": sex, "split_sex": False}, spec, "")
+        if one["status"] != "ok":
+            return one
+        both.append(one["result"])
+    unit, names = both[0]["unit"], ("남성", "여성")
+    value = [{c["label"]: c["value"] for c in r["categories"]} for r in both]
+    labels = [c["label"] for c in both[0]["categories"] if c["label"] in value[1]]
+
+    def shown(x, u=unit):
+        return "자료 없음" if x is None else qa._val(x, u)
+
+    tops = [max((v, k) for k, v in one.items() if v is not None) for one in value]
+    said = ", ".join(f"{n}은 '{k}'({shown(v)})" for n, (v, k) in zip(names, tops, strict=True))
+    lines = [f"- {k}: 남성 {shown(value[0][k])}, 여성 {shown(value[1][k])}" for k in labels]
+    for (label, men, u), (_, women, _) in zip(both[0]["aside"], both[1]["aside"], strict=False):
+        lines.append(f"- {label}: 남성 {shown(men, u)}, 여성 {shown(women, u)}")
+    result = {
+        **{k: v for k, v in both[0].items() if k not in ("sex", "aside", "source_cell")},
+        "categories": [
+            {"label": k, "value": None, "values": [v[k] for v in value]} for k in labels
+        ],
+    }
+    result["parts_op"] = {**result["parts_op"], "sexes": list(names)}
+    tail = [f"※ {spec['note']}"] if spec.get("note") else []
+    tail += [f"출처: {result['source']} ({result['basis']})", f"통계표: {result['url']}"]
+    text = f"{result['year']}년 '{spec['name']}'에서 응답 비율이 가장 높은 것은 {said}입니다."
+    return {
+        "status": "ok",
+        "answer": "\n".join([text, "", *lines, *tail]),
+        "parsed": {**parsed, "sex": "계", "dynamic_spec": spec, "indicator": spec["name"]},
+        "result": result,
+        "sources": qa.sources(result),
+        "trace": {},
+    }
+
+
 def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     op = spec["parts_op"]
+    both = parsed.get("split_sex") or qa.slots.BOTH_SEX.search(question)
+    if both and survey_by_sex(spec):
+        return _survey_sexes({**parsed, "split_sex": True}, spec)
     region = (parsed.get("regions") or ["전국"])[0]
     year = parsed.get("year") or lookup._years(spec["sources"][0])[1]
     sex = parsed.get("sex") or "계"
@@ -5264,7 +5485,8 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
             result.update(suppressed=True, hidden_cells=f"{op['dim']} {names}")
         return {"status": "missing_data", "answer": "", "result": result}
 
-    lines = []
+    lines: list[str] = []
+    aside: list[list] = []  # 조사 문항에서 응답 비율이 아닌 칸의 값 (사례수 · 평균)
     if op["op"] == "sum":
         total = sum(x["value"] for x in valid)
         names = "·".join(x["label"] for x in valid)
@@ -5312,8 +5534,26 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         # (#291 리뷰). 값이 있는지는 categories 로 본다 (has_values)
         text = f"{where}의 {op['dim']} {qa._josa(name, '은는')} 다음과 같습니다."
         lines = [f"- {x['label']}: {shown(x)}" for x in rows]
+        if op.get("survey"):
+            top = max(valid, key=lambda x: x["value"])
+            who = {"남": "남성 ", "여": "여성 "}.get(sex, "")
+            text = (
+                f"{when} '{name}'에서 {who}응답 비율이 가장 높은 것은 "
+                f"'{top['label']}'({val(top['value'])})입니다."
+            )
+            if len(rows) > SHOWN_ANSWERS:
+                shares = sorted(valid, key=lambda x: -x["value"])[:SHOWN_ANSWERS]
+                lines = [f"- {x['label']}: {shown(x)}" for x in shares]
+                lines.append(f"- 그 밖의 응답 {len(rows) - len(shares)}개")
+            for code, label, other in op["others"]:
+                r = lookup.value(_set_code(spec, op["col"], code), region, year, sex)
+                if r.get("value") is not None:
+                    lines.append(f"- {label}: {qa._val(r['value'], other)}")
+                    aside.append([label, r["value"], other])
         value = None
         done = {"op": "list", "dim": op.get("dim"), "labels": [x["label"] for x in rows]}
+        if op.get("survey"):
+            done["survey"] = True
     else:
         m = TOP_N.search(question)
         n = int(m[1] or m[2]) if m else (parsed.get("top") or 3)
@@ -5366,6 +5606,7 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         "parts_op": {**done, **({"years": [years[0], years[-1]]} if len(years) > 1 else {})},
         **{k: first.get(k) for k in ("source", "basis", "tbl_id", "url", "is_projection")},
         **({"changed_condition": spouse} if spouse else {}),
+        **({"sex": sex, "aside": aside} if op.get("survey") else {}),
     }
     if cells and all(cells):
         # 칸 여럿으로 계산한 값의 칸: 칸 하나 값(lookup)처럼 남겨 두 지표가 같은 칸들을 더했으면
@@ -5797,18 +6038,36 @@ def table_scope(entry: dict, conditions: dict) -> dict:
     return out
 
 
-def table_area(target: str | None) -> str | None:
-    """표의 대상이 지역이면 그 이름 ('서울·인천·경기'): 합계가 전국이 아니라 그 지역의 값이다"""
-    parts = [p for p in search.TARGET_PARTS.split(target or "") if p.strip()]
-    found = [indicators.resolve_region(p) for p in parts]
-    # '전체'도 전국의 다른 이름으로 찾아진다: 지역을 좁힌 표가 아니다
-    narrowed = all(r.get("status") == "ok" and r.get("kind") != "전국" for r in found)
-    return target if found and narrowed else None
+def _unasked_area(question: str, parsed: dict, slots: dict | None) -> bool:
+    """전국을 물었는데 일부 지역만 담은 표인가. 사용자가 고른 표나 그 지역을 말한 질문은 아니다"""
+    target = (slots or {}).get("table_target")
+    if (slots or {}).get("table_chosen") or parsed.get("regions") or parsed.get("sido"):
+        return False
+    said = _norm(question)
+    if any(_norm(p) in said for p in search.TARGET_PARTS.split(target or "") if p.strip()):
+        return False
+    return search.table_area(target) is not None
+
+
+def only_region(tbl_id: str, target: str | None) -> str | None:
+    """한 지역만 담은 표('서울특별시 총조사인구 총괄')의 그 지역. 전국 합계 줄이 있으면 None"""
+    if (
+        not target
+        or len(search.TARGET_PARTS.split(target)) != 1
+        or search.table_area(target) is None
+    ):
+        return None
+    try:
+        dims, region_dim, _ = schema(tbl_id)
+    except StatsTableMissing:
+        return None
+    here = next((d for d in dims if d.no == region_dim), None)
+    return target if here is not None and here.total() is None else None
 
 
 def _is_group(group: str | None) -> bool:
     """표가 한 대상('기타 외국인')만 센 것인가 (전체 · 지역이 아닌 대상)"""
-    return bool(group) and group != "전체" and table_area(group) is None
+    return bool(group) and group != "전체" and search.table_area(group) is None
 
 
 def _group_name(group: str, name: str, tbl_nm: str, whole: bool) -> str:
@@ -5819,9 +6078,69 @@ def _group_name(group: str, name: str, tbl_nm: str, whole: bool) -> str:
     return f"{group if person else f'{table_subject(tbl_nm)}({group})'} 중 {name}"
 
 
+async def with_sex_tables(spec: dict, tbl_id: str) -> dict:
+    """성별마다 표가 따로인 통계('…(남)' · '…(여)')의 계산 방법에 성별마다 읽을 표를 적는다.
+    성별 칸이 있는 표처럼 남녀 비교와 성별 바꾸기를 같은 칸으로 계산한다.
+    짝이 되는 표나 같은 이름의 칸이 없으면 그대로 둔다"""
+    sources = spec.get("sources") or []
+    if len(sources) != 1 or sources[0].get("by_sex") or spec["kind"] not in ("count", "value"):
+        return spec
+    tables = await search.load_tables()
+    here = next((t for t in tables if t["tbl_id"] == tbl_id), None)
+    if here is None or not here.get("sex_tables"):
+        return spec
+    by_sex = {}
+    for sex, other in here["sex_tables"].items():
+        try:
+            over = await run_in_threadpool(_same_cells, sources[0], other)
+        except StatsTableMissing:
+            over = None
+        if over is None:
+            return spec
+        by_sex[sex] = over
+    fixed = {k: v for k, v in (spec.get("fixed") or {}).items() if k != "sex"}
+    return {**spec, "sources": [{**sources[0], "by_sex": by_sex}], "fixed": fixed}
+
+
+def _same_cells(src: dict, tbl_id: str) -> dict | None:
+    """src가 읽는 칸과 이름이 같은 칸을 다른 표에서. 하나라도 없으면 None"""
+    if src["table"] == tbl_id:
+        return {}
+    here = {d.col: d for d in schema(src["table"])[0]}
+    there = {d.col: d for d in schema(tbl_id)[0]}
+    if age := src.get("age_dim"):  # 연령 칸은 물은 연령에 따라 여럿을 더한다: 통째로 같아야 한다
+        if f"{age}_id" not in there or there[f"{age}_id"].codes != here[f"{age}_id"].codes:
+            return None
+
+    def same(col: str, codes):
+        if col not in here or col not in there:
+            return None
+        if isinstance(codes, (list, tuple)):
+            got = [same(col, c) for c in codes]
+            return None if None in got else got
+        name = here[col].codes.get(codes)
+        if name is None:
+            return None
+        names = there[col].codes
+        return (
+            codes
+            if names.get(codes) == name
+            else next((c for c, n in names.items() if n == name), None)
+        )
+
+    out: dict = {"table": tbl_id, "filters": {}}
+    for col, codes in (src.get("filters") or {}).items():
+        out["filters"][col] = same(col, codes)
+    if src.get("item_id"):
+        out["item_id"] = same("item_id", src["item_id"])
+    return None if None in (*out["filters"].values(), out.get("item_id", "")) else out
+
+
 def _one_sex_table(spec: dict, sex: str) -> dict:
     """한 성별만 센 표('…(여)')의 계산 방법: 성별 칸이 없어도 값이 그 성별의 것임을 남긴다.
     남기지 않으면 성별을 나누지 못한 전체 값으로 안내된다. 다른 성별에는 쓰지 않는다"""
+    if any(sex in (s.get("by_sex") or {}) for s in spec["sources"]):
+        return spec
     sources = [{**s, "by_sex": s.get("by_sex") or {sex: {}}} for s in spec["sources"]]
     return {**spec, "sources": sources, "fixed": {**(spec.get("fixed") or {}), "sex": sex}}
 
