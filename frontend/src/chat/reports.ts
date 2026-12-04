@@ -21,6 +21,10 @@ export type ReportResult = {
 export type ReportContent = {
   title?: string;
   purpose?: string | null;
+  // 개요(지역 · 기간 · 지표 · 자료) · 전체 요약 · 비교 그래프: app/services/reporting/report_overview.py
+  scope?: { name: string; value: string }[];
+  overview?: ReportLine[];
+  charts?: Chart[];
   summary?: ReportLine[];
   analysis?: ReportLine[];
   limits?: string[];
@@ -35,6 +39,8 @@ export type Figure = {
   label?: string;
   value?: number | null;
   unit?: string;
+  // 줄이 지역이 아니라 표의 칸일 때 그 분류 ('연령대' · '국적')
+  axis?: string;
   rows?: FigureRow[];
   operands?: { label: string; value: number | null; unit: string }[];
 };
