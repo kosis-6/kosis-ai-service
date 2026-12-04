@@ -668,7 +668,11 @@ def _source_result(result):
             dict.fromkeys(n for p in figures._leaves(result) for n in p.get("notes") or [])
         )
         extra = list(first.get("extra_sources") or [])
-        if result.get("split_by") == "indicator":
+        # 성별마다 표가 따로면 남 · 여 값의 표가 다르다
+        if (
+            result.get("split_by") == "indicator"
+            or len({p.get("sex") for p in result["split"]}) > 1
+        ):
             seen = {first.get("tbl_id"), *(e.get("tbl_id") for e in extra)}
             for part in result["split"][1:]:
                 src = _source_result(part)
