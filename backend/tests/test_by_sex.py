@@ -4,6 +4,7 @@ import pytest
 
 from app.services import answer_judge, charts, qa
 from app.services import ask_session as s
+from app.services.ask import conditions as ask_conditions
 
 pytestmark = pytest.mark.needs_data
 
@@ -54,11 +55,11 @@ def test_age_bands_say_which_region_and_year_they_show() -> None:
 
 def test_an_age_after_age_bands_asks_that_age() -> None:
     bands = _answered(type="composition", by="age", age_step=5, regions=["서울특별시"])
-    c, _ = s.apply_changes(bands["conditions"], {"ages": [[20, 29]]})
+    c, _ = ask_conditions.apply_changes(bands["conditions"], {"ages": [[20, 29]]})
     assert (c["type"], c["by"], c["split_sex"]) == ("value", None, False) and "age_step" not in c
     assert "20대 인구" in qa.summary(qa.compute(c))
     pyramid = _answered(type="composition", by="age_sex", regions=["서울특별시"])
-    c, _ = s.apply_changes(pyramid["conditions"], {"ages": [[20, 29]]})
+    c, _ = ask_conditions.apply_changes(pyramid["conditions"], {"ages": [[20, 29]]})
     assert [p["sex"] for p in qa.compute(c)["split"]] == ["남", "여"]
 
 
@@ -88,7 +89,7 @@ def test_split_by_sex_recomputes_the_last_answer(question) -> None:
     state = _answered({"type": "bar", "rows": []})
     changes = s.sex_view_changes(question, state)
     assert changes == {"split_sex": True}
-    conditions, changed = s.apply_changes(state["conditions"], changes)
+    conditions, changed = ask_conditions.apply_changes(state["conditions"], changes)
     assert conditions["split_sex"] and conditions["type"] == "rank" and changed == {"sex"}
 
 
@@ -122,7 +123,7 @@ def test_regions_and_sexes_together_keep_the_last_indicator(question, level, sid
         _answered({"type": "pyramid"}, type="composition", by="age_sex", regions=["서울특별시"]),
     ):
         changes = s.sex_view_changes(question, last)
-        c, _ = s.apply_changes(last["conditions"], changes)
+        c, _ = ask_conditions.apply_changes(last["conditions"], changes)
         assert (c["type"], c["level"], c["sido"], c["regions"]) == ("rank", level, sido, [])
         assert c["split_sex"] and c["indicator"] == "총인구"
         result = qa.compute(c)
@@ -138,7 +139,7 @@ def test_regions_and_sexes_of_an_indicator_without_sexes_ask_the_whole_question(
 
 def test_pyramid_request_turns_the_last_population_answer_into_age_bands() -> None:
     state = _answered(type="value", regions=["서울특별시"])
-    conditions, _ = s.apply_changes(
+    conditions, _ = ask_conditions.apply_changes(
         state["conditions"], s.sex_view_changes("인구 피라미드로 보여줘", state)
     )
     assert (conditions["type"], conditions["by"]) == ("composition", "age_sex")
@@ -148,12 +149,14 @@ def test_pyramid_request_turns_the_last_population_answer_into_age_bands() -> No
 
 
 def test_one_sex_after_a_split_drops_the_split() -> None:
-    conditions, _ = s.apply_changes(_answered(split_sex=True)["conditions"], {"sex": "여"})
+    conditions, _ = ask_conditions.apply_changes(
+        _answered(split_sex=True)["conditions"], {"sex": "여"}
+    )
     assert conditions["sex"] == "여" and not conditions.get("split_sex")
     pyramid = _answered(type="composition", by="age_sex", regions=["서울특별시"])["conditions"]
-    conditions, _ = s.apply_changes(pyramid, {"sex": "남"})
+    conditions, _ = ask_conditions.apply_changes(pyramid, {"sex": "남"})
     assert (conditions["by"], conditions["sex"], conditions["age_step"]) == ("age", "남", 5)
-    conditions, _ = s.apply_changes(conditions, {"type": "composition"})
+    conditions, _ = ask_conditions.apply_changes(conditions, {"type": "composition"})
     assert "age_step" not in conditions  # '구성비로 보여줘'는 세 연령층의 비중
 
 
@@ -215,7 +218,7 @@ def test_table_cells_with_sexes_are_split_too() -> None:
 def test_age_composition_is_split_by_sex_into_a_pyramid() -> None:
     state = _answered(type="composition", by="age", regions=["서울특별시"])
     changes = s.sex_view_changes("남녀로 나눠줘", state)
-    conditions, _ = s.apply_changes(state["conditions"], changes)
+    conditions, _ = ask_conditions.apply_changes(state["conditions"], changes)
     assert (conditions["by"], conditions["regions"]) == ("age_sex", ["서울특별시"])
 
 
