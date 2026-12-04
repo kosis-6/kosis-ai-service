@@ -1,5 +1,3 @@
-"""검색 조건과 지표 분해를 질문 해석과 함께 시작해 한 요청 안에서 공유한다."""
-
 import asyncio
 import copy
 import re

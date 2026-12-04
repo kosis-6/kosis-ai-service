@@ -1,5 +1,3 @@
-"""조회·합계·비중·추이 등 계산 부품."""
-
 from importlib import import_module
 
 from app.services.calculation import computing

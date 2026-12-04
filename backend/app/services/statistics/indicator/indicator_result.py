@@ -1,5 +1,3 @@
-"""지표 계산 결과의 단위, 출처와 유의 사항을 구성한다."""
-
 from __future__ import annotations
 
 from app.core.stats_db import StatsTableMissing

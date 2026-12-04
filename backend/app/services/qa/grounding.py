@@ -1,5 +1,3 @@
-"""지역·나이·지표가 질문에 실제로 있는지 확인하고 지역 목록을 읽는 함수."""
-
 import re
 from importlib import import_module
 

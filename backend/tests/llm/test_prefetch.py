@@ -1,5 +1,3 @@
-"""질문 이해와 함께 미리 시작하는 Gemma 호출을 확인한다."""
-
 import asyncio
 import json
 

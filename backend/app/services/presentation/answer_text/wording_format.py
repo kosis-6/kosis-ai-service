@@ -1,5 +1,3 @@
-"""통계값의 공통 표기, 지표 이름, 조회 시점을 문장으로 표시한다."""
-
 import re
 
 from app.services.statistics import indicators

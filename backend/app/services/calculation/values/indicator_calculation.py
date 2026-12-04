@@ -1,5 +1,3 @@
-"""해석된 조건에 맞는 지표의 조회와 계산을 실행한다."""
-
 from app.core.stats_db import StatsTableMissing
 from app.services.calculation import computing, cross_indicator, indicator_values, region_share
 from app.services.calculation.values import combined_values, monthly_values

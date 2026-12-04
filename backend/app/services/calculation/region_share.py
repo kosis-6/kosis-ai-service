@@ -1,9 +1,3 @@
-"""한 지역의 수가 더 큰 지역에서 차지하는 비중을 계산한다.
-
-'서울 인구가 전국에서 차지하는 비율', '수도권 인구 중 서울 비중', '시도별 인구 비중' 같은 질문에
-쓴다.
-"""
-
 import re
 
 from app.services.calculation import analysis, cross_indicator

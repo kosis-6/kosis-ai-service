@@ -1,5 +1,3 @@
-"""지표가 질문에서 요구한 대상과 조건에 맞는지 확인한다."""
-
 import re
 
 from app.services.language import agegroup

@@ -1,5 +1,3 @@
-"""개발셋 정답 기준에 따라 응답의 기간, 지역, 출처를 검사한다."""
-
 import re
 
 from scripts.evaluation import devset_numbers

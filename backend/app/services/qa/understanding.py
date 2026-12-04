@@ -1,5 +1,3 @@
-"""LLM으로 질문을 읽어 조건(dict)으로 바꾸는 단계."""
-
 import copy
 import json
 import logging

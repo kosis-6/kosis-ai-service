@@ -1,5 +1,3 @@
-"""순위 단위: 시도 가운데 한 종류(도 · 광역시)만 견주는 순위."""
-
 from app.services.statistics import indicators
 
 

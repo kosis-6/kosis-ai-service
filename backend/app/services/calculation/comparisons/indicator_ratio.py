@@ -1,5 +1,3 @@
-"""여러 지표의 분자와 분모를 조회해 비율을 계산한다."""
-
 from __future__ import annotations
 
 import re

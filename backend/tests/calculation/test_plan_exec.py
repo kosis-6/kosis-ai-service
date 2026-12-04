@@ -1,5 +1,3 @@
-"""복합 질문의 계산 계획 실행기를 LLM 없이 가짜 get으로 확인한다."""
-
 import asyncio
 
 import pytest

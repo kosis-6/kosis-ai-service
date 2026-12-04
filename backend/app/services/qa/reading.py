@@ -1,5 +1,3 @@
-"""질문 문장만으로 계산 방식(순위·추이·비교 등)을 읽는 단계."""
-
 import re
 
 from app.services.ask import ask_followup

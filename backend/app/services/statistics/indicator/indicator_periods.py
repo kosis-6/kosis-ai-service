@@ -1,5 +1,3 @@
-"""월별·연도별 조회 가능 시점과 지역 신설 시점을 처리한다."""
-
 from __future__ import annotations
 
 from app.services.language.josa import josa

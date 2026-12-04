@@ -1,5 +1,3 @@
-"""숫자 구간과 기간 단위에 쓰는 표현을 정의한다."""
-
 from __future__ import annotations
 
 import re

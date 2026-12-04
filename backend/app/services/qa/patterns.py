@@ -1,5 +1,3 @@
-"""질문 문장에서 뜻을 읽는 데 쓰는 낱말·정규식과 작은 판별 함수."""
-
 import re
 from importlib import import_module
 

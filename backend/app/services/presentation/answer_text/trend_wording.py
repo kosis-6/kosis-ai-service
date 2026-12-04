@@ -1,5 +1,3 @@
-"""추이와 기간별 변화 결과를 설명한다."""
-
 from app.services.presentation.answer_text.wording_format import _subject, _tail, _val, _when
 from app.services.qa import which_year
 from app.services.qa.patterns import _josa, _ro

@@ -1,5 +1,3 @@
-"""묶어 부른 지역('수도권' · '충청도')을 한 덩어리로 계산하고, 덩어리끼리 견준다."""
-
 import pytest
 
 from app.services import qa

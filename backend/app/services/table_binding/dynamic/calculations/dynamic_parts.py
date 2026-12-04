@@ -1,5 +1,3 @@
-"""같은 표의 성별·지역·분류를 나눠 통계값을 계산한다."""
-
 from __future__ import annotations
 
 import re

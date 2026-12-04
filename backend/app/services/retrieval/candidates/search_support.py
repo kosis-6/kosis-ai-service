@@ -1,5 +1,3 @@
-"""요청한 분류와 기간을 후보 통계표가 지원하는지 확인한다."""
-
 from __future__ import annotations
 
 import re

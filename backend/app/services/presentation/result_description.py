@@ -1,5 +1,3 @@
-"""통계 답의 지표, 조건, 형태와 계산 근거를 설명한다."""
-
 from datetime import date
 from typing import Any
 

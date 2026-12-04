@@ -1,5 +1,3 @@
-"""전출지·전입지별 이동 통계를 조회하고 비교한다."""
-
 from app.services.calculation.values import trend_values
 from app.services.qa.patterns import MOVE_REASONS, _ro
 from app.services.statistics import indicators, lookup

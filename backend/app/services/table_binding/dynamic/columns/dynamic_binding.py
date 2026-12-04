@@ -1,5 +1,3 @@
-"""선택한 표의 항목·분류를 검증하고 조회 명세로 조립한다."""
-
 from __future__ import annotations
 
 import re

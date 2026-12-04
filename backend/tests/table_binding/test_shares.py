@@ -1,5 +1,3 @@
-"""한 분류 전체를 나눈 구성비: 합계 칸과 그 합계를 빠짐없이 나눈 칸을 값으로 가린다."""
-
 from app.services.table_binding import dynamic_indicator as di
 from app.services.table_binding import shares
 

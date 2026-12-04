@@ -1,5 +1,3 @@
-"""사전 지표에 반영된 조건과 남은 분류 표현을 찾는다."""
-
 from __future__ import annotations
 
 import re

@@ -1,5 +1,3 @@
-"""채팅의 요청 유형과 이어 묻기의 공통 표현을 정의한다."""
-
 from __future__ import annotations
 
 NEW, CHANGE, CHART, SUMMARY, REPLY, UNCLEAR, REPORT = (

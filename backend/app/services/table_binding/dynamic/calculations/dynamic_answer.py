@@ -1,5 +1,3 @@
-"""동적 통계의 결과와 계산 근거를 답변으로 변환한다."""
-
 from __future__ import annotations
 
 import re

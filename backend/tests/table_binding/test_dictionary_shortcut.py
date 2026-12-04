@@ -1,5 +1,3 @@
-"""이름이 질문에 없는 사전 답도 조건 검사를 거쳐 쓰는지 확인한다."""
-
 import asyncio
 from datetime import date
 

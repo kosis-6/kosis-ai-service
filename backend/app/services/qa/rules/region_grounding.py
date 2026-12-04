@@ -1,5 +1,3 @@
-"""질문에서 지역 목록, 행정구역 단위, 지역 묶음을 찾는다."""
-
 import re
 
 from app.services.qa.patterns import (

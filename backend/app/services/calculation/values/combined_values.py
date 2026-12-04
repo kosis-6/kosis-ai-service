@@ -1,5 +1,3 @@
-"""여러 통계값을 비교하거나 합산한다."""
-
 from app.services.calculation import computing
 from app.services.language.josa import josa
 from app.services.presentation import wording

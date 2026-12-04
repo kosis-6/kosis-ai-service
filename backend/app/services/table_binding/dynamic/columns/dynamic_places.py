@@ -1,5 +1,3 @@
-"""질문에 나오는 지역명과 통계표 지역 축의 역할을 찾는다."""
-
 from __future__ import annotations
 
 import re

@@ -1,5 +1,3 @@
-"""검색 결과에서 조회 대상과 표 후보를 계산 단계에 전달한다."""
-
 from __future__ import annotations
 
 from typing import Any

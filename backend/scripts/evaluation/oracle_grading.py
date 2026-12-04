@@ -1,5 +1,3 @@
-"""응답의 수치와 조건을 평가 정답과 비교하고 지표를 집계한다."""
-
 import re
 from typing import Any
 

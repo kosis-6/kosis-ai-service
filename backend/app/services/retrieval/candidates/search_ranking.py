@@ -1,5 +1,3 @@
-"""키워드와 임베딩 점수를 조합하고 후보를 순위화한다."""
-
 from __future__ import annotations
 
 import re

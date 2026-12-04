@@ -1,8 +1,3 @@
-"""통합 보고서 초안의 서비스와 API를 확인한다.
-
-통계 데이터가 필요 없어 CI의 빈 DB에서도 돈다. 사용자 두 명과 chat_turns 행을 만들고 끝나면 지운다.
-"""
-
 import asyncio
 import json
 import uuid

@@ -1,5 +1,3 @@
-"""조건으로 값을 계산하는 진입점(compute)과 안내 문구 덧붙이기."""
-
 import logging
 import re
 from importlib import import_module

@@ -1,5 +1,3 @@
-"""질문의 전출지와 전입지를 이동 통계 조건으로 보정한다."""
-
 import re
 
 from app.services.qa.patterns import (

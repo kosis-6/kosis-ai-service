@@ -1,5 +1,3 @@
-"""숫자 구간 축의 구간 합 (band): 칸 이름 · 질문 범위 읽기, 칸 합치기, 정의어 (DB · LLM 없음)."""
-
 from app.services.table_binding import band
 from app.services.table_binding.dynamic_indicator import Dim
 

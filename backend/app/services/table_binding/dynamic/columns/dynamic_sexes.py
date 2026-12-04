@@ -1,5 +1,3 @@
-"""남녀·성별 표현을 표의 분류 및 집계 기준으로 바꾼다."""
-
 from __future__ import annotations
 
 import re

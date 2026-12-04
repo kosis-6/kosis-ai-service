@@ -1,5 +1,3 @@
-"""남녀로 나눈 답: 지역별 순위 · 연령대별 인구(인구 피라미드)와 그렇게 바꾸는 이어 묻기."""
-
 import pytest
 
 from app.services import qa

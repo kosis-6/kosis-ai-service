@@ -1,5 +1,3 @@
-"""동적 표를 적재·연결하고 계산 가능 여부를 확인한다."""
-
 from __future__ import annotations
 
 import contextlib

@@ -1,21 +1,3 @@
-"""KOSIS 인구 목록에서 새 표를 찾아 검색 테이블에 넣는다.
-
-매일 0시 갱신 확인(pipeline/refresh_check.py)이 먼저 부른다. 검색과 실시간 조회는
-catalog.table_meta에 있는 표만 다루므로, KOSIS에 새로 올라온 표는 여기서 목록에 넣어야 답할 수 있다.
-
-1. KOSIS 목록(statisticsList)을 인구부터 끝까지 훑는다.
-2. 목록에 없는 표와, 적재하지 않았는데 KOSIS가 다시 보낸 표를 고른다.
-3. 표마다 분류, 항목, 수록 기간, 주석을 받아 table_meta 한 줄을 만든다.
-4. 검색 문서를 임베딩한다.
-5. 임베딩, 표 정보, 표 묶음을 한 번에 저장하고 새 표를 적재 대기열에 넣는다.
-
-목록 일부를 받지 못했을 때도 있던 표가 남도록, KOSIS 목록에서 사라진 표는 지우지 않는다.
-
-Examples:
-    docker compose exec worker python -m pipeline.catalog_sync
-    docker compose exec worker python -m pipeline.catalog_sync --dry-run
-"""
-
 import argparse
 import asyncio
 import logging

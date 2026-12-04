@@ -1,5 +1,3 @@
-"""지역 묶음과 지역 수준을 읽는 표현."""
-
 import re
 
 REGION_GROUPS = {

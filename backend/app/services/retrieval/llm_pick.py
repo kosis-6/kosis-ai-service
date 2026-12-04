@@ -1,15 +1,3 @@
-"""검색 상위 후보 가운데 질문에 맞는 표를 LLM으로 검토한다.
-
-어느 후보도 질문 주제를 다루지 않으면 범위 밖으로 돌린다. 답은 후보 tbl_id만 고르는 JSON으로 받고,
-호출이 실패하면 검색 결과를 그대로 둔다. LLM_PICK=false로 끈다.
-
-LLM_PICK_MODE는 다음 셋이다.
-
-- filter(기본): 맞지 않는 결과를 거르기만 한다.
-- pick: 고른 표의 패밀리로 바꾼다.
-- resolve: 거르되, 되묻기 상태면 고른 표로 멤버와 판까지 정한다.
-"""
-
 import json
 import logging
 import re

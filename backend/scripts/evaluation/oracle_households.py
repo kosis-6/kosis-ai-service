@@ -1,5 +1,3 @@
-"""가구·이동·혼인 등 평가 문항의 값과 근거를 조회한다."""
-
 from scripts.evaluation import oracle_data
 
 

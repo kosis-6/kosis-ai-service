@@ -1,5 +1,3 @@
-"""표의 지역·항목을 비교하거나 합산한 수치의 답변을 구성한다."""
-
 from __future__ import annotations
 
 from app.services import qa

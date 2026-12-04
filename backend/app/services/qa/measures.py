@@ -1,5 +1,3 @@
-"""인구 수식어와 여러 지표를 함께 물은 질문 나누기."""
-
 import re
 import unicodedata
 

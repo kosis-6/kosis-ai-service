@@ -1,5 +1,3 @@
-"""통계표 묶음의 시계열을 연결하고 묶음을 생성한다."""
-
 import re
 from collections import Counter, defaultdict
 from typing import Any

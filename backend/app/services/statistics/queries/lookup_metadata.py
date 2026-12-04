@@ -1,5 +1,3 @@
-"""표의 항목·지역·기간 메타데이터와 캐시 버전을 확인한다."""
-
 from __future__ import annotations
 
 import re

@@ -1,5 +1,3 @@
-"""보고서와 초안 항목의 저장 모델을 조회하고 변경한다."""
-
 from __future__ import annotations
 
 import json

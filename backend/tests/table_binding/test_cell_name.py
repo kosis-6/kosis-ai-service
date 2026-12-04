@@ -1,5 +1,3 @@
-"""통계표에서 계산한 지표의 이름 규칙과 LLM으로 다시 짓기를 확인한다."""
-
 import asyncio
 
 import pytest

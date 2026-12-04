@@ -1,5 +1,3 @@
-"""두 칸을 나눈 사전 지표의 답에 분자와 분모를 보여 주는지 확인한다."""
-
 import pytest
 
 from app.services.statistics import indicators, lookup

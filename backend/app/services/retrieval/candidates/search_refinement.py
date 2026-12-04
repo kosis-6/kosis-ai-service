@@ -1,5 +1,3 @@
-"""후보 여럿에서 분류 조건을 확인하고 필요하면 되묻는다."""
-
 from __future__ import annotations
 
 from typing import Any

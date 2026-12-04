@@ -1,5 +1,3 @@
-"""답하지 못한 질문과 요청 로그를 파일에 남긴다."""
-
 from datetime import UTC, datetime
 from pathlib import Path
 

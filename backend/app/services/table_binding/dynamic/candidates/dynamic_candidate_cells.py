@@ -1,5 +1,3 @@
-"""후보 통계표의 분류 칸을 선택하고 필요한 경우 보완 조회한다."""
-
 from __future__ import annotations
 
 import asyncio

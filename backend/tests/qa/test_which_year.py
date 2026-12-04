@@ -1,5 +1,3 @@
-"""어느 해인지 묻는 질문: 변화가 가장 컸던 해 · 기준을 넘거나 밑돈 첫 해 · 늘거나 줄기 시작한 해."""
-
 import pytest
 
 from app.services.qa import which_year

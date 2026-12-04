@@ -1,9 +1,3 @@
-"""통합 보고서 테이블 reports와 report_items를 만든다.
-
-담을 때 그 답의 화면 내용(figure, sources, chart, summary, 질문)을 report_items.snapshot에 복사한다.
-chat_turns는 30일 뒤 지워지므로 참조만 하면 보고서가 깨진다. 그래서 외래 키를 걸지 않는다.
-"""
-
 from collections.abc import Sequence
 
 import sqlalchemy as sa

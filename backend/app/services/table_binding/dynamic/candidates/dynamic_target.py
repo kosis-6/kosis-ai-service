@@ -1,5 +1,3 @@
-"""검색 후보별 조회를 실행하고 결과를 선정한다."""
-
 from __future__ import annotations
 
 import asyncio

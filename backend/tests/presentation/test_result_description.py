@@ -1,5 +1,3 @@
-"""계산 결과의 조건과 근거를 설명하는 형식."""
-
 from app.services.presentation import result_description
 
 

@@ -1,5 +1,3 @@
-"""확정된 통계표 조회 명세의 재사용과 기록을 처리한다."""
-
 from __future__ import annotations
 
 from starlette.concurrency import run_in_threadpool

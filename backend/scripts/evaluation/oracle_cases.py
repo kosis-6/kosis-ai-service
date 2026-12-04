@@ -1,5 +1,3 @@
-"""평가에 사용할 수치 조회 함수와 예외 문항을 묶는다."""
-
 import re
 
 from scripts.evaluation import oracle_demographics, oracle_households

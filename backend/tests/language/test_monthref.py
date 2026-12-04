@@ -1,8 +1,3 @@
-"""묶음으로 말한 달만 읽고 달 하나와 시점 표현은 읽지 않는지 확인한다.
-
-문장은 평가셋과 다르게 쓴다.
-"""
-
 from app.services.language import monthref
 
 

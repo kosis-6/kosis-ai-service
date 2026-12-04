@@ -1,11 +1,3 @@
-"""답을 기다리는 동안 화면에 보여 줄 처리 단계를 관리한다.
-
-flow는 관리자용 기록이고, 여기에는 사용자에게 보일 단계 이름만 둔다. 단계는 처리 함수가 시작할 때
-now()로 알리고, 같은 단계로 돌아오면 맨 뒤로 옮긴다.
-
-uvicorn 프로세스 하나의 메모리에 둔다. 답이 끝나면 지우고, 끊긴 요청은 TTL이 지나면 지운다.
-"""
-
 import time
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field

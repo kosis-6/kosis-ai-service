@@ -1,5 +1,3 @@
-"""여러 모양의 결과가 대표 수치 형식 하나로 바뀌는지 확인한다."""
-
 import pytest
 
 from app.schemas.ask import AskResponse

@@ -1,5 +1,3 @@
-"""선택된 분류, 지역과 모집단을 결과 이름으로 표기한다."""
-
 from __future__ import annotations
 
 import re

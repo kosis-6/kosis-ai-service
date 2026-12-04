@@ -1,9 +1,4 @@
 # ruff: noqa
-"""템플릿을 전제로 다시 쓴 문장이 함의되는지 점수를 매긴다.
-
-문장 전체의 점수와 문장별 최소 점수를 함께 낸다.
-"""
-
 import json
 import re
 import sys

@@ -1,5 +1,3 @@
-"""보고서 수치와 서술이 통계 결과에 근거하는지 확인한다."""
-
 from __future__ import annotations
 
 from psycopg import OperationalError

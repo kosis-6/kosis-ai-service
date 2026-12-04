@@ -1,5 +1,3 @@
-"""표의 구간 축에서 조건과 제외 범위를 찾는다."""
-
 from __future__ import annotations
 
 import re

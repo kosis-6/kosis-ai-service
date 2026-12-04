@@ -1,5 +1,3 @@
-"""조회 결과의 비교·집계·필터 연산을 실행한다."""
-
 from __future__ import annotations
 
 import math

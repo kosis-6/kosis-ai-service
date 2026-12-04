@@ -1,5 +1,3 @@
-"""이전 답, 출처, 설명과 대화 요약 요청을 처리한다."""
-
 from __future__ import annotations
 
 import asyncio

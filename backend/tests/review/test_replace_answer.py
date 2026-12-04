@@ -1,5 +1,3 @@
-"""답을 바꿔도 앞 단계 기록이 남고 차트와 세션 처리가 지정대로인지 확인한다."""
-
 import asyncio
 
 import pytest

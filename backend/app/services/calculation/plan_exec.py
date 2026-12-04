@@ -1,27 +1,3 @@
-"""복합 질문의 계산 계획을 실행한다.
-
-계획은 연산(step)의 순서다. 모든 단계의 결과는 지역과 시점의 표(Table)로 모양이 같아 서로 이어진다.
-LLM은 계획만 적고 숫자는 코드가 낸다. 값을 가져오는 get은 바깥에서 받는다.
-
-연산은 다음 여덟 개뿐이다.
-
-- get: indicator, regions, years, sex로 값을 가져온다.
-- change: 두 시점의 변화(diff, rate, ratio)를 구한다.
-- combine: 두 단계를 같은 지역과 시점끼리 계산한다(diff, ratio, sum, which_larger).
-- rank: 상위 N곳이나 N%를 고른다. 결과에 순서가 있다.
-- filter: 조건을 만족하는 지역만 남긴다. every=true면 모든 시점이 만족해야 한다.
-  above와 below의 기준은 지역 이름이나 앞 단계의 값 하나({"from_step": k})다.
-- pick: 앞 단계가 남긴 지역만 고른다.
-- aggregate: 값 여럿을 하나로 모은다(mean, sum, max, min). over가 "regions"면 지역들을,
-  "years"면 지역마다 시점들을 모은다.
-- parent: 앞 단계가 남긴 시군구를 속한 시도로 바꾼다. 지역 목록만 남으며, 다음 get이
-  그 시도들의 값을 가져온다.
-
-regions는 "all", 지역 이름 목록, {"from_step": k} 가운데 하나다. years는 연도 문자열, "latest"와
-"latest-N", 또는 "2016~2020" 같은 구간이다. 실제 연도는 getter가 자료 범위로 정한다. 값이 하나인 두
-결과는 지역이 달라도 combine한다.
-"""
-
 from __future__ import annotations
 
 from importlib import import_module

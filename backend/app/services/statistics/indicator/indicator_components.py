@@ -1,5 +1,3 @@
-"""계산식에 필요한 인구·가구·면적 등의 통계값을 조회한다."""
-
 from __future__ import annotations
 
 from app.core.stats_db import StatsTableMissing

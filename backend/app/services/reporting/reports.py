@@ -1,9 +1,3 @@
-"""통합 보고서 초안을 만들고 답을 담고 빼고 순서를 바꾼다.
-
-담을 때 답의 화면 내용을 report_items.snapshot에 복사한다. 대화 기록(chat_turns)이 지워져도 보고서는
-snapshot으로 남는다. 항목이 바뀌면 생성한 내용(content)을 비운다.
-"""
-
 from __future__ import annotations
 
 import json

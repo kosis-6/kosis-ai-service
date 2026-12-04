@@ -1,5 +1,3 @@
-"""연결된 칸을 비교하고 재검토 입력을 구성한다."""
-
 from __future__ import annotations
 
 import re

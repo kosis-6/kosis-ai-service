@@ -1,5 +1,3 @@
-"""월별·누적 통계와 장래 추계의 조회 범위를 처리한다."""
-
 from __future__ import annotations
 
 from app.services.calculation import analysis

@@ -1,5 +1,3 @@
-"""평가 정답의 통계 조회 함수와 공통 조건을 제공한다."""
-
 from typing import Any
 
 import pandas as pd

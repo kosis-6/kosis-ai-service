@@ -1,5 +1,3 @@
-"""'A 중 B 비율'을 A의 비율 지표로 답하지 않는지 확인한다."""
-
 from app.services import qa
 
 

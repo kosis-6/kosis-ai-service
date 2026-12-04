@@ -1,5 +1,3 @@
-"""여러 지표, 비율, 순위와 지역 평균 조건을 보정한다."""
-
 import re
 
 from app.services.calculation import computing, cross_indicator, region_share

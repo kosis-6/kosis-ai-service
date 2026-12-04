@@ -1,5 +1,3 @@
-"""원본 CSV를 검사하고 항목·분류 코드와 값을 읽는다."""
-
 import csv
 import json
 import re

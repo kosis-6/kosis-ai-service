@@ -1,5 +1,3 @@
-"""시점과 지역별 통계값을 차트 계열로 구성한다."""
-
 from __future__ import annotations
 
 from app.services.presentation import charts

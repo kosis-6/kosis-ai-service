@@ -1,5 +1,3 @@
-"""지표의 지역 순위·연령 구성·장래 추계를 계산한다."""
-
 from __future__ import annotations
 
 from app.services.calculation import analysis

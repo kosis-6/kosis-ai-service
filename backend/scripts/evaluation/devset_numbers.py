@@ -1,5 +1,3 @@
-"""개발셋 정답과 응답에서 수치와 순위를 추출해 비교한다."""
-
 import re
 from dataclasses import dataclass
 from typing import Any

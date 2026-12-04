@@ -1,5 +1,3 @@
-"""지표·연령·분류 항목을 표의 조회 칸과 연결한다."""
-
 from __future__ import annotations
 
 import re

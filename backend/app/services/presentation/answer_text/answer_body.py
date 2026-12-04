@@ -1,5 +1,3 @@
-"""연도·지역·항목별 수치와 계산 근거를 답변 본문으로 출력한다."""
-
 from app.services.presentation import wording
 from app.services.presentation.answer_text.wording_format import (
     _num,

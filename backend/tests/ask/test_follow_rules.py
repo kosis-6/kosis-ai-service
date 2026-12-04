@@ -1,5 +1,3 @@
-"""코드가 뜻을 정하는 이어 묻기 규칙을 확인한다."""
-
 import pytest
 
 from app.services.ask import ask_session as s

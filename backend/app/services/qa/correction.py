@@ -1,5 +1,3 @@
-"""LLM이 읽은 조건을 질문 문장에 맞춰 바로잡는 단계(correct)."""
-
 import re
 from datetime import date
 from importlib import import_module

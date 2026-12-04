@@ -1,5 +1,3 @@
-"""출생 시점과 연령 집단을 검색 조건으로 변환한다."""
-
 from __future__ import annotations
 
 import re

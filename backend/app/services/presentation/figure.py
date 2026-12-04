@@ -1,9 +1,3 @@
-"""질문 유형마다 다른 result를 대표 수치(figure) 한 가지 형식으로 바꾼다.
-
-화면의 수치 강조, 계산 근거 표시, 보고서 담기는 여기서 만든 figure만 읽는다. 새로 계산하지 않고
-result에 이미 있는 값만 옮긴다.
-"""
-
 import re
 from typing import Any
 

@@ -1,5 +1,3 @@
-"""기존 통계값을 보존하고 변경된 기간을 적재한다."""
-
 from dataclasses import dataclass
 from decimal import Decimal
 

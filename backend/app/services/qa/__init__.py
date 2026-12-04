@@ -1,8 +1,3 @@
-"""통계 질문 해석과 질의응답 진입점.
-
-기존 `qa.이름` 호출은 정의된 모듈에 연결한다.
-"""
-
 from importlib import import_module
 
 from app.core.config import get_settings  # noqa: F401

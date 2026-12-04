@@ -1,5 +1,3 @@
-"""질문 본문의 시점과 비교 기간을 조회 조건으로 변환한다."""
-
 import re
 
 from app.services.language import timeref

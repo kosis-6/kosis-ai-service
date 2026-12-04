@@ -1,5 +1,3 @@
-"""통계 추이, 기간별 변화와 자료 시점을 계산한다."""
-
 from datetime import date
 
 from app.services.calculation import analysis, computing, indicator_values

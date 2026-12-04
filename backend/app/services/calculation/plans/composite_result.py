@@ -1,5 +1,3 @@
-"""복합 계산의 적용 조건, 근거와 응답을 구성한다."""
-
 from __future__ import annotations
 
 from typing import Any

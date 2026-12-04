@@ -1,5 +1,3 @@
-"""검색용 분류·지역·기간에서 명시 표현과 제외 조건을 보정한다."""
-
 from __future__ import annotations
 
 import re

@@ -1,9 +1,3 @@
-"""답할 수 없을 때 조건 하나를 가장 가까운 것으로 바꾼다.
-
-연도, 연령 구간, 지역 단위 가운데 한 번에 하나만 바꾼다. 첫 문장(result["lead"])에서 바꾼 것을
-밝히고 result["changed_condition"]에 남긴다. 여기서는 무엇으로 바꿀지만 정하고 계산은 하지 않는다.
-"""
-
 import re
 from dataclasses import dataclass, field
 from fractions import Fraction

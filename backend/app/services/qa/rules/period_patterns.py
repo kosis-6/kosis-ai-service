@@ -1,5 +1,3 @@
-"""시점, 기간, 순위, 추이를 읽는 표현."""
-
 import re
 
 from app.services.ask import ask_followup

@@ -1,5 +1,3 @@
-"""표 메타데이터의 적재, 캐시와 자료 기간을 관리한다."""
-
 from __future__ import annotations
 
 import re

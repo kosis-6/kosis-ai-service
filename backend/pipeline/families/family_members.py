@@ -1,5 +1,3 @@
-"""통계표의 묶음 이름과 수록 범위별 유형을 결정한다."""
-
 import re
 from collections import Counter, defaultdict
 from typing import Any

@@ -1,5 +1,3 @@
-"""원본 통계 지역명을 행정구역 코드로 변환한다."""
-
 import pandas as pd
 
 from pipeline.region_map import REGION_COLUMN, RegionIndex, Source, map_rows

@@ -1,5 +1,3 @@
-"""검색 단계에서 받은 조건을 통계 조회 대상으로 변환한다."""
-
 from __future__ import annotations
 
 import contextvars

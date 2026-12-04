@@ -1,5 +1,3 @@
-"""계산 결과를 답 문장·본문·출처로 만드는 단계."""
-
 from importlib import import_module
 
 from app.services.ask import ask_followup

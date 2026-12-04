@@ -1,6 +1,4 @@
 # ruff: noqa
-"""라벨 붙인 실제 쌍과 손으로 만든 어려운 오답을 하나의 평가셋으로 만든다."""
-
 import json
 import sys
 

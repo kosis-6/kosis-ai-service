@@ -1,5 +1,3 @@
-"""복합 계산 계획의 각 조회 단계에서 통계값을 가져온다."""
-
 from __future__ import annotations
 
 from typing import Any

@@ -1,5 +1,3 @@
-"""인구·출생·사망 등 인구통계 평가 문항의 값과 근거를 조회한다."""
-
 from scripts.evaluation import oracle_data
 
 

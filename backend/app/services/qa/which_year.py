@@ -1,8 +1,3 @@
-"""어느 해인지 묻는 질문: 변화가 가장 컸던 해 · 기준을 넘거나 밑돈 첫 해 · 늘거나 줄기 시작한 해.
-
-질문에서 무엇을 찾는지 읽고(read), 추이 결과의 연도별 값에서 그 해를 찾아(found) 문장으로 쓴다.
-"""
-
 import re
 
 from app.services.qa import parsing, patterns

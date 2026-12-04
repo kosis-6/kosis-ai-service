@@ -1,8 +1,3 @@
-"""BERT(NLI) 관문 실험 그림 두 장을 그린다.
-
-Examples:
-    python docs/bert_nli_draw.py backend/eval/results/llm_wording_20261202/bert_20261203 docs
-"""
 import json
 import random
 import sys

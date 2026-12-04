@@ -1,5 +1,3 @@
-"""표의 기간별 추이·비교·순위·구성을 조회한다."""
-
 from __future__ import annotations
 
 import re

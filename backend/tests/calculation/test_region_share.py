@@ -1,5 +1,3 @@
-"""한 지역의 수가 더 큰 지역에서 차지하는 비중."""
-
 import pytest
 
 from app.services.qa import computing, region_share

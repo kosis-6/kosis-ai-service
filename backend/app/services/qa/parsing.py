@@ -1,5 +1,3 @@
-"""나이·출생 성비·조사 종류·시점 같은 조건을 문장에서 읽는 함수."""
-
 import logging
 import re
 from datetime import date

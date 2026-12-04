@@ -1,5 +1,3 @@
-"""계산 계획 steps 의 스키마 · 정리 · 검증 · combine 호환 변환 (LLM 없음)."""
-
 import pytest
 
 from app.agent import plan_steps as ps

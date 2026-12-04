@@ -1,5 +1,3 @@
-"""지표, 조사, 성별로 나눈 차트 계열을 구성한다."""
-
 from __future__ import annotations
 
 from app.services.presentation import charts

@@ -1,5 +1,3 @@
-"""통합 보고서의 비교 검사, 출력 검증, 값 채우기, 대체 문장을 확인한다."""
-
 import asyncio
 
 import pytest

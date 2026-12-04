@@ -1,8 +1,3 @@
-"""보고서 에이전트의 라우터, 도구 안전장치, 반복 한도, 말 검사를 확인한다.
-
-LLM은 정해 둔 행동을 차례로 돌려주는 흉내로 바꾸고 DB는 실제 app 스키마를 쓴다.
-"""
-
 import asyncio
 import json
 import uuid

@@ -1,5 +1,3 @@
-"""질문의 두 지표와 비교 또는 비율 조건을 해석한다."""
-
 from __future__ import annotations
 
 import re

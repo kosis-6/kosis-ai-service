@@ -1,5 +1,3 @@
-"""질문의 단위와 분류 범위를 개별 항목 선택으로 변환한다."""
-
 from __future__ import annotations
 
 import re

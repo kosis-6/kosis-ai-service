@@ -1,8 +1,3 @@
-"""달 묶음 합 (lookup.month_sum): 월별 행(prd_se M)만 읽어 달마다 값을 더한다.
-
-실제 DB 가 있어야 돈다.
-"""
-
 import pytest
 
 from app.services.statistics import indicators, lookup

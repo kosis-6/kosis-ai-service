@@ -1,5 +1,3 @@
-"""통계표의 단위와 원본 통계값을 정규화한다."""
-
 import json
 import os
 import re

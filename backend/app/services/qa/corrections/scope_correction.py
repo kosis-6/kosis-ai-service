@@ -1,5 +1,3 @@
-"""질문이 원하는 조회 방식, 성별, 지역 범위를 보정한다."""
-
 from app.services.language import agegroup, monthref
 from app.services.qa import grounding, parsing, patterns, reading
 from app.services.qa.corrections import indicator_correction, period_correction

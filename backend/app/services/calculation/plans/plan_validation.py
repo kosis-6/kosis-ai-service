@@ -1,5 +1,3 @@
-"""계산 계획의 단계, 입력과 조회 시점을 검증한다."""
-
 from __future__ import annotations
 
 import math

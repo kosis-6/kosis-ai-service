@@ -1,5 +1,3 @@
-"""선택된 칸으로 통계 조회 명세와 연산 조건을 구성한다."""
-
 from __future__ import annotations
 
 import re

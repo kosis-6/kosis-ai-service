@@ -1,5 +1,3 @@
-"""자녀 수·출산 순위와 여러 분류 칸의 합계 조건을 연결한다."""
-
 from __future__ import annotations
 
 import re

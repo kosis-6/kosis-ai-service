@@ -1,5 +1,3 @@
-"""비율과 평균 계산에 필요한 통계표의 셀과 집계를 조회한다."""
-
 from __future__ import annotations
 
 import re

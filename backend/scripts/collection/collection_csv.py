@@ -1,5 +1,3 @@
-"""통계표에서 수집한 CSV 조각을 저장하고 합친다."""
-
 import csv
 import re
 from pathlib import Path

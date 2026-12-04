@@ -1,11 +1,3 @@
-""" "1월부터 3월까지", "상반기", "2분기" 같은 달 범위를 읽는다.
-
-연도(timeref)처럼 LLM이 아니라 코드가 읽는다. 달 하나("10월 인구")는 주민등록인구의 최신 달 답과
-구분하기 어려워 읽지 않는다.
-
-실행: python -m app.services.language.monthref "작년 1월부터 3월까지 사망자"
-"""
-
 import re
 import sys
 

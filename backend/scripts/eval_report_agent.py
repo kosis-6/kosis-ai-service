@@ -1,22 +1,3 @@
-"""보고서 에이전트의 멀티턴 개발셋을 채점한다.
-
-개발셋 시트를 내려받은 CSV를 --csv로 받는다. 임시 사용자를 만들어 대화를 실제 처리
-경로(ask_session.handle)로 재생하고 끝나면 지운다.
-
-턴마다 다음을 본다.
-
-1. 경로: request_type이 기대한 경로(report, ask)인지 본다.
-2. 담긴 항목: 턴이 끝난 뒤 최근 보고서의 항목과 순서를 본다. 기대가 턴 번호
-   목록이 아니면 사람이 확인한다.
-3. 금지: 도구 이름, ask_stat 반복, 확인 없이 담기, 보고서 경로로 간 것을 판정한다.
-   나머지 금지 문구는 사람이 확인한다.
-
-도구 순서는 참고로만 남긴다.
-
-Examples:
-    uv run python -m scripts.eval_report_agent --csv 시트.csv --only R01,R04 --llm auto
-"""
-
 import argparse
 import asyncio
 import csv

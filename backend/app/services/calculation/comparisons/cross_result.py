@@ -1,5 +1,3 @@
-"""두 지표를 비교하거나 합산하고 계산 근거를 구성한다."""
-
 from __future__ import annotations
 
 import re

@@ -1,5 +1,3 @@
-"""조회에 필요한 분류 선택지를 질문에 맞게 표시한다."""
-
 from __future__ import annotations
 
 import re

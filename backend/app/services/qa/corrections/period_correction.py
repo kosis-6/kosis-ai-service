@@ -1,5 +1,3 @@
-"""질문의 연도와 월을 조회 기간으로 보정한다."""
-
 import re
 
 from app.services.calculation import computing

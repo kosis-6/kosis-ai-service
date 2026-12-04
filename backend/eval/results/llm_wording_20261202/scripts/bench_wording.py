@@ -1,10 +1,3 @@
-"""같은 템플릿 문장을 여러 LLM으로 다시 쓰게 해 같은 검증으로 견준다.
-
-입력은 파이프라인 시험(try_wording, retry_wording)이 남긴 JSON의 질문과 템플릿 문장이고, 모델은
-gemma, sonnet, dash다. 결과(result) 없이 이름을 검사하므로 지역 이름만 템플릿에서 어림하고 지표
-이름은 사람이 본다.
-"""
-
 import asyncio
 import json
 import os

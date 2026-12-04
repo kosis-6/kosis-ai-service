@@ -1,5 +1,3 @@
-"""통계표의 자료 수록 시점과 사용자가 요청한 기간을 확인한다."""
-
 from __future__ import annotations
 
 import re

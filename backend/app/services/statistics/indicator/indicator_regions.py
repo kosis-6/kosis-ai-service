@@ -1,5 +1,3 @@
-"""지역 이름과 행정구역 변경 이력을 조회 조건으로 해석한다."""
-
 from __future__ import annotations
 
 import re

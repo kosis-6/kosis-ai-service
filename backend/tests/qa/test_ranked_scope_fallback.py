@@ -1,8 +1,3 @@
-"""'상위 N개 시도의 …' 질문에 답하지 못했을 때의 처리를 확인한다.
-
-순위 기준과 물은 지표가 다르면 사전 답을 버리고 답변 불가로 하며, 같으면 사전의 순위 답을 쓴다.
-"""
-
 import pytest
 
 from app.services.ask import ask_session

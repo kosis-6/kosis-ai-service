@@ -1,5 +1,3 @@
-"""조회 대상과 시점을 결정하고 연령대 및 산식 조건을 검사한다."""
-
 from __future__ import annotations
 
 import re

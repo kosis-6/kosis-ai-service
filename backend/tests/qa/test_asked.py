@@ -1,5 +1,3 @@
-"""질문 분해(services/qa/asked.py)와 대상별 사전 게이트를 확인한다."""
-
 import asyncio
 
 import pytest

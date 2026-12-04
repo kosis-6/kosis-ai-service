@@ -1,5 +1,3 @@
-"""검색어와 분류값을 토큰화하고 키워드 점수를 계산한다."""
-
 from __future__ import annotations
 
 import math

@@ -1,5 +1,3 @@
-"""지표 정의와 별칭, 기본·대체 출처를 확인한다."""
-
 from __future__ import annotations
 
 import re

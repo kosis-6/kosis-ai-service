@@ -1,5 +1,3 @@
-"""통계 지표·조사와 건수·비율 표현."""
-
 import re
 
 from app.services.language import agegroup

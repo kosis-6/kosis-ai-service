@@ -1,5 +1,3 @@
-"""숫자 표시 요청(소수 N자리 · 만 명 단위)을 답 첫머리에 반영."""
-
 import pytest
 
 from app.services.presentation import display

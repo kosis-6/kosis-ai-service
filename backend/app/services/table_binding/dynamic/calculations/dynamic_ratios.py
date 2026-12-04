@@ -1,5 +1,3 @@
-"""선택한 표의 분자와 분모의 범위를 바탕으로 비율 명세를 만든다."""
-
 from __future__ import annotations
 
 import re

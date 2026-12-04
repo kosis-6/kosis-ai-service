@@ -1,5 +1,3 @@
-"""표의 항목·분류 이름에 들어 있는 표현을 질문과 맞춘다."""
-
 from __future__ import annotations
 
 import re

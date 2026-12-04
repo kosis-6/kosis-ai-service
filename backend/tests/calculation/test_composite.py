@@ -1,5 +1,3 @@
-"""복합 질문의 판별, 답 모양, 계획과 실행을 가짜 계획과 값으로 확인한다."""
-
 import asyncio
 
 import pytest

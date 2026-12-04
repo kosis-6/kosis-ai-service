@@ -1,14 +1,3 @@
-"""질문 조건을 통계표의 실제 칸에 연결해 지원 여부를 확인한다.
-
-검사 결과의 항목은 다음과 같다.
-
-- cells_ok: 질문 조건이 모두 칸으로 이어졌다.
-- differs: 모두 이었고 그 칸이 앞 답이 쓴 칸과 다르다.
-- cells_exist: 잇지 못한 조건이 있지만 고를 칸이 있어 recell이 뜻으로 이을 수 있다.
-- kind_ok: 묻는 값의 종류(수, 비율)와 고른 칸의 단위가 맞는다. 단위를 모르면 참이다.
-- topic_ok: 질문의 말이 그 표의 어느 칸과는 닿는다.
-"""
-
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any

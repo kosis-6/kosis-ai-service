@@ -1,5 +1,3 @@
-"""여러 지표의 조회 범위를 맞춰 나란히 비교한다."""
-
 from __future__ import annotations
 
 import asyncio

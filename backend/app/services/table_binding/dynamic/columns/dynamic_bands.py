@@ -1,5 +1,3 @@
-"""연령 및 숫자 구간 분류의 충족 여부와 대안 범위를 확인한다."""
-
 from __future__ import annotations
 
 import re

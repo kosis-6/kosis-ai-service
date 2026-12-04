@@ -1,5 +1,3 @@
-"""표의 차원과 항목의 단위·합계 구조를 읽는다."""
-
 from __future__ import annotations
 
 import logging

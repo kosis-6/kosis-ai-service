@@ -1,5 +1,3 @@
-"""요청 조건을 충족하지 못한 표에서 근거가 있는 대안을 찾는다."""
-
 from __future__ import annotations
 
 import re

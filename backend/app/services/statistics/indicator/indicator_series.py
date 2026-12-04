@@ -1,5 +1,3 @@
-"""지표의 단일 값, 추이와 기간 비교를 계산한다."""
-
 from __future__ import annotations
 
 from datetime import date

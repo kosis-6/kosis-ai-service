@@ -1,5 +1,3 @@
-"""월별 자료의 기간 조건과 계산 방식을 처리한다."""
-
 import re
 
 from app.services.calculation import (

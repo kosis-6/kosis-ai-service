@@ -1,5 +1,3 @@
-"""질문 하나를 받아 답을 돌려주는 진입점(ask, answer)."""
-
 import re
 import time
 from datetime import date

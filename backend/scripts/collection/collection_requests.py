@@ -1,5 +1,3 @@
-"""통계표 수집 요청을 기간과 항목 단위로 나눈다."""
-
 import re
 from math import prod
 from typing import Any

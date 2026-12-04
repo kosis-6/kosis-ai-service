@@ -1,5 +1,3 @@
-"""사전의 연도와 연령 대안이 통계표를 먼저 찾는지 확인한다."""
-
 import asyncio
 
 import pytest

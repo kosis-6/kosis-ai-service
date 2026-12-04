@@ -1,5 +1,3 @@
-"""질문 표현을 기준으로 지표 이름과 집계 대상을 보정한다."""
-
 import re
 
 from app.services.language import agegroup, timeref

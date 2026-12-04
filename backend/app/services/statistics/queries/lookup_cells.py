@@ -1,5 +1,3 @@
-"""통계 셀을 조회하고 지역 집계와 결측을 처리한다."""
-
 from __future__ import annotations
 
 from contextvars import ContextVar
