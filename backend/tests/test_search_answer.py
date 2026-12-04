@@ -1,5 +1,5 @@
-from app.services import search_answer as sa
-from app.services import slots as sl
+from app.services.retrieval import search_answer as sa
+from app.services.retrieval import slots as sl
 
 
 def _slots(**cond) -> dict:
