@@ -1619,3 +1619,70 @@ def test_marriage_durations_said_in_numbers_reach_duration_tables(question, word
     # 사전의 '결혼하고 몇 년'은 글자로만 맞아 숫자로 말한 기간에 걸리지 않았다
     assert words in se.synonyms.keyword_text(question)
     assert "결혼생활기간" not in se.synonyms.keyword_text("부산에서 10년 살다 이사")
+
+
+def test_target_said_in_the_question_is_filled_when_it_was_missed() -> None:
+    tables = se.prepare([*_naturalized(), _t("S", "통근", 2020, 2020, "F2", target="서울·경기")])
+
+    def filled(question: str, **over) -> str | None:
+        slots = {**_slots(question, "귀화자"), **over}
+        return se.ground_target(slots, tables).get("target")
+
+    assert filled("2015년 혼인 귀화자 남자 수") == "혼인 귀화자"
+    assert filled("2015년 귀화자 수") is None
+    assert filled("혼인 귀화자를 뺀 수", exclude=["혼인 귀화자"]) is None
+    assert filled("혼인 귀화자 수", target="귀화자") == "귀화자"
+    assert filled("서울·경기 통근 인구") is None  # 지역은 대상이 아니라 지역 조건이다
+
+
+def test_tables_split_by_sex_meet_a_by_sex_condition_together() -> None:
+    rows = [
+        _t(x, f"유학생({x})", 2015, 2024, "F1", target="유학생", sex=x, sex_coverage="total_only")
+        for x in ("계", "남", "여")
+    ]
+    pair = se.prepare(rows)[0]
+    assert pair["sex_tables"] == {"계": "계", "남": "남", "여": "여"}
+    alone = se.prepare(rows[:2])[0]
+    assert alone["sex_tables"] is None
+    s = _slots("성별 유학생 수", "유학생", classes=["성별"])
+    assert se.check(pair, s)["class:성별"] is True
+    assert se.check(alone, s)["class:성별"] is False
+
+
+def _by_area() -> list[dict]:
+    name = "성별 통근 인구"
+    rows = [
+        _t(x, f"{name}({x})", 2020, 2025, "AREA", target=x, sex_coverage="both")
+        for x in ("서울·경기", "강원")
+    ]
+    whole = _t("ALL", "성별 통근 인구 현황", 2020, 2025, "ALL", sex_coverage="both")
+    return se.prepare([*rows, whole])
+
+
+def test_tables_split_by_area_come_last_when_no_region_is_asked(monkeypatch) -> None:
+    tables = _by_area()
+    rows = [
+        {"table": t, "score": x, "keyword": x, "dense": x, "checks": {}}
+        for t, x in zip(tables, (0.9, 0.89, 0.7), strict=True)
+    ]
+    monkeypatch.setattr(se, "rank", lambda *a, **k: rows)
+    found = se.find(tables, _slots("2025년 남자 통근 인구", "통근 인구", sex="남", year=2025))
+    assert found["table"]["tbl_id"] == "ALL"
+    wanted = _slots("성별 통근 인구 통계 찾아줘", "성별 통근 인구")
+    assert se.find(tables, wanted)["status"] == "clarify"
+
+
+@pytest.mark.parametrize(
+    ("question", "over", "unasked"),
+    [
+        ("2025년 통근 인구", {}, True),
+        ("2025년 통근 인구 통계표", {}, False),
+        ("2025년 서울 통근 인구", {}, False),
+        ("2025년 통근 인구", {"target": "서울·경기"}, False),
+    ],
+)
+def test_area_table_is_unasked_only_for_a_count_without_a_region(question, over, unasked) -> None:
+    area, whole = _by_area()[0], _by_area()[2]
+    slots = {**_slots(question, "통근 인구"), **over}
+    assert se.unasked_area(area, slots) is unasked
+    assert se.unasked_area(whole, slots) is False
