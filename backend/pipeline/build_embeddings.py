@@ -1,7 +1,8 @@
 """통계표 임베딩 적재: table_meta → table_embeddings (실전 2 F-02)
 
 표마다 검색 문서(pipeline/search_docs.py)를 만들어 임베딩하고 pgvector에 넣는다.
-검색(app/services/search.py)은 이 벡터와 질문 벡터의 코사인 유사도를 키워드 점수와 함께 쓴다.
+검색(app/services/retrieval/search.py)은 이 벡터와 질문 벡터의 코사인 유사도를
+키워드 점수와 함께 쓴다.
 
 모델
   bge-m3    로컬에서 sentence-transformers로 계산 (Apple GPU 약 1분). 기본값.
@@ -91,7 +92,7 @@ def embed(model: str, docs: list[str]) -> np.ndarray:
         )
     import asyncio
 
-    from app.services import embedding
+    from app.services.llm import embedding
 
     raw = np.array(asyncio.run(embedding.embed(docs, MODELS[model])), dtype=np.float32)
     return raw / np.linalg.norm(raw, axis=1, keepdims=True)

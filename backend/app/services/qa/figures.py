@@ -2,17 +2,14 @@
 
 from datetime import date
 
-from app.services import (
-    analysis,
-    flow,
-    indicators,
-    lookup,
-    slots,
-    timeref,
-)
-from app.services.josa import josa
+from app.services.calculation import analysis
+from app.services.language import timeref
+from app.services.language.josa import josa
+from app.services.observability import flow
 from app.services.qa import computing, wording
 from app.services.qa.patterns import LATEST_KINDS, MOVE_REASONS, _josa, _ro
+from app.services.retrieval import slots
+from app.services.statistics import indicators, lookup
 
 
 def _rank_by_change(q, hi):
@@ -205,14 +202,16 @@ def _compute_population(q, ind, kind, regions, year, sex, ages, hi):
         y0, y1 = q.get("start_year"), q.get("end_year")
         kind = "trend" if y0 and y1 and y0 != y1 else "value"
     if (q.get("asked") or {}).get("latest") and kind in ("value", "compare", "rank"):
-        year = indicators.latest_year([] if kind == "rank" else regions, sex)
+        # 나란히 견줄 묶음이 여럿이면 모두에 값이 있는 해로 (qa.grouped)
+        year = indicators.latest_year(
+            [] if kind == "rank" else q.get("side_by_side") or regions, sex
+        )
     if q.get("born") and kind != "trend":
         point = {**q, "year": year, "end_year": None}
         ages = computing.born_ages(point, year)
         q["age_group"] = point.get("age_group")
     if kind == "value" and len(regions) > 1 and q.get("aggregate") == "sum":
-        summed = _sum_regions(indicators.compare(ind, regions, year, sex, ages), q)
-        return _share_in(summed, q, lambda base: indicators.value(ind, base, year, sex, ages))
+        return _sum_regions(indicators.compare(ind, regions, year, sex, ages), q)
     if kind == "value":
         return indicators.value(ind, regions[0], year, sex, ages)
     if kind == "trend":
@@ -239,7 +238,7 @@ def _compute_population(q, ind, kind, regions, year, sex, ages, hi):
                 end = hi
         return indicators.trend(ind, regions[0], start, end, sex, ages)
     if kind == "compare":
-        return _group_vs(indicators.compare(ind, regions, year, sex, ages), q)
+        return indicators.compare(ind, regions, year, sex, ages)
     if kind == "rank":
         return indicators.rank(
             ind,
@@ -260,7 +259,8 @@ def _compute_lookup(q, sp, kind, regions, year, sex, ages):
     if kind == "composition" and not any(s.get("parts_dim") for s in sp["sources"]):
         result = _compute_lookup(q, sp, "value", regions, year, sex, ages)
         return _value_instead(result, sp["name"])
-    if (q.get("asked") or {}).get("latest") and kind in LATEST_KINDS and not q.get("year"):
+    latest = (q.get("asked") or {}).get("latest") and kind in LATEST_KINDS
+    if (latest or kind == "composition") and not q.get("year"):
         last = _lookup_span(sp, regions[0] if regions else "전국", sex)[1]
         if last != 9999:
             year = last
@@ -318,10 +318,7 @@ def _compute_lookup(q, sp, kind, regions, year, sex, ages):
     if kind == "composition":
         return lookup.composition(sp, regions[0], year, sex, ages, q.get("top"))
     if kind == "value" and q.get("aggregate") == "sum" and len(regions) > 1:
-        summed = _sum_regions(lookup.compare(sp, regions, year, sex, ages), q)
-        return _share_in(summed, q, lambda base: lookup.value(sp, base, year, sex, ages))
-    if kind == "value" and q.get("share_of"):
-        return _share_of(lookup.value(sp, regions[0], year, sex, ages), sp, year, sex, ages)
+        return _sum_regions(lookup.compare(sp, regions, year, sex, ages), q)
     if kind == "value" and (months := q.get("months")) and len(regions) == 1:
         m0, m1 = months[:2]
         start_year, end_year = q.get("start_year"), q.get("end_year")
@@ -341,7 +338,7 @@ def _compute_lookup(q, sp, kind, regions, year, sex, ages):
     if kind == "trend":
         return _lookup_trend(q, sp, regions[0], year, sex, ages)
     if kind == "compare":
-        return _group_vs(lookup.compare(sp, regions, year, sex, ages), q)
+        return lookup.compare(sp, regions, year, sex, ages)
     if kind == "rank":
         return lookup.rank(
             sp,
@@ -364,7 +361,7 @@ MOVE_TABLE = "DT_1B26003_A01"
 def _movement_rank(q, kind, sex, ages):
     """전출지(또는 전입지) 하나를 정하고 다른 쪽 시도를 이동자 수로 줄 세운다.
     전출지 · 전입지별 이동자수 표에서 다른 쪽 시도마다 값을 읽는다 (자기 시도 안 이동은 뺀다)"""
-    from app.services import dynamic_indicator as di
+    from app.services.table_binding import dynamic_indicator as di
 
     origin, destination = q["movement_route"]
     fixed = origin or destination
@@ -537,7 +534,8 @@ def _lookup_trend(q, sp, region, year, sex, ages):
     past_end = bool(said_end and said_end > hi and not asked.get("recent"))
     # 물은 기간이 자료 끝 해 뒤로 넘는다: 남은 해를 올해 월별 값 · 장래추계로 채우거나 잘라 내고
     # 밝힌다 (_period_tail). 출생 연도 묶음 · 여러 해 합계는 전처럼 자료 끝 해까지만 본다
-    tail = past_end and not q.get("born") and q.get("aggregate") != "sum"
+    grouped = isinstance(region, indicators.RegionSet)  # 묶음은 연간 자료 끝 해까지만 더한다
+    tail = past_end and not q.get("born") and q.get("aggregate") != "sum" and not grouped
     if q.get("born"):
         result = _cohort_trend(
             q, sp["name"], start, end, lambda y, a: lookup.value(sp, region, y, sex, a)
@@ -701,7 +699,7 @@ def _cohort_trend(q, indicator, start, end, value):
 
 
 def _lookup_span(sp, region, sex):
-    reg = indicators.resolve_region(region)
+    reg = indicators.resolve_region(indicators.member_names(region)[0])
     level = lookup.REGION_LEVEL.get(reg.get("kind"), "시군구") if reg["status"] == "ok" else "시도"
     spans = []
     for s in sp["sources"]:
@@ -799,7 +797,7 @@ def _common_year(parts):
     return min(years) if years else None
 
 
-def _sum_indicators(parts, q):
+def _sum_indicators(parts):
     leaves = [_leaves(p) for p in parts]
     if any(len(ls) != 1 for ls in leaves):
         return None
@@ -910,10 +908,24 @@ def _leaves(result):
     return [leaf for p in result["split"] for leaf in _leaves(p)]
 
 
+def label_area(value, area):
+    """표가 한 권역만 담으면 합계 행은 전국이 아니다: 결과에 적힌 '전국'을 그 권역 이름으로"""
+    if isinstance(value, list):
+        for v in value:
+            label_area(v, area)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if k in ("region", "base") and v == "전국":
+                value[k] = area
+            else:
+                label_area(v, area)
+
+
 def _sum_regions(result, q):
     if result.get("status") != "ok":
         return result
-    if result.get("kind", "count") != "count" and result.get("unit") not in ("명", "건"):
+    # 단위가 '명'이어도 평균(세대당 인구)은 더하지 않는다
+    if result.get("kind", "count") != "count":
         return result
     values = result["values"]
     if any(v["value"] is None for v in values):
@@ -931,56 +943,6 @@ def _sum_regions(result, q):
         members = ", ".join(v["region"] for v in values)
         out["notes"] = [f"{name}: {members}의 합계"] + out.get("notes", [])
     return out
-
-
-def _group_vs(result, q):
-    """묶음 합계 vs 따로 든 지역 비교 (_group_against_others 의 group_split).
-    묶음 지역 값을 합계 하나로 세워 비교 목록 · 가장 큰 곳 · 차이 · 몇 배를 다시 낸다.
-    수(명 · 건)가 아니면 더할 수 없어 그대로"""
-    split = q.get("group_split")
-    if not split or result.get("status") != "ok":
-        return result
-    if result.get("kind", "count") != "count" and result.get("unit") not in ("명", "건"):
-        return result
-    names = {indicators.resolve_region(m).get("display") for m in split["members"]}
-    inside = [v for v in result["values"] if v["region"] in names]
-    outside = [v for v in result["values"] if v["region"] not in names]
-    if len(inside) != len(names) or not outside or any(v["value"] is None for v in inside):
-        return result
-    label = split["label"]
-    values = [{"region": label, "value": sum(v["value"] for v in inside)}, *outside]
-    values.sort(key=lambda x: (x["value"] is None, -(x["value"] or 0)))
-    valid = [v for v in values if v["value"] is not None]
-    out = {k: v for k, v in result.items() if k != "ratio"}
-    out.update(
-        values=values,
-        highest=valid[0]["region"],
-        lowest=valid[-1]["region"],
-        gap=valid[0]["value"] - valid[-1]["value"] if len(valid) >= 2 else None,
-        group_members=inside,  # 'members' 는 합계 값 하나짜리 답(_sum_regions)의 표시라 쓰지 않는다
-    )
-    if len(valid) == 2 and valid[-1]["value"]:
-        times = round(analysis.times(valid[0]["value"], valid[-1]["value"]), 2)
-        out["ratio"] = {"a": valid[0]["region"], "b": valid[-1]["region"], "value": times}
-    member_names = ", ".join(v["region"] for v in inside)
-    out["notes"] = [f"{label}: {member_names}의 합계"] + (result.get("notes") or [])
-    return out
-
-
-def _share_in(result, q, value_of):
-    """'서울 인구 중 강남3구 비율'(share_base): 묶음 합계를 그 시도 값으로 나눈 비율.
-    _share_of 와 같은 모양"""
-    base = q.get("share_base")
-    if not base or result.get("status") != "ok" or result.get("value") is None:
-        return result
-    total = value_of(base)
-    if total.get("status") == "ok" and total.get("value"):
-        result["share"] = {
-            "base": total.get("region") or base,
-            "base_value": total["value"],
-            "value": round(analysis.share(result["value"], total["value"]), 2),
-        }
-    return result
 
 
 def _sum_region_periods(parts, q):
@@ -1006,19 +968,6 @@ def _sum_years(result):
         "notes"
     ]
     return out
-
-
-def _share_of(result, sp, year, sex, ages):
-    if result.get("status") != "ok" or result.get("value") is None:
-        return result
-    total = lookup.value(sp, "전국", year, sex, ages)
-    if total.get("status") == "ok" and total.get("value"):
-        result["share"] = {
-            "base": "전국",
-            "base_value": total["value"],
-            "value": round(analysis.share(result["value"], total["value"]), 2),
-        }
-    return result
 
 
 def _add_yearly_change(result):

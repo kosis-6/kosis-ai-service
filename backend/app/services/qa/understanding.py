@@ -12,20 +12,14 @@ from starlette.concurrency import run_in_threadpool
 from app.core.config import get_settings
 from app.prompts import understand_merged as merged_prompt
 from app.prompts.qa import PARSE_SYSTEM
-from app.services import (
-    flow,
-    indicators,
-    llm_calls,
-    llm_json,
-    progress,
-    search_llm,
-    slots,
-    understand_merged,
-)
-from app.services.hcx_client import HcxClient, HcxError
+from app.services.llm import llm_calls, llm_json, search_llm
+from app.services.llm.hcx_client import HcxClient, HcxError
 from app.services.memory_cache import MISSING, MemoryCache
-from app.services.qa import correction
+from app.services.observability import flow, progress
+from app.services.qa import correction, understand_merged
 from app.services.qa.patterns import YEAR_ARITH
+from app.services.retrieval import slots
+from app.services.statistics import indicators
 
 logger = logging.getLogger(__name__)
 
@@ -212,6 +206,8 @@ def _json_objects(text):
 def _indicator_list():
     out = []
     for name, sp in indicators.specs().items():
+        if name in indicators.SET_BY_CODE:
+            continue
         desc = sp.get("desc")
         out.append(f"{name}({sp['unit']}{': ' + desc if desc else ''})")
     return "; ".join(out)

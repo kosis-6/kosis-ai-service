@@ -253,7 +253,7 @@ def already_tried(tried: dict | None, kosis: dict[str, int], done_at: datetime |
 
 
 async def _check_revised(client, limiter, org_id, tbl_id, tbl_key, lasts) -> dict[str, int]:
-    from app.services.kosis_client import mask_key
+    from app.services.statistics.kosis_client import mask_key
 
     when = await asyncio.to_thread(_with_pg, loaded_at, tbl_key)
     if when is None or not lasts:
@@ -275,7 +275,7 @@ async def check_all(
     state_path: Path = STATE_PATH,
     tried_path: Path = TRIED_PATH,
 ) -> dict:
-    from app.services.kosis_client import KosisClient, mask_key
+    from app.services.statistics.kosis_client import KosisClient, mask_key
     from scripts.collect_all import RateLimiter
 
     tables = await asyncio.to_thread(_with_pg, loaded_tables, only)

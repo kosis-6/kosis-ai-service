@@ -9,7 +9,7 @@ from app.schemas.conversations import (
     ConversationList,
     ConversationRename,
 )
-from app.services import conversations
+from app.services.ask import conversations
 
 
 def no_store(response: Response) -> None:

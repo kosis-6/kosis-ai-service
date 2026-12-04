@@ -2,12 +2,7 @@
 
 import re
 
-from app.services import (
-    agegroup,
-    indicators,
-    lookup,
-    slots,
-)
+from app.services.language import agegroup
 from app.services.qa import parsing, patterns
 from app.services.qa.patterns import (
     AGE_DECADE,
@@ -41,11 +36,41 @@ from app.services.qa.patterns import (
     SPAN,
     SUM_WORDS,
 )
+from app.services.retrieval import slots
+from app.services.statistics import indicators, lookup
+
+
+def _districts_not_province(question, parsed, fix):
+    """질문에서 시군구만 말했는데 그 시도로 넓혀 읽은 지역을 질문의 시군구로 되돌린다
+    ('강남구 출생아 수' → 서울특별시). 시도도 따로 말했으면 ('서울과 강남구') 그대로 둔다"""
+    if re.search(r"빼고|제외|말고", question):
+        return
+    names = []
+    for n in indicators.find_regions(question):
+        if names and _next_to(question, names[-1], n):
+            names[-1] = f"{names[-1]} {n}"  # '서울 강남구'의 서울은 강남구가 있는 곳이다
+        else:
+            names.append(n)
+    said = [(n, indicators.resolve_region(n)) for n in names]
+    said = [(n, reg) for n, reg in said if reg["status"] == "ok"]
+    regions = []
+    for r in parsed.get("regions") or []:
+        reg = indicators.resolve_region(r)
+        code = reg.get("region_code") if reg.get("kind") == "시도" else None
+        inside = [n for n, s in said if s["kind"] != "시도" and s.get("sido_code") == code]
+        if code and inside and all(s["region_code"] != code for _, s in said):
+            regions += inside
+        else:
+            regions.append(r)
+    regions = list(dict.fromkeys(regions))
+    if regions != (parsed.get("regions") or []):
+        fix("regions", regions, "시도로 넓혀 읽음 → 질문의 시군구")
 
 
 def _ground_regions(question, parsed, fix):
     if parsed.get("group"):
         return
+    _districts_not_province(question, parsed, fix)
     text = indicators._norm(question)
     found = set()
     for name in indicators.find_regions(question):
@@ -546,6 +571,61 @@ def region_group(question):
 
 
 METROS_BY = re.compile(r"광역시\s*(?:별|마다)")
+# 묶음과 그 안의 지역을 나란히 든 말 ('서울과 수도권', '수도권 대비 서울')
+SIDE_BY_SIDE = r"\s*(?:와|과|랑|이랑|하고|및|대비|vs\.?|,|·)\s*"
+# 묶음을 풀어 한 곳씩 보려는 말
+EACH_MEMBER = re.compile(r"각각|각\s*지역|따로|하나씩|한\s*곳씩")
+
+
+def said_groups(question):
+    """질문이 말한 지역 묶음들 [(묶음 말, 지역들)], 말한 순서로. 긴 이름에 든 짧은 이름은 뺀다
+    ('비수도권' 안의 '수도권')"""
+    spans = [
+        (m.start(), m.end(), word, members)
+        for word, members in REGION_GROUPS.items()
+        for m in re.finditer(re.escape(word), question)
+        if not word.endswith((" 외", " 밖")) or GROUP_TAIL.match(question, m.end())
+    ]
+    whole = [
+        s
+        for s in spans
+        if not any(o[0] <= s[0] and s[1] <= o[1] and o[1] - o[0] > s[1] - s[0] for o in spans)
+    ]
+    return list({word: (word, members) for _, _, word, members in sorted(whole)}.values())
+
+
+def side_by_side(question):
+    """나란히 견줄 덩어리들 [{"label", "members"}]: 묶음이 둘 이상이거나('수도권과 영남권'),
+    묶음과 그 안의 지역을 함께 들었다('서울과 수도권'). 아니면 빈 목록"""
+    said = said_groups(question)
+    if not said or any(_city_list(word) for word, _ in said):
+        return []
+    rest = question
+    for word, _ in said:
+        rest = rest.replace(word, " ")
+    inside = {
+        indicators.resolve_region(m).get("region_code") for _, members in said for m in members
+    }
+    named = []
+    for name in indicators.find_regions(rest):
+        reg = indicators.resolve_region(name)
+        if reg["status"] != "ok" or reg.get("kind") == "전국":
+            continue
+        if reg["region_code"] not in inside or any(
+            re.search(rf"{a}{SIDE_BY_SIDE}{b}", question)
+            for word, _ in said
+            for a, b in ((re.escape(name), re.escape(word)), (re.escape(word), re.escape(name)))
+        ):
+            named.append(name)
+    if len(said) < 2 and not any(
+        indicators.resolve_region(n)["region_code"] in inside for n in named
+    ):
+        return []  # 묶음 하나와 그 밖의 지역은 _group_against_others
+    groups = [{"label": word.removesuffix(" 인구"), "members": list(m)} for word, m in said]
+    return sorted(
+        [*groups, *({"label": n, "members": [n]} for n in named)],
+        key=lambda g: question.find(g["label"]),
+    )
 
 
 def _by_group_members(question):
@@ -669,7 +749,7 @@ def _city_list(word):
 
 
 def _group_against_others(parsed, members, regions, label, kind, fix, question=""):
-    """묶음과 묶음 밖에서 따로 든 지역을 함께 물은 비교 · 비율.
+    """묶음과 묶음 밖에서 따로 든 지역을 함께 물은 비교 · 추이 · 비율.
     비교: 묶음을 합계 하나로 세워 따로 든 지역과 견준다 ('서울 전체 인구와 강남3구 인구 비교' →
     강남3구 합계 vs 서울). 이 표시가 없으면 묶음을 풀어 한 곳씩 견줘 판정이 '합산해야 함'으로
     막는다. 비율: '서울 인구 중 강남3구 비율'처럼 따로 든 지역이 묶음의 상위 시도 하나이면
@@ -689,16 +769,10 @@ def _group_against_others(parsed, members, regions, label, kind, fix, question="
         kind = "compare"
     if city_list:
         return kind  # 한 곳씩 비교 (묶음 합계를 세우지 않음 · 비율로 바꾸지 않음)
-    if kind == "compare":
-        parsed["group_split"] = {"members": inside, "label": label}
+    if kind in ("compare", "trend"):
+        parsed["groups"] = [
+            {"label": label, "members": inside},
+            *({"label": r, "members": [r]} for r in others),
+        ]
         return kind
-    if kind == "composition" and len(others) == 1:
-        base = indicators.resolve_region(others[0])
-        parents = {indicators.resolve_region(m).get("sido_code") for m in inside}
-        if base.get("kind") == "시도" and parents == {base.get("region_code")}:
-            fix("regions", inside, f"'{others[0]}' 중 '{label}'의 비율")
-            fix("type", "value", f"'{label}' 합계 ÷ {others[0]}")
-            parsed["share_base"] = others[0]
-            parsed.pop("unsupported", None)
-            return "value"
     return kind

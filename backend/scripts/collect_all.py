@@ -372,7 +372,7 @@ async def collect_all(
     if not 1 <= per_table <= MAX_PER_TABLE:
         raise SystemExit(f"--per-table은 1~{MAX_PER_TABLE}")
     if client is None:
-        from app.services.kosis_client import KosisClient
+        from app.services.statistics.kosis_client import KosisClient
 
         client = KosisClient(timeout=180.0)
     log_dir = out / WORK_DIR

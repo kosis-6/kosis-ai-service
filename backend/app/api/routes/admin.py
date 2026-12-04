@@ -17,7 +17,10 @@ from app.schemas.logs import (
     SessionList,
     TurnList,
 )
-from app.services import admin_audit, auth_sessions, load_queue, plan_cache, user_logs, users
+from app.services.accounts import auth_sessions, users
+from app.services.calculation import plan_cache
+from app.services.observability import admin_audit, user_logs
+from app.services.statistics import load_queue
 
 logger = logging.getLogger(__name__)
 

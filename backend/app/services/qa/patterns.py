@@ -2,13 +2,10 @@
 
 import re
 
-from app.services import (
-    agegroup,
-    ask_followup,
-    indicators,
-    timeref,
-)
-from app.services.josa import josa, ro
+from app.services.ask import ask_followup
+from app.services.language import agegroup, timeref
+from app.services.language.josa import josa, ro
+from app.services.statistics import indicators
 
 GENDER_WORDS = {"여": re.compile(r"여성|여자"), "남": re.compile(r"남성|남자")}
 HOUSEHOLD_MEMBER_GENDER = re.compile(r"(?:여성|여자|남성|남자)\s*(?:이|가)\s*(?:있|없)는\s*가구")
@@ -136,6 +133,9 @@ REGION_GROUPS = {
     "호남": ["광주광역시", "전북", "전남"],
     "충청 지역": ["대전", "세종", "충북", "충남"],
     "충청지역": ["대전", "세종", "충북", "충남"],
+    "충청도": ["충북", "충남"],
+    "경상도": ["경북", "경남"],
+    "전라도": ["전북", "전남"],
     "마용성": ["서울 마포구", "서울 용산구", "서울 성동구"],
     "노도강": ["서울 노원구", "서울 도봉구", "서울 강북구"],
     "금관구": ["서울 금천구", "서울 관악구", "서울 구로구"],
@@ -195,6 +195,11 @@ def asks_rate(question: str) -> bool:
     return bool(PCT_ASK.search(question) or SHARE_ASK.search(question)) or asks_per_base(question)
 
 
+# 한 분류로 나눈 비중을 묻는 말 ('1인 가구의 연령대별 비율'). 지역 · 연도별 비율은 값마다 따로다
+SHARE_BY = re.compile(
+    r"(?<![가-힣])(?!\S*(?:시도|시군구|시군|지역|행정구역|읍면동|연도|년도|해|구|월)\s*별)"
+    r"(?P<axis>[가-힣]+(?:\s[가-힣]+)?)\s*별[^?]*?(?:구성|비중|비율|%|퍼센트|프로)"
+)
 COMPOSITION_WORDS = re.compile(r"구성|비중|비율|%|퍼센트|나누면|몇\s*프로")
 BY_REGION = re.compile(r"(구|시군구|시군|시도|지역|시)\s*(별|마다)|\d+\s*개\s*(구|시군구)\s*중")
 BOTH_ENDS = re.compile(
@@ -252,7 +257,9 @@ STREAK = re.compile(r"연속")
 REBOUND = re.compile(r"다시\s*(오르|늘|증가|올라)|반등")
 PER_YEAR = re.compile(r"해마다|매년|연평균|1년에|한 해에")
 # 재작년 · 지지난해 안의 작년 · 지난해는 아님 ('재작년보다'는 전년 대비가 아니다)
-PREV_YEAR = re.compile(r"(?<![재지])(작년|전년|지난해)\s*(보다|대비|에 비해)")
+PREV_YEAR = re.compile(
+    r"(?<![재지])(작년|전년|지난해)\s*(보다|대비|에 비해|(?:이랑|하고|랑|과|와)\s*비교)"
+)
 RATIO_ASK = re.compile(r"몇\s*배")
 # 두 값 가운데 어느 것이 큰지를 묻는 말 ('출생아랑 사망자 중 어느 쪽이 더 많았어?')
 WHICH_LARGER = re.compile(
@@ -371,8 +378,10 @@ NATIONWIDE = re.compile(
     r"|국내(?!\s*(?:이동|인구\s*이동|출생(?!\s*아)"
     r"|에서\s*(?:태어난|출생한)\s*(?:다문화\s*가구\s*)?자녀))"
 )
-WHY_WORDS = re.compile(r"왜|이유|원인|때문|탓|효과|영향")
-CAUSAL = re.compile(r"효과가?\s*(있|없|컸)|효과적|원인|왜\s|영향을?\s*(줬|주|미쳤|끼쳤)")
+# 까닭을 묻는 '원인'. '사망 원인'은 사망원인별 통계의 이름이다
+CAUSE = r"(?<!사망)(?<!사망\s)(?<!사망의\s)원인"
+WHY_WORDS = re.compile(rf"왜|이유|{CAUSE}|때문|탓|효과|영향")
+CAUSAL = re.compile(rf"효과가?\s*(있|없|컸)|효과적|{CAUSE}|왜\s|영향을?\s*(줬|주|미쳤|끼쳤)")
 UNSUPPORTED_MEASURE = re.compile(
     r"\d+(?:\.\d+)?\s*(?:kg|킬로그램|킬로|키로|그램)|\d+(?:\.\d+)?\s*(?:cm|센티)|"
     r"\d+\s*년\s*반|\d+\s*개월|(?:결혼|혼인|동거|거주|근속|재직)\s*기간|체중|몸무게|키가|"
@@ -609,9 +618,10 @@ AND_WORDS = re.compile(r"^(와|과|하고|랑|이랑|및|,|그리고|,그리고|
 
 
 PLAIN_POPULATION = {
-    "총", "전체", "주민등록", "우리나라", "한국", "국내", "전국", "남자", "여자", "남성", "여성",
-    "남녀", "이상", "이하", "미만", "대", "세", "살", "노인", "고령", "노년", "청년", "청소년",
-    "유소년", "어린이", "아동", "생산연령", "중장년", "현재", "작년", "올해", "지난해", "의",
+    "총", "전체", "주민등록", "우리나라", "대한민국", "한국", "국내", "전국", "남자", "여자",
+    "남성", "여성", "남녀", "이상", "이하", "미만", "대", "세", "살", "노인", "고령", "노년",
+    "청년", "청소년", "유소년", "어린이", "아동", "생산연령", "중장년", "현재", "작년", "올해",
+    "지난해", "의",
     "수도권", "비수도권", "광역시", "특별시", "시군구", "시군", "시도", "지역", "구", "군",
     "시", "도", "나이", "연령", "연령대", "만",
     "합쳐서", "합친", "합하면", "더한", "중", "모두", "전부", "다", "사는",

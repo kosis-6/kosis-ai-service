@@ -6,17 +6,11 @@ from uuid import uuid4
 
 from app.core.config import get_settings
 from app.core.stats_db import StatsTableMissing
-from app.services import (
-    agegroup,
-    cross_indicator,
-    flow,
-    indicators,
-    lookup,
-    slots,
-    substitute,
-)
-from app.services.josa import josa, ro
-from app.services.qa import correction, figures, parsing, wording
+from app.services.calculation import cross_indicator
+from app.services.language import agegroup
+from app.services.language.josa import josa, ro
+from app.services.observability import flow
+from app.services.qa import correction, figures, grouped, parsing, region_share, wording
 from app.services.qa.patterns import (
     AGE_DECADE_PART,
     AGE_SEX,
@@ -32,6 +26,9 @@ from app.services.qa.patterns import (
     TFR_MEANING,
     _josa,
 )
+from app.services.retrieval import slots
+from app.services.review import substitute
+from app.services.statistics import indicators, lookup
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +70,29 @@ def basis_note(sp, term):
     return sp.get("basis_note") if indicators._norm(term) in terms else None
 
 
+def stage_of(sp, value):
+    """지표 사전의 경계값에 따라 수치가 속한 단계를 반환한다."""
+    stages = sorted(sp.get("stages") or [], key=lambda stage: stage["at"])
+    if not stages or value is None:
+        return None
+    met = [stage for stage in stages if value >= stage["at"]]
+    stage = met[-1] if met else stages[0]
+    label = f"{stage['name']}({stage['at']:g}{sp.get('unit') or ''} 이상)"
+    return f"{label}에 해당합니다" if met else f"{label}에 못 미칩니다"
+
+
+def _add_stages(result: dict, spec: dict) -> None:
+    for leaf in figures._leaves(result):
+        if leaf.get("unit") != spec.get("unit") or leaf.get("change_from"):
+            continue
+        rows = leaf.get("values") or leaf.get("series") or leaf.get("ranking") or [leaf]
+        for row in rows:
+            if stage := stage_of(spec, row.get("value")):
+                row["stage"] = stage
+        if (rule := spec.get("stages_rule")) and any(row.get("stage") for row in rows):
+            leaf["notes"] = [rule, *(leaf.get("notes") or [])]
+
+
 def age_basis_note(group):
     basis = group["basis"].replace(" (", " · ").replace(")", "")
     return (
@@ -93,7 +113,7 @@ def decade_part_note(question):
     return f"{', '.join(said)} (초반 0~3세 · 중반 4~6세 · 후반 7~9세)"
 
 
-NO_SEX_SPLIT = frozenset({"성비", "세대당 인구", "인구밀도"})
+NO_SEX_SPLIT = frozenset({"성비", "여자 인구 비율", "남자 인구 비율", "세대당 인구", "인구밀도"})
 SEX_TOTAL_CELL = re.compile(r"(성별) 계(?=[,)])")
 SEX_SPLIT_KINDS = ("value", "trend", "compare", "rank")
 
@@ -488,6 +508,24 @@ def _calc_error(e: Exception) -> dict:
     return {"status": "error", "reason": CALC_ERROR_TEXT, "error_id": error_id}
 
 
+def _together(q, sp, kind, regions, ages, calc, trend) -> dict | None:
+    """묶어 부른 지역을 한 덩어리로 계산한 결과. 묶음이 없거나, 건수 하나의 합계(지역마다의 값을
+    함께 보이는 figures._sum_regions)면 None"""
+    units = grouped.units(q, kind, regions)
+    if not units or any(q.get(k) for k in ("months", "months_each", "dated_months")):
+        return None
+    if sp["method"] == "lookup":
+        counted, diff_unit = lookup.kind_of(sp) == "count", lookup.diff_unit(sp)
+    else:
+        ind = indicators._get_indicator(sp["name"], ages)[1]
+        if ind is None:
+            return None
+        counted, diff_unit = ind["kind"] == "count", indicators._diff_unit(ind)
+    if len(units) == 1 and kind == "value" and counted:
+        return None
+    return grouped.compute(units, q, kind, calc, trend, diff_unit)
+
+
 def _compute(q):
     lookup.refresh_if_reloaded()
     kind = q.get("type")
@@ -571,7 +609,7 @@ def _compute(q):
                 return parts[0]
         whole = len(ok) == len(parts)
         if q.get("aggregate") == "sum" and kind == "value" and whole:
-            if total := figures._sum_indicators(ok, q):
+            if total := figures._sum_indicators(ok):
                 return total
         result = figures._with_larger(figures._combine(ok, by="indicator"), q)
         if (q.get("asked") or {}).get("birth_pair"):
@@ -622,6 +660,9 @@ def _compute(q):
         return figures._rank_by_change(q, hi)
     if kind == "rank" and q.get("region_mean"):
         return correction._mean_of_regions(q)
+    if q.get("region_share") and not q.get("unsupported_condition"):
+        if (shared := region_share.compute(q, compute)) is not None:
+            return shared
     if q.get("cross"):
         if cond := q.get("unsupported_condition"):
             return _unsplit(ind, cond)
@@ -807,7 +848,10 @@ def _compute(q):
         return again
 
     try:
-        if kind == "trend" and len(regions) > 1 and q.get("aggregate") != "sum":
+        together = _together(q, sp, kind, regions, ages, calc, calc_since)
+        if together and together.get("status") == "ok":
+            result = together
+        elif kind == "trend" and len(regions) > 1 and q.get("aggregate") != "sum":
             result = figures._combine(
                 [calc_since(r) for r in regions[:MAX_TREND_REGIONS]], by="region"
             )
@@ -828,8 +872,17 @@ def _compute(q):
     except Exception as e:
         return _calc_error(e)
 
+    if together and together.get("status") == "not_additive" and result.get("status") == "ok":
+        for r in figures._leaves(result):
+            r["apart"] = together["reason"]
+            note = (
+                f"{together['reason']} {ro(q.get('group') or '묶음')} 묶지 않고 지역마다 답했습니다"
+            )
+            r["notes"] = [note, *(r.get("notes") or [])]
     if dyn:
         result["method"] = "dynamic"
+        if area := dyn.get("area"):
+            figures.label_area(result, area)
     if result.get("status") == "unknown_indicator" and "gap" not in result:
         result["gap"] = "not_collected"
     for r in figures._leaves(result):
@@ -848,6 +901,8 @@ def _compute(q):
             for r in figures._leaves(result):
                 note = f"{josa(wording.repr_q(term), '을를')} {ro(sp['name'])} 보고 답했습니다"
                 r["notes"] = [note] + r.get("notes", [])
+    if result.get("status") == "ok" and (q.get("asked") or {}).get("stage") and sp.get("stages"):
+        _add_stages(result, sp)
     # 연령 칸이 없는 표라 연령 말을 빼고 계산했으면(ignore_ages) 연령 안내를 붙이지 않는다
     ages_ignored = bool((q.get("dynamic_spec") or {}).get("ignore_ages"))
     group = None if ages_ignored else q.get("age_group")
@@ -864,7 +919,7 @@ def _compute(q):
         (group := q.get("group"))
         and result.get("status") == "ok"
         and "values" in result
-        and "group_members" not in result  # 묶음 합계 vs 지역 (_group_vs) 은 합계 줄이 따로 있다
+        and "group_members" not in result  # 묶음을 한 덩어리로 견준 값은 만든 지역을 따로 밝힌다
     ):
         names = ", ".join(v["region"] for v in result["values"])
         scope = f"{_josa(group, '은는')} {names} 기준입니다."

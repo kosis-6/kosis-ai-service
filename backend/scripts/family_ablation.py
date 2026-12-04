@@ -10,8 +10,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from app.services import search
-from app.services import slots as slot_parser
+from app.services.retrieval import search
+from app.services.retrieval import slots as slot_parser
 
 ROOT = Path(__file__).resolve().parent.parent
 GOLDEN = ROOT / "eval" / "dev_20261102" / "dev_all.jsonl"
@@ -96,7 +96,7 @@ REVIEW_STATS = {"저장된 답": 0, "새로 물음": 0}
 
 def install_review_cache(fresh: bool) -> None:
     from app.prompts.llm_pick import SYSTEM
-    from app.services import llm_pick
+    from app.services.retrieval import llm_pick
 
     ask = llm_pick._ask
     version = hashlib.sha1(
@@ -125,7 +125,7 @@ def install_review_cache(fresh: bool) -> None:
 async def review_retry(
     g: dict[str, Any], r: dict[str, Any], tables: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    from app.services import llm_pick
+    from app.services.retrieval import llm_pick
 
     for attempt in range(4):
         trace: dict[str, Any] = {}

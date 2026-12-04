@@ -15,7 +15,7 @@ import re
 
 from app.core.db import SessionLocal
 from app.schemas.auth import PASSWORD_RULE, nickname_problem, password_problem
-from app.services import users
+from app.services.accounts import users
 
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 

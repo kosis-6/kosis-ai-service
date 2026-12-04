@@ -19,8 +19,8 @@ from typing import Any
 
 from app.agent import plan as planner
 from app.prompts import replan as prompt
-from app.services import llm_calls, search_llm
-from app.services.hcx_client import HcxError
+from app.services.llm import llm_calls, search_llm
+from app.services.llm.hcx_client import HcxError
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +81,7 @@ def kind_of(parsed: dict, first: dict) -> str:
         return "ratio"
     # 사전 지표로 답했으면 그 지표의 종류 (등록외국인 비율 → ratio). 보지 않으면 맞는 재계획을
     # "종류가 바뀜"으로 버린다
-    from app.services import indicators
+    from app.services.statistics import indicators
 
     sp = indicators.spec(parsed.get("indicator") or "") or {}
     if sp.get("kind") in ("ratio", "composition") or sp.get("unit") == "%":
@@ -200,7 +200,7 @@ def _word_years(parsed: dict) -> list[int]:
 def _splits_by_sex(ind: dict) -> bool:
     """사전 지표가 남 · 여를 따로 계산할 수 있는가 (qa._splits_by_sex 와 같은 기준).
     사전에 없는 지표는 표 경로가 성별 칸을 고르므로 True 로 둔다"""
-    from app.services import indicators
+    from app.services.statistics import indicators
 
     sp = indicators.spec(ind.get("dict") or ind.get("search") or "")
     if sp is None:
@@ -248,7 +248,7 @@ def apply_to_parsed(p: dict, parsed: dict, question: str = "") -> dict:
     - sum over month          → months (달 범위는 코드가 질문에서 읽는다: monthref)
     - rank within=시도 이름    → sido · level=시군구 (lookup.rank(sido=…))
     - rank axis=분류 이름      → rank_axis (ask_session._axis_rank)"""
-    from app.services import monthref
+    from app.services.language import monthref
 
     c = p.get("combine") or {}
     live = [i for i in p.get("indicators") or [] if i.get("scope") != "out"]

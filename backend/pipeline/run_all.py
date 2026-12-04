@@ -104,7 +104,7 @@ def main():
     ]:
         run(script, env)
     if deferred:
-        from app.services import load_queue
+        from app.services.statistics import load_queue
 
         queued = asyncio.run(load_queue.enqueue_missing(deferred, "indicator"))
         if queued:

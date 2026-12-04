@@ -4,13 +4,7 @@ import logging
 import re
 from datetime import date
 
-from app.services import (
-    agegroup,
-    indicators,
-    lookup,
-    slots,
-    timeref,
-)
+from app.services.language import agegroup, timeref
 from app.services.qa.patterns import (
     AGE_DECADE,
     AGE_DECADE_OVER,
@@ -44,6 +38,8 @@ from app.services.qa.patterns import (
     YEAR_NUMBER,
     YEAR_VS_NOW,
 )
+from app.services.retrieval import slots
+from app.services.statistics import indicators, lookup
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +114,24 @@ def age_spans(question):
         if int(m[1]) % 10 == 0:
             add(m, [int(m[1]), int(m[1]) + 9])
     return sorted(found, key=lambda x: x[0])
+
+
+MEANING_TAIL = re.compile(
+    r"(?:이?란|[이가은는]|의|을|를)?(?:무슨|어떤)?(?:뭐|무엇|뭔|뭘|뜻|의미|정의|말이|개념|설명)"
+)
+
+
+def asks_meaning(question: str) -> str | None:
+    """값이 아니라 뜻을 물은 사전 지표 ('합계출산율이 뭐야?')"""
+    text = "".join(question.split())
+    return next(
+        (
+            name
+            for _, end, name in indicators.find_in_text(question)
+            if MEANING_TAIL.match(text[end:])
+        ),
+        None,
+    )
 
 
 def birth_ratio_count(text: str) -> int:
@@ -209,6 +223,15 @@ def _past_foreign_residents(question: str, today: date) -> bool:
         logger.exception("외국인주민 수 수록 연도 확인 실패")
         return False
     return bool(last) and max(years) > int(last)
+
+
+def stage_asked(question: str) -> bool:
+    text = indicators._norm(question)
+    for start, end, name in indicators.find_in_text(question):
+        terms = (indicators.spec(name) or {}).get("stage_terms") or []
+        if text[start:end] in {indicators._norm(term) for term in terms}:
+            return True
+    return False
 
 
 def _only_basis_terms(question: str, name: str) -> bool:

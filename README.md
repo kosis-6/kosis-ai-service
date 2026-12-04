@@ -56,8 +56,20 @@ kosis-ai-service/
 ├── backend/
 │   ├── app/                 # FastAPI 서버
 │   │   ├── api/routes/      # 질문·검색·대화 기록·보고서 API
-│   │   ├── services/        # 질문 해석, 통계표 검색·계산, 응답 조립
-│   │   │   └── qa/          # 질문 조건 보정, 지표 계산, 답변 문장
+│   │   ├── services/        # 요청 처리와 기능별 서비스
+│   │   │   ├── accounts/       # 계정, 로그인 세션, 이메일 인증
+│   │   │   ├── ask/            # 질문 세션, 대화 기록, 후속 질문
+│   │   │   ├── calculation/    # 지표 계산과 복합 계산 계획 실행
+│   │   │   ├── language/       # 기간·연령·한국어 표현 처리
+│   │   │   ├── llm/            # 모델 호출, 임베딩, 응답 JSON 처리
+│   │   │   ├── observability/  # 처리 단계, 요청 기록, 감사와 보존
+│   │   │   ├── presentation/   # 답변 요약, 수치 표시, 차트
+│   │   │   ├── qa/             # 질문 해석, 계산 연결, 답변 문장
+│   │   │   ├── reporting/      # 보고서 생성, 비교, 저장
+│   │   │   ├── retrieval/      # 통계표 검색, 순위, 후보 검토
+│   │   │   ├── review/         # 답변 판정, 재시도 판단, 대안 안내
+│   │   │   ├── statistics/     # 지표 사전, 원자료 조회와 적재
+│   │   │   └── table_binding/  # 질문 조건과 통계표 항목 연결
 │   │   ├── agent/           # 복합 계산 계획과 대화형 보고서 처리
 │   │   ├── prompts/         # AI 모델에 전달하는 지시문
 │   │   └── core/            # 서버 설정, DB 연결, 인증
@@ -66,11 +78,16 @@ kosis-ai-service/
 │   ├── migrations/          # PostgreSQL 스키마 변경 이력
 │   ├── scripts/             # 데이터 수집·평가·점검 명령
 │   ├── eval/                # 평가 문항과 시나리오
-│   └── tests/               # 백엔드 테스트
+│   └── tests/               # API·질문·검색·계산·적재 등 기능별 백엔드 테스트
 ├── frontend/
 │   └── src/
 │       ├── pages/           # 채팅·로그인·관리 화면
-│       ├── chat/            # 대화 UI, 차트, 보고서 미리보기
+│       ├── chat/            # 대화 공통 UI와 API
+│       │   ├── answer/      # 답변, 되묻기, 응답 대기 표시
+│       │   ├── charts/      # 차트와 표시 형식
+│       │   ├── history/     # 대화 기록과 사이드바 상태
+│       │   ├── maps/        # 지도 데이터
+│       │   └── reports/     # 보고서 작성·미리보기·문서 출력
 │       └── api/             # 서버 API 타입과 호출 코드
 ├── docs/                    # 데이터 사전과 설계·평가 문서
 ├── .github/workflows/       # 자동 검사와 운영 배포

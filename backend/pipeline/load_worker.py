@@ -82,7 +82,7 @@ def retry_delay(error: BaseException, attempts: int) -> timedelta | None:
 
 
 def fail(pg: psycopg.Connection, job: Job, error: BaseException) -> str:
-    from app.services.kosis_client import mask_key
+    from app.services.statistics.kosis_client import mask_key
 
     message = mask_key(f"{type(error).__name__}: {error}".replace("\n", " "))[:1000]
     delay = retry_delay(error, job.attempts)
@@ -164,7 +164,7 @@ class NothingToFetch(Exception):
 
 
 async def collect(job: Job, table_dir: Path = TABLE_DIR, delta: bool = False) -> Path:
-    from app.services.kosis_client import KosisClient
+    from app.services.statistics.kosis_client import KosisClient
     from pipeline import refresh_check
     from scripts import collect_all
     from scripts.collect_kosis import fetch_meta
