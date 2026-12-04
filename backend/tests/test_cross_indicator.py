@@ -318,7 +318,8 @@ def test_compute_hands_dynamic_side_to_ask_session(no_db) -> None:
 def test_cross_dynamic_divides(monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
 
-    from app.services import ask_session, dynamic_indicator, table_guide
+    from app.services import ask_session, dynamic_indicator
+    from app.services.retrieval import table_guide
 
     asked = []
 
@@ -362,7 +363,8 @@ def test_cross_dynamic_divides(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_cross_dynamic_trend_divides_each_year(monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
 
-    from app.services import ask_session, dynamic_indicator, table_guide
+    from app.services import ask_session, dynamic_indicator
+    from app.services.retrieval import table_guide
 
     asked = []
 
