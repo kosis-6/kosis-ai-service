@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 import pytest
 
-from app.services import file_logs, log_retention, qa
+from app.services import qa
+from app.services.observability import file_logs, log_retention
 
 
 @pytest.mark.parametrize("missing", [False, True])
