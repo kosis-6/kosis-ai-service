@@ -6,7 +6,9 @@ import pytest
 
 os.environ.setdefault("API_DOCS", "true")
 
-from app.services import admin_audit, ask_session, llm_pick, population_latest, qa, search_llm
+from app.services import ask_session, population_latest, qa, search_llm
+from app.services.observability import admin_audit
+from app.services.retrieval import llm_pick
 
 # 표 검토 '주제 없음'의 사유 분류(LLM) 원래 함수: 그 동작을 보는 테스트만 다시 쓴다
 REAL_CONDITION_ONLY = llm_pick._condition_only
