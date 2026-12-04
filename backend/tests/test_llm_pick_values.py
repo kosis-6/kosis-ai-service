@@ -1,7 +1,7 @@
 from app.services import dynamic_indicator as di
-from app.services import llm_pick
-from app.services import search as se
-from app.services import slots as sl
+from app.services.retrieval import llm_pick
+from app.services.retrieval import search as se
+from app.services.retrieval import slots as sl
 from tests.test_search import _t
 
 
