@@ -6,9 +6,10 @@ import pytest
 
 from app.core.config import get_settings
 from app.prompts import understand_merged as prompt
-from app.services import qa, search_llm, slots
+from app.services import qa, search_llm
 from app.services import understand_merged as um
 from app.services.hcx_client import ChatResult, HcxError
+from app.services.retrieval import slots
 
 SEARCH = {
     "topic": "인구 수",
