@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from app.services import slots as sl
+from app.services.retrieval import slots as sl
 
 
 def _slots(question: str, **cond) -> dict:
@@ -241,7 +241,8 @@ def test_slot_prompt_follows_the_search_llm(monkeypatch) -> None:
 
 
 def test_student_words():
-    from app.services import agegroup, llm_pick
+    from app.services import agegroup
+    from app.services.retrieval import llm_pick
 
     assert llm_pick.OFF_DOMAIN.search("대학생 수") is None
     assert llm_pick.OFF_DOMAIN.search("고등학생 수") is None
