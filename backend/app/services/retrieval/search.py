@@ -626,8 +626,9 @@ def ground_target(slots: dict[str, Any], tables: list[dict[str, Any]]) -> dict[s
     if slots.get("target") or slots.get("exclude"):
         return slots
     names = {t["target"] for t in tables if t.get("target")} - {"전체"}
-    names = {n for n in names if len(norm(n)) >= TARGET_MIN and not indicators.find_regions(n)}
+    names = {n for n in names if len(norm(n)) >= TARGET_MIN}
     found = mentioned_whole(sorted(names), norm(slots.get("question") or ""))
+    found = [n for n in found if not indicators.find_regions(n)]
     said = {norm(w) for w in (slots.get("conditions") or {}).get("items") or []}
     if len(found) == 1 and norm(found[0]) not in said:
         slots["target"] = found[0]
