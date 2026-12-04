@@ -218,7 +218,7 @@ _vocab_for: list | None = None
 
 async def _vocabulary() -> set[str] | None:
     """통계표 칸 낱말 (없으면 None: 칸에 없는 말 검사만 건너뛴다)"""
-    from app.services import search
+    from app.services.retrieval import search
 
     try:
         return _cell_vocabulary(await search.load_tables())
@@ -231,7 +231,7 @@ def _cell_vocabulary(tables: list[dict[str, Any]]) -> set[str]:
     """모든 통계표의 분류 값 · 항목 이름과 그 낱말 ('단일-고양이' → 단일고양이 · 단일 · 고양이)"""
     global _vocab, _vocab_for
     if _vocab_for is not tables:
-        from app.services import search
+        from app.services.retrieval import search
 
         words: set[str] = set()
         for t in tables:
@@ -249,9 +249,10 @@ def unreflected_words(question: str, tbl_id: str, words: list[str], vocab: set[s
     조건 뽑기가 그 말을 놓쳐도 사전 답이 그 조건을 버렸는지 안다
     ('1인가구 중 고양이 키우는 가구 수'의 고양이: 반려동물 표의 칸, 가구원수별 가구 표에는 없음).
     지역 · 연령 · 성별 · 숫자 · 합계 · 지표 이름의 말은 다른 검사가 맡는다"""
-    from app.services import agegroup, qa, search
+    from app.services import agegroup, qa
     from app.services import dynamic_indicator as di
     from app.services.qa import measures
+    from app.services.retrieval import search
 
     cells = {_norm(n) for d in di.schema(tbl_id)[0] for n in d.codes.values()}
     sexes = {w for names in di.SEX_NAMES.values() for w in names}
@@ -282,8 +283,8 @@ def unreflected_words(question: str, tbl_id: str, words: list[str], vocab: set[s
 
 
 async def _conditions(question: str) -> dict[str, Any]:
-    from app.services import search, table_guide
-    from app.services import slots as slot_parser
+    from app.services.retrieval import search, table_guide
+    from app.services.retrieval import slots as slot_parser
 
     found = await slot_parser.extract(question, {})
     search.ground_conditions(found)
