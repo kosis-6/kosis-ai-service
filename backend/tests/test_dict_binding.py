@@ -327,3 +327,53 @@ def test_word_naming_one_shown_part_of_a_composition_is_not_an_unused_cell(monke
 
     assert bound("01") == []
     assert any("지표 사전이 쓰지 않는 칸" in r for r in bound("09"))
+
+
+def _resident_dims(monkeypatch) -> list:
+    kinds = {"T": "합계", "A": "기타 외국인", "B": "유학생", "C": "혼인 귀화자"}
+    dims = [
+        Dim(0, "항목", {"H": "외국인주민 수"}),
+        Dim(1, "행정구역별", {"00": "전국", "11": "서울특별시"}),
+        Dim(2, "외국인주민별", kinds),
+    ]
+    monkeypatch.setattr(d, "schema", lambda tbl_id: (dims, 1, "시도"))
+    monkeypatch.setattr(binding.lookup, "_table", lambda tbl_id: {"tbl_nm": "외국인주민 현황"})
+    return dims
+
+
+@pytest.mark.parametrize(
+    ("question", "cells"),
+    [
+        ("2024년 기타 외국인 수", ["기타 외국인"]),
+        ("혼인으로 귀화한 사람 수", ["혼인 귀화자"]),  # 칸 이름을 다 말하지 않아도 본다
+        ("2024년 서울 외국인주민 수", []),
+        ("2024년 외국인주민 몇 명이야?", []),
+    ],
+)
+def test_question_naming_another_cell_of_the_dictionary_axis(monkeypatch, question, cells) -> None:
+    _resident_dims(monkeypatch)
+    spec = {"name": "외국인주민 수", "aliases": ["외국인주민"]}
+    assert dict_binding.other_cells(question, "DT_X", {0: "H", 2: "T"}, spec) == cells
+
+
+def test_cell_the_dictionary_used_is_not_another_cell(monkeypatch) -> None:
+    _resident_dims(monkeypatch)
+    spec = {"name": "유학생 수", "aliases": []}
+    assert dict_binding.other_cells("2024년 유학생 수", "DT_X", {0: "H", 2: "B"}, spec) == []
+
+
+def test_answer_from_another_cell_is_handed_off(monkeypatch) -> None:
+    dims = _resident_dims(monkeypatch)
+    source = {"table": "DT_X", "item_id": "H", "filters": {"c2_id": "T"}}
+    spec = {"name": "외국인주민 수", "aliases": ["외국인주민"], "sources": [source]}
+    monkeypatch.setattr(dict_binding.indicators, "spec", lambda n: spec)
+    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
+    parsed = {"indicator": "외국인주민 수"}
+
+    def judged(question: str) -> dict:
+        u = {"topic": "외국인주민 수", "conditions": {"items": [], "classes": []}}
+        return _run(monkeypatch, question, parsed, RESULT, dims, u)
+
+    rec = judged("2024년 기타 외국인 수")
+    assert rec["decision"] == dict_binding.HAND_OFF and rec["other_cell"] is True
+    assert "other_cell" not in judged("2024년 외국인주민 수")
