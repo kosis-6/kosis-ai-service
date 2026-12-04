@@ -1267,7 +1267,7 @@ def _load_version():
 
 
 def _forget_search_tables():
-    from app.services import search
+    from app.services.retrieval import search
 
     search.mark_periods_stale()
 
