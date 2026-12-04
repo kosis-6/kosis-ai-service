@@ -3,23 +3,8 @@
 import re
 from datetime import date
 
-from app.services import qa, timeref
+from app.services import qa, rephrase, timeref
 from app.services.retrieval import slots
-
-CONTEXT_YEAR = [
-    (re.compile(r"전년도|전년|(?:그|직)\s*전\s*해|이전\s*해|직전\s*연도|한\s*해\s*전"), -1),
-    (re.compile(r"다음\s*해|이듬해|다음\s*연도|익년|한\s*해\s*(?:뒤|후)"), 1),
-]
-FULL_YEAR = re.compile(rf"(?:19|20)\d{{2}}{slots.NOT_YEAR_TAIL}")
-YEAR_ONLY_REPLY = re.compile(
-    rf"\s*{slots.YEAR.pattern}\s*(?:년도?\s*)?(?:(?:으로|로)\s*)?(?:은|는|도|만)?\s*(?:이?요)?"
-    r"(?:\s*(?:보여|알려|바꿔)\s*(?:줘요?|주세요))?\s*[?.!]*"
-)
-# 기간 말을 빼고 남은 말이 이것뿐이면 기간만 바꾸는 말이다 ('12월은?', '2026년 상반기로 보여줘')
-PERIOD_REPLY_REST = re.compile(
-    r"(?:(?:으로|로)\s*)?(?:은|는|도|만)?\s*(?:이?요)?(?:\s*(?:보여|알려|바꿔)\s*(?:줘요?|주세요))?\s*[?.!]*"
-)
-
 
 CONTEXT_YEAR = [
     (re.compile(r"전년도|전년|(?:그|직)\s*전\s*해|이전\s*해|직전\s*연도|한\s*해\s*전"), -1),
@@ -63,6 +48,26 @@ def follow_year(question: str, conditions: dict, today: date | None = None) -> i
             return int(base) + step if base else None
     ref = timeref.resolve(q, today)
     return ref.year if ref and not ref.open_end else None
+
+
+# 'N년 전이랑 비교해줘' · 'N년 전보다 얼마나 늘었어?'에서 기간을 뺀 말
+CHANGE_WORD = re.compile(
+    r"(?:비교|차이|변화|변했|변한|바뀌었|달라졌|늘었|늘어났|줄었|줄어들었|증가|감소|많이|하면|했|됐|어|나|지"
+    rf"|{rephrase.ENDING})*"
+)
+
+
+def years_before_changes(question: str, conditions: dict) -> dict | None:
+    """앞 답의 해를 N년 전과 견주는 말이면 N년 전부터 그 해까지의 추이로. 다른 말이 있으면 None"""
+    if conditions.get("type") not in ("value", "compare", "trend") or FULL_YEAR.search(question):
+        return None
+    refs = timeref.find(question)
+    if len(refs) != 1 or refs[0]["kind"] != "compare_ago" or not refs[0].get("n"):
+        return None
+    if not all(CHANGE_WORD.fullmatch(w) for w in question.replace(refs[0]["expr"], " ").split()):
+        return None
+    last = conditions.get("end_year") or conditions.get("year") or timeref.data_end()
+    return {"type": "trend", "start_year": last - refs[0]["n"], "end_year": last}
 
 
 def recent_years(question: str) -> int | None:
