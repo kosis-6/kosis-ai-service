@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import numpy as np
 
 from app.services import embedding
-from app.services import vector_search as vs
 from app.services.hcx_client import HcxError
+from app.services.retrieval import vector_search as vs
 
 
 def _setup(monkeypatch, backend: str = "clova") -> list[str]:
