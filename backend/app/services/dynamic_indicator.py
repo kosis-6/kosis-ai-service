@@ -262,6 +262,8 @@ class Plan:
     part_of: tuple[int, str, str] | None = None
     # multi 가 합계 칸과 그 분류의 다른 칸의 합이다 (계 + 자녀). build 가 자료로 가린다
     with_total: bool = False
+    # multi 가 한 분류를 빠짐없이 나눈 칸들일 때(구성비) 그 합계 칸
+    share_total: str | None = None
     # 칸을 정하지 못해 합계로 둔 분류: 분류 번호 → 질문에 걸린 (코드, 이름)들 (묻지 않음)
     # 답 판정이 거절하면 후보를 하나씩 다시 계산한다 (ask_session._repick_compute)
     settled: dict[int, list[tuple[str, str]]] = field(default_factory=dict)
@@ -363,7 +365,20 @@ def _item_unit(tbl_id: str, item: str) -> tuple[str, bool] | None:
 NAME_UNIT = re.compile(r"\(\s*(백만원|천만원|만원|천원|원|%|세|㎡|m²|평)\s*\)\s*$")
 
 
+# KOSIS가 단위를 비워 둔 칸에서 이름만으로 단위가 정해지는 값
+BLANK_UNITS = (
+    (re.compile(r"기대\s*(?:수명|여명)"), "년"),
+    (re.compile(r"평균.*(?:연령|나이)"), "세"),
+)
+
+
 def _name_unit(plan: Plan, dims: list[Dim], unit: str) -> str:
+    if not unit:
+        names = [d.codes.get(plan.pick.get(d.no, ""), "") for d in dims]
+        if plan.multi:
+            by_no = {d.no: d for d in dims}
+            names += [by_no[plan.multi[0]].codes.get(c, "") for c in plan.multi[1]]
+        return next((u for p, u in BLANK_UNITS if any(p.search(n) for n in names)), unit)
     if unit not in COUNT_UNITS:
         return unit
     for d in sorted(dims, key=lambda d: d.no):
@@ -1115,6 +1130,13 @@ RANK_AXIS_WORDS = {"국적": re.compile(r"어느\s*(?:나라|국가)|무슨\s*�
 # 글자가 겹치는 말(국적 · 직업 · 산업 · 종교 · 전입지 · 사유 …)은 포함 매칭으로 맞으니 적지 않는다.
 # 여기 없는 말이 들어오면 _rank_dim 이 "축에 맞는 분류 없음"을 남기고 지역 순위로 떨어지지 않는다
 AXIS_SYNONYMS = {
+    "연령대": "연령",
+    "나이대": "연령",
+    "나이": "연령",
+    "주택종류": "거처의종류",
+    "주택유형": "거처의종류",
+    "집유형": "거처의종류",
+    "주거형태": "거처의종류",
     "나라": "국적",
     "국가": "국적",
     "어느나라": "국적",
@@ -2770,6 +2792,13 @@ def build(
         multi, category = summed
     elif multi and summed and summed[0][0] == multi[0] and set(summed[0][1]) == set(multi[1]):
         category = summed[1]  # 칸 잇기가 같은 칸 묶음을 이었다: 답 이름은 그 낱말로
+    share_total = None
+    if multi is None and parsed.get("type") == "composition":
+        from app.services import shares
+
+        if found := shares.find(question, tbl_id, dims, region_dim, tbl_nm):
+            axis_dim, share_total, members = found
+            multi, category = (axis_dim.no, members, "share"), None
     choose_parsed = parsed
     split = None if multi else _sex_split_cells(question, dims, {region_dim, *literal}, tbl_nm)
     if split and split[0] not in (forced or {}):
@@ -2846,6 +2875,8 @@ def build(
     )
     if plan and category and plan.multi and list(plan.multi[1]) == list(multi[1]):
         plan.multi_word = category
+    if plan and share_total and plan.multi and plan.multi[2] == "share":
+        plan.share_total, plan.multi_dim = share_total, axis_dim
     if plan and split and plan.multi and plan.multi[0] == split[0]:
         whole_dim = next(x for x in dims if x.no == split[0])
         plan.multi_name = _label_name(whole_dim.codes[split[1]])
@@ -3112,11 +3143,21 @@ def _parts_spec(spec: dict, src: dict, plan: Plan, dims: list[Dim], tbl_nm: str)
         return None, why
     if plan.sex_dim is not None and d is not plan.sex_dim:
         src["by_sex"] = {s: _sex_override(plan, s) for s in ("계", "남", "여")}
+    if plan.age_dim is not None and d.no == plan.age_dim.no:
+        # 연령대끼리 견준다: 연령 합계 조건이 남으면 칸마다 값이 비어 나온다
+        for key in AGE_KEYS:
+            src.pop(key, None)
     words = [
         _label_name(x.codes[plan.matched[x.no]])
         for x in dims
         if x.no in plan.matched and x.no != dim_no and plan.matched[x.no] != x.total()
     ]
+    # 표의 일부만 세는 칸을 골랐나 (칸이 하나뿐인 분류는 표 전체다)
+    narrowed = any(
+        len(x.codes) > 1 and plan.matched[x.no] != x.total()
+        for x in dims
+        if x.no in plan.matched and x.no != dim_no
+    )
     subject = " ".join(words) or plan.multi_name or table_subject(tbl_nm)
     if plan.multi_word:
         # 한 낱말을 가진 칸들의 합: 그 말이 이름이다 ('개 보유 가구'). 이름이 '가구'뿐이면
@@ -3137,11 +3178,22 @@ def _parts_spec(spec: dict, src: dict, plan: Plan, dims: list[Dim], tbl_nm: str)
         name=subject or spec["name"],
         parts_op={"op": op, "col": d.col, "dim": d.name, "codes": codes, "subject": subject,
                   "labels": labels,
+                  **({"total": plan.share_total, "counted": _share_subject(plan, dims)}
+                     if plan.share_total else {}),
+                  **({"whole": True} if not narrowed and not plan.multi_name else {}),
                   **({"word": plan.multi_word} if plan.multi_word else {})},
         fixed={"type": "parts"},
         cells=f"{d.name} {', '.join(d.codes[c] for c in codes[:5])}",
     )  # fmt: skip
     return spec, None
+
+
+def _share_subject(plan: Plan, dims: list[Dim]) -> str:
+    """구성비가 나눈 전체의 이름: 항목을 나눴으면 합계 칸, 분류를 나눴으면 고른 항목"""
+    item = next(d for d in dims if d.no == 0)
+    code = plan.share_total if plan.multi[0] == 0 else plan.pick[0]
+    name = _label_name(item.codes[code])
+    return re.sub(r"\s+가구$", "", name) if name.endswith("가구 가구") else name
 
 
 def _leaves_overlap(src: dict, d: Dim, tbl_nm: str) -> str | None:
@@ -3577,8 +3629,11 @@ def _part_rows(tbl_id, col, num, den, fixed, item) -> list[tuple]:
     return [(r["num"], r["den"], r["summed"]) for r in rows]
 
 
+AGE_KEYS = ("age_dim", "age_total", "age_min")
+
+
 def _without_age(src: dict) -> dict:
-    return {k: v for k, v in src.items() if k not in ("age_dim", "age_total", "age_min")}
+    return {k: v for k, v in src.items() if k not in AGE_KEYS}
 
 
 AXIS_WORD = re.compile(r"([가-힣]{2,})별(?=로|\s|$|[?.!,]|의|은|는|구성|비중|비율)")
@@ -3860,6 +3915,28 @@ def _band_on_table(tbl_id: str, question: str) -> bool:
     except Exception:
         return False
     return bool(band.find([question], dims, region_dim, title))
+
+
+AVERAGE_ITEM = re.compile(r"^평균|률$|율$|비$|지수$")
+
+
+def _asked_in_items(tbl_id: str, question: str) -> bool:
+    """질문이 말한 통계가 이 표의 항목 이름 그대로인가. 물은 가구의 수('다문화가구 수' ↔
+    '다문화가구_계')이거나 평균 · 비율처럼 이름만으로 무엇인지 정해지는 값('평균 가구원 수')"""
+    households = HOUSEHOLD_ASK.search(question) and not PERSON_ASK.search(question)
+    try:
+        dims, _, _ = schema(tbl_id)
+    except Exception:
+        return False
+    items = dims[0].codes.values() if dims and dims[0].no == 0 else ()
+    names = {_norm(TOTAL_TAIL.sub("", UNIT_TAIL.sub("", name).strip())) for name in items}
+    said = _norm(question)
+    return any(
+        len(n) >= 4
+        and n in said
+        and bool((households and n.endswith("가구")) or AVERAGE_ITEM.search(n))
+        for n in names
+    )
 
 
 def skip_reason(
@@ -4429,6 +4506,8 @@ async def _compute_target(
             # 표 구조로 맞는 표다: 고른 표가 그 칸을 못 만들 때 이 표로 답한다 (확인한 조건 대신)
             if await run_in_threadpool(_band_on_table, tbl_id, question):
                 why = None
+        if why == NO_CHECKS_SKIP and await run_in_threadpool(_asked_in_items, tbl_id, question):
+            why = None  # 고른 표가 사람 수만 셌거나 옛 조사면 물은 값이 항목인 이 표로 답한다
         if why:
             step = {"tbl_id": tbl_id, "kind": entry["kind"], "skip": why}
             if why != EXACT_SKIP:
@@ -5385,6 +5464,8 @@ def _survey_sexes(parsed: dict, spec: dict) -> dict:
 
 def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     op = spec["parts_op"]
+    if op["op"] == "share":
+        return _share_answer(parsed, spec, question)
     both = parsed.get("split_sex") or qa.slots.BOTH_SEX.search(question)
     if both and survey_by_sex(spec):
         return _survey_sexes({**parsed, "split_sex": True}, spec)
@@ -5446,6 +5527,8 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
     if spec.get("area") and first.get("region") == "전국":
         first = {**first, "region": spec["area"]}
     unit, name = first.get("unit") or "", spec["name"]
+    if op.get("whole") and _counts_indicator(parsed.get("indicator"), spec):
+        name = parsed["indicator"]  # 표 전체를 그 지표로 센 값: 표 이름 대신 지표 이름으로 부른다
     when = f"{years[0]}~{years[-1]}년" if len(years) > 1 else f"{year}년"
     where = f"{when} {first.get('region') or region}"
     valid = [x for x in rows if x["value"] is not None]
@@ -5518,9 +5601,12 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         diff = round(hi["value"] - lo["value"], places)
         times = f" ({round(hi['value'] / lo['value'], 2)}배)" if lo["value"] else ""
         about = f"{qa._josa(name, '은는')} " if op.get("subject", name) else ""
+        more = "많습니다" if spec.get("kind") == "count" or unit in COUNT_UNITS else "높습니다"
+        if unit in ("년", "세"):  # 수명 · 나이는 몇 배인지 말하지 않는다
+            more, times = "깁니다" if unit == "년" else more, ""
         text = (
             f"{where}의 {about}{qa._josa(hi['label'], '이가')} "
-            f"{lo['label']}보다 {val(diff)} 많습니다{times}."
+            f"{lo['label']}보다 {val(diff)} {more}{times}."
         )
         lines = [f"- {x['label']}: {val(x['value'])}" for x in rows]
         value = diff
@@ -5564,12 +5650,22 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         rest = sum(x["value"] for x in valid[1:])
         if len(valid) > 2 and valid[0] is rows[0] and rest and valid[0]["value"] >= rest * 0.95:
             valid = valid[1:]
-        top = sorted(valid, key=lambda x: -x["value"])[:n]
-        listed = ", ".join(f"{x['label']}({val(x['value'])})" for x in top)
-        text = (
-            f"{where}의 {op['dim']} 가운데 {qa._josa(name, '이가')} "
-            f"가장 많은 {len(top)}개는 {listed}입니다."
-        )
+        low = bool(qa.patterns.said_order(question))
+        top = sorted(valid, key=lambda x: x["value"] if low else -x["value"])[:n]
+        shares = unit == "%"
+        most = ("낮은" if shares else "적은") if low else ("높은" if shares else "많은")
+        what = axis_label(op.get("dim") or "")
+        names_top = [f"{x['label']}({val(x['value'])})" for x in top]
+        about = qa._josa(name, "이가")
+        if m and len(top) > 1:
+            text = (
+                f"{where}의 {what} 가운데 {about} 가장 {most} {len(top)}개는 "
+                f"{', '.join(names_top)}입니다."
+            )
+        else:
+            text = f"{where}에서 {about} 가장 {most} {qa._josa(what, '은는')} {names_top[0]}입니다."
+            if len(top) > 1:
+                text += f" 그다음은 {', '.join(names_top[1:])}입니다."
         lines = [f"{i}. {x['label']}: {val(x['value'])}" for i, x in enumerate(top, 1)]
         if nested:
             names = ", ".join(x["label"] for x in nested)
@@ -5584,6 +5680,9 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         done = {"op": "rank", "dim": op.get("dim"), "top": len(top), "of": len(valid)}
         done["labels"] = [x["label"] for x in top]
         done["values"] = [val(x["value"]) for x in top]
+        done["ranked"] = [x["label"] for x in valid]  # 순위에 넣은 칸 (합계 · 미상은 뺀 것)
+        if low:
+            done["low"] = True
     if spec.get("answer_note"):
         text += " " + spec["answer_note"]
     spouse = _spouse_side(question, op.get("dim") or "")
@@ -5602,7 +5701,11 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         "categories": rows,
         # 판정 요약에 무슨 계산을 했는지 보인다: categories 만 있으면 합 · 비교 답도 "구분별 값"으로
         # 보여 판정이 "더해야 · 차이를 구해야"로 걸었다 (11/27 분석 10건, 11/29 세진)
-        "parts_op": {**done, **({"years": [years[0], years[-1]]} if len(years) > 1 else {})},
+        "parts_op": {
+            **done,
+            "axis": "응답" if op.get("survey") else axis_label(op.get("dim") or ""),
+            **({"years": [years[0], years[-1]]} if len(years) > 1 else {}),
+        },
         **{k: first.get(k) for k in ("source", "basis", "tbl_id", "url", "is_projection")},
         **({"changed_condition": spouse} if spouse else {}),
         **({"sex": sex, "aside": aside} if op.get("survey") else {}),
@@ -5623,6 +5726,85 @@ def parts_answer(parsed: dict, spec: dict, question: str) -> dict:
         "sources": qa.sources(result),
         "trace": {},
     }
+
+
+def _share_answer(parsed: dict, spec: dict, question: str) -> dict:
+    """한 분류를 빠짐없이 나눈 칸마다의 비중 (구성비). 분모는 그 표의 합계 칸이다"""
+    op = spec["parts_op"]
+    region = (parsed.get("regions") or ["전국"])[0]
+    sex = parsed.get("sex") if parsed.get("sex") in ("남", "여") else "계"
+    year = parsed.get("year") or parsed.get("end_year") or lookup._years(spec["sources"][0])[1]
+    whole = lookup.value(_set_code(spec, op["col"], op["total"]), region, year, sex)
+    if whole.get("status") != "ok" or not whole.get("value"):
+        result = whole if whole.get("status") != "ok" else {"status": "missing_data"}
+        return {"status": result["status"], "answer": result.get("reason") or "", "result": result}
+    parts = []
+    for code, label in zip(op["codes"], op["labels"], strict=True):
+        value = lookup.value(_set_code(spec, op["col"], code), region, year, sex).get("value")
+        if value is not None:
+            parts.append({"label": _share_label(label, op["labels"]), "count": int(value)})
+    total = int(whole["value"])
+    for p in parts:
+        p["share"] = round(p["count"] / total * 100, 2)
+    if len(parts) < 2:
+        return {"status": "missing_data", "answer": "", "result": {"status": "missing_data"}}
+    if not all(re.match(r"\s*\d", p["label"]) for p in parts):
+        parts.sort(key=lambda p: -p["count"])  # 차례가 없는 칸은 큰 것부터
+    what = axis_label(op.get("dim") or "")
+    subject = op["counted"]
+    result = {
+        **{
+            k: whole.get(k) for k in ("source", "basis", "tbl_id", "url", "notes", "region", "year")
+        },
+        "status": "ok",
+        "method": "dynamic",
+        "indicator": f"{what}별 {subject} 구성",
+        "kind": "composition",
+        "unit": "%",
+        "count_unit": spec.get("unit") or whole.get("unit") or "명",
+        "formula": "항목별 값 ÷ 합계 × 100",
+        "sex": sex,
+        "by": what,
+        "subject": f"{what}별 {subject}",
+        "total": total,
+        "parts": parts,
+        "asked": parsed.get("asked") or {},
+    }
+    return {
+        "status": "ok",
+        "answer": f"{qa.summary(result)}\n\n{qa.render(result)}".strip(),
+        "parsed": {**parsed, "dynamic_spec": spec, "indicator": result["indicator"]},
+        "result": result,
+        "sources": qa.sources(result),
+        "trace": {},
+    }
+
+
+def _share_label(label: str, labels: list[str]) -> str:
+    """모든 칸에 똑같이 붙은 꼬리('총가구_가구' · '일반가구_가구'의 '_가구')를 뗀 이름"""
+    tails = {x.rsplit("_", 1)[-1] for x in labels if "_" in x}
+    if len(tails) == 1 and all("_" in x for x in labels):
+        label = label.rsplit("_", 1)[0]
+    head, _, rest = label.partition("_")
+    alone = sum(x.endswith(f"_{rest}") or x == rest for x in labels) == 1
+    if rest and alone and not is_subtotal(label) and _norm(head) in _norm(rest):
+        return _label_name(rest)  # '주택_단독주택' → '단독주택': 묶음 이름이 칸 이름에 이미 있다
+    return _label_name(label)
+
+
+def _counts_indicator(name: str | None, spec: dict) -> bool:
+    """이 표가 사전 지표를 세는 표인가"""
+    known = indicators.spec(name or "") or {}
+    return spec["sources"][0]["table"] in {s.get("table") for s in known.get("sources") or []}
+
+
+AXIS_LABELS = {"연령": "연령대", "나이": "연령대", "각세": "나이"}
+
+
+def axis_label(dim: str) -> str:
+    """분류 이름을 문장에 쓰는 말로: '국적(지역)별' → '국적', '연령별' → '연령대'"""
+    stem = re.sub(r"(별|구분)$", "", re.sub(r"\(.*?\)", "", dim).strip()).strip()
+    return AXIS_LABELS.get(_norm(stem), stem) or "구분"
 
 
 def _not_a_category(label: str, axis: str) -> bool:
