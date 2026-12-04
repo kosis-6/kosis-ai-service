@@ -1,6 +1,7 @@
 import pytest
 
 from app.services import indicators
+from app.services.ask import conditions as ask_conditions
 from app.services.qa import grounding
 
 pytestmark = pytest.mark.needs_data
@@ -310,10 +311,9 @@ def test_region_after_a_scoped_list_moves_the_scope(question, conditions, change
 
 
 def test_within_change_is_applied():
-    from app.services import ask_session
 
     before = {"type": "rank", "indicator": "총인구", "within": "경기도 수원시", "year": 2024}
-    after, changed = ask_session.apply_changes(before, {"within": "경기도 성남시", "sido": None})
+    after, changed = ask_conditions.apply_changes(before, {"within": "경기도 성남시", "sido": None})
     assert after["within"] == "경기도 성남시" and after["sido"] is None and "view" in changed
 
 
