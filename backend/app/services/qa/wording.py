@@ -9,7 +9,7 @@ from app.services import (
     substitute,
 )
 from app.services.josa import josa
-from app.services.qa import figures
+from app.services.qa import figures, which_year
 from app.services.qa.patterns import NATIONAL_NAMES, _josa, _ro
 
 SEX_WORDS = {"남": "남성 ", "여": "여성 "}
@@ -101,8 +101,6 @@ def _value_text(r):
     negative = NEGATIVE_MEANING.get(r["indicator"])
     if negative and r["value"] < 0:
         text += " " + negative.format(value=f"{-r['value']:,}")
-    if share := r.get("share"):
-        text += f" {share['base']}({_val(share['base_value'], unit)})의 {share['value']}%입니다."
     return text
 
 
@@ -154,7 +152,75 @@ def _trend_text(r):
         elif turn := _turning_year(steps):
             year, before, after = turn
             text += f" {_josa(name, '은는')} {year}년까지 {before}하다가 이후 {after}했습니다."
+    if lead := _year_text(r):
+        return f"{lead} {text}{_trend_answer(r)}"
     return text + _trend_answer(r)
+
+
+def meaning_text(r):
+    """지표의 뜻을 물은 말의 답: 사전의 정의 한 문장"""
+    if not (r.get("asked") or {}).get("meaning"):
+        return ""
+    definition = (indicators.spec(r.get("indicator") or "") or {}).get("definition")
+    return f"{definition.rstrip('.')}." if definition else ""
+
+
+def _year_text(r):
+    """어느 해인지 묻는 말의 답: 찾은 해를 첫 문장으로"""
+    if (r.get("asked") or {}).get("extreme"):
+        return _extreme_text(r)
+    f = which_year.found(r)
+    if not f:
+        return ""
+    unit, (y0, y1), first = r.get("unit", ""), f["span"], f.get("first")
+    whose, name = f"{r['region']}의", _subject(r)
+    about = f"{whose} {_josa(name, '이가')}"
+    if f["kind"] == "pass":
+        line = f"{f['label']} 아래로 내려간" if f["below"] else f"{_josa(f['label'], '을를')} 넘은"
+        if not first:
+            return f"{y0}~{y1}년 중 {about} {line} 해는 없습니다."
+        value = _val(first["value"], _tail(unit))
+        text = f"{about} 처음 {line} 해는 {first['year']}년({value})입니다."
+        if f["from_start"]:
+            side = "보다 낮습니다" if f["below"] else "보다 높습니다"
+            text = f"{about} 자료 첫해인 {y0}년에 이미 {f['label']}{side}({value})."
+        kept = (
+            f"{f['label']} 아래입니다" if f["below"] else f"{_josa(f['label'], '을를')} 넘었습니다"
+        )
+    else:
+        word = "감소" if f["down"] else "증가"
+        if not first:
+            return f"{y0}~{y1}년 중 {about} 전년보다 {word}한 해는 없습니다."
+        diff = f"{_val(abs(first['diff_from_prev']), r['change']['diff_unit'])} {word}"
+        if "rate_from_prev" in first:
+            diff += f", {first['rate_from_prev']:+}%"
+        when = f"{first['year']}년({diff})"
+        if f["kind"] == "change" and f["rate"]:
+            return f"{y0}~{y1}년 중 {whose} {name} {word}율이 가장 높았던 해는 {when}입니다."
+        if f["kind"] == "change":
+            return f"{y0}~{y1}년 중 {about} 전년보다 가장 많이 {word}한 해는 {when}입니다."
+        text = f"{y0}~{y1}년 중 {about} 전년보다 처음 {word}한 해는 {when}입니다."
+        kept = f"{word}했습니다"
+    if f.get("still") and first["year"] != y1:
+        text += f" 그 뒤 {y1}년까지 계속 {kept}."
+    elif again := f.get("again"):
+        text += f" 가장 최근에는 {again['year']}년부터 {y1}년까지 계속 {kept}."
+    return text
+
+
+def _extreme_text(r):
+    """값이 가장 컸던(작았던) 해"""
+    asked, unit, name = r["asked"], r.get("unit", ""), _subject(r)
+    low = asked["extreme"] == "min"
+    rows = (r.get("lowest_years" if low else "highest_years") or [])[: asked.get("top") or 1]
+    if not rows:
+        return ""
+    word = "낮았던" if low else "높았던"
+    if r.get("kind") == "count":
+        word = "적었던" if low else "많았던"
+    listed = ", ".join(f"{x['year']}년({_val(x['value'], _tail(unit))})" for x in rows)
+    span = f"{r['series'][0]['year']}~{r['series'][-1]['year']}년 중"
+    return f"{span} {r['region']}의 {_josa(name, '이가')} 가장 {word} 해는 {listed}입니다."
 
 
 def _turning_year(steps):
@@ -170,16 +236,7 @@ def _turning_year(steps):
 
 def _trend_answer(r):
     asked, unit = r.get("asked") or {}, r.get("unit", "")
-    name = _subject(r)
     out = []
-    if mode := asked.get("extreme"):
-        rows = r["lowest_years" if mode == "min" else "highest_years"][: asked.get("top") or 1]
-        word = "낮았던" if mode == "min" else "높았던"
-        if rows and r.get("kind") == "count":
-            word = "적었던" if mode == "min" else "많았던"
-        listed = ", ".join(f"{x['year']}년({_val(x['value'], unit)})" for x in rows)
-        span = f"{r['series'][0]['year']}~{r['series'][-1]['year']}년 중"
-        out.append(f"{span} {_josa(name, '이가')} 가장 {word} 해는 {listed}입니다.")
     if sign := asked.get("streak"):
         words = {"positive": "순유입", "negative": "순유출"}
         if r.get("indicator") not in ("순이동",):
@@ -225,6 +282,14 @@ def _times(high, low, key="region"):
     return f", {round(hi / lo, 2):g}배"
 
 
+COUNTED_IN = ("명", "건", "가구", "세대", "쌍")
+
+
+def _is_count(r):
+    """많고 적음으로 말할 값인가. 단위가 '명'이어도 평균(세대당 인구)은 높고 낮음으로 말한다"""
+    return r.get("unit") in COUNTED_IN and r.get("kind", "count") == "count"
+
+
 def _compare_text(r):
     name, unit = _subject(r), r.get("unit", "")
     valid = [v for v in r["values"] if v["value"] is not None]
@@ -251,13 +316,14 @@ def _compare_text(r):
         times = _times(high, low)
         return (
             f"{_when(r)} {_josa(name, '은는')} {_josa(high['region'], '이가')} "
-            f"{low['region']}보다 {gap} 높습니다"
+            f"{low['region']}보다 {gap} {'많습니다' if _is_count(r) else '높습니다'}"
             f"({high['region']} {_val(high['value'], unit)}, "
             f"{low['region']} {_val(low['value'], unit)}{times})."
         )
+    most, least = ("많은", "적은") if _is_count(r) else ("높은", "낮은")
     return (
-        f"{_when(r)} {_josa(name, '이가')} 가장 높은 지역은 "
-        f"{high['region']}({_val(high['value'], unit)}), 가장 낮은 지역은 "
+        f"{_when(r)} {_josa(name, '이가')} 가장 {most} 지역은 "
+        f"{high['region']}({_val(high['value'], unit)}), 가장 {least} 지역은 "
         f"{low['region']}({_val(low['value'], unit)})이며, 차이는 {gap}입니다."
     )
 
@@ -295,7 +361,7 @@ def _rank_text(r):
     if not items:
         return f"{_when(r)} {name} 순위를 매길 자료가 없습니다."
     order = "낮은" if r["order"] == "낮은 순" else "높은"
-    if unit in ("명", "건"):
+    if _is_count(r):
         order = {"낮은": "적은", "높은": "많은"}[order]
     head = f"{_when(r)} {_josa(name, '이가')} 가장 {order} {r['level']}"
     if r.get("rank_by") in ("decrease", "increase"):
@@ -520,13 +586,11 @@ def _summary(r):
             text = _value_text(r)
         if r.get("answer_note"):
             text += " " + r["answer_note"]
-        return text
+        return f"{meaning} {text}" if (meaning := meaning_text(r)) else text
     if status in ("out_of_range", "prediction_question") and (
         r.get("suggestion", {}).get("status") == "ok"
     ):
-        return f"{r['reason']} 대신 장래인구추계 값을 보여드립니다. " + _projection_text(
-            r["suggestion"]
-        )
+        return f"{_projection_text(r['suggestion'])} {r['reason']}"
     return _refusal_text(r)
 
 
@@ -589,11 +653,12 @@ def _body(r):
         lines.append(f"- {c['from_year']}년 → {c['to_year']}년 전체 변화: {total}")
         return lines
     if "values" in r:
-        lines = [f"{_when(r)} {name} ({r['sex']}, 높은 순)"]
+        most, least = ("많은", "적은") if _is_count(r) else ("높은", "낮은")
+        lines = [f"{_when(r)} {name} ({r['sex']}, {most} 순)"]
         lines += [f"- {v['region']}: {_num(v['value'], unit)}" for v in r["values"]]
         if r.get("gap") is not None:
             lines.append(
-                f"- 가장 높은 {r['highest']}와 가장 낮은 {r['lowest']}의 차이: "
+                f"- 가장 {most} {_josa(r['highest'], '과와')} 가장 {least} {r['lowest']}의 차이: "
                 f"{_num(r['gap'], r['gap_unit'])}"
             )
         return lines
