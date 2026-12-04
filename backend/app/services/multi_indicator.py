@@ -182,7 +182,7 @@ def _missed_note(target: dict) -> str:
     return f"{josa(_span(target), '은는')} 통계표에서 바로 계산하지 못했습니다{where}"
 
 
-def _response(question: str, parsed: dict, result: dict, trace: dict, notes=(), names=()):
+def _response(parsed: dict, result: dict, trace: dict, notes=(), names=()):
     lines = [f"{qa.summary(result)}\n\n{qa.render(result)}".strip()]
     lines += [f"※ {n}" for n in notes if n]
     answered = {**parsed, "indicators": list(names) or parsed.get("indicators")}
@@ -222,7 +222,7 @@ def _distinct_cells(ok: list, failed: list) -> tuple[list, list]:
     return kept, [*failed, *same]
 
 
-def _side_by_side(question, parsed, ok, failed, trace, notes=()):
+def _side_by_side(parsed, ok, failed, trace, notes=()):
     ok, failed = _distinct_cells(ok, failed)
     parts = [r["result"] for _, r in ok]
     first = parts[0]
@@ -251,7 +251,7 @@ def _side_by_side(question, parsed, ok, failed, trace, notes=()):
         measures = {_span(t): r["parsed"] for t, r in ok if r.get("parsed")}
         if any(m.get("dynamic_spec") for m in measures.values()):
             parsed["measure_conditions"] = measures
-    return _response(question, parsed, result, trace, notes, [_span(t) for t, _ in ok])
+    return _response(parsed, result, trace, notes, [_span(t) for t, _ in ok])
 
 
 def side_by_side(
@@ -286,7 +286,7 @@ def side_by_side(
 
     ok.sort(key=place)
     trace["multi"] = {"op": "none", "targets": [{"span": t["span"]} for t, _ in ok]}
-    return _side_by_side(question, parsed, ok, failed, trace)
+    return _side_by_side(parsed, ok, failed, trace)
 
 
 def _value(res: dict) -> dict | None:
@@ -550,7 +550,7 @@ def _two(op: str, question: str, parsed: dict, ok, trace: dict, combine=None) ->
     if op == "ratio" and (note := event_ratio_note(c.num, c.den, num, den)):
         # 건 ÷ 건이면 이름을 바꾸지 않았어도 늘 붙인다 (11/30 세진: 지연님 방식 + 항상)
         result["notes"] = [note, *(result.get("notes") or [])]
-    return _response(question, parsed, result, trace, (), [c.num, c.den])
+    return _response(parsed, result, trace, names=[c.num, c.den])
 
 
 async def _filter_then_lookup(question, parsed, found, targets, trace) -> dict | None:
@@ -573,10 +573,8 @@ async def _filter_then_lookup(question, parsed, found, targets, trace) -> dict |
         "그 지역의 값을 계산했습니다"
     )
     if not ok:
-        return _response(
-            question, parsed, res_f["result"], trace, [lead, *map(_missed_note, failed)]
-        )
-    return _side_by_side(question, parsed, [(flt, res_f), *ok], failed, trace, [lead])
+        return _response(parsed, res_f["result"], trace, [lead, *map(_missed_note, failed)])
+    return _side_by_side(parsed, [(flt, res_f), *ok], failed, trace, [lead])
 
 
 def _record_more(trace: dict, targets, outcomes) -> None:
@@ -667,7 +665,7 @@ async def _intersect(question, parsed, found, targets, trace) -> dict | None:
     # joined: 결론(둘 다 상위 N곳인 곳)이 값 목록에 없어 보고서에 담지 않는다 (figure.figures_of)
     result = {"status": "ok", "split": parts, "split_by": "indicator", "joined": "intersect"}
     result.update({k: parts[0][k] for k in ("source", "basis", "tbl_id", "url") if k in parts[0]})
-    out = _response(question, parsed, result, trace, (), names)
+    out = _response(parsed, result, trace, names=names)
     out["answer"] = f"{lead}.\n\n{out['answer']}"
     return out
 
@@ -767,6 +765,36 @@ async def _one_table_ratio(
     return None
 
 
+SEX_WORD = re.compile(r"남녀|남자|여자|남성|여성|[()\s]|의(?=\s|$)")
+
+
+def same_but_sex(question: str, targets: list[dict]) -> bool:
+    """한 통계를 남녀로만 나눈 두 지표인가 ('기대수명의 남녀 차이')"""
+    names = {SEX_WORD.sub("", _span(t)) for t in targets}
+    return len(targets) == 2 and len(names) == 1 and bool(qa.SEX_SPLIT.search(question))
+
+
+async def _both_sexes(question: str, parsed: dict, found: dict, targets: list[dict], trace: dict):
+    """남녀를 한 표의 남 · 여 칸으로 견준다. 지표 둘로 나눠 빼면 무엇에서 무엇을 뺐는지 이름으로
+    알 수 없다"""
+    seen: set = set()
+    cands = [c for t in targets for c in t.get("candidates") or []]
+    cands = [c for c in cands if not (c.get("tbl_id") in seen or seen.add(c.get("tbl_id")))]
+    target = {"span": question, "question": question, "conditions": {}, "candidates": cands}
+    sub: dict = {"dynamic": []}
+    try:
+        res = await dynamic_indicator._compute_target(question, parsed, found, target, sub)
+    except Exception:
+        logger.exception("남녀 비교 계산 실패")
+        res = None
+    trace.setdefault("dynamic", []).extend(sub.get("dynamic") or [])
+    if not _ok(res) or not res["result"].get("parts_op"):
+        return None
+    trace["multi"]["by_sex"] = True
+    res.setdefault("trace", {})
+    return res
+
+
 async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict | None:
     h = found["handoff"]
     op = (h.get("combine") or {}).get("op") or "none"
@@ -787,6 +815,9 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         return await _filter_then_lookup(question, parsed, found, targets, trace)
     if op == "intersect" and len(targets) >= 2:
         return await _intersect(question, parsed, found, targets, trace)
+    if op in ("diff", "compare", "none") and same_but_sex(question, targets):
+        if one := await _both_sexes(question, parsed, found, targets, trace):
+            return one
     operand_years = plan.explicit_operand_years(question, [_span(t) for t in targets], op)
     if operand_years:
         targets = [{**t, "operand_year": y} for t, y in zip(targets, operand_years, strict=True)]
@@ -833,9 +864,9 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
             pairs = [[r.get("region"), y] for r, y in zip(rows, operand_years, strict=True)]
             total = qa._sum_pairs(pairs, rows, parsed.get("indicator"))
         else:
-            total = qa._sum_indicators(rows, parsed) if not operand_years else None
+            total = qa._sum_indicators(rows) if not operand_years else None
         if total:
-            return _response(question, parsed, total, trace, notes, [_span(t) for t, _ in ok])
+            return _response(parsed, total, trace, notes, [_span(t) for t, _ in ok])
         notes.append("두 값의 단위나 기준이 달라 더하지 않고 나란히 보여 드립니다")
     verdict = None
     if op in ("compare", "which_larger") and not gap and (line := _compare_line(ok)):
@@ -843,7 +874,7 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict 
         # (12/01) compare 도 큰 쪽 · 차이 · 몇 배를 첫 줄에 낸다: 두 값을 나란히만 적고 차이는
         # 끝의 ※ 줄에, 몇 배는 없던 답이 '어느 쪽이 더 많아'에 대한 답으로 읽히지 않았다
         verdict = _larger(ok)
-    out = _side_by_side(question, parsed, ok, failed, trace, notes)
+    out = _side_by_side(parsed, ok, failed, trace, notes)
     if verdict:
         # 큰 쪽 판정: 결과에 남겨 답 판정이 "비교해야 함"으로 보지 않게 하고, 답 첫 줄로 올린다
         out["result"]["verdict"] = verdict
