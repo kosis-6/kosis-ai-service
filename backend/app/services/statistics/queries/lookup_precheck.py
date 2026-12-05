@@ -37,6 +37,7 @@ def precheck(
     ages: list[tuple] | None = None,
     survey: str | None = None,
     survey_missing: str | None = None,
+    level: str | None = None,
 ) -> Precheck:
     """질문 조건을 사전 출처로 답할 수 있는지 계산 전에 판단한다.
 
@@ -51,6 +52,7 @@ def precheck(
         ages: 연령 구간 목록 (예: [(20, 29)]).
         survey: 조사 기준 (예: 인구총조사).
         survey_missing: 물었지만 사전에 대체 출처가 없는 조사 기준 (asked.survey_missing).
+        level: 지역 이름 대신 지역 단위로 볼 때 (전국 · 시도 · 시군구). 주면 regions 는 보지 않는다.
 
     Returns:
         고른 표와 칸, 또는 검색으로 넘기는 까닭.
@@ -76,21 +78,22 @@ def precheck(
             return Precheck("search", "no_age_split")
         sp = {**sp, "sources": aged}
     try:
-        return _pick(sp, route, list(regions) or ["전국"], y0, y1, sex, ages)
+        return _pick(sp, route, list(regions) or ["전국"], level, y0, y1, sex, ages)
     except (StatsTableMissing, StatsNotLoadedError):
         return Precheck("search", "missing_data")
 
 
-def _pick(sp, route, names, y0, y1, sex, ages) -> Precheck:
+def _pick(sp, route, names, level, y0, y1, sex, ages) -> Precheck:
     """지역 단위 · 연도 · 연령에 맞는 사전 표를 고른다."""
-    regs = lookup._resolve(sp, names, y1)
-    if isinstance(regs, dict):
-        return Precheck("search", "unknown_region")
-    level = lookup_prepare._level(regs)
+    if level is None:
+        regs = lookup._resolve(sp, names, y1)
+        if isinstance(regs, dict):
+            return Precheck("search", "unknown_region")
+        level = lookup_prepare._level(regs)
     if not _fitting(sp, level, sex):
         return Precheck("search", "no_region_level")
     if y0 is None or y1 is None:
-        latest = _latest_year(sp, names[0], sex)
+        latest = max((hi for _, hi in _spans(sp, level, sex)), default=None)
         if latest is None:
             return Precheck("search", "missing_data", spans=_spans(sp, level, sex))
         y0, y1 = y0 or latest, y1 or latest
@@ -110,13 +113,6 @@ def _pick(sp, route, names, y0, y1, sex, ages) -> Precheck:
         year=y1,
         source=src,
     )
-
-
-def _latest_year(sp: dict, region: str, sex: str) -> int | None:
-    from app.services.calculation.values import trend_values
-
-    last = trend_values._lookup_span(sp, region, sex)[1]
-    return None if last in (None, 9999) else last
 
 
 def _fitting(sp: dict, level: str, sex: str) -> list[dict]:
