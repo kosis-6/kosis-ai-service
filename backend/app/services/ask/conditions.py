@@ -157,7 +157,8 @@ def inherited_notice(
     parts = [
         f"{row['name']} {row['value']}"
         for row in applied(conditions, sources)
-        if row["source"] == "inherited" and (before is None or before.get(row["name"]) == row["value"])
+        if row["source"] == "inherited"
+        and (before is None or before.get(row["name"]) == row["value"])
     ]
     return f"앞 질문의 조건을 이어받았습니다: {', '.join(parts)}" if parts else None
 
