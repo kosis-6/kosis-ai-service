@@ -7,6 +7,7 @@ from typing import Any
 
 from app.core.stats_db import StatsNotLoadedError
 from app.prompts import plan_binding as prompt
+from app.services.calculation.plans import plan_check
 from app.services.llm import llm_calls, search_llm
 from app.services.retrieval import table_guide
 from app.services.statistics import lookup
@@ -19,6 +20,9 @@ MAX_TOKENS = 400
 
 
 MAX_CODES = 30
+
+
+ATTEMPTS = 2
 
 
 WORD = re.compile(r"[가-힣A-Za-z0-9]{2,}")
@@ -49,6 +53,39 @@ def cards(candidates: list[dict], limit: int = table_guide.MAX_CANDIDATES) -> li
         out.append(Card(c["tbl_id"], c.get("tbl_nm") or "", years, c.get("score"), level,
                         region_dim, dims))  # fmt: skip
     return out
+
+
+def usable(loaded: list[Card], step: dict, parsed: dict) -> tuple[list[Card], list[list[str]], str]:
+    """get 단계가 묻는 지역 단위와 연도가 있는 카드만 남긴다.
+
+    LLM 에게 보이기 전에 걸러, 조건을 지원하지 않는 표를 고르고 다시 묻는 일이 없게 한다.
+
+    Returns:
+        남은 카드, 뺀 표와 까닭, 남은 카드가 없을 때의 못 하는 까닭.
+    """
+    asked = plan_check.asked_level(step, parsed)
+    kept, dropped = [], []
+    level_ok = False
+    for c in loaded:
+        if lookup.LEVELS.get(c.level, 0) < lookup.LEVELS.get(asked, 0):
+            dropped.append([c.tbl_id, f"{c.level} 단위까지만 있음 ({asked} 물음)"])
+            continue
+        level_ok = True
+        if outside := plan_check.years_outside(step, *c.years):
+            lo, hi = c.years
+            dropped.append([c.tbl_id, f"{lo}~{hi}년만 있음 ({', '.join(outside)} 물음)"])
+            continue
+        kept.append(c)
+    if kept:
+        return kept, dropped, ""
+    if not loaded:
+        return [], dropped, "no_table"
+    return [], dropped, "period_unsupported" if level_ok else "category_unsupported"
+
+
+def _candidate(card: Card) -> dict:
+    lo, hi = card.years
+    return {"tbl_id": card.tbl_id, "start_year": lo, "end_year": hi}
 
 
 def card_text(rank: int, card: Card, words: set[str], ages: list | None) -> str:
@@ -135,8 +172,8 @@ async def bind_search(
 ) -> tuple[dict, list[dict]]:
     """사전으로 못 채운 get 단계의 표와 칸을 검색 후보에서 LLM 이 고르게 한다.
 
-    bind_plan 이 검색으로 넘긴 단계만 본다. LLM 이 고른 값은 검사하지 않고 그대로 적으므로, 쓰기
-    전에 계획 검사를 거쳐야 한다.
+    bind_plan 이 검색으로 넘긴 단계만 본다. LLM 이 고른 값은 plan_check 로 검사해 통과한 것만
+    적는다.
 
     Args:
         plan: bind_plan 을 거친 계획.
@@ -145,7 +182,8 @@ async def bind_search(
         question: 사용자 질문.
 
     Returns:
-        표를 채운 새 계획과 LLM 을 부른 단계마다의 기록 (후보 점수 · 고른 표 · 까닭).
+        표를 채운 새 계획과 LLM 을 부른 단계마다의 기록 (후보 점수 · LLM 답 · 검사 결과 · 고른 표 ·
+        까닭).
     """
     steps = [dict(s) for s in plan.get("steps") or []]
     log = []
@@ -154,25 +192,54 @@ async def bind_search(
             continue
         ind = s.get("indicator")
         target = targets[ind] if isinstance(ind, int) and 0 <= ind < len(targets) else {}
-        shown = cards(target.get("candidates") or [])
-        record = {"step": i, "candidates": [[c.tbl_id, c.score] for c in shown]}
+        loaded = cards(target.get("candidates") or [])
+        shown, dropped, reason = usable(loaded, s, parsed)
+        record = {"step": i, "candidates": [[c.tbl_id, c.score] for c in loaded]}
+        if dropped:
+            record["dropped"] = dropped
         log.append(record)
         bind = {**s["bind"], "route": "search_llm"}
         s["bind"] = bind
         if not shown:
-            bind["cannot"] = record["cannot"] = "no_table"
+            bind["cannot"] = record["cannot"] = reason
             continue
-        raw = await _ask(user_text(question, s, target, parsed, shown))
-        record["raw"] = raw
+        target = {**target, "candidates": [_candidate(c) for c in shown]}
+        await _pick(s, target, parsed, user_text(question, s, target, parsed, shown), record)
+    return {**plan, "steps": steps}, log
+
+
+async def _pick(s: dict, target: dict, parsed: dict, text: str, record: dict) -> None:
+    """LLM 이 고른 표 · 칸을 검사해 맞으면 단계에 채운다.
+
+    LLM 이 잘못 적은 것(후보 밖 표 · 없는 칸 · 없는 코드)만 틀렸으면 틀린 점을 알려 한 번 더 묻는다.
+    지역 단위 · 기간은 usable 이 미리 걸렀으므로 걸리면 다시 묻지 않고 까닭을 남긴다.
+    """
+    bind = s["bind"]
+    for attempt in range(ATTEMPTS):
+        raw = await _ask(text)
+        record.setdefault("raw", []).append(raw)
         if raw is None:
             bind["error"] = record["error"] = "not_json"
-        elif raw.get("cannot") in prompt.CANNOT:
+            return
+        if raw.get("cannot") in prompt.CANNOT:
             bind["cannot"] = record["cannot"] = raw["cannot"]
-        elif raw.get("table") and raw.get("item"):
-            s.update(table=raw["table"], item=raw["item"], label=target.get("span"))
-            if raw.get("filters"):
-                s["filters"] = dict(raw["filters"])
-            record["picked"] = {"table": raw["table"], "item": raw["item"]}
-        else:
+            return
+        if not (raw.get("table") and raw.get("item")):
             bind["error"] = record["error"] = "no_pick"
-    return {**plan, "steps": steps}, log
+            return
+        filters = dict(raw.get("filters") or {})
+        picked = {"table": raw["table"], "item": raw["item"], "filters": filters}
+        problems = plan_check.check_step({**s, **picked}, target, parsed)
+        record.setdefault("checks", []).append(problems)
+        if not problems:
+            s.update(table=picked["table"], item=picked["item"], label=target.get("span"))
+            if filters:
+                s["filters"] = filters
+            record["picked"] = {"table": picked["table"], "item": picked["item"]}
+            return
+        if not (plan_check.retryable(problems) and attempt + 1 < ATTEMPTS):
+            break
+        why = " · ".join(p["why"] for p in problems)
+        text = f"{text}\n\n앞서 낸 답의 틀린 점 (고쳐서 다시 낸다): {why}"
+    bind["cannot"] = record["cannot"] = plan_check.reason_of(problems)
+    bind["problems"] = [p["why"] for p in problems]
