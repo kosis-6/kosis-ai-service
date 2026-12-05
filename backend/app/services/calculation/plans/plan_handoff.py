@@ -96,8 +96,9 @@ def _lookups(i: int, s: dict) -> list[dict]:
     if s.get("sex") and s["sex"] != "계":
         where["sex"] = s["sex"]
     if s.get("population"):
+        ages = {"ages": s["ages"]} if s.get("ages") else {}
         return [{"id": _id(i), "op": "population", "indicator": s["population"],
-                 **{k: v for k, v in base.items() if k != "op"}, **where}]  # fmt: skip
+                 **{k: v for k, v in base.items() if k != "op"}, **ages, **where}]  # fmt: skip
     if not s.get("table"):
         route = (s.get("bind") or {}).get("route")
         return [{"id": _id(i), **base, "table_id": None, "path": route, **where}]

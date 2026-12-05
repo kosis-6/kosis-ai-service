@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from uuid import uuid4
+
 from app.services.calculation.plans import plan_binding, plan_search_binding
+from app.services.retrieval import table_guide
 
 REASONS = ("period_unsupported", "category_unsupported", "no_table", "plan_failed")
 
@@ -23,6 +26,7 @@ async def make_plan(
         finish 의 결과.
     """
     bound, _ = plan_binding.bind_plan(plan, targets, parsed)
+    targets = await fill_candidates(bound, targets, question)
     bound, search_log = await plan_search_binding.bind_search(bound, targets, parsed, question)
     result = finish(name_roles(bound))
     if trace is not None:
@@ -34,6 +38,50 @@ async def make_plan(
             "final": result,
         }
     return result
+
+
+async def fill_candidates(plan: dict, targets: list[dict], question: str) -> list[dict]:
+    """검색으로 넘어간 지표 가운데 후보 표가 없는 것만 검색해 후보를 채운다.
+
+    A 결과(from_a)로 시작하면 지표 꾸러미에 검색 후보가 없다. 사전으로 되는 지표는 검색하지 않으므로
+    사전 지표만 묻는 질문은 검색(과 그 안의 LLM)을 부르지 않는다.
+
+    Args:
+        plan: bind_plan 을 거친 계획 (get 단계의 bind.route).
+        targets: 지표 꾸러미.
+        question: 사용자 질문. 지표 꾸러미에 question 이 없을 때 검색어로 쓴다.
+
+    Returns:
+        후보를 채운 새 지표 꾸러미 목록.
+    """
+    out = [dict(t) for t in targets]
+    need = {
+        s.get("indicator")
+        for s in plan.get("steps") or []
+        if s.get("op") == "get" and (s.get("bind") or {}).get("route") == "search"
+    }
+    for k in need:
+        if isinstance(k, int) and 0 <= k < len(out) and not out[k].get("candidates"):
+            out[k]["candidates"] = await search_candidates(out[k].get("question") or question)
+    return out
+
+
+async def search_candidates(question: str) -> list[dict]:
+    """서비스의 통계표 찾기로 후보 표를 찾는다 (검색 점수 순, 지표가 여럿이면 합쳐서).
+
+    세션은 부를 때마다 새로 만든다. 같은 세션을 쓰면 다른 질문의 되묻기를 이어받을 수 있다.
+    """
+    found = await table_guide.find_tables(question, f"plan-binding-{uuid4().hex}", None, None)
+    seen: set[str] = set()
+    out: list[dict] = []
+    for t in ((found or {}).get("handoff") or {}).get("targets") or []:
+        if (t.get("scope") or "in") != "in":
+            continue
+        for c in t.get("candidates") or []:
+            if c.get("tbl_id") and c["tbl_id"] not in seen:
+                seen.add(c["tbl_id"])
+                out.append(c)
+    return out[: table_guide.MAX_CANDIDATES]
 
 
 def name_roles(plan: dict) -> dict:

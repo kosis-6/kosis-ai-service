@@ -48,6 +48,8 @@ def bind_plan(plan: dict, targets: list[dict], parsed: dict) -> tuple[dict, list
             s["resolved_years"] = years
         if r.route == "dict_population":
             s["population"] = target.get("dict")
+            if ages := parsed.get("ages"):
+                s["ages"] = [list(a) for a in ages]
         if r.table:
             s.update(table=r.table, item=r.item)
             if filters := (r.source or {}).get("filters"):

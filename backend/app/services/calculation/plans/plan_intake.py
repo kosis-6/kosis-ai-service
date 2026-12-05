@@ -10,6 +10,9 @@ SEX = {"계": "계", "전체": "계", "남": "남", "남자": "남", "여": "여
 WHOLE_AGE = ("전체", "전체 연령", "모든 연령", "계")
 
 
+AGE_SHARE = "연령대 인구 비율"
+
+
 def from_a(handoff: dict) -> dict:
     """질문 해석(A)이 넘긴 결과를 계획 채우기가 읽는 질문 조건과 지표 꾸러미로 바꾼다.
 
@@ -47,13 +50,28 @@ def from_a(handoff: dict) -> dict:
     if op := handoff.get("operation"):
         parsed["operation"] = op
     question = handoff.get("resolved_question") or handoff.get("question") or ""
+    targets = [_target(name, question)] if name else []
+    if targets and not targets[0]["dict"] and (band := _age_share(name, ratio_ages)):
+        targets[0]["dict"] = AGE_SHARE
+        parsed["ages"] = [band]
     return {
         "question": question,
         "parsed": parsed,
-        "targets": [_target(name, question)] if name else [],
+        "targets": targets,
         "sources": sources,
         "missing": list(handoff.get("missing_conditions") or []),
     }
+
+
+def _age_share(name: str, ratio_ages: dict) -> list | None:
+    """사전에 없는 'N세 이상 인구 비율'이면 사전의 연령대 인구 비율로 낼 연령 구간.
+
+    분자가 연령 구간이고 분모가 전체 연령인 인구 비율만 해당한다. '1인 가구 중 70세 이상 비율'처럼
+    인구가 아닌 것은 None (검색으로 찾는다).
+    """
+    num = ratio_ages.get("numerator_age")
+    whole = "denominator_age" in ratio_ages and ratio_ages["denominator_age"] is None
+    return num if num and whole and "인구" in name else None
 
 
 def _regions(v: Any) -> dict:
