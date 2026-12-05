@@ -11,6 +11,7 @@ from app.services import qa
 from app.services.ask import ask_session as s
 from app.services.ask import chart_views, periods
 from app.services.ask import conditions as ask_conditions
+from app.services.ask.turns import turn_summary
 from app.services.retrieval import table_guide
 from app.services.statistics import indicators, lookup
 from app.services.table_binding import dynamic_indicator
@@ -151,6 +152,20 @@ def test_sources_of_question() -> None:
         == "default"
     )
     assert ask_conditions.sources_of("부산 여자 인구", {**parsed, "sex": "여"})["sex"] == "user"
+
+
+def test_inherited_notice_follows_the_final_query() -> None:
+    prev = {**BASE, "type": "value", "year": 2024, "start_year": None, "end_year": None}
+    src = {"indicator": "user", "regions": "inherited", "period": "inherited", "sex": "default"}
+    same = ask_conditions.inherited_notice(prev, src, prev)
+    assert same == "앞 질문의 조건을 이어받았습니다: 지역 부산, 기간 2024년"
+    queried = {**prev, "year": 2025}
+    assert (
+        ask_conditions.inherited_notice(queried, src, prev)
+        == "앞 질문의 조건을 이어받았습니다: 지역 부산"
+    )
+    moved = {**queried, "regions": ["대구"]}
+    assert ask_conditions.inherited_notice(moved, src, prev) is None
 
 
 def test_new_question_inherits_region_and_same_kind_period() -> None:
@@ -3344,9 +3359,44 @@ def test_parse_restate_reads_relation_and_question() -> None:
         "relation": "followup",
         "question": "2024년 대구 출생아 수는?",
         "why": "지역만 바꿈",
+        "used_turns": [],
     }
     assert s.parse_restate("말로 답함")["relation"] == ""
     assert s.parse_restate('{"relation": "maybe", "question": "x"}')["relation"] == ""
+    odd = '{"relation": "followup", "question": "x", "used_turns": [-1, -2, -1, 0, 3, "-3", true]}'
+    assert s.parse_restate(odd)["used_turns"] == [-2, -1]
+
+
+def _earlier(*turns: tuple[str, str, str, str]) -> list[dict]:
+    return [
+        {
+            "line": "",
+            "question": q,
+            "figure": {"indicator": ind, "conditions": {"region": reg, "period": per}, "rows": []},
+        }
+        for q, ind, reg, per in turns
+    ]
+
+
+CHUNGBUK = ("2024년 충청북도 출생아 수", "출생아 수", "충청북도", "2024년")
+CHUNGNAM = ("2024년 충청남도 출생아 수", "출생아 수", "충청남도", "2024년")
+CHUNGNAM_COND = {"type": "value", "indicator": "출생아 수", "regions": ["충청남도"], "year": 2024}
+BOTH = "2024년 충청북도와 충청남도 출생아 수 차이는?"
+
+
+def test_earlier_text_numbers_turns_from_latest() -> None:
+    text = turn_summary.earlier_text(_earlier(CHUNGBUK, CHUNGNAM))
+    assert text.splitlines() == [
+        "[-2] 2024년 충청북도 출생아 수 → 지표: 출생아 수 · 지역: 충청북도 · 기간: 2024년",
+        "[-1] 2024년 충청남도 출생아 수 → 지표: 출생아 수 · 지역: 충청남도 · 기간: 2024년",
+    ]
+    assert turn_summary.earlier_text([]) == "(없음)"
+
+
+def test_verify_restate_keeps_sentence_built_from_earlier_turns() -> None:
+    """앞선 대화에서 가져온 턴은 기록만 하고, Gemma 문장은 그대로 쓴다."""
+    r = {"relation": "followup", "question": BOTH, "used_turns": [-2, -1]}
+    assert s.verify_restate(r, CHUNGNAM_COND, "두 지역 차이 알려줘") == ("followup", BOTH, "")
 
 
 def test_verify_restate_keeps_gemma_sentence() -> None:
@@ -3405,6 +3455,8 @@ def test_restate_outcome_separates_broken_from_unfilled() -> None:
     assert s.restate_outcome(s.parse_restate(empty), empty) == "unclear"
     unclear = '{"relation": "unclear", "question": "", "why": "x"}'
     assert s.restate_outcome(s.parse_restate(unclear), unclear) == "unclear"
+    wrong = '{"relation": "same", "question": "", "why": "x"}'
+    assert s.restate_outcome(s.parse_restate(wrong), wrong) == "failed"
 
 
 @pytest.fixture
@@ -3452,6 +3504,36 @@ def test_gemma_routes_later_questions_before_legacy_inheritance(talk: Talk, monk
     assert talk.asked == ["2024년 부산 출생아 수", "2024년 서울 출생아 수", "사망자 수는?"]
 
 
+def test_restate_prompt_shows_earlier_turns(
+    gemma_restate: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """복원 프롬프트에 직전 턴 말고도 최근 답들이 [-n] 번호로 들어가고, used_turns를 읽는다."""
+    systems: list[str] = []
+
+    async def route(question, system):
+        systems.append(system)
+        return (
+            f'{{"relation":"followup","question":"{BOTH}",'
+            '"why":"두 지역 = 앞선 두 턴","used_turns":[-2,-1]}'
+        )
+
+    monkeypatch.setattr(s, "_follow_chat", route)
+    older = _earlier(("2024년 부산 출생아 수", "출생아 수", "부산", "2024년"))
+    state = {
+        "conditions": CHUNGNAM_COND,
+        "sources": {},
+        "last": {"question": CHUNGNAM[0], "answer": "충청남도 출생아 수는 …"},
+        "recent": [CHUNGBUK[0], CHUNGNAM[0]],
+        "answered": [*older * 3, *_earlier(CHUNGBUK, CHUNGNAM)],
+    }
+    r = asyncio.run(s.restate(state, "두 지역 차이 알려줘", {}))
+    earlier = systems[0].split("[앞선 대화]")[1].split("relation")[0]
+    assert "[-2] 2024년 충청북도 출생아 수" in earlier
+    assert "[-1] 2024년 충청남도 출생아 수" in earlier
+    assert "[-4]" in earlier and "[-5]" not in earlier
+    assert r["relation"] == "followup" and r["used_turns"] == [-2, -1]
+
+
 @pytest.fixture
 def gemma_restate(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = s.get_settings()
@@ -3487,22 +3569,102 @@ def test_restate_asks_hcx_again_when_gemma_fails(
     assert res["request_type"] == "change" and res["question"] == "2024년 서울 출생아 수"
 
 
-def test_restate_answers_as_new_question_when_gemma_and_hcx_fail(
+def test_restate_asks_hcx_again_when_gemma_json_has_wrong_relation(
     talk: Talk, gemma_restate: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Gemma(Qwen) 답이 JSON이어도 relation이 틀려 쓸 수 없으면 HCX에 한 번 더 묻는다."""
+    hcx_calls: list[str] = []
+
     async def gemma(question, system):
-        raise RuntimeError("gemma_unreachable")
+        return '{"relation":"same","question":"2024년 대구 출생아 수"}'
 
     async def hcx(question, system):
-        raise RuntimeError("HCX 42901")
+        hcx_calls.append(question)
+        return '{"relation":"followup","question":"2024년 서울 출생아 수"}'
 
     monkeypatch.setattr(s, "_follow_chat", gemma)
     monkeypatch.setattr(s, "_chat", hcx)
+    talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None}
     talk.say("2024년 부산 출생아 수")
-    res = talk.say("2022년만")
+    talk.parsed = {**talk.parsed, "regions": ["서울"]}
+    res = talk.say("서울은?")
+    assert hcx_calls == ["서울은?"]
+    assert _has_step(res, "이어 묻기 판단", "HCX로 다시")
+    assert res["request_type"] == "change" and res["question"] == "2024년 서울 출생아 수"
+    assert "2024년 대구 출생아 수" not in talk.asked
+
+
+def test_restate_keeps_last_conditions_and_asks_back_when_gemma_and_hcx_fail(
+    talk: Talk, gemma_restate: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """두 모델이 모두 실패하면 짧은 이어 묻기는 조회하지 않고 직전 정상 조건을 둔 채 되묻는다.
+
+    다음 '서울은?'에는 되물었던 '2023년은?'을 함께 넘겨 2023년 서울 출생아 수로 잇는다.
+    """
+    working = False
+    gemma_calls: list[tuple[str, str]] = []
+
+    async def gemma(question, system):
+        gemma_calls.append((question, system))
+        if not working:
+            raise RuntimeError("gemma_unreachable")
+        if "2023" in question and "서울" in question and "부산" in system and "출생아" in system:
+            return '{"relation":"followup","question":"2023년 서울 출생아 수"}'
+        return '{"relation":"followup","question":"2024년 서울 출생아 수"}'
+
+    async def hcx(question, system):
+        if not working:
+            raise RuntimeError("HCX 42901")
+        pytest.fail("Gemma가 답했는데 HCX를 불렀습니다")
+
+    monkeypatch.setattr(s, "_follow_chat", gemma)
+    monkeypatch.setattr(s, "_chat", hcx)
+    talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None}
+    talk.say("2024년 부산 출생아 수")
+
+    res = talk.say("2023년은?")
     assert _has_step(res, "이어 묻기 판단", "HCX로 다시")
     assert _has_step(res, "이어 묻기 판단", "실패")
-    assert res["request_type"] == "new" and res["question"] == "2022년만"
+    assert res["request_type"] == "unclear" and res["answer"].startswith(s.RESTATE_FAILED)
+    assert talk.asked == ["2024년 부산 출생아 수"]
+    kept = talk.store[talk.sid][0]
+    assert kept["conditions"]["regions"] == ["부산"] and kept["conditions"]["year"] == 2024
+    assert kept["conditions"]["indicator"] == "출생아 수"
+    assert kept["pending"] == {"missing": "followup", "words": ["2023년은?"]}
+
+    working = True
+    talk.parsed = {**talk.parsed, "regions": ["서울"], "year": 2023}
+    res = talk.say("서울은?")
+    assert gemma_calls[-1][0] == "앞서 판단하지 못한 말: 2023년은?\n지금 한 말: 서울은?"
+    assert res["request_type"] == "change" and res["question"] == "2023년 서울 출생아 수"
+    assert talk.asked[-1] == "2023년 서울 출생아 수"
+    assert talk.store[talk.sid][0]["pending"] is None
+
+
+def test_restate_message_lists_unresolved_words_apart() -> None:
+    from app.services.ask.followups import turn_restatement
+
+    assert turn_restatement.restate_message([], "서울은?") == "서울은?"
+    assert turn_restatement.restate_message(["2023년은?", "남자만"], "서울은?") == (
+        "앞서 판단하지 못한 말: 2023년은?\n앞서 판단하지 못한 말: 남자만\n지금 한 말: 서울은?"
+    )
+
+
+def test_restate_answers_indicator_question_as_new_when_gemma_and_hcx_fail(
+    talk: Talk, gemma_restate: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """두 모델이 모두 실패해도 지표를 말한 질문은 사용자 말 그대로 새 질문으로 답한다."""
+
+    async def broken(question, system):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(s, "_follow_chat", broken)
+    monkeypatch.setattr(s, "_chat", broken)
+    talk.say("2024년 부산 출생아 수")
+    res = talk.say("사망자 수는?")
+    assert _has_step(res, "이어 묻기 판단", "실패")
+    assert res["request_type"] == "new" and res["question"] == "사망자 수는?"
+    assert talk.asked[-1] == "사망자 수는?"
 
 
 def test_verify_restate_does_not_override_gemma_on_explicit_region_or_year() -> None:
@@ -3522,7 +3684,7 @@ def _has_step(res: dict, stage: str, result: str) -> bool:
 def test_follow_restate_call_failure_answers_as_new_question(
     talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """복원 호출이 실패하면 앞 조건을 잇지 않고 사용자 말 그대로 새 질문으로 답한다."""
+    """복원 호출이 실패하면 짧은 이어 묻기는 앞 조건을 코드로 잇지도, 조회하지도 않고 되묻는다."""
     tried: list[str] = []
 
     async def broken(state, question, trace):
@@ -3539,14 +3701,15 @@ def test_follow_restate_call_failure_answers_as_new_question(
     assert tried == ["2022년만"]
     assert _has_step(res, "이어 묻기 판단", "실패")
     assert not _has_step(res, "후속 질문", "연도 변경")
-    assert res["request_type"] == "new" and res["question"] == "2022년만"
+    assert res["request_type"] == "unclear"
     assert talk.extracted == []
-    assert talk.asked == ["부산 출생아 최근 5년 보여 줘", "2022년만"]
+    assert talk.asked == ["부산 출생아 최근 5년 보여 줘"]
 
 
 def test_follow_restate_unreadable_answer_answers_as_new_question(
     talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """복원 답을 읽지 못하면 지표를 말한 질문은 사용자 말 그대로 새 질문으로 답한다."""
     tried: list[str] = []
 
     async def prose(question, system):
@@ -3555,12 +3718,12 @@ def test_follow_restate_unreadable_answer_answers_as_new_question(
 
     monkeypatch.setattr(s, "_chat", prose)
     talk.say("부산 출생아 최근 5년 보여 줘")
-    res = talk.say("2022년만", request_type="change", changes={"year": 2022})
-    assert tried == ["2022년만"]
+    res = talk.say("사망자 수 알려줘")
+    assert tried == ["사망자 수 알려줘"]
     assert _has_step(res, "이어 묻기 판단", "실패")
     assert res["request_type"] == "new"
     assert talk.extracted == []
-    assert talk.asked == ["부산 출생아 최근 5년 보여 줘", "2022년만"]
+    assert talk.asked == ["부산 출생아 최근 5년 보여 줘", "사망자 수 알려줘"]
 
 
 def test_follow_restate_unclear_shows_fixed_sentence_not_llm_note(

@@ -264,7 +264,7 @@ async def _turn(
     ):
         rule = (
             await turn_restatement._sure_rule(state, question)
-            if settings.follow_sure_rules
+            if settings.follow_sure_rules and not turn_restatement.unresolved_words(state)
             else None
         )
         if rule:

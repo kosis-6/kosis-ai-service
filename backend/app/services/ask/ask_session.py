@@ -260,6 +260,7 @@ _MOVED = {
     "NO_CAUSE": "app.services.ask.turns.turn_summary",
     "REPLY": "app.services.ask.turns.turn_request_kinds",
     "REPORT": "app.services.ask.turns.turn_request_kinds",
+    "RESTATE_FAILED": "app.services.ask.followups.turn_restatement",
     "RESTATE_UNCLEAR": "app.services.ask.followups.turn_restatement",
     "SUMMARY": "app.services.ask.turns.turn_request_kinds",
     "UNCLEAR": "app.services.ask.turns.turn_request_kinds",

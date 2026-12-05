@@ -103,7 +103,9 @@ async def _new(
         kept["sources"] = ask_conditions.sources_of(question, stated)
     parsed = res.get("parsed") or {}
     sources = kept.get("sources") or ask_conditions.sources_of(question, parsed)
-    notice = ask_conditions.inherited_notice(parsed, sources)
+    notice = ask_conditions.inherited_notice(
+        ask_conditions.effective(parsed, res.get("result") or {}), sources, prev
+    )
     if parsed.get("housing_condition"):
         when = ask_conditions.period_text(parsed) if sources.get("period") == "inherited" else None
         regions = parsed.get("regions") or [] if sources.get("regions") == "inherited" else []
@@ -124,7 +126,8 @@ async def _new(
             if again.get("status") != "ok":
                 continue
             res, sources = again, retry_sources
-            messages = [ask_conditions.inherited_notice(res["parsed"], sources)]
+            final = ask_conditions.effective(res["parsed"], res.get("result") or {})
+            messages = [ask_conditions.inherited_notice(final, sources, prev)]
             if "period" in dropped:
                 messages.append("앞 질문의 기간으로는 자료가 없어 기본 기간으로 답했습니다.")
             if "regions" in dropped:

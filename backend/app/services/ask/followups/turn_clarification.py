@@ -138,7 +138,8 @@ async def restated_reply(original: str, clarification: dict, reply: str) -> tupl
 
     Returns:
         (relation, question). relation은 reply · new · unclear. LLM을 쓸 수 없거나 Gemma와 HCX가
-        모두 실패하거나 답을 읽지 못하면 None (코드 규칙으로 맞춘다).
+        모두 실패하거나 답을 읽지 못하면 None (코드 규칙으로 맞춘다). Gemma 답을 읽지 못하면 HCX에
+        한 번 더 묻는다.
     """
     if clarification.get("kind") not in REWRITTEN_KINDS or not turn_restatement.follow_enabled():
         return None
@@ -151,21 +152,28 @@ async def restated_reply(original: str, clarification: dict, reply: str) -> tupl
             " / ".join(f"{i}. {o}" for i, o in enumerate(options, 1)) if options else "(없음)",
         )
     )
+
+    def read(raw: str) -> tuple[str, str, bool]:
+        objects = qa._json_objects(raw or "")
+        data = objects[0] if objects else {}
+        relation = str(data.get("relation") or "").strip().lower()
+        said = data.get("question")
+        said = " ".join(said.split()) if isinstance(said, str) else ""
+        return relation, said, relation in REPLY_RELATIONS and (relation != "reply" or bool(said))
+
     try:
-        raw = await turn_restatement.follow_json(reply, system, {}, "clarify", "되묻기 답")
+        raw = await turn_restatement.follow_json(
+            reply, system, {}, "clarify", "되묻기 답", usable=lambda raw: read(raw)[2]
+        )
     except Exception as e:
         ask_session.logger.warning("되묻기 답 다시 쓰기 실패 → 코드 규칙으로: %s", e)
         flow.add("되묻기 답", "실패 → 코드 규칙으로", f"{type(e).__name__}: {e}"[:200])
         return None
-    objects = qa._json_objects(raw or "")
-    data = objects[0] if objects else {}
-    relation = str(data.get("relation") or "").strip().lower()
-    said = data.get("question")
-    said = " ".join(said.split()) if isinstance(said, str) else ""
-    if relation not in REPLY_RELATIONS or (relation == "reply" and not said):
+    relation, said, ok = read(raw)
+    if not ok:
         flow.add("되묻기 답", "못 읽음 → 코드 규칙으로", (raw or "")[:200])
         return None
-    flow.add("되묻기 답", relation, said or str(data.get("why") or ""))
+    flow.add("되묻기 답", relation, said)
     return relation, said
 
 
