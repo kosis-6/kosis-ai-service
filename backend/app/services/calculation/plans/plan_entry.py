@@ -77,8 +77,26 @@ def _named(target: dict, name: str | None = None) -> dict:
     span = target.get("span") or name
     if not span:
         return target
-    sp = None if target.get("dict") else indicators.spec(str(span))
-    return {**target, "span": span, "dict": target.get("dict") or (sp["name"] if sp else None)}
+    return {**target, "span": span, "dict": target.get("dict") or dict_name(str(span))}
+
+
+def dict_name(span: str) -> str | None:
+    """지표 이름의 사전 이름. 없으면 지역 이름을 뺀 이름으로 한 번 더 찾는다.
+
+    통계표 찾기는 지역끼리 견주는 질문의 지표를 '서울 사망자 수' · '부산 사망자 수'처럼 지역을 붙여
+    나누므로, 그대로 찾으면 사전의 '사망자 수'를 놓친다.
+    """
+    if sp := indicators.spec(span):
+        return sp["name"]
+    bare = span
+    for start, end, _ in sorted(indicators.region_mentions(span), reverse=True):
+        rest = re.sub(r"^\s*의\s", " ", bare[end:])
+        bare = bare[:start] + rest
+    bare = " ".join(bare.split())
+    if bare == span or not bare:
+        return None
+    sp = indicators.spec(bare)
+    return sp["name"] if sp else None
 
 
 def _pin_regions(plan: dict, parsed: dict) -> None:
