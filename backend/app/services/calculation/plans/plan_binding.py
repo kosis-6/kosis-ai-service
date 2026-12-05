@@ -40,6 +40,8 @@ def bind_plan(plan: dict, targets: list[dict], parsed: dict) -> tuple[dict, list
                 s["filters"] = dict(filters)
             if r.age_codes:
                 s["age_codes"] = list(r.age_codes)
+            if ratio := _ratio(r.source or {}):
+                s["ratio"] = ratio
         log.append({"step": i, "indicator": _label(target), **s["bind"], "table": r.table})
     return {**plan, "steps": steps}, log
 
@@ -48,6 +50,22 @@ def _target(targets: list[dict], ind: Any) -> dict:
     if isinstance(ind, int) and 0 <= ind < len(targets):
         return targets[ind]
     return {}
+
+
+def _ratio(src: dict) -> dict | None:
+    """사전 출처가 두 칸을 나눠 내는 비율이면 분모 칸 · 필터 · 배율을 모은다.
+
+    값은 item 칸(분자) ÷ den_item 칸(분모) × scale 이다 (lookup_cells._fetch 와 같은 계산).
+    """
+    if not src.get("den_item_id"):
+        return None
+    out = {
+        "den_item": src["den_item_id"],
+        "den_filters": dict(src.get("den_filters") or src.get("filters") or {}),
+        "scale": src.get("den_scale") or 100,
+    }
+    out.update({k: src[k] for k in ("num_label", "den_label") if src.get(k)})
+    return out
 
 
 def _label(target: dict) -> str | None:

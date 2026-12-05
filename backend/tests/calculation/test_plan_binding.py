@@ -129,3 +129,29 @@ def test_original_plan_is_not_changed():
     bound, _ = plan_binding.bind_plan(plan, [BIRTHS], {"sex": "계"})
     assert "table" not in plan["steps"][0]
     assert bound["answer"] == {"step": 0}
+
+
+def test_dictionary_ratio_keeps_denominator():
+    sex_ratio = {"span": "출생성비", "dict": "출생성비"}
+    steps, _ = bind([get(["부산"], ["2024"])], targets=[sex_ratio])
+    assert (steps[0]["table"], steps[0]["item"]) == ("DT_1B81A03", "T2")
+    assert steps[0]["ratio"] == {
+        "den_item": "T3",
+        "den_filters": {"c2_id": "00"},
+        "scale": 100,
+        "num_label": "남아 출생아 수",
+        "den_label": "여아 출생아 수",
+    }
+
+
+def test_ratio_with_own_denominator_filters():
+    third = {"span": "셋째 이상 출생아 비중", "dict": "셋째 이상 출생아 비중"}
+    steps, _ = bind([get(["부산"], ["2024"])], targets=[third])
+    assert steps[0]["filters"]["c3_id"] == ["03", "04", "05", "06", "07", "08"]
+    assert steps[0]["ratio"]["den_item"] == "T1"
+    assert steps[0]["ratio"]["den_filters"] == {"c2_id": "00", "c3_id": "00"}
+
+
+def test_count_indicator_has_no_ratio():
+    steps, _ = bind([get(["부산"], ["2024"])])
+    assert "ratio" not in steps[0]

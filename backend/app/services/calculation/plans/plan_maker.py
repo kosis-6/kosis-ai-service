@@ -71,7 +71,9 @@ def picked(plan: dict) -> list[dict]:
             continue
         bind = s.get("bind") or {}
         row = {"step": i, "indicator": s.get("label"), "route": bind.get("route")}
-        row.update({k: s[k] for k in ("table", "item", "filters", "age_codes") if s.get(k)})
+        row.update(
+            {k: s[k] for k in ("table", "item", "filters", "age_codes", "ratio") if s.get(k)}
+        )
         out.append(row)
     return out
 
