@@ -2,6 +2,7 @@ import pytest
 
 from app.services.calculation.plans import plan_binding
 from app.services.statistics import lookup
+from app.services.table_binding.dynamic.dynamic_schema import Dim
 
 YEARS = {
     "DT_1B8000H": (1990, 2025),
@@ -34,6 +35,11 @@ def no_statistics_db(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lookup, "_item_years", lambda tbl, items: YEARS.get(tbl, (2000, 2025)))
     monkeypatch.setattr(lookup, "_resolve", resolve)
     monkeypatch.setattr(lookup, "_dim_labels", lambda tbl, dim: AGE_LABELS)
+    monkeypatch.setattr(
+        plan_binding.dynamic_schema,
+        "schema",
+        lambda tbl: ([Dim(0, "항목", {"T1": "계", "T2": "남아(명)", "T3": "여아(명)"})], 1, "시도"),
+    )
 
 
 def get(regions, years, **kw):
@@ -141,6 +147,7 @@ def test_dictionary_ratio_keeps_denominator():
         "scale": 100,
         "num_label": "남아 출생아 수",
         "den_label": "여아 출생아 수",
+        "part_unit": "명",
     }
 
 
@@ -150,6 +157,9 @@ def test_ratio_with_own_denominator_filters():
     assert steps[0]["filters"]["c3_id"] == ["03", "04", "05", "06", "07", "08"]
     assert steps[0]["ratio"]["den_item"] == "T1"
     assert steps[0]["ratio"]["den_filters"] == {"c2_id": "00", "c3_id": "00"}
+    assert steps[0]["ratio"]["num_label"] == "셋째 이상 출생아 수"
+    assert steps[0]["ratio"]["den_label"] == "전체 출생아 수"
+    assert "part_unit" not in steps[0]["ratio"]
 
 
 def test_count_indicator_has_no_ratio():
