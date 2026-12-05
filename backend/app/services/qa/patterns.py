@@ -206,6 +206,7 @@ _MOVED = {
     "PER_BASE_NUMBER": "app.services.qa.rules.indicator_patterns",
     "PER_WOMAN_BIRTH": "app.services.qa.rules.indicator_patterns",
     "PER_YEAR": "app.services.qa.rules.period_patterns",
+    "MEDIAN_ASK": "app.services.qa.rules.period_patterns",
     "PLAIN_POPULATION": "app.services.qa.rules.indicator_patterns",
     "POPULATION_NOUN": "app.services.qa.rules.indicator_patterns",
     "POPULATION_PARTICLE": "app.services.qa.rules.indicator_patterns",

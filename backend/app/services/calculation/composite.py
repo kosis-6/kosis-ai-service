@@ -15,7 +15,7 @@ from app.services.language import timeref
 from app.services.llm import llm_calls, search_llm
 from app.services.llm.hcx_client import HcxError
 from app.services.observability import flow, progress
-from app.services.qa.patterns import KOREAN_NUMBER
+from app.services.qa.patterns import BY_REGION, KOREAN_NUMBER, MEDIAN_ASK, SPAN, SUM_WORDS
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +53,22 @@ CUT = re.compile(
     r"(?:(?P<ge>이상)|(?P<le>이하)|(?P<gt>초과|넘|웃도)|(?P<lt>미만|밑도|못\s*미치|안\s*되))"
     r"[가-힣]*(?=\s*(?:시도|시군구|지역|곳|도시)(?![가-힣]{2}))"
 )
+
+
+def _stated_year_range(question: str) -> list[str]:
+    span = SPAN.search(question)
+    if not span or span[2] not in ("~", "∼", "부터"):
+        return []
+    start, end = sorted((int(span[1]), int(span[3])))
+    return [str(y) for y in range(start, end + 1)]
+
+
+def requested_aggregate(question: str) -> str | None:
+    if MEDIAN_ASK.search(question):
+        return "median"
+    if BY_REGION.search(question) and SUM_WORDS.search(question) and _stated_year_range(question):
+        return "sum"
+    return None
 
 
 def fixed_plan(question: str, parsed: dict) -> dict | None:
@@ -173,6 +189,8 @@ async def plan(question: str, spans: list[str], record: dict) -> dict | None:
         steps와 answer를 담은 계획. 쓸 수 없으면 None.
     """
     problems: list[str] = []
+    aggregate = requested_aggregate(question)
+    said_years = set(timeref.BARE_YEAR.findall(question)) | set(_stated_year_range(question))
     for _ in range(2):
         raw = await _plan(user_text(question, spans, problems or None))
         record.setdefault("raw", []).append(raw)
@@ -197,16 +215,24 @@ async def plan(question: str, spans: list[str], record: dict) -> dict | None:
                 ]
                 if isinstance(year, (str, int)) and timeref.BARE_YEAR.fullmatch(str(year))
             }
-            if not (extra := years - set(timeref.BARE_YEAR.findall(question))):
+            if extra := years - said_years:
+                problems = [f"질문에 없는 연도: {', '.join(sorted(extra))}. latest-N을 사용하세요."]
+            elif aggregate and not any(
+                s["op"] == "aggregate"
+                and s.get("how") == aggregate
+                and (aggregate != "sum" or s.get("over") == "years")
+                for s in steps
+            ):
+                problems = [f"요청한 집계를 계산할 aggregate({aggregate}) 단계가 필요합니다."]
+            else:
                 return {"steps": steps, "answer": raw.get("answer") or {}}
-            problems = [f"질문에 없는 연도: {', '.join(sorted(extra))}. latest-N을 사용하세요."]
         record.setdefault("problems", []).append(problems)
     return None
 
 
-def dictionary_handoff(name: str) -> dict:
+def dictionary_handoff(name: str, span: str | None = None) -> dict:
     """사전 지표 하나만 쓰는 계획의 꾸러미 (통계표를 찾지 않는다)."""
-    target = {"span": name, "dict": name, "question": name, "scope": "in"}
+    target = {"span": span or name, "dict": name, "question": span or name, "scope": "in"}
     return {"handoff": {"status": "ok", "targets": [target]}}
 
 
@@ -259,7 +285,7 @@ async def answer(
         flow.add("복합 계획", "계획 없음", " · ".join((record.get("problems") or [[]])[-1])[:200])
         return None
     record["steps"] = p["steps"]
-    if simple_plan(p["steps"]):
+    if simple_plan(p["steps"]) and not requested_aggregate(question):
         flow.add("복합 계획", "단순", "연산이 하나뿐 → 지금 경로")
         return None
     flow.add("복합 계획", "steps", " → ".join(s["op"] for s in p["steps"]))
@@ -303,6 +329,11 @@ async def answer(
         logger.exception("복합 계산 실패")
         return None
     record["gets"] = getter.calls
+    if requested_aggregate(question) == "sum":
+        agg = out.meta.get("agg") or {}
+        if agg.get("how") != "sum" or agg.get("periods") != _stated_year_range(question):
+            flow.add("복합 계산", "실패", "합계에 사용한 연도가 질문의 기간과 다름")
+            return None
     if scope := RANKED_SCOPE.search(question):
         steps = p["steps"]
         candidates = [
@@ -312,7 +343,8 @@ async def answer(
             and step.get("top") == int(scope[2])
             and bool(step.get("ascending")) == (scope[1] == "하위")
         ]
-        if not any(set(out.regions()) == regions for regions in candidates):
+        members = (out.meta.get("agg") or {}).get("members") or out.regions()
+        if not any(set(members) == regions for regions in candidates):
             flow.add("복합 계산", "실패", "계산 결과의 지역과 요청한 순위의 지역이 다름")
             return None
     level = getter._level(out.regions())

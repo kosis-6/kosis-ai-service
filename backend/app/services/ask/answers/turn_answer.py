@@ -170,8 +170,10 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     parsed = res.get("parsed") or {}
     if res.get("clarification") or res.get("status") in table_guide.REFUSED:
         return None
+    aggregate = composite.requested_aggregate(question)
     if (
-        res.get("status") == "ok"
+        not aggregate
+        and res.get("status") == "ok"
         and {"year_of", "extreme"} & set(parsed.get("asked") or {})
         and all(qa._year_text(r) for r in qa._leaves(res.get("result") or {}))
     ):
@@ -182,9 +184,11 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     if filter_scope and (trace.get("dict_meaning") or {}).get("same") is True:
         filter_scope = None
     fixed = (
-        None if ranked_scope else await asyncio.to_thread(composite.fixed_plan, question, parsed)
+        None
+        if ranked_scope or aggregate
+        else await asyncio.to_thread(composite.fixed_plan, question, parsed)
     )
-    gated = ranked_scope or filter_scope or fixed
+    gated = ranked_scope or filter_scope or fixed or aggregate
     if not gated and not await composite.is_composite(question, trace):
         return None
     why = "값의 조건을 만족하는 지역을 물음" if filter_scope and not ranked_scope else ""
@@ -194,6 +198,18 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     try:
         if fixed:
             found = composite.dictionary_handoff(parsed["indicator"])
+        elif (
+            aggregate
+            and res.get("status") == "ok"
+            and parsed.get("grounded")
+            and not any(
+                parsed.get(k)
+                for k in ("indicators", "cross", "region_share", "dynamic_spec", "unsupported")
+            )
+        ):
+            found = composite.dictionary_handoff(
+                parsed["indicator"], res["result"].get("indicator")
+            )
         else:
             found = await table_guide.find_tables(question, sid, None, None)
         alt = await composite.answer(question, parsed, found, trace, fixed)
@@ -206,6 +222,7 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     if (
         alt is None
         and filter_scope
+        and not aggregate
         and not ranked_scope
         and parsed.get("dictionary_shortcut")
         and steps
@@ -213,11 +230,18 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     ):
         flow.add("복합 계산", "사전 답 유지", "계획이 단순 · 사전 답이 조건을 모두 담음")
         return None
-    if alt is None and filter_scope and not ranked_scope:
-        flow.add("복합 계산", "답변 불가", "조건을 만족하는 지역을 고르지 못함")
+    if alt is None and (aggregate or (filter_scope and not ranked_scope)):
+        reason = (
+            "요청하신 범위에서 중앙값을 계산하지 못했습니다."
+            if aggregate == "median"
+            else "요청하신 기간의 지역별 합계를 계산하지 못했습니다."
+            if aggregate == "sum"
+            else "질문의 조건을 만족하는 지역을 골라 계산하지 못했습니다."
+        )
+        flow.add("복합 계산", "답변 불가", reason)
         return {
             "status": "partial_match",
-            "answer": "질문의 조건을 만족하는 지역을 골라 계산하지 못했습니다.",
+            "answer": reason,
             "parsed": parsed,
             "result": {"status": "partial_match", "final": True},
             "sources": [],
