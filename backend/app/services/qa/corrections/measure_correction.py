@@ -41,16 +41,30 @@ def _change_rank(question, parsed, fix):
 REGION_MEAN = re.compile(
     r"(시도|광역|시군구|구|군|지역|도시)\s*(별|들|마다)?\s*(의\s*)?평균(?!\s*(과|보다|이랑|대비))"
 )
+MEAN_REQUEST = re.compile(
+    r"평균(?:값)?(?:은|는|이|가|을|를)?(?:\s*(?:알려줘|구해줘|얼마야))?\s*[?.!]*$"
+)
 
 
 def _region_mean(question, parsed, fix):
-    if parsed.get("cross") or parsed.get("rank_by") or not (m := REGION_MEAN.search(question)):
+    if parsed.get("cross") or parsed.get("rank_by"):
+        return
+    if "평균" in (parsed.get("indicator") or "") and question.count("평균") == 1:
+        return
+    m = REGION_MEAN.search(question) or (
+        MEAN_REQUEST.search(question) and BY_REGION.search(question)
+    )
+    if not m or not m[1]:
         return
     if parsed.get("type") not in ("value", "rank", "compare", None):
         return
     regions = [r for r in parsed.get("regions") or [] if r != "전국"]
     sido = parsed.get("sido")
-    level = "시도" if m[1] in ("시도", "광역") or not (regions or sido) else "시군구"
+    level = "시도"
+    if m[1] not in ("시도", "광역") and (
+        m[1] in ("시군구", "시군", "시", "구", "군") or regions or sido
+    ):
+        level = "시군구"
     parsed["region_mean"] = True
     if parsed.get("type") != "rank":
         fix("type", "rank", "여러 지역 값의 평균")
