@@ -42,6 +42,14 @@ class Settings(BaseSettings):
     gemma_model: str = "gemma-4-31b"
     gemma_timeout: float = 30.0
     report_llm: Literal["auto", "hcx", "gemma"] = "auto"
+    # 답 문장을 LLM이 질문에 맞게 다시 쓴다 (services/presentation/llm_wording.py).
+    # 숫자는 코드가 만든 값을 자리표시자로만 넘기고, 검증에 걸리면 템플릿 문장을 그대로 둔다.
+    # gemma: Gemma 서버(GEMMA_MODEL), claude: Anthropic API(ANSWER_LLM_CLAUDE_MODEL), off: 끔.
+    # 고른 쪽의 주소 · 키(GEMMA_BASE_URL · ANTHROPIC_API_KEY)가 없으면 쓰지 않는다
+    answer_llm: Literal["off", "gemma", "claude"] = "gemma"
+    answer_llm_claude_model: str = "claude-sonnet-5-5"
+    answer_llm_timeout: float = 8.0
+    anthropic_api_key: str = ""
     report_timeout: float = 30.0
 
     api_docs: bool = False

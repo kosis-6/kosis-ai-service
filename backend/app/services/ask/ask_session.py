@@ -25,7 +25,7 @@ from app.services.llm.hcx_client import RATE_LIMIT_CODE, HcxError
 from app.services.memory_cache import MemoryCache
 from app.services.observability import flow, progress
 from app.services.presentation import charts as charts
-from app.services.presentation import display
+from app.services.presentation import display, llm_wording
 from app.services.qa import understand_merged
 from app.services.reporting import reports as reports
 from app.services.retrieval import search as search
@@ -119,7 +119,7 @@ SHAPED_KINDS = (turn_request_kinds.NEW, turn_request_kinds.CHANGE)
 UNCOMPUTED = ("tables", "partial_match", "no_joint_table")
 
 
-AFTER_ANSWER_STAGES = ("refusal_reason", "report_agent", "report_write")
+AFTER_ANSWER_STAGES = ("answer_wording", "refusal_reason", "report_agent", "report_write")
 
 
 async def handle(
@@ -185,6 +185,7 @@ async def handle(
         qa.finish_understand_cache(res, None)
         await dynamic_indicator.finish_plan_cache(res, None)
         res.pop(turn_answer.READ_AS, None)
+        await llm_wording.rewrite(res, meant)
         if res.get("status") in UNCOMPUTED:
             computing = [c for c in calls if c.get("stage") not in AFTER_ANSWER_STAGES]
             if limited := llm_calls.last_rate_limit(computing):
