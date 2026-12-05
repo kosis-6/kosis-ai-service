@@ -12,9 +12,11 @@ from app.services.ask import ask_session as s
 from app.services.ask import chart_views, periods
 from app.services.ask import conditions as ask_conditions
 from app.services.ask.turns import turn_summary
+from app.services.calculation.plans import plan_entry, plan_ops, plan_search_binding
 from app.services.retrieval import table_guide
 from app.services.statistics import indicators, lookup
 from app.services.table_binding import dynamic_indicator
+from app.services.table_binding.dynamic import dynamic_schema
 from tests.conftest import memory_turn_writer
 
 BASE = {
@@ -629,6 +631,97 @@ class Talk:
 @pytest.fixture
 def talk(monkeypatch: pytest.MonkeyPatch) -> Talk:
     return Talk(monkeypatch)
+
+
+@pytest.mark.parametrize("selected", ["PETS", None])
+def test_bound_plan_uses_selected_cell_through_ask(talk: Talk, monkeypatch, selected) -> None:
+    monkeypatch.setattr(s.get_settings(), "plan_binding", "on")
+    monkeypatch.setattr(s.get_settings(), "answer_llm", "off")
+    question = "2024년 부산 반려동물 수"
+    talk.parsed = {
+        **BASE,
+        "type": "value",
+        "indicator": "반려동물 수",
+        "start_year": None,
+        "end_year": None,
+    }
+    talk.found["handoff"] = {
+        "status": "ok",
+        "targets": [{"span": "반려동물 수", "candidates": [{"tbl_id": "DT_PET"}]}],
+    }
+    dims = [
+        dynamic_schema.Dim(0, "항목", {"TOTAL": "가구-계", "PETS": "반려동물보유가구-계"}),
+        dynamic_schema.Dim(1, "지역", {"26": "부산", "11": "서울"}),
+        dynamic_schema.Dim(2, "가구원수", {"A": "계", "B": "1인"}),
+    ]
+    monkeypatch.setattr(dynamic_schema, "schema", lambda table: (dims, 1, "시도"))
+    monkeypatch.setattr(dynamic_schema, "_unit", lambda *args: ("가구", True))
+
+    async def plan(text):
+        assert question in text
+        return {
+            "steps": [{"op": "get", "indicator": 0, "years": ["latest"]}],
+            "answer": {"step": 0},
+        }
+
+    async def pick(text):
+        assert "DT_PET" in text
+        if selected is None:
+            return {"cannot": "category_unsupported"}
+        return {"table": "DT_PET", "item": selected, "filters": {"c2_id": "A"}}
+
+    calls = []
+
+    def value(spec, region, year, sex, ages):
+        source = spec["sources"][0]
+        calls.append((source["table"], source["item_id"], source["filters"], region, year))
+        return {
+            "status": "ok",
+            "region": region,
+            "year": year,
+            "unit": "가구",
+            "value": 123,
+            "source": "국가데이터처, 반려동물 가구",
+            "basis": "인구총조사",
+            "tbl_id": "DT_PET",
+        }
+
+    async def legacy(*args):
+        pytest.fail("B 계획을 사용한 질문에서 기존 칸을 다시 골랐습니다")
+
+    monkeypatch.setattr(plan_entry, "dict_name", lambda span: None)
+    monkeypatch.setattr(plan_ops, "_ask", plan)
+    monkeypatch.setattr(plan_search_binding, "_ask", pick)
+    monkeypatch.setattr(lookup, "value", value)
+    monkeypatch.setattr(dynamic_indicator, "compute_from_handoff", legacy)
+    monkeypatch.setattr(dynamic_indicator, "cached_answer", legacy)
+    res = talk.say(question)
+    if selected:
+        assert res["status"] == "ok"
+        assert "123가구" in res["answer"]
+        assert res["sources"][0]["tbl_id"] == "DT_PET"
+        assert calls == [("DT_PET", "PETS", {"c2_id": "A"}, "부산", 2024)]
+        assert len(talk.searched) == 1
+
+        async def rewrite(current, system):
+            assert current == "2023년 서울은?"
+            return '{"relation":"followup","question":"2023년 서울 반려동물 수"}'
+
+        question = "2023년 서울 반려동물 수"
+        monkeypatch.setattr(s.get_settings(), "follow_restate", True)
+        monkeypatch.setattr(s, "_follow_chat", rewrite)
+        talk.parsed = {**talk.parsed, "regions": ["서울"], "year": 2023}
+        followup = talk.say("2023년 서울은?")
+        assert followup["request_type"] == "change"
+        assert followup["result"]["year"] == 2023
+        assert followup["result"]["region"] == "서울"
+        assert calls[-1] == ("DT_PET", "PETS", {"c2_id": "A"}, "서울", 2023)
+        assert len(talk.searched) == 2
+    else:
+        assert res["status"] == "missing_data"
+        assert "분류" in res["answer"]
+        assert calls == []
+        assert len(talk.searched) == 1
 
 
 def test_conversation_deleted_while_answering_is_not_saved_again(

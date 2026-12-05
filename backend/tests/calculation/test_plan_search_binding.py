@@ -259,3 +259,18 @@ def test_label_falls_back_to_item_name(llm):
 
 def test_item_name_unknown_table_is_none():
     assert psb.item_name({"table": "T_MISSING", "item": "T1"}) is None
+
+
+def test_several_items_are_kept_as_a_list(llm):
+    llm[0]({"table": "T_STUDENT", "item": ["T1", "T2", "T1"], "filters": {"c2_id": "000"},
+            "why": "유학생과 어학연수생"})  # fmt: skip
+    plan, log = run([search_step()], targets=[{**TARGET, "span": None}])
+    s = plan["steps"][0]
+    assert s["item"] == ["T1", "T2"]
+    assert s["label"] == "유학생 수 · 어학연수생 수"
+    assert s["unit"] == "명"
+
+
+def test_one_item_in_a_list_becomes_one_code():
+    assert psb.item_codes(["T1"]) == "T1"
+    assert psb.item_codes("T1") == "T1"

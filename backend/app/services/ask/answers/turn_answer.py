@@ -15,6 +15,7 @@ from app.services.ask.answers import turn_household, turn_search
 from app.services.ask.followups import turn_inheritance
 from app.services.ask.turns import turn_request_kinds, turn_summary
 from app.services.calculation import multi_indicator
+from app.services.calculation.plans import bound_answer
 from app.services.llm import prefetch
 from app.services.llm.hcx_client import HcxError
 from app.services.observability import flow
@@ -98,9 +99,12 @@ async def _new(
     _prefetch(question)
     res = await qa.ask(question, adjust=adjust)
     stated = kept.get("original") or res.get("parsed") or {}
-    if alt := await _composite(question, {**res, "parsed": stated}, state):
+    if alt := await _composite(
+        question, {**res, "parsed": stated}, state, resolved=res.get("parsed")
+    ):
         res = alt
-        kept["sources"] = ask_conditions.sources_of(question, stated)
+        if not (res.get("trace") or {}).get("plan_handoff"):
+            kept["sources"] = ask_conditions.sources_of(question, stated)
     parsed = res.get("parsed") or {}
     sources = kept.get("sources") or ask_conditions.sources_of(question, parsed)
     notice = ask_conditions.inherited_notice(
@@ -112,7 +116,7 @@ async def _new(
         res["search_question"] = " ".join(filter(None, (when, ", ".join(regions), question)))
     elif sources.get("indicator") == "inherited" and not scoped_age_ratio:
         res["search_question"] = turn_inheritance.inherited_question(parsed)
-    if res.get("status") in {
+    if not (res.get("result") or {}).get("plan_reason") and res.get("status") in {
         "out_of_range",
         "region_not_in_year",
         "missing_data",
@@ -163,7 +167,9 @@ def _ranked_by_other(question: str, scope, parsed: dict, trace: dict) -> bool:
     return bool(found - {asked})
 
 
-async def _composite(question: str, res: dict, state: dict | None) -> dict | None:
+async def _composite(
+    question: str, res: dict, state: dict | None, *, resolved: dict | None = None
+) -> dict | None:
     """복합 질문: Gemma 판별이 복합이라 하면 통계표를 찾아 계산 계획(steps)으로 답한다.
 
     계획이 단순하거나(연산 하나) 못 세우거나 값을 못 내면 None (사전 답이 그대로).
@@ -215,7 +221,16 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
             )
         else:
             found = await table_guide.find_tables(question, sid, None, None)
-        alt = await composite.answer(question, parsed, found, trace, fixed)
+        effective = resolved or parsed
+        if (
+            get_settings().plan_binding == "on"
+            and fixed is None
+            and (res.get("status") != "ok" or not parsed.get("grounded"))
+            and bound_answer.eligible(effective, found)
+        ):
+            alt = await bound_answer.answer(question, effective, found, trace)
+        else:
+            alt = await composite.answer(question, parsed, found, trace, fixed)
     except Exception as e:
         if composite.busy(e):
             raise

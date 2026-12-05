@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextvars
 import re
 
+from app.core.config import get_settings
 from app.services import qa
 from app.services.observability import flow, progress
 from app.services.retrieval import search_answer
@@ -315,7 +316,13 @@ async def compute_from_handoff(
                 for candidate in side.get("candidates") or []
             ]
         }
+    start = len(trace["dynamic"])
     res = await dynamic_indicator._compute_target(question, parsed, found, target, trace)
+    if len(targets) == 1 and get_settings().plan_binding == "shadow":
+        from app.services.calculation.plans import plan_shadow
+
+        steps = trace["dynamic"][start:]
+        await plan_shadow.compare(question, parsed, target, res, steps, trace)
     from app.services.calculation import multi_indicator
 
     if res and _share_answered_as_count(question, res):

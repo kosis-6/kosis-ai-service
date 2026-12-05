@@ -212,23 +212,35 @@ def cell_unit(picked: dict) -> str | None:
     for k, v in (picked.get("filters") or {}).items():
         if m := FILTER_KEY.fullmatch(str(k)):
             cells[int(m.group(1))] = [str(c) for c in plan_check.codes_of(v)]
+    first = plan_check.codes_of(picked["item"])[0]
     try:
-        unit, _ = dynamic_schema._unit(picked["table"], picked["item"], cells or None)
+        unit, _ = dynamic_schema._unit(picked["table"], first, cells or None)
     except StatsNotLoadedError:
         return None
     return unit or None
 
 
 def item_name(picked: dict) -> str | None:
-    """고른 칸의 이름 (이름표가 끝내 비었을 때 쓴다). 끝의 단위 괄호는 뺀다."""
+    """고른 칸의 이름 (이름표가 끝내 비었을 때 쓴다).
+
+    끝의 단위 괄호는 뺀다. 칸이 여럿이면 ' · '로 잇는다.
+    """
     try:
         dims = dynamic_schema.schema(picked["table"])[0]
     except StatsNotLoadedError:
         return None
-    name = dims[0].codes.get(picked["item"]) if dims else None
-    if not name:
+    names = [dims[0].codes.get(str(c)) for c in plan_check.codes_of(picked["item"])] if dims else []
+    if not names or not all(names):
         return None
-    return re.sub(r"\s*\([^)]*\)\s*$", "", name) or name
+    return " · ".join(re.sub(r"\s*\([^)]*\)\s*$", "", n) or n for n in names)
+
+
+def item_codes(item: Any) -> Any:
+    """LLM 이 고른 칸. 목록이면 겹친 코드를 빼고, 하나만 남으면 코드 하나로 돌려준다."""
+    if not isinstance(item, list):
+        return item
+    codes = list(dict.fromkeys(str(c) for c in item))
+    return codes[0] if len(codes) == 1 else codes
 
 
 def filter_keys(filters: dict) -> dict:
@@ -236,7 +248,7 @@ def filter_keys(filters: dict) -> dict:
     out = {}
     for k, v in filters.items():
         m = BARE_DIM.fullmatch(str(k).strip())
-        out[f"c{m.group(1)}_id" if m else k] = v
+        out[f"c{m.group(1)}_id" if m else k] = item_codes(v)
     return out
 
 
@@ -260,7 +272,7 @@ async def _pick(s: dict, target: dict, parsed: dict, text: str, record: dict) ->
             bind["error"] = record["error"] = "no_pick"
             return
         filters = filter_keys(raw.get("filters") or {})
-        picked = {"table": raw["table"], "item": raw["item"], "filters": filters}
+        picked = {"table": raw["table"], "item": item_codes(raw["item"]), "filters": filters}
         problems = plan_check.check_step({**s, **picked}, target, parsed)
         record.setdefault("checks", []).append(problems)
         if not problems:

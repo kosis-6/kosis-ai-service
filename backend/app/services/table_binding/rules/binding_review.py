@@ -170,7 +170,7 @@ def _subject_part(tbl_id: str, d: di.Dim, codes: list[str], question: str) -> st
 def retry_plan(
     b: binding.Binding, question: str, parsed: dict, ratio_ok: bool = False
 ) -> Retry | None:
-    if b.status != binding.BOUND:
+    if b.status != binding.BOUND or sum(x.cond == "age" for x in b.bound) > 1:
         return None
     ratio = parsed.get("type") == "composition" or bool(di.PCT_ASK.search(question))
     if ratio and not ratio_ok:

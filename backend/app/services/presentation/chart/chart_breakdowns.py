@@ -115,6 +115,17 @@ def _indicators(result: dict) -> dict | None:
     }
 
 
+def _age_split(result: dict) -> dict | None:
+    """연령대마다 나눠 답한 값을 한 그래프로 ('10대' · '20대' · '30대' 인구).
+
+    그리는 법은 지표별 값과 같고, 막대의 가로축 이름만 연령대다.
+    """
+    chart = _indicators(result)
+    if chart and chart["type"] == "bar":
+        chart["category"] = "연령대"
+    return chart
+
+
 def _region_values(part: dict) -> dict[str, float]:
     items = part.get("values") or part.get("ranking") or []
     return {

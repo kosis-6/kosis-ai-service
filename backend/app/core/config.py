@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     binding_dict_shadow: bool = False
     binding_dict_gate: bool = True
     binding_recell: bool = True
+    plan_binding: Literal["off", "shadow", "on"] = "off"
 
     search_llm: Literal["auto", "hcx", "gemma"] = "auto"
     gemma_base_url: str = ""

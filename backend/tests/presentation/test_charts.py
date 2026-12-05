@@ -662,3 +662,11 @@ def test_ranked_cells_are_drawn_from_the_largest() -> None:
 def test_age_bands_keep_their_order_in_a_ranking() -> None:
     chart = charts.build(_cells("rank", ("20~29세", 2), ("30~39세", 5), ("40~49세", 3)))
     assert [r["label"] for r in chart["rows"]] == ["20~29세", "30~39세", "40~49세"]
+
+
+def test_age_bands_draw_one_bar_each() -> None:
+    """연령대마다 나눈 값은 연령대마다 막대 하나로 그린다."""
+    parts = [_measure(f"{a}대 인구", v, "명") for a, v in ((10, 45592), (20, 43836), (30, 51221))]
+    chart = charts.build({"status": "ok", "split": parts, "split_by": "age"})
+    assert chart["type"] == "bar" and chart["category"] == "연령대"
+    assert [r["label"] for r in chart["rows"]] == ["10대 인구", "20대 인구", "30대 인구"]

@@ -176,7 +176,7 @@ def answered(result: dict[str, Any] | None) -> list[dict[str, Any]]:
     r = result or {}
     if r.get("status") != "ok":
         return []
-    if r.get("split_by") in ("indicator", "pair"):
+    if r.get("split_by") in ("indicator", "pair", "age"):
         return [p for p in r.get("split") or [] if p.get("status") == "ok"]
     if r.get("indicator") or r.get("subject"):
         return [r]

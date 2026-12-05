@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from starlette.concurrency import run_in_threadpool
 
+from app.core.config import get_settings
 from app.services import qa
 from app.services.ask import ask_session
-from app.services.ask.answers import turn_answer, turn_answer_merge
+from app.services.ask.answers import turn_answer, turn_answer_merge, turn_search
 from app.services.ask.turns import turn_summary
 from app.services.calculation import cross_indicator, multi_indicator
 from app.services.observability import flow
@@ -241,14 +242,21 @@ async def _dynamic_instead(res: dict, state: dict | None, asked: str, user_id: i
         return True
     if parsed.get("also_asked") and res.get("status") == "ok":
         return await turn_answer_merge._with_also_asked(res, parsed, asked, sid, user_id, trace)
+    use_plan = get_settings().plan_binding == "on"
     try:
-        computed = await dynamic_indicator.cached_answer(asked, parsed, trace)
+        computed = None
+        if not use_plan:
+            computed = await dynamic_indicator.cached_answer(asked, parsed, trace)
         if computed is None:
-            found = await table_guide.find_tables(asked, sid, None, user_id)
-            computed = await dynamic_indicator.compute_from_handoff(asked, parsed, found, trace)
+            searched = (res.get("search_question") or asked) if use_plan else asked
+            found = await table_guide.find_tables(searched, sid, None, user_id)
+            computed = await turn_search._compute_tables(searched, parsed, found, trace)
     except Exception:
         ask_session.logger.exception("근거 없는 지표의 바로 계산 실패")
         return False
+    if computed and (computed.get("trace") or {}).get("plan_handoff"):
+        await turn_answer_merge._replace_answer(res, computed, asked, sid=sid, chart="if_ok")
+        return True
     if computed is None and found is None:
         return False
     handed_off = bool(parsed.get("gate_reasons"))

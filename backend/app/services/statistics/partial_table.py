@@ -361,6 +361,23 @@ def sum_rows(
     return out
 
 
+def selected_units(table: Table, source: dict, years: list[int]) -> set[str | None]:
+    """조회 범위에 포함된 값의 단위를 모두 가져온다."""
+    from app.services.statistics.queries.lookup_cells import _cell_filters
+
+    want = _want(
+        [
+            (dim, codes)
+            for _, dim, codes in _cell_filters(source, "item_id", source.get("filters") or {}, None)
+        ]
+    )
+    return {
+        r.unit or None
+        for r in _yearly(table, min(years), max(years))
+        if r.period in years and r.value is not None and _matches(r, want)
+    }
+
+
 def unit_of(table: Table, item: str, cells: dict[int, list[str]] | None = None):
     want = _want([(0, item), *(cells or {}).items()])
     rows = [r for r in _yearly(table) if r.unit and _matches(r, want)]
