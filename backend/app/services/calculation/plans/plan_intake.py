@@ -97,3 +97,40 @@ def _target(name: str, question: str) -> dict:
     """지표 꾸러미 하나. 사전 지표면 dict 에 사전 이름을 담는다."""
     sp = indicators.spec(name)
     return {"span": name, "dict": sp["name"] if sp else None, "question": question}
+
+
+def single_plan(intake: dict) -> dict | None:
+    """값 하나만 묻는 질문의 계획 (조회 한 단계). 복합 질문의 계획과 같은 모양이다.
+
+    단계가 하나뿐이라 LLM 이 짤 것이 없으므로 코드로 만든다. 지역이 없으면 그 단위의 모든 지역
+    ("all"), 해가 없으면 최신("latest")을 조회한다.
+
+    Args:
+        intake: from_a 의 결과.
+
+    Returns:
+        steps · answer 가 담긴 계획. 지표가 없으면 None.
+    """
+    if not intake.get("targets"):
+        return None
+    parsed = intake.get("parsed") or {}
+    step: dict[str, Any] = {
+        "op": "get",
+        "indicator": 0,
+        "regions": parsed.get("regions") or "all",
+        "years": _year_list(parsed),
+    }
+    if parsed.get("sex") and parsed["sex"] != "계":
+        step["sex"] = parsed["sex"]
+    return {"steps": [step], "answer": {"step": 0}}
+
+
+def _year_list(parsed: dict) -> list[str]:
+    """2024 → ["2024"], 2020~2022 → ["2020", "2021", "2022"], 없으면 ["latest"]."""
+    if isinstance(parsed.get("year"), int):
+        return [str(parsed["year"])]
+    lo, hi = parsed.get("start_year"), parsed.get("end_year")
+    if isinstance(lo, int) and isinstance(hi, int) and lo <= hi:
+        return [str(y) for y in range(lo, hi + 1)]
+    one = lo if isinstance(lo, int) else hi
+    return [str(one)] if isinstance(one, int) else ["latest"]
