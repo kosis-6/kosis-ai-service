@@ -1,0 +1,192 @@
+"""칸 지정 → DB에서 값 읽기 → Frame (결정 B1 · B2 · B3 · B4 · B7). LLM을 부르지 않는다. 동기 함수.
+
+칸 지정(CellSpec)은 칸 고르기 노드가 만든다: 표 · 항목 · 축마다 칸(code_key) · 축마다 합칠지(sum)
+따로 둘지(each) · 시점 꼴 · 칸 표시(합계/소계/기타).
+- 모든 분류 축에 칸이 있어야 한다 (안 정한 축이 있으면 FetchError — 칸 고르기가 다시 고름)
+- 합칠 축에 상위 칸과 그 아래 칸이 같이 있으면 겹침 → FetchError (B3)
+- 비공개(X) = 값 없음 → 그 칸 못 냄 (B1). 없음(-) = 더할 때 0, 그것만 있으면 '해당 없음' (B2)
+- 시점: period.resolve (없는 시점 하나는 가장 가까운 시점 + changed, B4)
+- 단위: 천 명 → 명처럼 기본 단위로 (B7)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+
+from app.askflow.exec import catalog, units
+from app.askflow.exec.frame import Frame, Key
+from app.askflow.plan import period as P
+from app.core.stats_db import rows
+
+GRAIN_SE = {"year": ("A", "F"), "month": ("M",), "quarter": ("Q",)}
+
+
+class FetchError(ValueError):
+    """칸 지정이 잘못됨 — 칸 고르기에 이유를 돌려준다"""
+
+
+@dataclass
+class CellSpec:
+    table: str
+    item: int  # 항목 code_key
+    axes: dict[int, list[int]]  # 축 번호 → code_key 목록
+    period: dict  # 시점 꼴
+    kind: str = "count"
+    each: set[int] | None = None  # 칸을 따로 둘 축. None = 지역 축만 따로, 빈 집합 = 모두 더함
+    roles: dict[int, str] = field(default_factory=dict)  # code_key → total|subtotal|other|detail
+
+
+@dataclass
+class Fetched:
+    frame: Frame
+    resolved: P.Resolved
+    prd_se: str
+
+
+def check(spec: CellSpec) -> list[str]:
+    """실행 전에 칸 지정을 본다 (DB 값은 안 읽음)"""
+    ax = {a.dim: a for a in catalog.axes(spec.table)}
+    if not ax:
+        return [f"표 {spec.table}: 적재되지 않았거나 칸 정보 없음"]
+    errors = []
+    items = {c.key for c in ax[0].codes} if 0 in ax else set()
+    if spec.item not in items:
+        errors.append(f"항목 {spec.item}: 이 표의 항목이 아님")
+    for dim, a in ax.items():
+        if dim == 0:
+            continue
+        chosen = spec.axes.get(dim) or []
+        if not chosen:
+            errors.append(f"축 '{a.name}': 칸을 정하지 않음 (합계면 합계 칸을 고를 것)")
+            continue
+        known = {c.key: c for c in a.codes}
+        bad = [k for k in chosen if k not in known]
+        if bad:
+            errors.append(f"축 '{a.name}': 이 축에 없는 칸 {bad}")
+            continue
+        if dim not in _each(spec, ax):
+            paths = [known[k].path for k in chosen]
+            for p in paths:
+                inner = [q for q in paths if q != p and q.startswith(p + " > ")]
+                if inner:
+                    errors.append(f"축 '{a.name}': '{p}'와 그 아래 칸 {inner}를 같이 더하면 겹침")
+    return errors
+
+
+def _each(spec: CellSpec, ax: dict) -> set[int]:
+    if spec.each is not None:
+        return spec.each
+    return {d for d, a in ax.items() if a.is_region}
+
+
+def fetch(spec: CellSpec, today: date | None = None) -> Fetched:
+    if errors := check(spec):
+        raise FetchError("; ".join(errors))
+    today = today or date.today()
+    ax = {a.dim: a for a in catalog.axes(spec.table)}
+    have = {se: list(ps) for se, ps in catalog.periods(spec.table).items()}
+    res = P.resolve(spec.period, have, today)
+    se = next((s for s in GRAIN_SE.get(res.grain, ("A",)) if have.get(s)), "A")
+    names = {c.key: c for a in ax.values() for c in a.codes}
+    each = _each(spec, ax)
+    where = ["tbl_key = ?", "item_key = ?", "prd_se = ?", "period = any(?)"]
+    params: list = [catalog.tbl_key(spec.table), spec.item, se, list(res.periods)]
+    for dim, keys in sorted(spec.axes.items()):
+        where.append(f"c{dim} = any(?)")
+        params.append(list(keys))
+    got = (
+        rows(
+            "select period, value, flag, c1, c2, c3, c4, c5 from raw.stat_value where "
+            + " and ".join(where),
+            params,
+        )
+        if res.periods
+        else []
+    )
+
+    item_name = names[spec.item].name
+    factor, unit = units.to_base(catalog.units(spec.table).get(item_name, ""))
+    acc: dict[Key, dict] = {}
+    for r in got:
+        key = _key(r, each, names, ax)
+        a = acc.setdefault(key, {"sum": 0.0, "n": 0, "x": 0, "dash": 0, "digits": 0})
+        if r["flag"] == "X" or (r["value"] is None and r["flag"] != "-"):
+            a["x"] += 1
+        elif r["flag"] == "-":
+            a["dash"] += 1
+        else:
+            a["sum"] += float(r["value"]) * factor
+            a["n"] += 1
+            a["digits"] = max(a["digits"], _decimals(r["value"]))
+    cells: dict[Key, float | None] = {}
+    missing = [f"{p}: 표에 없는 시점" for p in res.missing if not res.changed]
+    for k, a in sorted(acc.items()):
+        if a["x"]:
+            cells[k] = None
+            missing.append(f"{_name(k)}: 비공개(X) 칸 {a['x']}개가 있어 값을 낼 수 없음")
+        elif a["n"] == 0:
+            cells[k] = None
+            missing.append(f"{_name(k)}: 해당 없음(-)")
+        else:
+            cells[k] = a["sum"]
+    digits = max((a["digits"] for a in acc.values()), default=0) if factor == 1 else 0
+    roles = {_label_of(names[k], ax): r for k, r in spec.roles.items() if k in names}
+    frame = Frame(
+        cells,
+        kind=spec.kind,
+        unit=unit,
+        digits=digits,
+        roles=roles,
+        missing=missing,
+        source=[_source(spec, ax, names, res, se)],
+    )
+    return Fetched(frame, res, se)
+
+
+def _key(r: dict, each: set[int], names: dict, ax: dict) -> Key:
+    region, labels = "", []
+    for dim in sorted(d for d in ax if d):
+        if dim not in each:
+            continue
+        code = names.get(r.get(f"c{dim}"))
+        if code is None:
+            continue
+        if ax[dim].is_region and not region:
+            region = code.path if _dup(code, ax[dim]) else code.name
+        else:
+            labels.append(code.name)
+    return Key(region, int(r["period"]), " · ".join(labels))
+
+
+def _dup(code: catalog.Code, axis: catalog.Axis) -> bool:
+    return sum(1 for c in axis.codes if c.name == code.name) > 1
+
+
+def _label_of(code: catalog.Code, ax: dict) -> str:
+    axis = next((a for a in ax.values() if code in a.codes), None)
+    return code.path if axis and axis.is_region and _dup(code, axis) else code.name
+
+
+def _decimals(v) -> int:
+    text = f"{v}"
+    return len(text.split(".")[1].rstrip("0")) if "." in text else 0
+
+
+def _name(k: Key) -> str:
+    return " · ".join(str(x) for x in (k.region, k.period or "", k.label) if x)
+
+
+def _source(spec, ax, names, res, se) -> str:
+    parts = [f"{spec.table} · {names[spec.item].name}"]
+    for dim, keys in sorted(spec.axes.items()):
+        shown = ", ".join(names[k].name for k in keys[:6]) + (" …" if len(keys) > 6 else "")
+        how = "따로" if dim in _each(spec, ax) else "합"
+        parts.append(f"{ax[dim].name}: {shown} ({how})" if dim in ax else shown)
+    when = (
+        f"{res.periods[0]}~{res.periods[-1]}"
+        if len(res.periods) > 1
+        else (str(res.periods[0]) if res.periods else "없음")
+    )
+    parts.append(f"시점 {when} ({se})" + (f" — {res.changed}" if res.changed else ""))
+    return " / ".join(parts)

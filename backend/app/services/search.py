@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app.services import agegroup, band, search_llm, synonyms, timeref, vector_search
+from app.services import agegroup, band, search_llm, search_rules, synonyms, timeref, vector_search
 from app.services import slots as slot_parser
 from app.services import slots as slots_mod
 
@@ -90,6 +90,7 @@ SELECT s.tbl_id, s.org_id, s.table_name, s.survey_name, s.organization, s.period
        s.prev_region_levels, s.sex_coverage, s.has_total, s.url, s.comments,
        f.family_id, f.family_name, f.target, f.sex, f.edition_order, f.edition, f.renamed_from
 FROM catalog.table_meta s JOIN catalog.table_families f USING (tbl_id)
+ORDER BY s.tbl_id
 """
 
 _tables: list[dict[str, Any]] | None = None
@@ -402,7 +403,8 @@ def keyword_query(slots: dict[str, Any]) -> str:
     # 안의 말('고령')을 동의어로 펼치지 않고 축 이름을 더한다 (그러지 않으면 고령인구 표가 앞선다)
     defined = [w.word for w in band.asked_words([question])]
     text = synonyms.keyword_text(question, exclude=slots.get("exclude") or None, whole=defined)
-    return " ".join([text, *band.defined_axes([question])])
+    axes = band.defined_axes([question]) if search_rules.on("defined_axes") else []
+    return " ".join([text, *axes])
 
 
 def query_tokens(slots: dict[str, Any], text: str | None = None) -> list[dict[str, Any]]:
@@ -550,6 +552,8 @@ CLASS_SAID = {
 
 def ground_conditions(slots: dict[str, Any]) -> dict[str, Any]:
     c = slots.get("conditions") or {}
+    if not search_rules.on("ground_conditions"):
+        return slots
     if not (c.get("classes") or c.get("items")):
         return slots
     question = slots.get("question") or ""
@@ -620,7 +624,7 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
             out["period"] = t["start_year"] <= c["year"] <= t["end_year"]
     if c["region_level"]:
         levels = set(t["region_levels"])
-        if MIGRATION.search(slots["topic"]):
+        if search_rules.on("check_special") and MIGRATION.search(slots["topic"]):
             levels |= set(t["prev_region_levels"])
         out["region_level"] = c["region_level"] in levels
         if not out["region_level"] and c.get("region"):
@@ -634,7 +638,11 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
         out["sex"] = (
             t["sex_coverage"] in ("both", own)
             or t["sex"] == sex
-            or (sex == "여" and bool(FEMALE_ONLY_TABLE.search(t["name_n"])))
+            or (
+                search_rules.on("check_special")
+                and sex == "여"
+                and bool(FEMALE_ONLY_TABLE.search(t["name_n"]))
+            )
             or has_value(t, "남자" if sex == "남" else "여자")
             or bool(t.get("male_value" if sex == "남" else "female_value"))
         )
@@ -648,7 +656,7 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
         else:
             key = CLASS_ALIAS.get(norm(cls).removesuffix("별"), norm(cls).removesuffix("별"))
             ok = any(key in n for n in t["class_n"]) or key in t["name_n"] or has_value(t, key)
-            if key == "미성년자녀유무" and not ok:
+            if key == "미성년자녀유무" and not ok and search_rules.on("check_special"):
                 ok = has_value(t, "미성년자녀없음") or (
                     any("미성년자녀수" in n for n in [t["name_n"], *t["class_n"]])
                     and (0, 0) in _child_count_values(t)
@@ -685,7 +693,7 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
             ok = stem(key) in t.get("words", ())
         if not ok and (y := YEAR_ITEM.match(key)):
             ok = has_year_value(t, y[1])
-        if not ok and (axes := band.defined_axes([item])):
+        if not ok and search_rules.on("defined_axes") and (axes := band.defined_axes([item])):
             # 정의어 조건('고령 산모')은 그 축('모의 연령')이 있는 표에서 칸으로 만든다
             # (칸으로 실제 만들 수 있는지는 동적 계산이 표 칸으로 다시 본다)
             ok = any(norm(a) in n for a in axes for n in (t["name_n"], *t["class_n"]))
@@ -733,6 +741,7 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
             not ok
             and k not in checked_child_items
             and kind in ("item", "class")
+            and search_rules.on("dictionary")
             and by_dictionary(t, word)
         ):
             out[k] = True
@@ -875,10 +884,18 @@ def rank(
             + PASS_BONUS * passed
             - FAIL_PENALTY * (len(failed) - soft_failed)
             - SOFT_FAIL_PENALTY * soft_failed
-            - MODIFIER_PENALTY * len(unasked_modifiers(t, said))
-            - (SURVEY_PENALTY if _population_unmentioned(t, said_n) else 0.0)
-            + (recency_bonus(t, slots) if timeless else 0.0)
-            + (cycle_bonus(t, cycle) if cycle else 0.0)
+            - (
+                MODIFIER_PENALTY * len(unasked_modifiers(t, said))
+                if search_rules.on("subset_modifiers")
+                else 0.0
+            )
+            - (
+                SURVEY_PENALTY
+                if search_rules.on("survey_population") and _population_unmentioned(t, said_n)
+                else 0.0
+            )
+            + (recency_bonus(t, slots) if timeless and search_rules.on("recency") else 0.0)
+            + (cycle_bonus(t, cycle) if cycle and search_rules.on("cycle") else 0.0)
         )
         ranked.append({"table": t, "keyword": kw, "dense": d, "checks": checks, "score": score})
     ranked.sort(key=lambda r: (-r["score"], r["table"]["edition_order"], r["table"]["tbl_id"]))
@@ -1037,6 +1054,7 @@ def find(
     result["other_families"] = others
     if (
         allow_clarify
+        and search_rules.on("our_place")
         and not slots["conditions"].get("region")
         and OUR_PLACE.search(slots.get("question") or "")
         and (sido := SIDO_PREFIX.match(top["table"]["table_name"]))
