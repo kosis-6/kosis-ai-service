@@ -189,3 +189,10 @@ def test_population_indicator_gets_name_and_latest_year(monkeypatch: pytest.Monk
     assert steps[0]["resolved_years"] == [2025]
     assert asked == [(["부산"], "계")]
     assert "table" not in steps[0]
+
+
+def test_population_indicator_keeps_asked_ages():
+    total = {"span": "20대 인구", "dict": "총인구"}
+    steps, _ = bind([get(["부산"], ["2024"])], targets=[total], ages=[[20, 29]])
+    assert steps[0]["population"] == "총인구"
+    assert steps[0]["ages"] == [[20, 29]]

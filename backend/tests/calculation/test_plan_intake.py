@@ -121,3 +121,21 @@ def test_missing_conditions_ask_back_instead_of_plan():
 
 def test_no_missing_conditions_means_no_ask_back():
     assert plan_intake.ask_back(plan_intake.from_a(TEAM_EXAMPLE)) is None
+
+
+def share(indicator, num, den="전체 연령"):
+    return plan_intake.from_a(a(indicator=indicator, numerator_age=num, denominator_age=den))
+
+
+def test_age_band_population_share_uses_dictionary():
+    out = share("80세 이상 인구 비율", {"min": 80, "max": None})
+    assert out["targets"][0]["dict"] == "연령대 인구 비율"
+    assert out["targets"][0]["span"] == "80세 이상 인구 비율"
+    assert out["parsed"]["ages"] == [[80, None]]
+
+
+def test_other_shares_stay_for_search():
+    assert share("1인 가구 중 70세 이상 비율", {"min": 70})["targets"][0]["dict"] is None
+    partial_den = share("80세 이상 인구 비율", {"min": 80}, {"min": 15, "max": None})
+    assert partial_den["targets"][0]["dict"] is None
+    assert "ages" not in partial_den["parsed"]

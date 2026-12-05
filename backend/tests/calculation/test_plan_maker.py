@@ -142,3 +142,46 @@ def test_name_roles_does_not_change_input():
     named = plan_maker.name_roles(plan)
     assert "numerator" not in plan["steps"][0]
     assert named["answer"] == {"step": 0}
+
+
+def searched(route):
+    return {"steps": [{"op": "get", "indicator": 0, "bind": {"route": route}}]}
+
+
+def test_fill_candidates_searches_only_search_steps(monkeypatch: pytest.MonkeyPatch):
+    asked = []
+
+    async def search(question):
+        asked.append(question)
+        return [{"tbl_id": "T_STUDENT", "score": 0.8}]
+
+    monkeypatch.setattr(plan_maker, "search_candidates", search)
+    target = {"span": "유학생 수", "dict": None, "question": "2024년 부산 유학생 수"}
+    out = asyncio.run(plan_maker.fill_candidates(searched("search"), [target], "질문"))
+    assert out[0]["candidates"] == [{"tbl_id": "T_STUDENT", "score": 0.8}]
+    assert asked == ["2024년 부산 유학생 수"]
+    assert "candidates" not in target
+
+    asyncio.run(plan_maker.fill_candidates(searched("dict"), [target], "질문"))
+    has = {**target, "candidates": [{"tbl_id": "T_OLD"}]}
+    kept = asyncio.run(plan_maker.fill_candidates(searched("search"), [has], "질문"))
+    assert kept[0]["candidates"] == [{"tbl_id": "T_OLD"}]
+    assert asked == ["2024년 부산 유학생 수"]
+
+
+def test_search_candidates_merges_targets_in_scope(monkeypatch: pytest.MonkeyPatch):
+    sessions = []
+
+    async def find_tables(question, session_id, selections, user_id):
+        sessions.append(session_id)
+        return {"handoff": {"targets": [
+            {"scope": "in", "candidates": [{"tbl_id": "A"}, {"tbl_id": "B"}]},
+            {"scope": "out", "candidates": [{"tbl_id": "X"}]},
+            {"candidates": [{"tbl_id": "B"}, {"tbl_id": "C"}]},
+        ]}}  # fmt: skip
+
+    monkeypatch.setattr(plan_maker.table_guide, "find_tables", find_tables)
+    got = asyncio.run(plan_maker.search_candidates("질문"))
+    assert [c["tbl_id"] for c in got] == ["A", "B", "C"]
+    asyncio.run(plan_maker.search_candidates("질문"))
+    assert len(set(sessions)) == 2

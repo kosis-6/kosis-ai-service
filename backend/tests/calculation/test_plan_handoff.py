@@ -133,3 +133,11 @@ def test_resolved_years_replace_latest():
     assert out["common"]["year"] == 2024
     many = handoff([bound(years=["2020~2022"], resolved_years=[2020, 2021, 2022])])
     assert many["common"]["year"] == [2020, 2021, 2022]
+
+
+def test_population_step_carries_ages():
+    band = {"op": "get", "indicator": 0, "regions": ["부산"], "years": ["2024"],
+            "label": "80세 이상 인구 비율", "population": "연령대 인구 비율",
+            "ages": [[80, None]], "bind": {"route": "dict_population"}}  # fmt: skip
+    step = handoff([band])["steps"][0]
+    assert (step["indicator"], step["ages"]) == ("연령대 인구 비율", [[80, None]])
