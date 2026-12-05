@@ -232,3 +232,8 @@ def test_no_candidate_with_asked_region_level_skips_llm(llm):
     plan, log = run([search_step(regions=["해운대구"])])
     assert plan["steps"][0]["bind"]["cannot"] == "category_unsupported"
     assert len(llm) == 1
+
+
+def test_bare_dim_names_become_filter_keys():
+    fixed = psb.filter_keys({"c2": "50", "C3": "1", "c4_id": "0", "x": "9"})
+    assert fixed == {"c2_id": "50", "c3_id": "1", "c4_id": "0", "x": "9"}
