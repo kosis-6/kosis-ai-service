@@ -55,6 +55,7 @@ def fake_schema(monkeypatch: pytest.MonkeyPatch) -> None:
         return SCHEMAS[tbl_id]
 
     monkeypatch.setattr(psb.dynamic_schema, "schema", schema)
+    monkeypatch.setattr(psb.dynamic_schema, "_unit", unit)
     monkeypatch.setattr(
         psb.plan_check.indicators,
         "resolve_region",
@@ -63,6 +64,12 @@ def fake_schema(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 KINDS = {"전국": "전국", "부산": "시도", "해운대구": "시군구"}
+
+UNITS = {("T_STUDENT", "T1", "{2: ['000']}"): ("명", True)}
+
+
+def unit(tbl_id, item, cells=None):
+    return UNITS.get((tbl_id, item, str(cells)), (None, False))
 
 
 @pytest.fixture
@@ -126,6 +133,7 @@ def test_llm_pick_fills_table_and_cells(llm):
     assert s["bind"] == {"route": "search_llm", "reason": "not_in_dict"}
     assert log[0]["candidates"] == [["T_STUDENT", 0.82]]
     assert log[0]["picked"] == {"table": "T_STUDENT", "item": "T1"}
+    assert s["unit"] == "명"
     assert "가져올 지표: 외국인 유학생 수" in llm[1]
 
 
@@ -237,3 +245,7 @@ def test_no_candidate_with_asked_region_level_skips_llm(llm):
 def test_bare_dim_names_become_filter_keys():
     fixed = psb.filter_keys({"c2": "50", "C3": "1", "c4_id": "0", "x": "9"})
     assert fixed == {"c2_id": "50", "c3_id": "1", "c4_id": "0", "x": "9"}
+
+
+def test_cell_unit_unknown_is_none():
+    assert psb.cell_unit({"table": "T_STUDENT", "item": "T2", "filters": {}}) is None
