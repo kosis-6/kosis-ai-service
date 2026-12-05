@@ -117,3 +117,8 @@ def test_table_not_loaded_goes_search(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(lookup, "_item_years", not_loaded)
     r = check("출생아 수", ["부산"], 2024)
     assert (r.route, r.reason, r.table) == ("search", "missing_data", None)
+
+
+def test_survey_missing_from_question_goes_search():
+    r = lookup_precheck.precheck("합계출산율", ["서울"], 2024, 2024, survey_missing="인구총조사")
+    assert (r.route, r.reason, r.table) == ("search", "no_survey_source", None)

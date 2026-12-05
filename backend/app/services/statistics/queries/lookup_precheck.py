@@ -36,6 +36,7 @@ def precheck(
     sex: str = "계",
     ages: list[tuple] | None = None,
     survey: str | None = None,
+    survey_missing: str | None = None,
 ) -> Precheck:
     """질문 조건을 사전 출처로 답할 수 있는지 계산 전에 판단한다.
 
@@ -49,6 +50,7 @@ def precheck(
         sex: 계 · 남 · 여.
         ages: 연령 구간 목록 (예: [(20, 29)]).
         survey: 조사 기준 (예: 인구총조사).
+        survey_missing: 물었지만 사전에 대체 출처가 없는 조사 기준 (asked.survey_missing).
 
     Returns:
         고른 표와 칸, 또는 검색으로 넘기는 까닭.
@@ -56,6 +58,8 @@ def precheck(
     sp = indicators.spec(indicator)
     if sp is None:
         return Precheck("search", "not_in_dict")
+    if survey_missing and not survey:
+        return Precheck("search", "no_survey_source")
     route = "dict"
     if survey:
         alt = indicators.alt_spec(sp, survey, year=y1)
