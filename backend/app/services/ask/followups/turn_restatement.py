@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import re
 
+from app.core.config import get_settings
 from app.prompts.qa import FOLLOW_SYSTEM, RESTATE_SYSTEM
 from app.services import qa
 from app.services.ask import ask_session, periods
@@ -78,6 +79,9 @@ RELATIVE_WORD = re.compile(r"(?:작년|지난해|재작년|올해|금년)(?:에|
 async def restate(state: dict, question: str, trace: dict) -> dict:
     """직전 대화를 보고 이어 묻는 말을 혼자 서는 질문으로 복원한다.
 
+    FOLLOW_LLM이 gemma인데 호출이 실패하거나 JSON을 내지 않으면 같은 프롬프트로 HCX에 한 번 더
+    묻는다.
+
     Args:
         state: 직전 질문, 조건, 답을 담은 대화 상태.
         question: 이어 묻는 말.
@@ -92,7 +96,20 @@ async def restate(state: dict, question: str, trace: dict) -> dict:
         .replace("{STATE}", turn_summary.state_text(state["conditions"], state["sources"]))
         .replace("{LAST}", turn_summary.last_text(state.get("last")))
     )
-    raw = await ask_session._follow_chat(question, system)
+    gemma = get_settings().follow_llm == "gemma"
+    try:
+        raw = await ask_session._follow_chat(question, system)
+    except Exception as e:
+        if not gemma:
+            raise
+        ask_session.logger.warning("이어 묻기 복원 Gemma 실패 → HCX로 다시: %s", e)
+        raw, why = None, f"{type(e).__name__}: {e}"
+    else:
+        why = "JSON 없음"
+    if gemma and not qa._json_objects(raw or ""):
+        trace["restate_gemma_raw"] = raw
+        flow.add("이어 묻기 판단", "HCX로 다시", f"Gemma {why}"[:200])
+        raw = await ask_session._chat(question, system)
     trace["restate_raw"] = raw
     return parse_restate(raw)
 
@@ -110,9 +127,10 @@ def parse_restate(raw: str) -> dict:
 
 
 def verify_restate(r: dict, conditions: dict, question: str) -> tuple[str, str, str]:
-    """독립 질문에는 원문을 쓴다.
+    """Gemma가 고른 관계와 문장을 그대로 쓴다.
 
-    이어 묻기에서는 명시 조건과 복원한 기간을 확인한다.
+    새 질문에는 사용자 말을 그대로 쓰고, 이어 묻기에서는 상대 시점('작년' · '최근 N년')만 코드로
+    연도를 정한다. 앞 조건을 덧붙이거나 Gemma 판단을 뒤집지 않는다.
     """
     relation, restored = r.get("relation") or "", r.get("question") or ""
     if relation == "unclear":
@@ -121,32 +139,6 @@ def verify_restate(r: dict, conditions: dict, question: str) -> tuple[str, str, 
         return relation, question, ""
     if not relation or not restored:
         return "new", question, "복원 못 읽음 → 새 말 그대로"
-    said_indicators = {name for _, _, name in indicators.find_in_text(question) or []}
-    restored_indicators = {name for _, _, name in indicators.find_in_text(restored) or []}
-    if said_indicators - restored_indicators:
-        return "unclear", "", "질문에 명시한 지표가 복원 문장에서 빠짐"
-    said_regions = indicators.find_regions(question)
-    if said_regions:
-        restored_regions = indicators.find_regions(restored)
-        if not all(
-            any(ask_conditions._same_region(region, other) for other in restored_regions)
-            for region in said_regions
-        ):
-            return "unclear", "", "질문에 명시한 지역이 복원 문장에서 빠짐"
-    if indicators.NATIONAL_WORDS.search(question) and not indicators.NATIONAL_WORDS.search(
-        restored
-    ):
-        return "unclear", "", "질문에 명시한 지역이 복원 문장에서 빠짐"
-    if set(periods.FULL_YEAR.findall(question)) - set(periods.FULL_YEAR.findall(restored)):
-        return "unclear", "", "질문에 명시한 연도가 복원 문장에서 빠짐"
-    prev = str(conditions.get("indicator") or conditions.get("term") or "")
-    if (
-        not said_indicators
-        and prev
-        and prev not in restored_indicators
-        and prev.replace(" ", "") not in restored.replace(" ", "")
-    ):
-        return "unclear", "", f"복원 문장에 직전 지표({prev})가 없음"
     if (n := periods.recent_years(question)) and not turn_subject.names_indicator(question, {}):
         bare = re.sub(r"\d{4}\s*년\s*(?:부터|에서|~|까지|과|와|이랑|에)?\s*", "", restored)
         bare = re.sub(r"최근\s*\d{1,2}\s*년\s*(?:간|동안|치)?\s*", "", bare)
@@ -159,11 +151,6 @@ def verify_restate(r: dict, conditions: dict, question: str) -> tuple[str, str, 
             bare = RELATIVE_WORD.sub("", restored).strip()
             restored = f"{year}년 {bare}"
         return relation, restored, f"상대 시점은 코드로 {year}년"
-    if not re.search(
-        r"\d{4}\s*년|작년|지난해|재작년|올해|금년|최근|년\s*전|년간|년\s*동안", restored
-    ):
-        if period := ask_conditions.period_text(conditions):
-            return relation, f"{period} {restored}", f"직전 기간 {period} 붙임"
     return relation, restored, ""
 
 
@@ -232,29 +219,30 @@ async def _sure_rule(state: dict, question: str) -> str | None:
 
 
 async def _restated(state: dict, question: str) -> tuple[dict, dict, str | None] | None:
-    """이어 묻는 말을 LLM으로 복원하고 확인한 뒤 새 질문으로 처리한다.
+    """이어 묻는 말을 LLM으로 복원해 이어 묻기인지 새 질문인지 정하고 답한다.
+
+    복원 호출이 실패하거나 형식이 틀리면 앞 조건을 잇지 않고 사용자 말 그대로 새 질문으로 답한다.
 
     Returns:
-        답, 조건 출처, 안내 문장. 복원을 쓸 수 없으면 None이고, 부른 쪽이 기존 규칙과 변경 추출로
-        이어 간다.
+        답, 조건 출처, 안내 문장.
     """
     trace: dict = {}
     try:
         r = await ask_session.restate(state, question, trace)
     except Exception:
-        ask_session.logger.exception("이어 묻기 복원 실패 → 기존 경로")
+        ask_session.logger.exception("이어 묻기 복원 실패 → 새 질문으로")
         r = {"relation": "", "question": "", "why": "호출 실패"}
     outcome = restate_outcome(r, trace.get("restate_raw"))
     if outcome == "failed":
         raw = trace.get("restate_raw")
         said = f"원문: {raw}" if raw else r.get("why") or "응답 없음"
-        flow.add("이어 묻기 판단", "실패", f"{said} → 기존 경로")
-        return None
+        flow.add("이어 묻기 판단", "실패", f"{said} → 새 질문으로")
+        return await _as_new(question)
     if outcome == turn_request_kinds.REPORT and await asyncio.to_thread(
         turn_inheritance.asks_new_numbers, question, state.get("answered")
     ):
-        flow.add("이어 묻기 판단", "report 아님", "지표 · 연도를 말함 → 기존 경로")
-        return None
+        flow.add("이어 묻기 판단", "report 아님", "지표 · 연도를 말함 → 새 질문으로")
+        return await _as_new(question)
     if outcome == turn_request_kinds.REPORT:
         flow.add(
             "이어 묻기 판단",
@@ -266,9 +254,6 @@ async def _restated(state: dict, question: str) -> tuple[dict, dict, str | None]
         r = {**r, "relation": "unclear"}
     previous = state["conditions"]
     relation, restored, note = await asyncio.to_thread(verify_restate, r, previous, question)
-    if relation == "unclear" and note:
-        flow.add("이어 묻기 판단", "검증 실패", f"{note} → 기존 경로")
-        return None
     flow.add("이어 묻기 판단", relation, " · ".join(x for x in (restored, r.get("why"), note) if x))
     if relation == "unclear":
         res = turn_responses._unclear(state, RESTATE_UNCLEAR)
@@ -289,6 +274,13 @@ async def _restated(state: dict, question: str) -> tuple[dict, dict, str | None]
         notice = " ".join(filter(None, (notice, inherited))) or None
     if isinstance(res.get("trace"), dict):
         res["trace"]["restate"] = {**r, "note": note, "asked": question, **trace}
+    return res, sources, notice
+
+
+async def _as_new(question: str) -> tuple[dict, dict, str | None]:
+    """앞 조건을 잇지 않고 사용자 말 그대로 새 질문으로 답한다."""
+    res, sources, notice = await ask_session._new(question, None)
+    res["request_type"], res["question"] = turn_request_kinds.NEW, question
     return res, sources, notice
 
 
