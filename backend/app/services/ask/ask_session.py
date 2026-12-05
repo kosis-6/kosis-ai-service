@@ -11,7 +11,7 @@ from uuid import uuid4
 from app.agent import report_offer, report_router
 from app.core.config import get_settings as get_settings
 from app.services import qa as qa
-from app.services.ask import ask_session, chart_views
+from app.services.ask import ask_session, asked_gap, chart_views
 from app.services.ask import conditions as ask_conditions
 from app.services.ask import conversations as conversations
 from app.services.ask import rephrase as rephrase
@@ -207,6 +207,9 @@ async def handle(
             word = "남자" if res["parsed"]["sex"] == "남" else "여자"
             told = f"이 지표는 성별로 나뉜 자료가 없어 {word}만 보지 못하고 전체 값으로 답했습니다."
             notice = " ".join(filter(None, [notice, told]))
+        if gap := await asyncio.to_thread(asked_gap.gaps, res, asked, sources or {}, notice):
+            res.setdefault("trace", {})["asked_gap"] = gap
+            notice = " ".join(filter(None, [notice, *gap]))
         if not res.get("chart") and (reason := charts.omission_reason(res.get("result"))):
             notice = " ".join(filter(None, [notice, reason]))
         if expired:
