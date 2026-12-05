@@ -113,3 +113,18 @@ def test_filtered_ratio_keeps_scale():
                       {"op": "filter", "of": 2, "cond": {"ge": 150}}]}  # fmt: skip
     assert plan_entry.times_scale("몇 배 이상인 시도는?", plan) == []
     assert plan["steps"][2]["scale"] == 100
+
+
+@pytest.mark.parametrize(
+    ("span", "name"),
+    [
+        ("사망자 수", "사망자 수"),
+        ("서울 사망자 수", "사망자 수"),
+        ("부산광역시의 출생아 수", "출생아 수"),
+        ("서울 부산 출생아 수", "출생아 수"),
+        ("남자 출생아 수", None),
+        ("서울 외국인 가구 수", None),
+    ],
+)
+def test_dict_name_drops_region_names(span, name):
+    assert plan_entry.dict_name(span) == name
