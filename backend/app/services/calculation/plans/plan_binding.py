@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
+from app.core.stats_db import StatsNotLoadedError
 from app.services.calculation.plans import plan_validation
-from app.services.statistics.queries import lookup_precheck
+from app.services.statistics import indicators
+from app.services.statistics.queries import lookup_precheck, lookup_prepare
+from app.services.table_binding.dynamic import dynamic_schema
+
+UNIT_TAIL = re.compile(r"\(([^()]+)\)\s*$")
 
 DEFAULT_LEVEL = "시도"
 
@@ -32,6 +38,8 @@ def bind_plan(plan: dict, targets: list[dict], parsed: dict) -> tuple[dict, list
         r = _bind_step(s, target, parsed)
         s["bind"] = {"route": r.route, **({"reason": r.reason} if r.reason else {})}
         s["label"] = _label(target)
+        if unit := _unit(target):
+            s["unit"] = unit
         if r.spans:
             s["bind"]["spans"] = r.spans
         if r.table:
@@ -40,7 +48,8 @@ def bind_plan(plan: dict, targets: list[dict], parsed: dict) -> tuple[dict, list
                 s["filters"] = dict(filters)
             if r.age_codes:
                 s["age_codes"] = list(r.age_codes)
-            if ratio := _ratio(r.source or {}):
+                s["age_dim"] = (r.source or {}).get("age_dim")
+            if ratio := _ratio(r.source or {}, target.get("dict")):
                 s["ratio"] = ratio
         log.append({"step": i, "indicator": _label(target), **s["bind"], "table": r.table})
     return {**plan, "steps": steps}, log
@@ -52,10 +61,12 @@ def _target(targets: list[dict], ind: Any) -> dict:
     return {}
 
 
-def _ratio(src: dict) -> dict | None:
+def _ratio(src: dict, name: str | None = None) -> dict | None:
     """사전 출처가 두 칸을 나눠 내는 비율이면 분모 칸 · 필터 · 배율을 모은다.
 
     값은 item 칸(분자) ÷ den_item 칸(분모) × scale 이다 (lookup_cells._fetch 와 같은 계산).
+    분자 · 분모 이름은 사전에 적힌 이름, 없으면 지표 계산식에서 읽는다. 분자 · 분모의 단위는 사전의
+    operand_unit, 없으면 표의 분자 칸 이름 끝 괄호에서 읽는다.
     """
     if not src.get("den_item_id"):
         return None
@@ -64,8 +75,39 @@ def _ratio(src: dict) -> dict | None:
         "den_filters": dict(src.get("den_filters") or src.get("filters") or {}),
         "scale": src.get("den_scale") or 100,
     }
-    out.update({k: src[k] for k in ("num_label", "den_label") if src.get(k)})
+    num, den = _formula_names(name)
+    labels = {"num_label": src.get("num_label") or num, "den_label": src.get("den_label") or den}
+    out.update({k: v for k, v in labels.items() if v})
+    if unit := src.get("operand_unit") or _item_unit(src):
+        out["part_unit"] = unit
     return out
+
+
+def _formula_names(name: str | None) -> tuple[str | None, str | None]:
+    if not name:
+        return None, None
+    formula = (indicators.INDICATORS.get(name) or {}).get("formula")
+    formula = formula or (indicators.spec(name) or {}).get("formula")
+    return lookup_prepare._formula_names(formula)
+
+
+def _item_unit(src: dict) -> str | None:
+    item = src.get("item_id")
+    if not isinstance(item, str):
+        return None
+    try:
+        dims, _, _ = dynamic_schema.schema(src["table"])
+    except StatsNotLoadedError:
+        return None
+    names = next((d.codes for d in dims if d.no == 0), {})
+    m = UNIT_TAIL.search(names.get(item) or "")
+    return m.group(1).strip() if m else None
+
+
+def _unit(target: dict) -> str | None:
+    """사전 지표의 단위 (사전에 없으면 None)."""
+    sp = indicators.spec(target.get("dict") or "") if target.get("dict") else None
+    return (sp or {}).get("unit") or None
 
 
 def _label(target: dict) -> str | None:
