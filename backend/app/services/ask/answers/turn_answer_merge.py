@@ -5,8 +5,7 @@ from typing import Literal
 from app.core.config import get_settings
 from app.services import qa
 from app.services.ask import ask_session
-from app.services.ask.answers import turn_table_values
-from app.services.ask.turns import turn_request_kinds
+from app.services.ask.answers import turn_answer, turn_table_values
 from app.services.calculation import multi_indicator
 from app.services.language.josa import josa
 from app.services.observability import flow
@@ -219,7 +218,7 @@ async def _fill_asked(res: dict, state: dict | None, asked: str, user_id: int | 
     parsed = res.get("parsed") or {}
     if (
         res.get("status") != "ok"
-        or res.get("request_type") != turn_request_kinds.NEW
+        or not turn_answer.uses_question_lookup(res)
         or parsed.get("composite")
     ):
         return False

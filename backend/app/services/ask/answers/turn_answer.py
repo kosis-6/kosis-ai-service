@@ -359,6 +359,14 @@ async def _movement(question: str, scope: str, user_id: int | None, told: str | 
 READ_AS = "read_as"
 
 
+def uses_question_lookup(res: dict) -> bool:
+    """새 질문이나 재작성한 이어 묻기를 질문 전체로 조회한 결과인지 확인한다."""
+    kind = res.get("request_type")
+    return kind == turn_request_kinds.NEW or (
+        kind == turn_request_kinds.CHANGE and bool(res.get(READ_AS))
+    )
+
+
 def talk_text(state: dict | None) -> str:
     """앞 대화를 질문 풀어 쓰기에 보일 글 (바로 앞 질문 · 조건 · 답).
 
