@@ -5087,3 +5087,107 @@ def test_naming_other_statistics_is_asked_anew_even_if_unclear(talk: Talk) -> No
     unclear = {"request_type": "unclear", "unclear": "지원 지표 목록에 없습니다"}
     assert talk.say("2025년 통학 인구", **unclear)["request_type"] == "new"
     assert talk.say("그거 좀", **unclear)["request_type"] == "unclear"
+
+
+def _clarify_llm(monkeypatch: pytest.MonkeyPatch, answer: str) -> list[tuple[str, str]]:
+    """되묻기 답 다시 쓰기 LLM(HCX 자리)을 answer로 고정하고 받은 (답, 프롬프트)를 모은다."""
+    asked: list[tuple[str, str]] = []
+
+    async def hcx(question, system):
+        asked.append((question, system))
+        return answer
+
+    monkeypatch.setattr(s, "_follow_chat", hcx)
+    return asked
+
+
+def test_typed_clarification_reply_is_rewritten_with_original_question(
+    talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """되물은 말에 직접 쓴 답은 원래 질문 · 되물은 말과 합쳐 LLM이 완전한 질문으로 다시 쓴다."""
+    llm = _clarify_llm(
+        monkeypatch, '{"relation":"reply","question":"2020년부터 강남구 출생아 수","why":"지역"}'
+    )
+    assert talk.say("우리 동네 출생아 수")["status"] == "clarify_question"
+    res = talk.say("강남구, 2020년부터")
+    assert [q for q, _ in llm] == ["강남구, 2020년부터"]
+    assert "우리 동네 출생아 수" in llm[0][1] and "어느 지역" in llm[0][1]
+    assert res["request_type"] == "reply" and res["question"] == "2020년부터 강남구 출생아 수"
+    assert talk.asked[-1] == "2020년부터 강남구 출생아 수"
+    assert _has_step(res, "되묻기 답", "reply")
+
+
+def test_clicked_clarification_option_skips_llm(
+    talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def no_llm(question, system):
+        pytest.fail("선택지를 눌러 고른 답을 LLM에 보냈습니다")
+
+    monkeypatch.setattr(s, "_follow_chat", no_llm)
+    assert talk.say("7개 광역시 출생아 수 비교")["clarification"]["kind"] == "metro_count"
+    pick = {"clarification_kind": "metro_count", "clarification_value": "서울 + 6개 광역시"}
+    res = talk.say("서울 + 6개 광역시", selections=pick)
+    assert res["request_type"] == "reply" and "서울과 6대 광역시" in talk.asked[-1]
+
+
+def test_clarification_reply_llm_new_answers_users_words(
+    talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clarify_llm(monkeypatch, '{"relation":"new","question":"전국 혼인 건수","why":"새 질문"}')
+    talk.say("우리 동네 출생아 수")
+    res = talk.say("전국 혼인 건수", request_type="new")
+    assert res["status"] != "clarify_question"
+    assert res["question"] == "전국 혼인 건수" and talk.asked[-1] == "전국 혼인 건수"
+
+
+def test_clarification_reply_llm_unclear_asks_again(
+    talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clarify_llm(monkeypatch, '{"relation":"unclear","question":"","why":"답 아님"}')
+    talk.say("우리 동네 출생아 수")
+    res = talk.say("서울이요")
+    assert res["status"] == "clarify_question" and res["question"] == "우리 동네 출생아 수"
+    assert talk.asked == []
+
+
+def test_clarification_reply_falls_back_to_code_merge_when_llm_fails(
+    talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(question, system):
+        raise RuntimeError("HCX 42901")
+
+    monkeypatch.setattr(s, "_follow_chat", broken)
+    talk.say("2024년 우리 동네 출생아 수")
+    talk.parsed = {**BASE, "regions": ["서울"]}
+    res = talk.say("서울이요")
+    assert _has_step(res, "되묻기 답", "실패 → 코드 규칙으로")
+    assert res["request_type"] == "reply" and talk.asked[-1] == "2024년 서울 출생아 수"
+
+
+def test_year_clarification_reply_is_rewritten_by_llm(
+    talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llm = _clarify_llm(
+        monkeypatch, '{"relation":"reply","question":"2000년과 2024년 인구수 비교해줘"}'
+    )
+    assert talk.say("과거와 최근 인구수 비교해줘")["status"] == "missing_year"
+    res = talk.say("2000년이랑 2024년")
+    assert "과거와 최근 인구수 비교해줘" in llm[0][1]
+    assert res["request_type"] == "reply" and res["question"] == "2000년과 2024년 인구수 비교해줘"
+    assert res["status"] == "ok" and talk.extracted == []
+
+
+def test_rewritten_clarification_reply_does_not_inherit_earlier_conditions(
+    talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LLM이 다시 쓴 되묻기 답은 되묻기 전 대화의 연도 · 지역을 잇지 않는다."""
+    _clarify_llm(monkeypatch, '{"relation":"reply","question":"강남구 출생아 수"}')
+    talk.say("2020년 부산 출생아 수")
+
+    def no_inheritance(*args):
+        pytest.fail("되묻기 답을 다시 쓴 질문에 앞 조건을 이어받았습니다")
+
+    monkeypatch.setattr(s, "inherit", no_inheritance)
+    talk.say("우리 동네 출생아 수")
+    res = talk.say("강남구")
+    assert res["request_type"] == "reply" and talk.asked[-1] == "강남구 출생아 수"

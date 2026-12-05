@@ -51,67 +51,84 @@ async def _turn(
         original = pending["original_question"]
         kind = pending["clarification"]["kind"]
         choice = question
-        if selections and selections.get("clarification_kind") == kind:
+        clicked = bool(selections and selections.get("clarification_kind") == kind)
+        if clicked:
             choice = selections.get("clarification_value") or question
-        if kind == "local_region":
-            regions = await asyncio.to_thread(indicators.find_regions, choice)
-            has_indicator = bool(indicators.find_in_text(choice))
-            region = question_clarify.region_reply(choice, regions, has_indicator)
-            if region:
-                region = (
-                    await asyncio.to_thread(
-                        question_clarify.place_order, regions, turn_clarification._one_place
+        said = (
+            None
+            if clicked
+            else await turn_clarification.restated_reply(
+                original, pending["clarification"], question
+            )
+        )
+        if said and said[0] == "reply":
+            return await turn_clarification._clarified(said[1], None)
+        if said is None:
+            if kind == "local_region":
+                regions = await asyncio.to_thread(indicators.find_regions, choice)
+                has_indicator = bool(indicators.find_in_text(choice))
+                region = question_clarify.region_reply(choice, regions, has_indicator)
+                if region:
+                    region = (
+                        await asyncio.to_thread(
+                            question_clarify.place_order, regions, turn_clarification._one_place
+                        )
+                        or region
                     )
-                    or region
-                )
-            name = None if region or has_indicator else question_clarify.bare_region(choice)
-            if name:
-                found = await asyncio.to_thread(indicators.resolve_region, name)
-                if found["status"] == "ok":
-                    region = found["display"]
-                elif found[
-                    "status"
-                ] == "ambiguous_region" and not turn_clarification._gave_up_asking(pending):
-                    again = {
-                        "kind": "local_region",
-                        "prompt": josa(f"'{name}'", "은는")
-                        + " 여러 곳에 있습니다. 어느 지역인가요?",
-                        "options": list(found["candidates"]),
-                    }
-                    return turn_clarification._clarification_answer(original, again), {}, None
-            if region:
-                merged = question_clarify.merge_region(original, region)
-                return await turn_clarification._clarified(merged, state)
-        elif kind == "metro_count":
-            if picked := question_clarify.metro_reply(choice):
-                return await turn_clarification._clarified(
-                    question_clarify.merge_metros(original, picked), state
-                )
-        elif kind == "table_cell":
-            if code := dynamic_indicator.pick_option(choice, pending["clarification"]):
-                trace: dict = {}
-                context = pending["clarification"].get("context") or {}
-                res = await dynamic_indicator.answer_choice(original, context, code, trace)
-                if res is not None:
-                    if not res.get("clarification"):
+                name = None if region or has_indicator else question_clarify.bare_region(choice)
+                if name:
+                    found = await asyncio.to_thread(indicators.resolve_region, name)
+                    if found["status"] == "ok":
+                        region = found["display"]
+                    elif found[
+                        "status"
+                    ] == "ambiguous_region" and not turn_clarification._gave_up_asking(pending):
+                        again = {
+                            "kind": "local_region",
+                            "prompt": josa(f"'{name}'", "은는")
+                            + " 여러 곳에 있습니다. 어느 지역인가요?",
+                            "options": list(found["candidates"]),
+                        }
+                        return turn_clarification._clarification_answer(original, again), {}, None
+                if region:
+                    merged = question_clarify.merge_region(original, region)
+                    return await turn_clarification._clarified(merged, state)
+            elif kind == "metro_count":
+                if picked := question_clarify.metro_reply(choice):
+                    return await turn_clarification._clarified(
+                        question_clarify.merge_metros(original, picked), state
+                    )
+            elif kind == "table_cell":
+                if code := dynamic_indicator.pick_option(choice, pending["clarification"]):
+                    trace: dict = {}
+                    context = pending["clarification"].get("context") or {}
+                    res = await dynamic_indicator.answer_choice(original, context, code, trace)
+                    if res is not None:
+                        if not res.get("clarification"):
+                            res["chart"] = charts.build(res.get("result"))
+                        res.update(request_type=turn_request_kinds.REPLY, question=original)
+                        return res, {}, None
+            elif kind == "alternative":
+                answers = (pending["clarification"].get("context") or {}).get("answers") or []
+                code = dynamic_indicator.pick_option(choice, pending["clarification"])
+                if code is None:
+                    code = turn_region_changes.alternative_by_words(choice, answers)
+                if code is not None:
+                    if 0 <= int(code) < len(answers):
+                        res = copy.deepcopy(answers[int(code)])
                         res["chart"] = charts.build(res.get("result"))
-                    res.update(request_type=turn_request_kinds.REPLY, question=original)
-                    return res, {}, None
-        elif kind == "alternative":
-            answers = (pending["clarification"].get("context") or {}).get("answers") or []
-            code = dynamic_indicator.pick_option(choice, pending["clarification"])
-            if code is None:
-                code = turn_region_changes.alternative_by_words(choice, answers)
-            if code is not None:
-                if 0 <= int(code) < len(answers):
-                    res = copy.deepcopy(answers[int(code)])
-                    res["chart"] = charts.build(res.get("result"))
-                    res.update(request_type=turn_request_kinds.REPLY, question=original, trace={})
-                    return res, {}, None
-        elif scope := question_clarify.scope_reply(choice):
-            return await turn_answer._movement(original, scope, user_id)
-        if indicators.find_in_text(question) or re.search(
-            r"몇|얼마|통계|알려|보여|안녕|취소", question
+                        res.update(
+                            request_type=turn_request_kinds.REPLY, question=original, trace={}
+                        )
+                        return res, {}, None
+            elif scope := question_clarify.scope_reply(choice):
+                return await turn_answer._movement(original, scope, user_id)
+        if (said and said[0] == "new") or (
+            said is None
+            and (
+                indicators.find_in_text(question)
+                or re.search(r"몇|얼마|통계|알려|보여|안녕|취소", question)
+            )
         ):
             state = None
             pending = None
@@ -161,7 +178,16 @@ async def _turn(
             res["question"], res["parsed"] = pending["original_question"], pending["parsed"]
         return res, {}, None
     if pending and pending.get("missing") == "year":
-        if merged := ask_followup.merge(pending["original_question"], question):
+        said = await turn_clarification.restated_reply(
+            pending["original_question"],
+            {"kind": "year", "prompt": pending.get("prompt"), "options": []},
+            question,
+        )
+        if said is None:
+            merged = ask_followup.merge(pending["original_question"], question)
+        else:
+            merged = said[1] if said[0] == "reply" else None
+        if merged:
             res, sources, notice = await ask_session._new(merged, None)
             res["request_type"], res["question"] = turn_request_kinds.REPLY, merged
             return res, sources, notice
@@ -225,8 +251,7 @@ async def _turn(
     settings = get_settings()
     if (
         usable
-        and settings.follow_restate
-        and (settings.follow_llm == "hcx" or settings.gemma_base_url.strip())
+        and turn_restatement.follow_enabled()
         and not has_talk_request
         and not (
             chart_views.chart_request(question)

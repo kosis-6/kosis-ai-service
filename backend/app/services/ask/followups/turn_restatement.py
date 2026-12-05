@@ -96,22 +96,46 @@ async def restate(state: dict, question: str, trace: dict) -> dict:
         .replace("{STATE}", turn_summary.state_text(state["conditions"], state["sources"]))
         .replace("{LAST}", turn_summary.last_text(state.get("last")))
     )
+    return parse_restate(await follow_json(question, system, trace, "restate", "이어 묻기 판단"))
+
+
+def follow_enabled() -> bool:
+    """이어 묻기 · 되묻기 답을 LLM으로 다시 쓸 수 있는가."""
+    settings = get_settings()
+    return settings.follow_restate and (
+        settings.follow_llm == "hcx" or bool(settings.gemma_base_url.strip())
+    )
+
+
+async def follow_json(question: str, system: str, trace: dict, key: str, step: str) -> str:
+    """FOLLOW_LLM에 묻고, gemma가 실패하거나 JSON을 내지 않으면 HCX에 한 번 더 묻는다.
+
+    Args:
+        question: 사용자 메시지.
+        system: 시스템 프롬프트.
+        trace: LLM 원문을 `{key}_raw`(gemma 원문은 `{key}_gemma_raw`)로 남길 dict.
+        key: trace 이름 앞부분.
+        step: 처리 흐름에 남길 단계 이름.
+
+    Returns:
+        LLM 원문. HCX도 실패하면 예외를 그대로 낸다.
+    """
     gemma = get_settings().follow_llm == "gemma"
     try:
         raw = await ask_session._follow_chat(question, system)
     except Exception as e:
         if not gemma:
             raise
-        ask_session.logger.warning("이어 묻기 복원 Gemma 실패 → HCX로 다시: %s", e)
+        ask_session.logger.warning("%s Gemma 실패 → HCX로 다시: %s", step, e)
         raw, why = None, f"{type(e).__name__}: {e}"
     else:
         why = "JSON 없음"
     if gemma and not qa._json_objects(raw or ""):
-        trace["restate_gemma_raw"] = raw
-        flow.add("이어 묻기 판단", "HCX로 다시", f"Gemma {why}"[:200])
+        trace[f"{key}_gemma_raw"] = raw
+        flow.add(step, "HCX로 다시", f"Gemma {why}"[:200])
         raw = await ask_session._chat(question, system)
-    trace["restate_raw"] = raw
-    return parse_restate(raw)
+    trace[f"{key}_raw"] = raw
+    return raw
 
 
 def parse_restate(raw: str) -> dict:

@@ -3,13 +3,15 @@ from __future__ import annotations
 import asyncio
 import re
 
+from app.prompts.qa import CLARIFY_SYSTEM
 from app.services import qa
 from app.services.ask import ask_session, dialog, question_clarify
 from app.services.ask import conditions as ask_conditions
 from app.services.ask.answers import turn_answer, turn_search
-from app.services.ask.followups import turn_region_changes
+from app.services.ask.followups import turn_region_changes, turn_restatement
 from app.services.ask.turns import turn_request_kinds
 from app.services.language import timeref
+from app.services.observability import flow
 from app.services.presentation import charts
 from app.services.retrieval import table_guide
 from app.services.statistics import indicators
@@ -57,7 +59,7 @@ def is_choice_reply(question: str, options: list[str]) -> bool:
 def pending_of(result: dict, question: str) -> dict | None:
     status = result.get("status")
     if status == "missing_year":
-        return {"missing": "year", "original_question": question}
+        return {"missing": "year", "original_question": question, "prompt": result.get("reason")}
     if status == "ambiguous_region" and result.get("candidates"):
         return {
             "missing": "region",
@@ -108,13 +110,63 @@ def _clarification_answer(question: str, clarification: dict) -> dict:
     }
 
 
-async def _clarified(question: str, state: dict):
+async def _clarified(question: str, state: dict | None):
+    """되묻기 답을 합친 질문으로 답한다. state가 None이면 되묻기 전 대화 조건을 잇지 않는다."""
     regions = await asyncio.to_thread(indicators.find_regions, question)
     if clarification := question_clarify.detect(question, regions):
         return _clarification_answer(question, clarification), {}, None
-    res, sources, notice = await ask_session._new(question, state.get("clarification_context"))
+    context = (state or {}).get("clarification_context")
+    res, sources, notice = await ask_session._new(question, context)
     res["request_type"], res["question"] = turn_request_kinds.REPLY, question
     return res, sources, notice
+
+
+REWRITTEN_KINDS = ("local_region", "metro_count", "year")
+REPLY_RELATIONS = ("reply", "new", "unclear")
+
+
+async def restated_reply(original: str, clarification: dict, reply: str) -> tuple[str, str] | None:
+    """되물은 말에 사용자가 직접 쓴 답을 원래 질문과 합쳐 LLM이 완전한 질문으로 다시 쓴다.
+
+    지역 · '7개 광역시' · 비교 연도를 되물었을 때만 쓴다. 선택지를 눌러 고른 답과 표 칸 · 이사 범위
+    같은 선택지 되묻기는 코드가 그대로 맞춘다.
+
+    Args:
+        original: 되묻기 전 원래 질문.
+        clarification: kind, prompt, options를 담은 되물은 내용.
+        reply: 사용자가 쓴 답.
+
+    Returns:
+        (relation, question). relation은 reply · new · unclear. LLM을 쓸 수 없거나 Gemma와 HCX가
+        모두 실패하거나 답을 읽지 못하면 None (코드 규칙으로 맞춘다).
+    """
+    if clarification.get("kind") not in REWRITTEN_KINDS or not turn_restatement.follow_enabled():
+        return None
+    options = clarification.get("options") or []
+    system = (
+        CLARIFY_SYSTEM.replace("{ORIGINAL}", original)
+        .replace("{ASKED}", clarification.get("prompt") or "(없음)")
+        .replace(
+            "{OPTIONS}",
+            " / ".join(f"{i}. {o}" for i, o in enumerate(options, 1)) if options else "(없음)",
+        )
+    )
+    try:
+        raw = await turn_restatement.follow_json(reply, system, {}, "clarify", "되묻기 답")
+    except Exception as e:
+        ask_session.logger.warning("되묻기 답 다시 쓰기 실패 → 코드 규칙으로: %s", e)
+        flow.add("되묻기 답", "실패 → 코드 규칙으로", f"{type(e).__name__}: {e}"[:200])
+        return None
+    objects = qa._json_objects(raw or "")
+    data = objects[0] if objects else {}
+    relation = str(data.get("relation") or "").strip().lower()
+    said = data.get("question")
+    said = " ".join(said.split()) if isinstance(said, str) else ""
+    if relation not in REPLY_RELATIONS or (relation == "reply" and not said):
+        flow.add("되묻기 답", "못 읽음 → 코드 규칙으로", (raw or "")[:200])
+        return None
+    flow.add("되묻기 답", relation, said or str(data.get("why") or ""))
+    return relation, said
 
 
 def _one_place(name: str) -> bool:
