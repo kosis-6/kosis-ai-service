@@ -175,6 +175,7 @@ def main() -> None:
     parser.add_argument("--note", default="")
     parser.add_argument("--interval", type=float, default=ev.CALL_INTERVAL)
     parser.add_argument("--retry-budget", type=float, default=ev.RETRY_BUDGET)
+    parser.add_argument("--engine", choices=["workflow", "agent"], default="workflow")
     parser.add_argument("--resummarize", type=Path, help="저장한 결과 CSV로 요약만 다시 만든다")
     args = parser.parse_args()
     if args.resummarize:
@@ -188,9 +189,10 @@ def main() -> None:
 
     get_settings().hcx_retry_budget_seconds = args.retry_budget
     get_settings().question_cache = False
+    ev.ENGINE = args.engine
     rows = [r for r in ev.load_golden(args.golden) if r.get("문항 ID") and r.get("대화 ID")]
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    stem = OUT_DIR / f"multiturn_{datetime.now():%Y%m%d_%H%M%S}"
+    stem = OUT_DIR / f"multiturn_{args.engine}_{datetime.now():%Y%m%d_%H%M%S}"
     recs = asyncio.run(run(rows, args.interval, stem.with_suffix(".raw.jsonl")))
     with stem.with_suffix(".csv").open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(f, fieldnames=recs[0].keys())

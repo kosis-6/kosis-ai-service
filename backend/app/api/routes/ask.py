@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Path
 
+from app.agent import conversation
 from app.api.deps import OptionalUser
 from app.core.stats_db import StatsNotLoadedError
 from app.schemas.ask import AskProgress, AskRequest, AskResponse, ProgressId
@@ -27,13 +28,16 @@ async def ask(body: AskRequest, user: OptionalUser) -> AskResponse:
     except progress.ProgressInUse as e:
         raise HTTPException(status_code=409, detail="이미 진행 중인 요청 ID입니다.") from e
     try:
-        res = await ask_session.handle(
-            body.session_id,
-            question,
-            user.id if user else None,
-            body.selections,
-            chart_view=body.chart_view,
-        )
+        if body.engine == "agent":
+            res = await conversation.handle(body.session_id, question, user.id if user else None)
+        else:
+            res = await ask_session.handle(
+                body.session_id,
+                question,
+                user.id if user else None,
+                body.selections,
+                chart_view=body.chart_view,
+            )
         question = res.get("question") or question
     except StatsNotLoadedError as e:
         error = f"StatsNotLoadedError: {e}"

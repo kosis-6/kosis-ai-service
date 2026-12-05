@@ -31,6 +31,11 @@ class AskRequest(BaseModel):
         " 저장할 곳이 없어 질문과 함께 보낸다. '자세히 말해줘'처럼 직전 차트를 다시 쓰는 답이"
         " 이 모양으로 그린다. 로그인한 대화는 답에 저장한 보기를 서버가 읽으므로 보내지 않는다",
     )
+    engine: Literal["workflow", "agent"] | None = Field(
+        default=None,
+        description="실험 (exp/conversation-agent-1205): agent면 대화 계층"
+        "(app.agent.conversation)으로 답한다. 지난 대화 목록에는 남지 않는다",
+    )
     progress_id: ProgressId | None = Field(
         default=None,
         description="화면이 만든 임의 id. 답을 기다리는 동안 GET /ask/progress/{progress_id}로"

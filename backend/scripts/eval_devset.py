@@ -15,6 +15,7 @@ from scripts import refusal_reasons as rr
 OUT_DIR = Path("data/eval")
 CALL_INTERVAL = 3
 RETRY_BUDGET = 90
+ENGINE = "workflow"  # "agent": 대화 계층 실험(app.agent.conversation)으로 묻는다
 KINDS = ["단순 수치", "집계", "추이", "비교", "순위", "구성비", "인구 통계 지표"]
 
 
@@ -49,6 +50,10 @@ async def _turn(session_id: str | None, question: str) -> dict[str, Any]:
     from app.services.ask import ask_session
 
     try:
+        if ENGINE == "agent":
+            from app.agent import conversation
+
+            return await conversation.handle(session_id, question)
         return await ask_session.handle(session_id, question)
     except Exception as e:
         return {"status": "error", "answer": "", "error": f"{type(e).__name__}: {e}"}
