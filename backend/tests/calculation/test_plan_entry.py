@@ -12,7 +12,7 @@ DEATHS = {"span": "사망자 수", "dict": None, "question": "사망자 수", "c
 def calls(monkeypatch: pytest.MonkeyPatch) -> dict:
     seen: dict = {"plan": None, "spans": None, "targets": None}
 
-    async def plan(question, spans, record):
+    async def plan(question, spans, parsed, record):
         seen["spans"] = spans
         return seen["plan"]
 
@@ -20,7 +20,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict:
         seen["targets"], seen["made"] = targets, plan
         return {"status": "ok", "plan": plan, "failed": [], "usable": None}
 
-    monkeypatch.setattr(plan_entry.composite, "plan", plan)
+    monkeypatch.setattr(plan_entry.plan_ops, "plan", plan)
     monkeypatch.setattr(plan_entry.plan_maker, "make_plan", make_plan)
     monkeypatch.setattr(plan_entry.plan_handoff, "to_handoff", lambda result, parsed: result)
     return seen
@@ -88,6 +88,24 @@ def test_share_question_keeps_percent_scale():
     plan = {"steps": [{"op": "get"}, {"op": "get"}, dict(RATIO)]}
     assert plan_entry.times_scale("출생아 수 대비 사망자 수 비율은?", plan) == []
     assert plan["steps"][2]["scale"] == 100
+
+
+def test_share_question_becomes_percent():
+    bare = {"op": "combine", "a": 1, "b": 0, "how": "ratio"}
+    plan = {"steps": [{"op": "get"}, {"op": "get"}, bare]}
+    fixed = plan_entry.share_scale("출생아 수 대비 사망자 수 비율은?", plan)
+    assert (bare["scale"], bare["unit"]) == (100, "%")
+    assert fixed == ["step 2: scale None → 100 ('비율')"]
+
+
+def test_times_wins_over_share_and_filtered_share_is_kept():
+    plan = {"steps": [{"op": "get"}, {"op": "get"}, dict(RATIO)]}
+    assert plan_entry.share_scale("비율로 보면 몇 배야?", plan) == []
+    kept = {"op": "combine", "a": 0, "b": 1, "how": "ratio", "scale": 1}
+    plan = {"steps": [{"op": "get"}, {"op": "get"}, kept,
+                      {"op": "filter", "of": 2, "cond": {"ge": 1.5}}]}  # fmt: skip
+    assert plan_entry.share_scale("비율이 1.5 이상인 시도는?", plan) == []
+    assert kept["scale"] == 1
 
 
 def test_filtered_ratio_keeps_scale():
