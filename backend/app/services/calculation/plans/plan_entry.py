@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.services.calculation import composite
 from app.services.calculation.plans import plan_handoff, plan_intake, plan_maker
 from app.services.retrieval import table_guide
 from app.services.statistics import indicators
+
+TIMES = re.compile(r"몇\s*배")
 
 
 async def plan_question(
@@ -50,6 +53,8 @@ async def plan_question(
     if plan is not None:
         record["route"] = "plan"
         _pin_regions(plan, parsed)
+        if fixed := times_scale(question, plan):
+            record.setdefault("fixed", []).extend(fixed)
     elif len(targets) == 1 and len(parsed.get("regions") or []) <= 1:
         record["route"] = "single"
         plan = plan_intake.single_plan({"targets": targets, "parsed": parsed})
@@ -88,3 +93,27 @@ def _pin_regions(plan: dict, parsed: dict) -> None:
     for s in steps:
         if s.get("op") == "get" and s.get("regions", "all") == "all":
             s["regions"] = list(asked)
+
+
+def times_scale(question: str, plan: dict) -> list[str]:
+    """'몇 배'를 물은 비율은 배율 그대로 낸다 (scale 100 → 1).
+
+    연산 LLM 의 규칙은 '비율이면 scale 100'뿐이라 '출생아 수는 사망자 수의 몇 배'에도 100 을 붙여
+    1.2배가 120 으로 나온다. 그 비율로 지역을 거르는 단계가 있으면 거르는 기준값도 같은 배율로 적혀
+    있으므로 건드리지 않는다.
+
+    Returns:
+        고친 내용 목록.
+    """
+    if not TIMES.search(question):
+        return []
+    steps = plan.get("steps") or []
+    filtered = {s.get("of") for s in steps if s.get("op") == "filter"}
+    fixed = []
+    for i, s in enumerate(steps):
+        if s.get("op") != "combine" or s.get("how") != "ratio" or i in filtered:
+            continue
+        if float(s.get("scale") or 1) != 1:
+            fixed.append(f"step {i}: scale {s['scale']} → 1 ('몇 배')")
+            s["scale"] = 1
+    return fixed
