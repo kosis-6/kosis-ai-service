@@ -187,6 +187,8 @@ def build(result: dict | None) -> dict | None:
         chart = chart_series._pairs(result)
     elif result.get("split") and result.get("split_by") == "indicator":
         chart = chart_series._scatter(result) or chart_breakdowns._indicators(result)
+    elif result.get("split") and result.get("split_by") == "age":
+        chart = chart_breakdowns._age_split(result)
     elif result.get("split"):
         chart = (
             chart_series._lines(result)

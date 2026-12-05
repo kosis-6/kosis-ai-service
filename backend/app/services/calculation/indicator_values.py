@@ -128,7 +128,8 @@ def _with_this_year(ind, region, sex, ages, end):
 def _compute_population(q, ind, kind, regions, year, sex, ages, hi):
     if ages and len(ages) > 1:
         return combined_values._combine(
-            [_compute_population(q, ind, kind, regions, year, sex, [a], hi) for a in ages]
+            [_compute_population(q, ind, kind, regions, year, sex, [a], hi) for a in ages],
+            by="age",
         )
     if kind == "composition":
         result = _compute_population(q, ind, "value", regions, year, sex, ages, hi)
@@ -218,7 +219,7 @@ def _compute_lookup(q, sp, kind, regions, year, sex, ages):
         kind = "trend" if y0 and y1 and y0 != y1 and not q.get("months") else "value"
     if ages and len(ages) > 1:
         parts = [_compute_lookup(q, sp, kind, regions, year, sex, [a]) for a in ages]
-        return combined_values._combine(parts)
+        return combined_values._combine(parts, by="age")
     monthly_sex = sex
     if not any(s.get("by_sex") for s in sp["sources"]):
         sex = "계"

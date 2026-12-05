@@ -289,7 +289,7 @@ def _age_label(age: tuple) -> str:
     return f"{lo}세 이상" if hi is None else f"{lo}~{hi}세"
 
 
-def _bind_item(item, dims, skip, hits, titles, age, age_dim, out) -> binding.Bound | None | bool:
+def _bind_item(item, dims, skip, hits, titles, ages, age_dim, out) -> binding.Bound | None | bool:
     key = search.norm(item)
     words = _words(item) or ([key] if len(key) >= 2 else [])
     for b in out.bound:
@@ -329,9 +329,9 @@ def _bind_item(item, dims, skip, hits, titles, age, age_dim, out) -> binding.Bou
                 "item", item, "value", d.no, same, [d.codes[same[0]]], note="낱말 줄기"
             )
     if (span := _age_span(item)) is not None:
-        if age is not None and _within(span, age):
+        if any(_within(span, age) for age in ages):
             return False
-        if age is None and age_dim is not None:
+        if not ages and age_dim is not None:
             return binding.Bound("item", item, "age_range", age_dim.no, note=binding.MISSED_AGE)
         if span == _age_span(titles[0]):
             return binding.Bound("item", item, "table", note="표 이름의 연령 범위")

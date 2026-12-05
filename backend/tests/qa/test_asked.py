@@ -813,3 +813,20 @@ def test_gap_takes_a_non_boolean_verdict_as_no_verdict(monkeypatch):
     _meaning(monkeypatch, [{"answered": "false", "why": ""}])
     need = asyncio.run(asked.gap("q", {}, MOVED_IN_ANSWER))
     assert need["missing"] == ["이사 온 사람"] and "same" not in need
+
+
+def test_age_band_split_answers_each_band(monkeypatch) -> None:
+    """연령대마다 나눈 답은 연령대마다 물은 대상 하나에 답한 것이다."""
+    split = {
+        "status": "ok",
+        "split_by": "age",
+        "split": [
+            {"status": "ok", "indicator": "10대 인구", "value": 45592},
+            {"status": "ok", "indicator": "20대 인구", "value": 43836},
+        ],
+    }
+    assert [p["indicator"] for p in asked.answered(split)] == ["10대 인구", "20대 인구"]
+    teens = {"span": "10대 인구", "search": "양천구 10대 인구", "scope": "in"}
+    twenties = {"span": "20대 인구", "search": "양천구 20대 인구", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(teens, twenties)))
+    assert asyncio.run(asked.gap("q", {}, split))["missing"] == []

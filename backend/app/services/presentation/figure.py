@@ -266,7 +266,7 @@ def figures_of(result: dict | None, parsed: dict | None = None) -> list[dict] | 
         return [single]
     if r.get("status") != "ok" or not r.get("split") or r.get("joined"):
         return None
-    if r.get("split_by") not in (None, "indicator"):
+    if r.get("split_by") not in (None, "indicator", "age"):
         return None
     figs = [figure_of(p, parsed) for p in r["split"]]
     if len(figs) < 2 or any(f is None for f in figs):

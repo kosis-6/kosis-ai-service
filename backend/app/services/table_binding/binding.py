@@ -147,8 +147,8 @@ def bind(
             out.bound.append(Bound(d.name, name, "default", no, [code], [name], note="LLM 칸 대신"))
             continue
         out.bound.append(Bound("forced", d.codes[code], "forced", no, [code], [d.codes[code]]))
-    ages = parsed.get("ages") or []
-    age = tuple(ages[0]) if ages else None
+    ages = [tuple(a) for a in parsed.get("ages") or []]
+    age = ages[0] if ages else None
 
     if sex in ("남", "여") and not (sex_dim is not None and sex_dim.no in forced):
         if sex_dim is not None:
@@ -161,28 +161,8 @@ def bind(
         else:
             out.unbound.append(Unbound("sex", sex, "표에 성별 구분이 없음"))
 
-    if age:
-        label = binding_items._age_label(age)
-        if age_dim is not None:
-            out.bound.append(Bound("age", label, "age_range", age_dim.no, note=age_dim.name))
-        elif parsed.get("age_group"):
-            out.skipped.append(f"age {label} (지표 이름의 일부로 봄)")
-        elif cells := binding_items._age_cells(age, dims, region_dim):
-            no, codes = cells
-            d = by_no[no]
-            if forced.get(no) in codes:
-                code = forced[no]
-                out.bound.append(Bound("age", label, "forced", no, [code], [d.codes[code]]))
-            elif len(codes) == 1:
-                out.bound.append(Bound("age", label, "value", no, codes, [d.codes[codes[0]]]))
-            else:
-                names = ", ".join(d.codes[c] for c in codes)
-                why = f"그 연령이 든 칸이 여럿 ({names})"
-                out.unbound.append(_askable("age", label, why, d, codes, said=True))
-        elif binding_items._age_span(info.get("tbl_nm") or "") == age:
-            out.bound.append(Bound("age", label, "table", note="표 이름의 연령 범위"))
-        else:
-            out.unbound.append(Unbound("age", label, "표에 연령 구분이 없음"))
+    for asked_age in ages:
+        _bind_age(asked_age, parsed, dims, region_dim, age_dim, forced, info, out)
 
     skip = {region_dim} | ({age_dim.no} if age_dim else set())
     hits = di._text_hits(question, dims, skip)
@@ -214,7 +194,7 @@ def bind(
             group.value += f" · {item}"
 
     for item in items:
-        if b := binding_items._bind_item(item, dims, skip, hits, titles, age, age_dim, out):
+        if b := binding_items._bind_item(item, dims, skip, hits, titles, ages, age_dim, out):
             out.bound.append(b)
             used |= {(b.dim, c) for c in b.codes if b.dim is not None}
         elif b is None:
@@ -288,6 +268,34 @@ def bind(
             _bind_default(d, couple, age, out)
     binding_items._bind_topic(slots, parsed, sex, sex_dim, out)
     return out
+
+
+def _bind_age(age, parsed, dims, region_dim, age_dim, forced, info, out) -> None:
+    """질문 이해가 읽은 연령 구간 하나를 표의 연령 분류 · 칸 · 표 이름에 맞춘다.
+
+    '10대 20대 30대'처럼 구간을 여럿 물으면 구간마다 따로 부른다.
+    """
+    label = binding_items._age_label(age)
+    if age_dim is not None:
+        out.bound.append(Bound("age", label, "age_range", age_dim.no, note=age_dim.name))
+    elif parsed.get("age_group"):
+        out.skipped.append(f"age {label} (지표 이름의 일부로 봄)")
+    elif cells := binding_items._age_cells(age, dims, region_dim):
+        no, codes = cells
+        d = next(x for x in dims if x.no == no)
+        if forced.get(no) in codes:
+            code = forced[no]
+            out.bound.append(Bound("age", label, "forced", no, [code], [d.codes[code]]))
+        elif len(codes) == 1:
+            out.bound.append(Bound("age", label, "value", no, codes, [d.codes[codes[0]]]))
+        else:
+            names = ", ".join(d.codes[c] for c in codes)
+            why = f"그 연령이 든 칸이 여럿 ({names})"
+            out.unbound.append(_askable("age", label, why, d, codes, said=True))
+    elif binding_items._age_span(info.get("tbl_nm") or "") == age:
+        out.bound.append(Bound("age", label, "table", note="표 이름의 연령 범위"))
+    else:
+        out.unbound.append(Unbound("age", label, "표에 연령 구분이 없음"))
 
 
 def _bind_region(parsed, cond, region_dim, name_n, out) -> None:
