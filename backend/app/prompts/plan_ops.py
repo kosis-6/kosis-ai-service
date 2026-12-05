@@ -26,6 +26,14 @@ REGION_EXAMPLES = """질문: 2024년 부산과 대구의 출생아 수 차이는
  {"op":"combine","a":0,"b":1,"how":"diff","why":"부산 − 대구"}],
  "answer": {"step": 2, "with": [0, 1]}}
 
+질문: 서울과 부산 중 합계출산율이 더 높은 곳은? (지표 0 합계출산율)
+{"steps": [
+ {"op":"get","indicator":0,"regions":["서울"],"years":["latest"],"why":"서울 합계출산율"},
+ {"op":"get","indicator":0,"regions":["부산"],"years":["latest"],"why":"부산 합계출산율"},
+ {"op":"combine","a":0,"b":1,"how":"which_larger","why":"어느 쪽이 더 높은지"}],
+ "answer": {"step": 2, "with": [0, 1]}}
+얼마나 차이 나는지가 아니라 어느 쪽이 더 큰지 · 높은지 · 많은지를 물으면 which_larger 다.
+
 질문: 2024년 부산 출생아 수는? (지표 0 출생아 수)
 {"steps": [
  {"op":"get","indicator":0,"regions":["부산"],"years":["2024"],"why":"부산 출생아 수"}],
