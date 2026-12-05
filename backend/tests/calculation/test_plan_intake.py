@@ -81,3 +81,29 @@ def test_indicator_outside_dictionary():
 def test_missing_conditions_pass_through():
     out = plan_intake.from_a({**a(), "missing_conditions": ["region"]})
     assert out["missing"] == ["region"]
+
+
+def plan_of(**conditions):
+    return plan_intake.single_plan(plan_intake.from_a(a(**conditions)))
+
+
+def test_single_plan_is_one_get_step():
+    assert plan_of(region="부산", year=2024) == {
+        "steps": [{"op": "get", "indicator": 0, "regions": ["부산"], "years": ["2024"]}],
+        "answer": {"step": 0},
+    }
+
+
+def test_single_plan_defaults_to_all_regions_and_latest():
+    step = plan_of()["steps"][0]
+    assert (step["regions"], step["years"]) == ("all", ["latest"])
+
+
+def test_single_plan_year_range_and_sex():
+    step = plan_of(year={"from": 2020, "to": 2022}, sex="여자")["steps"][0]
+    assert step["years"] == ["2020", "2021", "2022"]
+    assert step["sex"] == "여"
+
+
+def test_single_plan_needs_indicator():
+    assert plan_intake.single_plan({"targets": [], "parsed": {}}) is None
