@@ -18,7 +18,8 @@ def bind_plan(plan: dict, targets: list[dict], parsed: dict) -> tuple[dict, list
     """계획의 get 단계마다 쓸 사전 표와 칸을 채운다.
 
     지표 번호만 적힌 get 단계에 table · item · filters · age_codes 를 더한다. latest · 구간으로
-    적힌 해는 실제 해로 풀어 resolved_years 에 담는다. 사전으로 안 되는
+    적힌 해는 실제 해로 풀어 resolved_years 에 담는다. 인구 지표(총인구 · 고령인구 비율 등)는
+    칸 하나가 아니라 기존 인구 계산으로 내므로 population 에 지표 이름을 담는다. 사전으로 안 되는
     단계는 표를 채우지 않고 bind 에 검색으로 넘기는 까닭을 남긴다. 원래 키는 그대로 두므로 지금
     실행 경로도 그대로 돈다.
 
@@ -43,10 +44,12 @@ def bind_plan(plan: dict, targets: list[dict], parsed: dict) -> tuple[dict, list
             s["unit"] = unit
         if r.spans:
             s["bind"]["spans"] = r.spans
+        if years and (r.table or r.route == "dict_population"):
+            s["resolved_years"] = years
+        if r.route == "dict_population":
+            s["population"] = target.get("dict")
         if r.table:
             s.update(table=r.table, item=r.item)
-            if years:
-                s["resolved_years"] = years
             if filters := (r.source or {}).get("filters"):
                 s["filters"] = dict(filters)
             if r.age_codes:
@@ -138,9 +141,12 @@ def _bind_step(
     latest = None
     if any(y.startswith("latest") for y in years):
         first = lookup_precheck.precheck(name, names, None, None, **kw)
-        if first.year is None:
+        if first.route == "dict_population":
+            latest = indicators.latest_year(names, kw["sex"])
+        elif first.year is None:
             return first, None
-        latest = first.year
+        else:
+            latest = first.year
     ints = [_year(y, latest) for y in years]
     return lookup_precheck.precheck(name, names, min(ints), max(ints), **kw), ints
 

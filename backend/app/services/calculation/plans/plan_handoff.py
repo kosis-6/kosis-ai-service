@@ -13,7 +13,9 @@ REF_KEYS = ("of", "a", "b", "numerator", "denominator")
 def to_handoff(result: dict, parsed: dict) -> dict:
     """make_plan 의 결과를 계산 단계와 맞춘 전달 형식으로 바꾼다.
 
-    get 은 lookup(table_id · item_id · filters)으로, 단계 번호는 id 로 바꾼다. 사전 비율 지표처럼
+    get 은 lookup(table_id · item_id · filters)으로, 단계 번호는 id 로 바꾼다. 인구 지표는 표의
+    칸 하나로 나타낼 수 없어 population(indicator: 지표 이름)으로 넘기고, 계산 단계가 기존 인구
+    계산(indicators.value 등)으로 낸다. 사전 비율 지표처럼
     두 칸을 나눠 내는 조회는 분자 · 분모 lookup 둘과 ratio 단계로 푼다. 모든 조회가 같은 지역 ·
     연도면 common 에 한 번만 적고, 다르면 조회마다 적는다.
 
@@ -93,6 +95,9 @@ def _lookups(i: int, s: dict) -> list[dict]:
         where["regions"] = [official(n) for n in where["regions"]]
     if s.get("sex") and s["sex"] != "계":
         where["sex"] = s["sex"]
+    if s.get("population"):
+        return [{"id": _id(i), "op": "population", "indicator": s["population"],
+                 **{k: v for k, v in base.items() if k != "op"}, **where}]  # fmt: skip
     if not s.get("table"):
         route = (s.get("bind") or {}).get("route")
         return [{"id": _id(i), **base, "table_id": None, "path": route, **where}]
@@ -156,7 +161,7 @@ def _refs_in(v: Any) -> Any:
 
 def _common(steps: list[dict], parsed: dict) -> dict:
     """모든 조회가 같은 지역 · 연도 · 단위면 common 으로 올리고 조회에서는 지운다."""
-    lookups = [s for s in steps if s["op"] == "lookup"]
+    lookups = [s for s in steps if s["op"] in ("lookup", "population")]
     common: dict[str, Any] = {}
     regions = {_key(s.get("regions")) for s in lookups}
     if len(regions) == 1 and isinstance(lookups[0].get("regions"), list):
