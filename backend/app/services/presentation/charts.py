@@ -179,6 +179,8 @@ def omission_reason(result: dict | None) -> str | None:
 
 
 def build(result: dict | None) -> dict | None:
+    if result and result.get("trend_chart_data"):
+        result = result["trend_chart_data"]
     if not result or result.get("status") != "ok":
         return None
     if result.get("split") and result.get("split_by") == "pair":

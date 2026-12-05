@@ -10,6 +10,9 @@ from app.services.calculation.plans import (
     plan_ops,
     plan_search_binding,
 )
+from app.services.calculation.plans.plan_operations import change
+from app.services.calculation.plans.plan_validation import Table
+from app.services.presentation import charts, wording
 from app.services.statistics import indicators, lookup
 from app.services.table_binding.dynamic import dynamic_schema
 
@@ -219,3 +222,107 @@ def test_rank_plan_with_latest_cannot_bypass_resolved_year(monkeypatch):
     monkeypatch.setattr(plan_entry, "plan_question", plan)
     result = asyncio.run(bound_answer.answer("2023년 출생아 수 순위", {"year": 2023}, {}, {}))
     assert result["result"]["plan_reason"] == "period_unsupported"
+
+
+def divorces(rows: dict, unit: str = "건") -> Table:
+    return Table(rows, indicator="이혼 건수", unit=unit, label="이혼 건수")
+
+
+def base_result() -> dict:
+    return {"status": "ok", "kind": "composite", "region": "서울", "value": 1, "notes": []}
+
+
+def test_years_of_one_region_become_a_trend_with_a_chart():
+    out = divorces({"서울": {"2021": 100, "2022": 80, "2023": 90}})
+    result = base_result()
+    assert bound_answer.as_trend(result, out, [{"op": "get"}], 0, [out], "계")
+    assert result["series"] == [
+        {"year": 2021, "value": 100},
+        {"year": 2022, "value": 80, "diff_from_prev": -20, "rate_from_prev": -20.0},
+        {"year": 2023, "value": 90, "diff_from_prev": 10, "rate_from_prev": 12.5},
+    ]
+    assert {k: result["change"][k] for k in ("from_year", "to_year", "diff", "rate")} == {
+        "from_year": 2021, "to_year": 2023, "diff": -10, "rate": -10.0,
+    }  # fmt: skip
+    assert (result["kind"], result["sex"], "value" in result) == ("count", "계", False)
+    assert charts.build(result)["type"] == "line"
+
+
+@pytest.mark.parametrize(
+    ("how", "value", "unit"), [("diff", -30, "건"), ("rate", -30, "%"), ("ratio", 0.7, "배")]
+)
+def test_change_of_two_years_keeps_its_calculation_and_chart(how, value, unit):
+    read = divorces({"서울": {"2018": 120, "2019": 100, "2025": 70}})
+    out = change(read, "2019", "2025", how)
+    steps = [{"op": "get", "sex": "여"}, {"op": "change", "of": 0, "how": how}]
+    result = {**base_result(), "value": out.single("서울"), "unit": out.unit}
+    assert bound_answer.as_trend(result, out, steps, 1, [read, out], "계")
+    assert (result["value"], result["unit"]) == (value, unit)
+    assert [p["year"] for p in result["trend_chart_data"]["series"]] == [2019, 2025]
+    assert result["trend_chart_data"]["sex"] == "여"
+    assert charts.build(result)["type"] == "line"
+
+
+def test_share_trend_uses_point_difference():
+    out = divorces({"서울": {"2020": 10.5, "2023": 12.0}}, unit="%")
+    result = base_result()
+    assert bound_answer.as_trend(result, out, [{"op": "get"}], 0, [out], "계")
+    assert result["kind"] == "ratio"
+    assert result["change"]["diff_unit"] == "%p"
+    assert "rate" not in result["change"]
+
+
+def test_several_regions_have_separate_series():
+    regions = divorces({"서울": {"2021": 1, "2022": 2}, "부산": {"2021": 3, "2022": 4}})
+    result = base_result() | {
+        "ranking": [{"region": "부산"}],
+        "source": "KOSIS 표",
+        "basis": "연간 기준",
+        "tbl_id": "DT_TEST",
+    }
+    assert bound_answer.as_trend(result, regions, [{"op": "get"}], 0, [regions], "계")
+    assert result["split_by"] == "region"
+    assert "ranking" not in result
+    assert charts.build(result)["series"] == ["서울", "부산"]
+    assert wording.sources(result)[0]["tbl_id"] == "DT_TEST"
+
+
+def test_one_year_does_not_become_a_series():
+    one_year = divorces({"서울": {"2023": 5}})
+    result = base_result()
+    assert not bound_answer.as_trend(result, one_year, [{"op": "get"}], 0, [one_year], "계")
+    assert "series" not in result
+
+
+def test_spans_years():
+    assert bound_answer.spans_years(divorces({"서울": {"2021": 1, "2022": 2}}))
+    assert bound_answer.spans_years(divorces({"서울": {"2019→2025": -3}}))
+    assert not bound_answer.spans_years(divorces({"서울": {"2019": 1}}))
+
+
+def test_trend_question_answered_with_one_year_stops(monkeypatch):
+    async def plan(*args):
+        return {
+            "status": "ok",
+            "answer_step": "s0",
+            "steps": [{"id": "s0", "op": "lookup", "table_id": "DT_TEST", "item_id": "D",
+                       "years": ["2019"]}],
+            "common": {"region": "서울"},
+        }  # fmt: skip
+
+    def value(spec, region, year, sex, ages):
+        return {"status": "ok", "region": region, "year": year, "unit": "건", "value": 6864}
+
+    dims = [
+        dynamic_schema.Dim(0, "항목", {"D": "이혼"}),
+        dynamic_schema.Dim(1, "지역", {"11": "서울"}),
+    ]
+    monkeypatch.setattr(plan_entry, "plan_question", plan)
+    monkeypatch.setattr(dynamic_schema, "schema", lambda tid: (dims, 1, "시도"))
+    monkeypatch.setattr(dynamic_schema, "_unit", lambda *args: ("건", True))
+    monkeypatch.setattr(bound_lookup, "_selected_units", lambda *args: {"건"})
+    monkeypatch.setattr(lookup, "value", value)
+    parsed = {"type": "trend", "start_year": 2019, "regions": ["서울"]}
+    result = asyncio.run(bound_answer.answer("2019년 대비 최근 이혼 건수 증감", parsed, {}, {}))
+    assert result["status"] == "missing_data"
+    assert result["result"]["plan_reason"] == "plan_failed"

@@ -3,11 +3,12 @@ from __future__ import annotations
 from typing import Any
 
 from app.services import qa
-from app.services.calculation import composite, plan_exec
+from app.services.calculation import analysis, composite, plan_exec
 from app.services.calculation.plans import composite_result, plan_entry, plan_ops
 from app.services.calculation.plans.bound_lookup import BoundLookup
-from app.services.calculation.plans.plan_validation import PlanError
+from app.services.calculation.plans.plan_validation import PlanError, Table
 from app.services.observability import flow, progress
+from app.services.table_binding.dynamic import dynamic_schema
 
 COMBINE = {"ratio", "sum", "diff", "which_larger"}
 REGIONAL = {"rank", "filter", "parent", "pick"}
@@ -109,6 +110,99 @@ def execution_plan(handoff: dict, parsed: dict) -> tuple[dict, list[dict]]:
     }, reads
 
 
+def spans_years(out: Table) -> bool:
+    """답 단계가 두 해 이상을 담았는지 (여러 해 값이거나 두 해를 견준 변화).
+
+    질문 해석(A)이 기간의 흐름(trend)으로 본 질문에 계획이 한 해 값만 내면, 틀린 답을 내지 않고
+    멈추는 데 쓴다. 계획을 못 짜 조회 한 번으로 넘어간 경우가 여기에 걸린다.
+    """
+    periods = out.periods()
+    return len(periods) > 1 or any("→" in str(p) for p in periods)
+
+
+def value_kind(unit: str) -> str:
+    """단위로 본 값의 종류 (기존 추이 답과 같은 count · ratio · value)."""
+    if unit == "%":
+        return "ratio"
+    return "count" if unit in dynamic_schema.COUNT_UNITS else "value"
+
+
+def as_trend(
+    result: dict, out: Table, steps: list[dict], at: int, tables: list[Table], sex: str
+) -> bool:
+    """계산기가 낸 값은 보존하고, 지역별 시계열을 답변이나 차트에 연결한다."""
+    last = steps[at]
+    is_change = last["op"] == "change"
+    source = tables[last["of"]] if is_change else out
+    read = steps[last["of"]] if is_change else last
+    if not is_change and last["op"] not in ("get", "combine"):
+        return False
+    span = out.periods()[0] if is_change and out.periods() else ""
+    ends = [int(p) for p in span.split("→") if p.isdigit()]
+    unit = source.unit or ""
+    parts = []
+    for region, points in source.rows.items():
+        years = sorted(int(p) for p, v in points.items() if p.isdigit() and v is not None)
+        if len(ends) == 2:
+            years = [y for y in years if min(ends) <= y <= max(ends)]
+        if len(years) < 2:
+            return False
+        part = _trend_part(source, region, years, points, read.get("sex") or sex)
+        for key in ("source", "basis", "tbl_id", "url", "extra_sources"):
+            if key in result:
+                part[key] = result[key]
+        parts.append(part)
+    if not parts:
+        return False
+    series_result = (
+        parts[0]
+        if len(parts) == 1
+        else {
+            "status": "ok",
+            "split_by": "region",
+            "split": parts,
+            "indicator": source.label or source.indicator or "",
+            "unit": unit,
+        }
+    )
+    if is_change:
+        result["trend_chart_data"] = series_result
+    else:
+        for key in ("value", "ranking", "values", "order", "total_regions"):
+            result.pop(key, None)
+        result.update(series_result, year=None, as_of=None)
+    return True
+
+
+def _trend_part(source: Table, region: str, years: list[int], points: dict, sex: str) -> dict:
+    series = [{"year": year, "value": points[str(year)]} for year in years]
+    unit = source.unit or ""
+    kind = value_kind(unit)
+    first, end = series[0]["value"], series[-1]["value"]
+    diff = round(analysis.change(first, end), 3)
+    change: dict[str, Any] = {
+        "from_year": years[0],
+        "to_year": years[-1],
+        "diff": int(diff) if kind == "count" and float(diff).is_integer() else diff,
+        "diff_unit": "%p" if kind == "ratio" else unit,
+    }
+    if kind != "ratio" and first:
+        change.update(rate=round(analysis.growth_rate(first, end), 2), rate_unit="%")
+    result = {
+        "status": "ok",
+        "region": region,
+        "indicator": source.label or source.indicator or "",
+        "series": series,
+        "change": change,
+        "kind": kind,
+        "unit": unit,
+        "sex": sex,
+    }
+    qa._add_yearly_change(result)
+    qa._add_trend_facts(result)
+    return result
+
+
 def _unavailable(parsed: dict, trace: dict, reason: str, message: str, *, partial=False) -> dict:
     status = "partial_match" if partial else "missing_data"
     flow.add("표·칸 계산 계획", reason, message)
@@ -140,7 +234,8 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict:
     try:
         plan, reads = execution_plan(handoff, parsed)
         steps = plan["steps"]
-        if problems := plan_ops.missing_years(question, steps, parsed):
+        at = plan["answer"]["step"]
+        if problems := plan_ops.missing_years(question, steps, parsed, at, resolved=True):
             raise PlanError("period_unsupported", None, problems[0])
         if parsed.get("type") == "rank" and not any(s["op"] == "rank" for s in steps):
             raise PlanError("plan_failed", None, "요청한 순위를 계산하는 단계가 없습니다.")
@@ -159,27 +254,59 @@ async def answer(question: str, parsed: dict, found: dict, trace: dict) -> dict:
         out, all_tables = await plan_exec.run(
             plan, read, trace, up=composite_result.up_region, strict_combine=True
         )
+        if parsed.get("type") == "trend" and not spans_years(out):
+            raise PlanError("plan_failed", None, "질문이 물은 기간의 흐름을 계산하지 않았습니다.")
         if all(s["op"] in ("get", "rank") for s in steps):
             share = plan_entry.SHARE.search(question) and not plan_entry.TIMES.search(question)
             if share and out.unit != "%":
                 raise PlanError(
                     "plan_failed", None, "요청한 비율을 계산할 수 있는 칸을 찾지 못했습니다."
                 )
+
+        last_step = steps[at]
+        if last_step["op"] in ("get", "change", "rank"):
+            expected = plan_ops.anchor_years(question, parsed)
+            recent = (
+                (parsed.get("asked") or {}).get("recent") if parsed.get("type") == "trend" else None
+            )
+            for row in out.rows.values():
+                years = {
+                    int(p)
+                    for period, value in row.items()
+                    if value is not None
+                    for p in period.split("→")
+                    if p.isdigit()
+                }
+                if expected and not expected <= years:
+                    raise PlanError(
+                        "period_unsupported", at, "계산 결과에 요청한 연도가 빠졌습니다."
+                    )
+                if isinstance(recent, int) and recent > 1 and years:
+                    last_year = max(years)
+                    wanted = {last_year - recent + 1, last_year}
+                    if last_step["op"] != "change":
+                        wanted = set(range(last_year - recent + 1, last_year + 1))
+                    if not wanted <= years:
+                        raise PlanError(
+                            "period_unsupported", at, "결과가 요청한 최근 기간을 채우지 못했습니다."
+                        )
+
+        level = parsed.get("level") or "시도"
+        result = composite_result._result(out, read, level)
+        sex = parsed.get("sex") or "계"
+        made_trend = as_trend(result, out, steps, at, all_tables, sex)
+        if (
+            parsed.get("type") == "trend"
+            and last_step["op"] in ("get", "combine")
+            and not made_trend
+        ):
+            raise PlanError("plan_failed", at, "지역별 추이를 표시할 연도별 값이 부족합니다.")
     except PlanError as e:
         trace["bound_execution_error"] = {"step": e.step, "code": e.code, "reason": e.why}
         return _unavailable(parsed, trace, e.code, e.why)
 
-    at = plan["answer"]["step"]
-    last_step = plan["steps"][at]
-    level = parsed.get("level") or "시도"
-    result = composite_result._result(out, read, level)
-    if last_step["op"] == "get" and len(out.rows) == 1:
-        if len(out.periods()) > 1:
-            points = next(iter(out.rows.values()))
-            result["series"] = [{"year": int(p), "value": points[p]} for p in sorted(points)]
-            qa._add_yearly_change(result)
-            qa._add_trend_facts(result)
-        elif cell := out.meta.get("source_cell"):
+    if not made_trend and last_step["op"] == "get":
+        if len(out.rows) == 1 and (cell := out.meta.get("source_cell")):
             result["source_cell"] = cell
     if last_step.get("how") == "ratio" and len(out.rows) == 1 and len(out.periods()) == 1:
         operands = []
