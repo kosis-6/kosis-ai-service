@@ -533,15 +533,24 @@ class Talk:
             result = {"status": "out_of_range"}
         elif parsed.get("type") == "trend":
             years = range(parsed["start_year"], parsed["end_year"] + 1)
-            result = {"status": "ok", "series": [{"year": y, "value": y - 2000} for y in years]}
-            result.update(indicator=parsed["indicator"], region=regions[0], unit="명")
             first, last = years[0], years[-1]
-            result["change"] = {
-                "from_year": first,
-                "to_year": last,
-                "diff": last - first,
-                "diff_unit": "명",
-            }
+            parts = [
+                {
+                    "status": "ok",
+                    "series": [{"year": y, "value": y - 2000} for y in years],
+                    "indicator": parsed["indicator"],
+                    "region": region,
+                    "unit": "명",
+                    "change": {
+                        "from_year": first,
+                        "to_year": last,
+                        "diff": last - first,
+                        "diff_unit": "명",
+                    },
+                }
+                for region in regions or [None]
+            ]
+            result = parts[0] if len(parts) == 1 else {"status": "ok", "split": parts}
         else:
             result = {"status": "ok", "value": 1}
         text = f"{parsed.get('type')} {regions} {ask_conditions.period_text(parsed)}"

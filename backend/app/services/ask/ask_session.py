@@ -11,7 +11,7 @@ from uuid import uuid4
 from app.agent import report_offer, report_router
 from app.core.config import get_settings as get_settings
 from app.services import qa as qa
-from app.services.ask import ask_session, chart_views
+from app.services.ask import ask_session, asked_gap, chart_views
 from app.services.ask import conditions as ask_conditions
 from app.services.ask import conversations as conversations
 from app.services.ask import rephrase as rephrase
@@ -25,7 +25,7 @@ from app.services.llm.hcx_client import RATE_LIMIT_CODE, HcxError
 from app.services.memory_cache import MemoryCache
 from app.services.observability import flow, progress
 from app.services.presentation import charts as charts
-from app.services.presentation import display
+from app.services.presentation import display, llm_wording
 from app.services.qa import understand_merged
 from app.services.reporting import reports as reports
 from app.services.retrieval import search as search
@@ -119,7 +119,7 @@ SHAPED_KINDS = (turn_request_kinds.NEW, turn_request_kinds.CHANGE)
 UNCOMPUTED = ("tables", "partial_match", "no_joint_table")
 
 
-AFTER_ANSWER_STAGES = ("refusal_reason", "report_agent", "report_write")
+AFTER_ANSWER_STAGES = ("answer_wording", "refusal_reason", "report_agent", "report_write")
 
 
 async def handle(
@@ -185,6 +185,7 @@ async def handle(
         qa.finish_understand_cache(res, None)
         await dynamic_indicator.finish_plan_cache(res, None)
         res.pop(turn_answer.READ_AS, None)
+        await llm_wording.rewrite(res, meant)
         if res.get("status") in UNCOMPUTED:
             computing = [c for c in calls if c.get("stage") not in AFTER_ANSWER_STAGES]
             if limited := llm_calls.last_rate_limit(computing):
@@ -206,6 +207,9 @@ async def handle(
             word = "남자" if res["parsed"]["sex"] == "남" else "여자"
             told = f"이 지표는 성별로 나뉜 자료가 없어 {word}만 보지 못하고 전체 값으로 답했습니다."
             notice = " ".join(filter(None, [notice, told]))
+        if gap := await asyncio.to_thread(asked_gap.gaps, res, asked, sources or {}, notice):
+            res.setdefault("trace", {})["asked_gap"] = gap
+            notice = " ".join(filter(None, [notice, *gap]))
         if not res.get("chart") and (reason := charts.omission_reason(res.get("result"))):
             notice = " ".join(filter(None, [notice, reason]))
         if expired:
