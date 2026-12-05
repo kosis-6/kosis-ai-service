@@ -211,6 +211,8 @@ async def run(
     get: plan_validation.Getter,
     trace: dict | None = None,
     up: plan_validation.Up | None = None,
+    *,
+    strict_combine: bool = False,
 ) -> tuple[plan_validation.Table, list[plan_validation.Table]]:
     """계획의 단계를 순서대로 실행한다.
 
@@ -224,15 +226,24 @@ async def run(
         PlanError: 단계가 값을 내지 못한 경우. 단계 번호를 담는다.
     """
     try:
-        return await _run(plan, get, trace, up=up)
+        return await _run(plan, get, trace, up=up, strict_combine=strict_combine)
     except _Realign as r:
         steps = [dict(x) for x in plan.get("steps") or []]
         for g in r.gets:
             steps[g]["years"] = _pin_years(list(steps[g]["years"]), r.year)
         aligned = {"step": r.step, "year": r.year, "latest": r.latest}
         try:
-            return await _run({**plan, "steps": steps}, get, trace, aligned=aligned, up=up)
+            return await _run(
+                {**plan, "steps": steps},
+                get,
+                trace,
+                aligned=aligned,
+                up=up,
+                strict_combine=strict_combine,
+            )
         except plan_validation.PlanError:
+            if strict_combine:
+                raise
             return await _run(plan, get, trace, mixed={"step": r.step, "latest": r.latest}, up=up)
 
 
@@ -243,6 +254,7 @@ async def _run(
     aligned: dict | None = None,
     mixed: dict | None = None,
     up: plan_validation.Up | None = None,
+    strict_combine: bool = False,
 ) -> tuple[plan_validation.Table, list[plan_validation.Table]]:
     steps = plan.get("steps") or []
     problems = plan_validation.validate(steps, len(plan.get("indicators") or []))
@@ -282,6 +294,8 @@ async def _run(
             elif op == "combine":
                 a, b = results[s["a"]], results[s["b"]]
                 _check_times(steps, i, a, b, bool(aligned or mixed))
+                if strict_combine:
+                    _compare_conditions(a, b, s)
                 t = plan_operations.combine(
                     a, b, s["how"], float(s.get("scale") or 1), rhs_factor=s.get("rhs_factor")
                 )
@@ -330,6 +344,22 @@ async def _run(
     if not (isinstance(k, int) and 0 <= k < len(results)):
         raise plan_validation.PlanError("bad_plan", None, f"answer.step {k!r} 가 없음")
     return results[k], results
+
+
+def _compare_conditions(a: plan_validation.Table, b: plan_validation.Table, step: dict) -> None:
+    how = step["how"]
+    if a.periods() != b.periods():
+        raise plan_validation.PlanError(
+            "period_unsupported", None, "연산에 쓰인 자료의 기간이 다릅니다."
+        )
+    if (how != "ratio" or step.get("scale") == 100) and (not a.unit or a.unit != b.unit):
+        raise plan_validation.PlanError(
+            "unit_mismatch", None, "연산에 쓰인 자료의 단위가 일치하지 않습니다."
+        )
+    if how == "ratio" and all(v == 0 for row in b.rows.values() for v in row.values()):
+        raise plan_validation.PlanError(
+            "zero_denominator", None, "분모가 0이라 비율을 계산할 수 없습니다."
+        )
 
 
 _MOVED = {
