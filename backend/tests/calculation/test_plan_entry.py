@@ -74,6 +74,27 @@ def test_no_indicator_found_is_no_table(calls):
     assert run([{**BIRTHS, "scope": "out"}])["reason"] == "no_table"
 
 
+DIVORCE = {"span": None, "dict": None, "question": "2023년 서울 혼인 지속기간 20년 이상 이혼 건수",
+           "candidates": []}  # fmt: skip
+
+
+def test_condition_the_dictionary_cannot_split_goes_to_search(calls):
+    calls["plan"] = {"steps": [{"op": "get", "indicator": 0}]}
+    parsed = {"indicator": "이혼 건수", "unsupported_condition": "혼인 지속기간"}
+    run([DIVORCE], parsed)
+    assert calls["targets"][0]["dict"] is None
+    assert calls["targets"][0]["span"] is None
+    run([{**DIVORCE, "span": "이혼 건수", "dict": "이혼 건수"}], parsed)
+    assert (calls["targets"][0]["span"], calls["targets"][0]["dict"]) == ("이혼 건수", None)
+
+
+def test_condition_with_dynamic_spec_keeps_dictionary(calls):
+    calls["plan"] = {"steps": [{"op": "get", "indicator": 0}]}
+    parsed = {"indicator": "출생아 수", "unsupported_condition": "x", "dynamic_spec": {"name": "x"}}
+    run([{**BIRTHS, "span": None}], parsed)
+    assert calls["targets"][0]["dict"] == "출생아 수"
+
+
 RATIO = {"op": "combine", "a": 0, "b": 1, "how": "ratio", "scale": 100}
 
 

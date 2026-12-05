@@ -46,8 +46,9 @@ async def plan_question(
     targets = [t for t in handoff.get("targets") or [] if (t.get("scope") or "in") == "in"]
     if not targets:
         return {"status": "cannot", "reason": "no_table", "failed": []}
-    one = parsed.get("indicator") if len(targets) == 1 else None
-    targets = [_named(t, one) for t in targets]
+    unsplit = unsplit_condition(parsed)
+    one = parsed.get("indicator") if len(targets) == 1 and not unsplit else None
+    targets = [_named(t, one, use_dict=not unsplit) for t in targets]
     record: dict[str, Any] = {"spans": [t.get("span") or t.get("question") for t in targets]}
     trace["plan_entry"] = record
     plan = await plan_ops.plan(question, record["spans"], parsed, record)
@@ -67,14 +68,27 @@ async def plan_question(
     return plan_handoff.to_handoff(result, parsed)
 
 
-def _named(target: dict, name: str | None = None) -> dict:
+def unsplit_condition(parsed: dict) -> bool:
+    """질문에 사전 지표로는 나눌 수 없는 조건이 붙었는지 본다.
+
+    '혼인 지속기간 20년 이상 이혼 건수'처럼 사전 지표(이혼 건수)가 담지 못한 조건을 물으면 질문
+    이해 단계가 unsupported_condition 을 남긴다. 그때 사전 지표로 내면 조건을 뺀 전체 값이 나오므로
+    검색 후보에서 조건에 맞는 칸을 고르게 한다. 사전에 없는 조건을 담은 지표 정의(dynamic_spec)가
+    있으면 그대로 사전으로 낸다.
+    """
+    return bool(parsed.get("unsupported_condition")) and not parsed.get("dynamic_spec")
+
+
+def _named(target: dict, name: str | None = None, *, use_dict: bool = True) -> dict:
     """지표 꾸러미의 이름을 채운다.
 
     이름이 비었으면 질문 조건의 지표 이름(name)을 쓰고, 그 이름이 사전에 있으면 dict 에 사전
     이름을 채운다. 통계표 찾기의 지표 꾸러미는 사전 지표여도 dict 가 비어 올 때가 있어, 비우면
-    사전으로 낼 지표가 검색으로 넘어간다.
+    사전으로 낼 지표가 검색으로 넘어간다. use_dict 가 거짓이면 dict 를 비워 검색으로 넘긴다.
     """
     span = target.get("span") or name
+    if not use_dict:
+        return {**target, **({"span": span} if span else {}), "dict": None}
     if not span:
         return target
     return {**target, "span": span, "dict": target.get("dict") or dict_name(str(span))}
