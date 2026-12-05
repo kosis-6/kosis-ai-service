@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+from typing import Any
+
+from app.services.calculation.plans import plan_validation
+from app.services.statistics.queries import lookup_precheck
+
+DEFAULT_LEVEL = "시도"
+
+
+def bind_plan(plan: dict, targets: list[dict], parsed: dict) -> tuple[dict, list[dict]]:
+    """계획의 get 단계마다 쓸 사전 표와 칸을 채운다.
+
+    지표 번호만 적힌 get 단계에 table · item · filters · age_codes 를 더한다. 사전으로 안 되는
+    단계는 표를 채우지 않고 bind 에 검색으로 넘기는 까닭을 남긴다. 원래 키는 그대로 두므로 지금
+    실행 경로도 그대로 돈다.
+
+    Args:
+        plan: steps 와 answer 가 담긴 계획.
+        targets: 계획의 지표 번호가 가리키는 지표 꾸러미 (span · dict · conditions).
+        parsed: 질문 조건 (sex · ages · level · asked).
+
+    Returns:
+        표를 채운 새 계획과 get 단계마다의 기록.
+    """
+    steps = [dict(s) for s in plan.get("steps") or []]
+    log = []
+    for i, s in enumerate(steps):
+        if s.get("op") != "get":
+            continue
+        target = _target(targets, s.get("indicator"))
+        r = _bind_step(s, target, parsed)
+        s["bind"] = {"route": r.route, **({"reason": r.reason} if r.reason else {})}
+        if r.spans:
+            s["bind"]["spans"] = r.spans
+        if r.table:
+            s.update(table=r.table, item=r.item, label=_label(target))
+            if filters := (r.source or {}).get("filters"):
+                s["filters"] = dict(filters)
+            if r.age_codes:
+                s["age_codes"] = list(r.age_codes)
+        log.append({"step": i, "indicator": _label(target), **s["bind"], "table": r.table})
+    return {**plan, "steps": steps}, log
+
+
+def _target(targets: list[dict], ind: Any) -> dict:
+    if isinstance(ind, int) and 0 <= ind < len(targets):
+        return targets[ind]
+    return {}
+
+
+def _label(target: dict) -> str | None:
+    return target.get("span") or target.get("dict")
+
+
+def _bind_step(s: dict, target: dict, parsed: dict) -> lookup_precheck.Precheck:
+    name = target.get("dict")
+    if not name:
+        return lookup_precheck.Precheck("search", "not_in_dict")
+    asked = parsed.get("asked") or {}
+    regs = s.get("regions", "all")
+    names, level = (regs, None) if isinstance(regs, list) else ([], _level(parsed))
+    kw = {
+        "sex": s.get("sex") or parsed.get("sex") or "계",
+        "ages": parsed.get("ages"),
+        "survey": asked.get("survey"),
+        "survey_missing": asked.get("survey_missing"),
+        "level": level,
+    }
+    years = plan_validation.expand_years([str(y) for y in s.get("years") or ["latest"]])
+    latest = None
+    if any(y.startswith("latest") for y in years):
+        first = lookup_precheck.precheck(name, names, None, None, **kw)
+        if first.year is None:
+            return first
+        latest = first.year
+    ints = [_year(y, latest) for y in years]
+    return lookup_precheck.precheck(name, names, min(ints), max(ints), **kw)
+
+
+def _level(parsed: dict) -> str:
+    return parsed.get("level") or DEFAULT_LEVEL
+
+
+def _year(expr: str, latest: int | None) -> int:
+    """'2024' · 'latest' · 'latest-3' 을 해로 바꾼다."""
+    if expr == "latest":
+        return int(latest)
+    if expr.startswith("latest-"):
+        return int(latest) - int(expr.split("-", 1)[1])
+    return int(expr)
