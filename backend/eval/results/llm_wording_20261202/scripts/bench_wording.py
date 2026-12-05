@@ -6,7 +6,6 @@ import sys
 import time
 
 from app.prompts.answer_wording import SYSTEM
-
 from app.services.llm import llm_json, search_llm
 from app.services.llm.hcx_client import HcxClient
 from app.services.qa import llm_wording as lw
