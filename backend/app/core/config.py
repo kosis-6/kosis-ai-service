@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     search_llm: Literal["auto", "hcx", "gemma"] = "auto"
     gemma_base_url: str = ""
     gemma_api_key: str = ""
-    gemma_model: str = "gemma-4-31b"
+    gemma_model: str = "qwen4-35b-a3b"
     gemma_timeout: float = 30.0
     report_llm: Literal["auto", "hcx", "gemma"] = "auto"
     report_timeout: float = 30.0
