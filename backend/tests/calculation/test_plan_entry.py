@@ -72,3 +72,26 @@ def test_no_plan_with_two_regions_is_plan_failed(calls):
 def test_no_indicator_found_is_no_table(calls):
     assert run([])["reason"] == "no_table"
     assert run([{**BIRTHS, "scope": "out"}])["reason"] == "no_table"
+
+
+RATIO = {"op": "combine", "a": 0, "b": 1, "how": "ratio", "scale": 100}
+
+
+def test_times_question_uses_plain_multiple():
+    plan = {"steps": [{"op": "get"}, {"op": "get"}, dict(RATIO)]}
+    fixed = plan_entry.times_scale("출생아 수는 사망자 수의 몇 배야?", plan)
+    assert plan["steps"][2]["scale"] == 1
+    assert fixed == ["step 2: scale 100 → 1 ('몇 배')"]
+
+
+def test_share_question_keeps_percent_scale():
+    plan = {"steps": [{"op": "get"}, {"op": "get"}, dict(RATIO)]}
+    assert plan_entry.times_scale("출생아 수 대비 사망자 수 비율은?", plan) == []
+    assert plan["steps"][2]["scale"] == 100
+
+
+def test_filtered_ratio_keeps_scale():
+    plan = {"steps": [{"op": "get"}, {"op": "get"}, dict(RATIO),
+                      {"op": "filter", "of": 2, "cond": {"ge": 150}}]}  # fmt: skip
+    assert plan_entry.times_scale("몇 배 이상인 시도는?", plan) == []
+    assert plan["steps"][2]["scale"] == 100
