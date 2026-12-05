@@ -107,3 +107,17 @@ def test_single_plan_year_range_and_sex():
 
 def test_single_plan_needs_indicator():
     assert plan_intake.single_plan({"targets": [], "parsed": {}}) is None
+
+
+def test_missing_conditions_ask_back_instead_of_plan():
+    intake = plan_intake.from_a({**a(indicator="출생아 수"), "missing_conditions": ["region"]})
+    assert plan_intake.single_plan(intake) is None
+    assert plan_intake.ask_back(intake) == {
+        "status": "ask_back",
+        "missing": ["region"],
+        "question": "질문",
+    }
+
+
+def test_no_missing_conditions_means_no_ask_back():
+    assert plan_intake.ask_back(plan_intake.from_a(TEAM_EXAMPLE)) is None
