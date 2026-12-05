@@ -1,5 +1,3 @@
-"""BERT(NLI) 관문 실험 그림 두 장 (docs/bert_nli_*.png). 입력은 bert_20261203/ 의 점수 파일
-python docs/bert_nli_draw.py backend/eval/results/llm_wording_20261202/bert_20261203 docs"""
 import json
 import random
 import sys
@@ -13,7 +11,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 plt.rcParams.update({"font.family": "Malgun Gothic", "axes.unicode_minus": False, "font.size": 11})
 SRC, OUT = Path(sys.argv[1]), Path(sys.argv[2])
 THRESHOLD = 0.2
-FLOOR = 1e-4  # 0 은 로그 눈금에 못 그리므로 이 값으로
+FLOOR = 1e-4
 GREEN, PINK, BLUE, GREY = "#3e9a55", "#e0809a", "#3b78c4", "#5d5570"
 
 rows = json.loads((SRC / "eval.json").read_text(encoding="utf-8"))
@@ -21,7 +19,7 @@ out = json.loads((SRC / "nli_out.json").read_text(encoding="utf-8"))
 rel = json.loads((SRC / "eval_rel.json").read_text(encoding="utf-8"))
 relo = json.loads((SRC / "nli_rel.json").read_text(encoding="utf-8"))
 KLUE = "Huffon/klue-roberta-base-nli"
-for j, s in enumerate(rel):  # 지난해 → 연도 보정 점수
+for j, s in enumerate(rel):
     out[KLUE][s["orig"]] = relo[KLUE][j]
 sel = [
     (r, max(s["min_e"], FLOOR))
@@ -29,7 +27,6 @@ sel = [
     if r["rule_ok"] and (r["src"] == "syn" or not r["k"].startswith("dash"))
 ]
 
-# 1. 점수 분포
 groups = [("E", "맞는 문장", GREEN), ("R", "사실이지만\n템플릿에 없는 말", BLUE), ("X", "틀린 문장", PINK)]
 rng = random.Random(7)
 fig, ax = plt.subplots(figsize=(9, 3.8), dpi=150)
@@ -54,8 +51,7 @@ for side in ("top", "right"):
 fig.tight_layout()
 fig.savefig(OUT / "bert_nli_scores.png")
 
-# 2. 문턱에 따른 득실
-ts = [10 ** (k / 20) for k in range(-80, 0)]  # 문턱 1 은 모든 문장을 버리므로 뺀다
+ts = [10 ** (k / 20) for k in range(-80, 0)]
 E = [v for r, v in sel if r["label"] == "E"]
 X = [v for r, v in sel if r["label"] == "X"]
 caught = [100 * sum(v < t for v in X) / len(X) for t in ts]

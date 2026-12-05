@@ -1,4 +1,4 @@
-# ruff: noqa  (실험 기록 스크립트: 돌린 그대로 둔다)
+# ruff: noqa
 import collections
 import json
 import sys
@@ -7,7 +7,7 @@ rows = json.load(open(sys.argv[1], encoding="utf-8"))
 out = json.load(open(sys.argv[2], encoding="utf-8"))
 
 
-def auc(pos, neg):  # pos 가 높아야 함 (E), neg 낮아야 함 (X)
+def auc(pos, neg):
     w = sum((p > n) + 0.5 * (p == n) for p in pos for n in neg)
     return w / (len(pos) * len(neg))
 
@@ -20,7 +20,7 @@ for name, sc in out.items():
         Xr = [s[mode] for r, s in zip(rows, sc) if r["label"] == "X" and r["src"] == "real"]
         Xs = [s[mode] for r, s in zip(rows, sc) if r["label"] == "X" and r["src"] == "syn"]
         Rr = [s[mode] for r, s in zip(rows, sc) if r["label"] == "R"]
-        t = sorted(E)[len(E) // 10]  # E 의 10% 를 버리는 문턱
+        t = sorted(E)[len(E) // 10]
         rej = lambda v: sum(x < t for x in v)
         kinds = collections.Counter(
             r.get("kind") for r, s in zip(rows, sc) if r["src"] == "syn" and s[mode] < t

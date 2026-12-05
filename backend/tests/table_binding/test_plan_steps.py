@@ -1,5 +1,3 @@
-"""계산 계획 steps 의 스키마 · 정리 · 검증 · combine 호환 변환 (LLM 없음)."""
-
 import pytest
 
 from app.agent import plan_steps as ps
@@ -12,7 +10,7 @@ def test_schema_adds_steps_and_answer_to_the_plan_schema() -> None:
     assert "steps" in s["properties"] and "answer" in s["properties"]
     assert s["properties"]["steps"]["maxItems"] == pe.MAX_STEPS
     assert set(s["required"]) >= {"shared", "indicators", "combine", "steps", "answer"}
-    assert plan_prompt.SCHEMA["properties"].get("steps") is None  # 원본은 그대로
+    assert plan_prompt.SCHEMA["properties"].get("steps") is None
 
 
 def test_normalize_strips_nulls_and_fills_defaults() -> None:
@@ -58,7 +56,7 @@ def test_normalize_rejects_made_up_years_and_bad_conditions() -> None:
 
 
 def test_normalize_keeps_sex_only_on_get() -> None:
-    """같은 지표를 남 · 여로 따로 가져오는 get (남녀 격차, 11/26)"""
+    """성별은 get 단계에만 남긴다."""
     raw = [
         {"op": "get", "indicator": 0, "years": ["latest"], "sex": "남", "why": "남"},
         {"op": "get", "indicator": 0, "years": ["latest"], "sex": "여", "why": "여"},
@@ -71,7 +69,7 @@ def test_normalize_keeps_sex_only_on_get() -> None:
 
 
 def test_normalize_moves_a_cond_on_combine_into_a_filter_step() -> None:
-    """계획기가 combine 안에 cond 를 넣으면 filter 단계로 빼고 뒤 번호를 민다 (11/26)"""
+    """두 값을 잇는 단계 안의 조건은 거르기 단계로 빼고 뒤 번호를 민다."""
     raw = [
         {"op": "get", "indicator": 0, "years": ["latest-4", "latest"], "why": "a"},
         {"op": "change", "of": 0, "from": "latest-4", "to": "latest", "how": "diff", "why": "da"},
@@ -83,11 +81,11 @@ def test_normalize_moves_a_cond_on_combine_into_a_filter_step() -> None:
     answer = {"step": 5, "with": [4]}
     steps, problems = ps.normalize(raw, 2, answer)
     assert problems == []
-    assert answer == {"step": 6, "with": [5]}  # 끼운 만큼 answer 번호도 밀린다
+    assert answer == {"step": 6, "with": [5]}
     ops = ["get", "change", "get", "change", "combine", "filter", "rank"]
     assert [s["op"] for s in steps] == ops
     assert steps[5] == {"op": "filter", "of": 4, "cond": {"gt": 0}, "why": "조건 (계획의 cond)"}
-    assert steps[6]["of"] == 5  # rank 는 걸러낸 결과를 받는다
+    assert steps[6]["of"] == 5
     assert "cond" not in steps[4]
 
 
@@ -122,8 +120,10 @@ def test_normalize_keeps_assumed_only_when_true() -> None:
 
 
 def test_combine_follows_the_operation_the_question_states(monkeypatch) -> None:
-    """계획기가 how 를 비워 이유 글('…대비 사망자 수 비율')로 비율이 됐어도, 질문이 '차이'라고
-    했으면 차이로 계산한다. 지표 이름 속의 말('합계출산율'의 합계)은 연산이 아니다"""
+    """두 값을 잇는 연산은 질문이 말한 대로 정한다.
+
+    지표 이름 속의 말('합계출산율'의 합계)은 연산이 아니다.
+    """
     names = {"출생아 수", "사망자 수", "합계출산율", "조출생률"}
 
     def find_in_text(text):
@@ -145,13 +145,15 @@ def test_combine_follows_the_operation_the_question_states(monkeypatch) -> None:
     fixed = ps.ground_combine("2024년 시도별 출생아 수와 사망자 수 차이 순위", steps)
     assert fixed and steps[2]["how"] == "diff" and "scale" not in steps[2]
     assert ps.stated_how("합계출산율과 조출생률 차이") == "diff"
-    assert ps.stated_how("출생아 수와 사망자 수") is None  # 연산을 말하지 않음 → 계획 그대로
-    assert ps.stated_how("출생아 수 차이 비율") is None  # 둘 다 말함 → 계획 그대로
+    assert ps.stated_how("출생아 수와 사망자 수") is None
+    assert ps.stated_how("출생아 수 차이 비율") is None
 
 
 def test_more_than_becomes_a_positive_difference() -> None:
-    """'A가 B보다 많은 지역'은 A − B > 0. 계획기가 비율(%)을 만들고 '1 초과'로 걸렀어도 맞춘다.
-    B 는 '보다' 바로 앞의 지표다"""
+    """'A가 B보다 많은 지역'은 A − B > 0.
+
+    계획기가 비율(%)을 만들고 '1 초과'로 걸렀어도 맞춘다. B 는 '보다' 바로 앞의 지표다.
+    """
     steps = [
         {"op": "get", "indicator": 0},
         {"op": "get", "indicator": 1},
@@ -215,8 +217,7 @@ def test_a_multiple_before_more_than_is_applied_to_the_baseline(question, cond) 
 
 
 def test_an_unread_multiple_keeps_the_planner_condition() -> None:
-    """배수를 말했는데 코드가 그 수를 읽지 못하면 ('몇 배보다') 배수가 없다고 보고 '차이 > 0'
-    으로 덮지 않는다: 계획기가 읽은 비율 조건이 남는다"""
+    """배수를 읽지 못하면 계획의 조건을 그대로 둔다."""
     steps = [
         {"op": "get", "indicator": 0},
         {"op": "get", "indicator": 1},
@@ -232,7 +233,9 @@ def test_an_unread_multiple_keeps_the_planner_condition() -> None:
 
 def test_changing_the_operation_moves_the_neutral_threshold(monkeypatch) -> None:
     """'사망자 수 대비 출생아 수가 많은 시도': 차이 > 0 을 비율로 바꾸면 기준점도 1 (같음)로.
-    0을 두면 비율은 늘 0보다 커 모든 지역이 남는다. 질문이 말한 기준값(1.2)은 그대로"""
+
+    0을 두면 비율은 늘 0보다 커 모든 지역이 남는다. 질문이 말한 기준값(1.2)은 그대로.
+    """
     monkeypatch.setattr("app.services.statistics.indicators.find_in_text", lambda text: [])
 
     def plan(value):
@@ -252,8 +255,10 @@ def test_changing_the_operation_moves_the_neutral_threshold(monkeypatch) -> None
 
 
 def test_change_gets_the_measure_without_the_change_word() -> None:
-    """change 가 변화를 구하는 지표는 변화 전 측정을 가져온다 ('인구 증가율' → '인구').
-    한 낱말 안의 말 ('자연증가율')과 change 가 계산하지 않는 말은 그대로 둔다"""
+    """변화를 구하는 지표에서 변화 말을 뺀다('인구 증가율'은 '인구').
+
+    한 낱말 안의 말('자연증가율')은 그대로 둔다.
+    """
     steps = [
         {"op": "get", "indicator": 0, "years": ["2016", "2025"]},
         {"op": "change", "of": 0, "from": "2016", "to": "2025", "how": "rate"},
@@ -267,15 +272,17 @@ def test_change_gets_the_measure_without_the_change_word() -> None:
     assert ps.change_bases("자연증가율 상승 상위 3곳", steps, ["자연증가율"]) == {}
     assert ps.change_bases(q, steps, ["인구"]) == {}
     steps[1]["how"] = "diff"
-    assert ps.change_bases(q, steps, ["인구 증가율"]) == {}  # 차이는 '증가율'을 구하지 않는다
+    assert ps.change_bases(q, steps, ["인구 증가율"]) == {}
     assert ps.change_bases("출생아 수 증가 상위 3곳", steps, ["출생아 수 증가"]) == {0: "출생아 수"}
     no_change = [steps[0], {"op": "rank", "of": 0, "top": 3}]
     assert ps.change_bases(q, no_change, ["인구 증가율"]) == {}
 
 
 def test_change_follows_the_rate_or_amount_the_question_states() -> None:
-    """'인구 증가율'을 물었는데 계획이 차이(diff)를 세우면 명 단위 순위가 된다: 율이면 rate,
-    폭 · 양이면 diff 로 맞춘다. 지표 이름 속의 율('자연증가율')은 변화를 말한 것이 아니다"""
+    """변화율과 변화량은 질문이 말한 대로 정한다.
+
+    지표 이름 속의 율('자연증가율')은 변화를 말한 것이 아니다.
+    """
 
     def steps(how):
         return [

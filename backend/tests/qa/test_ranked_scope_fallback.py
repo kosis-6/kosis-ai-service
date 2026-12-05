@@ -1,7 +1,3 @@
-"""'상위 N개 시도의 …' 복합 질문이 답을 못 냈을 때 (ask_session._ranked_by_other, 11/28 PR 검토).
-순위 기준과 물은 지표가 다를 때만 사전 답을 버리고 답변 불가.
-같으면 사전의 순위 답이 맞다 (#251 후속)"""
-
 import pytest
 
 from app.services.ask import ask_session
@@ -26,7 +22,7 @@ def test_failed_multi_step_plan_refuses() -> None:
     assert ask_session._ranked_by_other(q, _scope(q), {"indicator": "고령인구 비율"}, trace)
 
 
-@pytest.mark.needs_data  # 지표 사전으로 '상위' 앞의 지표를 찾는다
+@pytest.mark.needs_data
 @pytest.mark.parametrize(
     ("q", "asked", "refuse"),
     [

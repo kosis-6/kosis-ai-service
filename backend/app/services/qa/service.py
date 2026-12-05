@@ -1,5 +1,3 @@
-"""질문 하나를 받아 답을 돌려주는 진입점(ask, answer)."""
-
 import re
 import time
 from datetime import date
@@ -9,17 +7,11 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.stats_db import StatsTableMissing
 from app.services.ask import ask_followup
+from app.services.calculation import computing, indicator_values
 from app.services.language import agegroup
 from app.services.observability import flow, progress
-from app.services.qa import (
-    computing,
-    correction,
-    figures,
-    parsing,
-    patterns,
-    understanding,
-    wording,
-)
+from app.services.presentation import wording
+from app.services.qa import correction, parsing, patterns, understanding
 from app.services.qa.patterns import PERIOD_KINDS, SUPPRESSED_GUIDE, SUPPRESSED_WHY
 from app.services.retrieval import slots
 from app.services.review import substitute
@@ -123,11 +115,11 @@ def _add_data_end_note(parsed, result, today=None):
         return
     today = today or date.today()
     refs = [r for r in parsed.get("time_refs") or [] if r.get("kind") in PERIOD_KINDS]
-    recent = figures._asked_years(parsed)
+    recent = indicator_values._asked_years(parsed)
     kinds = {r["kind"] for r in refs}
     if not recent and not kinds - {"span_from", "span_until"}:
         return
-    parts = figures._leaves(result) if result.get("split") else [result]
+    parts = indicator_values._leaves(result) if result.get("split") else [result]
     years = [
         (p["series"][0]["year"], p["series"][-1]["year"], len(p["series"]))
         for p in parts
@@ -152,10 +144,17 @@ def _add_data_end_note(parsed, result, today=None):
 
 
 def _suppressed(result: dict, flags: list | None) -> dict:
-    """값을 낸 답인데 값이 모두 비었고 값이 없는 칸이 모두 비공개(X)면 비밀보호 안내
-    (dynamic_indicator.suppressed_answer 와 같은 말). flags 는 lookup._empty_marks 가 값 없는 칸마다
-    남긴 표시(없는 행 · 표시 없는 빈 칸은 None). 하나라도 X 가 아니거나 값이 있으면 그대로 둔다:
-    X 칸과 그냥 빈 칸이 섞인 답을 통째로 비공개라 하지 않게 (11/30 #291 리뷰)"""
+    """값이 모두 비고 빈 칸이 모두 비공개(X)면 비밀보호 안내로 바꾼다.
+
+    비공개 칸과 그냥 빈 칸이 섞인 답은 통째로 비공개라고 하지 않는다.
+
+    Args:
+        result: 계산 결과.
+        flags: 값이 없는 칸마다의 표시. 행이 없거나 표시가 없으면 None.
+
+    Returns:
+        비밀보호 안내. 해당하지 않으면 원래 결과.
+    """
     from app.services.table_binding.dynamic_indicator import has_values
 
     if not flags or any(f != "X" for f in flags) or result.get("status") != "ok":
@@ -175,7 +174,7 @@ def _suppressed(result: dict, flags: list | None) -> dict:
         "reason": f"{head} {SUPPRESSED_WHY}",
         "guide": SUPPRESSED_GUIDE,
         "suppressed": True,
-        "final": True,  # 비공개는 다른 통계표에서도 같다: 표를 다시 찾지 않는다 (searchable_after)
+        "final": True,
     }
 
 
@@ -185,12 +184,12 @@ async def answer(parsed, trace=None, question=""):
     start = time.perf_counter()
     child_counts = agegroup.child_counts(question)
     condition_reason = None
-    if slots.entry_cohort_years(question) and not figures._dynamic_fits(parsed):
+    if slots.entry_cohort_years(question) and not indicator_values._dynamic_fits(parsed):
         condition_reason = "입국연도로 나눈 통계표를 찾아야 합니다."
     if len(child_counts) == 1:
         expected = list(next(iter(child_counts)))
         supplied = (parsed.get("dynamic_spec") or {}).get("child_count")
-        if supplied != expected or not figures._dynamic_fits(parsed):
+        if supplied != expected or not indicator_values._dynamic_fits(parsed):
             condition_reason = "자녀 수 조건에 해당하는 항목을 집계한 통계표를 찾아야 합니다."
     if condition_reason:
         result = {
@@ -202,8 +201,6 @@ async def answer(parsed, trace=None, question=""):
         result = await run_in_threadpool(ask_followup.missing_year, parsed)
     else:
         notes = await _refresh_recent(question, parsed, trace)
-        # 사전 경로도 빈 칸의 표시(flag)를 모은다: 표 경로(dynamic_indicator._try_once)만 모아,
-        # 비공개(X) 칸이 "자료가 없습니다" · status ok 로 나갔다 (11/30 S-39 양구군 80~84세)
         flags = [] if lookup.EMPTY_FLAGS.get() is None else None
         flag_scope = lookup.EMPTY_FLAGS.set(flags) if flags is not None else None
         try:
@@ -224,23 +221,16 @@ async def answer(parsed, trace=None, question=""):
         months = parsed.get("months") or parsed.get("months_each")
         unpublished = result.get("status") == "out_of_range" and result.get("latest_month")
         if months and not has_values(result) and not unpublished:
-            # 사전 표에 월별 값이 없을 때만 넘긴다. 월별 값은 있는데 그달이 아직 없으면(공표 전)
-            # 다른 표에도 없다: 마지막 달을 알리는 사전 답을 둔다
             correction._hard_ungrounded(parsed, "월별 값 없음")
             parsed["gate_reasons"] = ["월을 물었는데 사전 표에 월별 값이 없음"]
             flow.add("사전 게이트", "넘김", parsed["gate_reasons"][0])
         elif has_values(result) and question and (missed := _dictionary_misses(question, parsed)):
-            # 사전 답이 물은 꼴(남녀 나누기 · 기준 N명)을 담지 못한다:
-            # 그 꼴로 집계한 표를 찾게 넘긴다
             correction._hard_ungrounded(parsed, missed)
             parsed["gate_reasons"] = [missed]
             flow.add("사전 게이트", "넘김", missed)
-            # 표 경로가 값을 내지 못해 이 답이 남으면 물은 꼴과 다른 점을 밝힌다
-            for leaf in figures._leaves(result):
+            for leaf in indicator_values._leaves(result):
                 leaf["notes"] = [*(leaf.get("notes") or []), _MISS_NOTES[missed.split(":")[0]]]
         settings = get_settings()
-        # 사전 지름길 (D1): 질문에 지표 이름이 글자로 없어 '근거 없음'이 된 것은 바로 넘기지 않고
-        # 사전 게이트가 조건을 검사한다. 조건을 모두 담았으면 사전 답을 둔다
         shortcut = parsed.get("grounded") is False and parsed.get("ungrounded_by") == "name"
         changed = result.get("changed_condition") or {}
         age_changed = changed.get("name") == "연령"
@@ -254,7 +244,6 @@ async def answer(parsed, trace=None, question=""):
         if (gate or settings.binding_dict_shadow) and result.get("status") == "ok" and question:
             from app.services.table_binding import dict_binding
 
-            # 지표 여럿을 지표마다 계산한 답은 물은 대상마다 그 지표의 표에 견준다
             check = (
                 dict_binding.shadow_each
                 if result.get("split_by") == "indicator"
@@ -273,7 +262,6 @@ async def answer(parsed, trace=None, question=""):
                             parsed["indicator"] = requested
                         result = {"status": "unknown_indicator", "indicator": parsed["indicator"]}
                 elif gate and shortcut and rec.get("decision") == dict_binding.KEEP:
-                    # 조건은 다 이어졌다. 뜻이 같은 통계인지 한 번 더 (귀화 허가 ↔ 귀화자 수)
                     meaning = await dict_binding.same_meaning(
                         question,
                         rec.get("understanding") or {},
@@ -310,8 +298,10 @@ _MISS_NOTES = {
 
 def _dictionary_misses(question, parsed):
     """사전 지표의 표로는 낼 수 없는 꼴을 물었는가 (이유 문장, 없으면 None).
+
     - 남녀를 나눠 물었는데 사전 표에 성별 구분이 없다 (남녀를 말없이 합친 값이 된다)
-    - 기준 N명당을 물었는데 사전 지표의 기준이 다르다 (인구 10만 명당 ↔ 1,000명당)"""
+    - 기준 N명당을 물었는데 사전 지표의 기준이 다르다 (인구 10만 명당 ↔ 1,000명당)
+    """
     sp = indicators.spec(parsed.get("indicator") or "")
     if sp is None or parsed.get("cross") or parsed.get("indicators"):
         return None
@@ -325,7 +315,6 @@ def _dictionary_misses(question, parsed):
         return SEX_MISS
     asked = patterns.asked_base(question)
     own = UNIT_BASE.search(sp.get("unit") or "")
-    # 출생성비의 기준 인원은 계산이 바꿔 낸다 (birth_ratio_base)
     rebased = parsed.get("birth_ratio_base") is not None
     if asked and own and not rebased and asked != int(own[1].replace(",", "")):
         return f"{BASE_MISS}: {asked:,}명당을 물었는데 사전 지표는 {own[1]}명당"

@@ -257,7 +257,7 @@ def test_sum_with_required_bands_rejects_missing_and_null_cells() -> None:
     def read(year):
         return lookup._sum(src, ["21"], year, year, "item_id", filters, None)
 
-    assert read(2016) == {}  # '01' 칸이 비공개
+    assert read(2016) == {}
     assert read(2018) == {(2018, "21"): sum(value(2018, "21", "2", c) for c in ("01", "03"))}
     del t.rows[(2018, "A", ("T10", "21", "2", "01"))]
     assert read(2018) == {}
@@ -265,8 +265,6 @@ def test_sum_with_required_bands_rejects_missing_and_null_cells() -> None:
 
 @pytest.mark.usefixtures("kosis")
 def test_received_hidden_cell_keeps_its_mark_and_blocks_the_sum() -> None:
-    # 칸만 받은 표도 적재 표처럼 X 를 기억한다: 빈 값으로만 남기면 비공개 안내를 못 내고
-    # 나머지 칸만 더한 값이 나간다
     t = table()
     fill(t)
     t.region_rows = [{**m, "valid_from": None} for m in t.region_rows]

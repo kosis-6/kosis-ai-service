@@ -1,9 +1,3 @@
-"""통합 보고서 초안: 서비스(실제 DB의 app 스키마) · API (명세서 4 · 6장)
-
-서비스 테스트는 통계 데이터가 필요 없어 CI(빈 DB + alembic upgrade head)에서도 돈다.
-사용자 두 명과 chat_turns 행을 만들고 끝나면 지운다.
-"""
-
 import asyncio
 import json
 import uuid
@@ -33,7 +27,7 @@ def run(coro):
         try:
             return await coro
         finally:
-            await engine.dispose()  # asyncio.run마다 새 이벤트 루프라 연결을 넘기지 않는다
+            await engine.dispose()
 
     return asyncio.run(go())
 
@@ -65,7 +59,6 @@ async def _setup():
             ),
             ("ok2", users[0], {"status": "ok", "answer": "답2", "figure": FIG, "reportable": True}),
             ("ok3", users[0], {"status": "ok", "answer": "답3", "figure": FIG, "reportable": True}),
-            # 묶음 질문 중 한쪽만 답함: 이유를 그대로 알린다
             (
                 "half",
                 users[0],
@@ -76,7 +69,6 @@ async def _setup():
                     "unreportable": "also_missing",
                 },
             ),
-            # 지표 둘을 함께 물은 답: figure 없이 figures 두 개
             (
                 "pair",
                 users[0],
@@ -89,7 +81,6 @@ async def _setup():
                 users[1],
                 {"status": "ok", "answer": "남의 답", "figure": FIG, "reportable": True},
             ),
-            # 같은 사용자의 다른 대화창 답: 한 보고서에 섞지 않는다
             (
                 "talk2",
                 users[0],
@@ -130,7 +121,7 @@ async def _teardown(tag, users):
 def db():
     try:
         tag, users, turns = run(_setup())
-    except Exception as e:  # DB가 없거나 마이그레이션 전
+    except Exception as e:
         pytest.skip(f"app 스키마 DB 없음: {e}")
     yield SimpleNamespace(a=users[0], b=users[1], t=turns, talk=f"report-test-{tag}")
     run(_teardown(tag, users))
@@ -173,14 +164,13 @@ def test_create_saves_selected_chart_view_without_changing_the_answer(db):
 
 
 def test_chart_view_chosen_on_screen_reaches_every_report_path(db):
-    """화면에서 바꾼 모양은 그 답에 남아, 말로 만든 보고서(담기 · '정리해줘')도 그 모양으로 그린다.
-    [보고서] 시트만 chart_views 를 보내 '보고서 만들어줘'로 만들면 꺾은선으로 돌아갔다"""
+    """화면에서 바꾼 차트 모양을 말로 만든 보고서에도 쓴다."""
     assert run(conversations.set_chart_view(db.a, db.talk, db.t["ok1"], "bar")) == "ok"
-    drafted = run(r.add_to_draft(db.a, db.t["ok1"]))  # 보고서 에이전트 · 제안 칩의 담기
+    drafted = run(r.add_to_draft(db.a, db.t["ok1"]))
     assert drafted["items"][0]["snapshot"]["chart"]["view"] == "bar"
-    made = run(r.create(db.a, turn_ids=[db.t["ok1"]]))  # '정리해줘' 보고서
+    made = run(r.create(db.a, turn_ids=[db.t["ok1"]]))
     assert made["items"][0]["snapshot"]["chart"]["view"] == "bar"
-    assert run(_response(db.t["ok1"]))["chart"]["view"] == "bar"  # 다시 연 대화가 그리는 답
+    assert run(_response(db.t["ok1"]))["chart"]["view"] == "bar"
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -321,7 +311,7 @@ def test_draft_is_reused_then_new_after_generation(db):
     first = run(r.add_to_draft(db.a, db.t["ok1"], db.talk))
     second = run(r.add_to_draft(db.a, db.t["ok2"]))
     assert first["id"] == second["id"] and len(second["items"]) == 2
-    assert second["session_id"] == db.talk  # 대화는 답에서 정한다
+    assert second["session_id"] == db.talk
 
     async def generated():
         from app.core.db import engine
@@ -337,20 +327,17 @@ def test_draft_is_reused_then_new_after_generation(db):
     assert third["id"] != first["id"]
 
 
-# ---- 한 대화의 답만 (대화창 [보고서]에서 그 대화의 답을 골라 만든다) --------------------
-
-
 def test_report_takes_its_conversation_from_the_answers(db):
     rep = run(r.create(db.a, turn_ids=[db.t["ok1"], db.t["ok2"]]))
-    assert rep["session_id"] == db.talk  # 화면이 보내지 않아도 답에서 정한다
+    assert rep["session_id"] == db.talk
 
 
 def test_answers_of_another_conversation_are_refused(db):
-    """여러 대화의 답을 섞지 않는다 (11/26 결정: 한 대화창 안에서 골라 만든다)"""
+    """한 보고서에 다른 대화의 답을 담지 않는다."""
     with pytest.raises(ReportError) as e:
         run(r.create(db.a, turn_ids=[db.t["ok1"], db.t["talk2"]]))
     assert e.value.code == r.OTHER_TALK
-    assert run(r.listing(db.a))["total"] == 0  # 섞인 요청은 아무것도 만들지 않는다
+    assert run(r.listing(db.a))["total"] == 0
     rep = run(r.create(db.a, turn_ids=[db.t["ok1"]]))
     with pytest.raises(ReportError) as e:
         run(r.add_item(db.a, rep["id"], db.t["talk2"]))
@@ -367,7 +354,7 @@ def test_session_sent_by_the_screen_must_match_the_answers(db):
 
 
 def test_draft_is_kept_per_conversation(db):
-    """[보고서에 담기]가 사용자의 가장 최근 초안에 담아 다른 대화의 답과 섞였다"""
+    """초안은 대화마다 따로 두어 다른 대화의 답과 섞지 않는다."""
     first = run(r.add_to_draft(db.a, db.t["ok1"]))
     other = run(r.add_to_draft(db.a, db.t["talk2"]))
     again = run(r.add_to_draft(db.a, db.t["ok2"]))
@@ -386,7 +373,7 @@ def test_empty_report_takes_the_conversation_of_its_first_answer(db):
 
 
 def test_concurrent_first_adds_make_one_draft(db):
-    """초안이 없을 때 같은 답을 동시에 두 번 담아도 초안은 하나 (#245 리뷰)"""
+    """초안이 없을 때 같은 답을 동시에 두 번 담아도 초안은 하나다."""
 
     async def both():
         return await asyncio.gather(
@@ -417,8 +404,6 @@ def test_title_masks_secrets():
     assert r.clean_title("  ") == r.DEFAULT_TITLE
     assert len(r.clean_title("가" * 200)) == r.TITLE_MAX
 
-
-# ---- API (서비스는 흉내) ------------------------------------------------------------
 
 READ = {
     "id": 5,
@@ -468,8 +453,7 @@ def test_api_routes_pass_user(client):
 
 
 def test_basket_routes_are_gone(client):
-    """보고서는 대화창에서 답을 골라 바로 만든다: 초안 담기 · 빼기 · 순서 · 목록 · 지우기 API는
-    없다"""
+    """초안 담기, 빼기, 순서, 목록, 지우기 API는 없다."""
     assert client.post("/reports/draft/items", json={"turn_id": 9}).status_code in (404, 405)
     assert client.put("/reports/5/items/9").status_code in (404, 405)
     assert client.patch("/reports/5", json={"order": [9]}).status_code in (404, 405)
@@ -495,7 +479,7 @@ def test_api_maps_errors(client, code, status):
 
 
 def test_api_creates_and_generates_at_once(client):
-    """대화창 [보고서]: 고른 답으로 만들고 문장 생성까지 한 번에"""
+    """대화창 [보고서]: 고른 답으로 만들고 문장 생성까지 한 번에."""
     client.fake("generate", {**READ, "status": "ready", "content": {"summary": "s"}})
     res = client.post(
         "/reports", json={"turn_ids": [1, 2], "generate": True, "chart_views": {"2": "bar"}}
@@ -503,7 +487,7 @@ def test_api_creates_and_generates_at_once(client):
     assert res.status_code == 201 and res.json()["status"] == "ready"
     assert [name for name, _ in client.calls] == ["create", "generate"]
     assert client.calls[0][1][-1] == {2: "bar"}
-    assert client.calls[1][1] == (3, 5)  # 만든 보고서(id 5)를 그 사용자로 생성
+    assert client.calls[1][1] == (3, 5)
     client.calls.clear()
     assert client.post("/reports", json={"turn_ids": [1]}).json()["status"] == "draft"
     assert [name for name, _ in client.calls] == ["create"]
@@ -519,9 +503,6 @@ def test_api_login_required_and_inputs_checked(client):
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=3)
     assert client.get("/reports/0").status_code == 422
     assert client.post("/reports", json={"turn_ids": list(range(1, 20))}).status_code == 422
-
-
-# ---- 생성 (문장 쓰기는 흉내) ---------------------------------------------------------
 
 
 def test_generate_saves_content_and_status(db, monkeypatch):
@@ -585,7 +566,7 @@ def test_generate_discards_when_items_changed_meanwhile(db, monkeypatch):
     rep = run(r.create(db.a, None, None, [db.t["ok1"]]))
 
     async def write(title, purpose, items, style=None):
-        await r.add_item(db.a, rep["id"], db.t["ok2"])  # 만드는 동안 다른 탭에서 담음
+        await r.add_item(db.a, rep["id"], db.t["ok2"])
         return {"summary": []}
 
     monkeypatch.setattr(report_writer, "write", write)
@@ -612,7 +593,7 @@ def test_api_generate_timeout_and_errors(client, monkeypatch):
 
 
 def test_generate_discards_when_title_changed_meanwhile(db, monkeypatch):
-    """만드는 동안 제목 · 목적을 바꾸면 이전 내용으로 만든 보고서를 ready 로 저장하지 않는다"""
+    """만드는 동안 제목 · 목적을 바꾸면 이전 내용으로 만든 보고서를 ready 로 저장하지 않는다."""
     from app.services.reporting import report_writer
 
     rep = run(r.create(db.a, "처음 제목", None, [db.t["ok1"]]))
@@ -630,7 +611,7 @@ def test_generate_discards_when_title_changed_meanwhile(db, monkeypatch):
 
 
 def test_answer_with_two_indicators_is_added_and_counts_two(db, monkeypatch):
-    """지표 둘을 함께 물은 답도 담는다. 한도는 수치 수로 센다 (11/29 R11)"""
+    """지표가 둘인 답도 담고 한도는 수치 개수로 센다."""
     rep = run(r.create(db.a, None, None, [db.t["pair"]]))
     assert len(rep["items"][0]["snapshot"]["figures"]) == 2
     monkeypatch.setattr(r, "MAX_ITEMS", 2)

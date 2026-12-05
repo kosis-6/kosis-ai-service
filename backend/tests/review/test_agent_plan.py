@@ -38,7 +38,7 @@ def test_invented_conditions_are_dropped() -> None:
 
 
 def test_non_age_words_in_age_go_back_to_the_search() -> None:
-    """age 칸의 말이 나이가 아니면('강아지') age 에서 빼고 search 에 남긴다"""
+    """나이 조건에 나이가 아닌 말('강아지')이 있으면 검색어로 되돌린다."""
     p = _plan(
         [
             _ind("강아지 키우는 집", "가구별 반려동물 보유 현황", age="강아지"),
@@ -51,7 +51,7 @@ def test_non_age_words_in_age_go_back_to_the_search() -> None:
     assert [i["override"] for i in p["indicators"]] == [{}, {}, {"age": "30대"}]
     assert [i["search"] for i in p["indicators"]] == [
         "강아지 가구별 반려동물 보유 현황",
-        "고양이 가구별 반려동물 보유 현황",  # 이미 있으면 다시 붙이지 않는다
+        "고양이 가구별 반려동물 보유 현황",
         "연령별 1인 가구",
     ]
     assert p["shared"] == {} and ("age", "강아지") in dropped
@@ -184,8 +184,6 @@ def test_plan_prompt_follows_the_search_llm(monkeypatch) -> None:
 
 
 def test_dict_name_strips_level_and_axis_words_but_never_matches_by_containment() -> None:
-    # 재계획의 search 는 "시도별 노년부양비", "국적별 결혼이민자 수"처럼
-    # 지역 단위 · 분류 축 말을 앞에 붙인다
     from app.agent import plan as planner
 
     assert planner.dict_name("시도별 노년부양비") == "노년부양비"
@@ -195,13 +193,12 @@ def test_dict_name_strips_level_and_axis_words_but_never_matches_by_containment(
         "사망자 수",
         "인구 10만 명당 사망률",
     )
-    # 포함 매칭은 하지 않는다: 수식어가 붙어 뜻이 달라진 말은 사전에 붙이지 않는다
     assert planner.dict_name("등록외국인 결혼이민자 수") is None
     assert planner.dict_name("") is None and planner.dict_name(None) is None
 
 
 def test_same_measure_split_by_year_becomes_one_indicator() -> None:
-    """같은 측정을 연도만 달리해 나눈 지표('2016년 인구' · '2025년 인구')는 한 지표의 두 시점이다"""
+    """연도만 다른 같은 지표는 한 지표의 두 시점으로 합친다."""
     q = "2016년 대비 2025년 인구 증가율 상위 3개 시군구"
     p = {
         "shared": {"region_level": "시군구", "year_from": 2025, "year_to": 2025},
@@ -269,7 +266,7 @@ def test_different_measures_or_conditions_are_not_merged() -> None:
 
 
 def test_same_measure_split_by_region_scope_becomes_one_indicator() -> None:
-    """'전국 고령인구 비율' · '시도별 고령인구 비율'은 같은 측정이다"""
+    """'전국 고령인구 비율' · '시도별 고령인구 비율'은 같은 측정이다."""
     p = {
         "shared": {"region_level": "시도"},
         "indicators": [

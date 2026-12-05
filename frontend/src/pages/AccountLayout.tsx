@@ -24,9 +24,6 @@ function Back() {
   );
 }
 
-/** 로그인 · 회원가입을 가운데 카드 한 장에 두고, 초록 덮개가 옆으로 밀리며 두 화면을 바꾼다.
- *  주소(/login · /signup)가 어느 쪽을 보일지 정해서 뒤로 가기 · 바로 들어오기도 그대로 된다.
- *  휴대폰 폭에서는 덮개 없이 보이는 쪽 하나만 그린다 (account.css) */
 export function AccountLayout() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
@@ -34,7 +31,6 @@ export function AccountLayout() {
   const done = pathname === "/signup/done";
   usePage("account", done ? "가입 완료" : mode === "up" ? "회원가입" : "로그인");
 
-  // 덮개 버튼으로 바꾸면 그 버튼이 가려진다: 새로 보이는 쪽 첫 칸으로 초점을 옮긴다 (처음 들어올 때는 옮기지 않는다)
   const shown = useRef(mode);
   useEffect(() => {
     if (shown.current === mode) return;
@@ -42,8 +38,6 @@ export function AccountLayout() {
     document.querySelector<HTMLElement>(`.side.${mode} input, .side.${mode} .btn`)?.focus({ preventScroll: true });
   }, [mode]);
 
-  // 카드 높이는 보이는 쪽 폼에 맞춘다: 로그인은 짧게, 회원가입으로 밀면 덮개와 함께 늘어난다.
-  // 인증번호 칸이 생기는 등 폼 높이가 바뀌어도 따라간다 (휴대폰 폭에서는 CSS가 이 값을 쓰지 않는다)
   const card = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = card.current;
@@ -69,7 +63,6 @@ export function AccountLayout() {
         </Link>
         <Brand />
       </header>
-      {/* 넓은 화면: 카드 위에는 돌아가기만 (서비스 표시는 덮개의 캐릭터가 한다) */}
       <div className="entry-top">
         <Back />
       </div>

@@ -1,4 +1,3 @@
-
 const KST = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul",
   month: "2-digit",
@@ -58,8 +57,6 @@ const STATUS: Record<string, Label> = {
   report: { text: "보고서", tone: "plain" },
 };
 
-/** localizeUnknown: 이름이 없는 값도 우리말로 보이되 코드를 붙인다. 이름 없는 값이 여럿이면
- *  모두 '분류되지 않은 상태'로 나와 어느 것인지 구분할 수 없었다 */
 export function statusLabel(
   status: string | null | undefined,
   search = false,
@@ -210,7 +207,6 @@ const SLOT: Record<string, string> = {
   query_type: "질문 종류",
 };
 
-/** 읽은 조건 · 고친 것의 키를 우리말로 ('search_query' → '검색어'). 모르는 키는 그대로 */
 export const slotLabel = (key: string): string => SLOT[key] ?? key;
 
 export function filled(conditions: unknown): [string, string][] {

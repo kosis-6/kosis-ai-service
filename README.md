@@ -44,7 +44,7 @@
 필요하면 통계표 검색 → 행·열 선택 → 수치 계산
     └─ 첫 답에서 빠진 지표는 별도로 찾아 보완
     ↓
-답변 불가 사유 정리 → 필요한 경우 답 판정 또는 재계산
+답변 불가 사유와 적용 조건 정리
     ↓
 요약·차트 정리 → 대화 상태 저장 → 답변·차트·출처 표시
 ```
@@ -54,46 +54,103 @@
 ```text
 kosis-ai-service/
 ├── backend/
-│   ├── app/                 # FastAPI 서버
-│   │   ├── api/routes/      # 질문·검색·대화 기록·보고서 API
-│   │   ├── services/        # 요청 처리와 기능별 서비스
-│   │   │   ├── accounts/       # 계정, 로그인 세션, 이메일 인증
-│   │   │   ├── ask/            # 질문 세션, 대화 기록, 후속 질문
-│   │   │   ├── calculation/    # 지표 계산과 복합 계산 계획 실행
-│   │   │   ├── language/       # 기간·연령·한국어 표현 처리
-│   │   │   ├── llm/            # 모델 호출, 임베딩, 응답 JSON 처리
-│   │   │   ├── observability/  # 처리 단계, 요청 기록, 감사와 보존
-│   │   │   ├── presentation/   # 답변 요약, 수치 표시, 차트
-│   │   │   ├── qa/             # 질문 해석, 계산 연결, 답변 문장
-│   │   │   ├── reporting/      # 보고서 생성, 비교, 저장
-│   │   │   ├── retrieval/      # 통계표 검색, 순위, 후보 검토
-│   │   │   ├── review/         # 답변 판정, 재시도 판단, 대안 안내
-│   │   │   ├── statistics/     # 지표 사전, 원자료 조회와 적재
-│   │   │   └── table_binding/  # 질문 조건과 통계표 항목 연결
-│   │   ├── agent/           # 복합 계산 계획과 대화형 보고서 처리
-│   │   ├── prompts/         # AI 모델에 전달하는 지시문
-│   │   └── core/            # 서버 설정, DB 연결, 인증
-│   ├── config/              # 지표·일상어 사전과 단위 보정 규칙
-│   ├── pipeline/            # 통계 데이터 전처리·적재·갱신
-│   ├── migrations/          # PostgreSQL 스키마 변경 이력
-│   ├── scripts/             # 데이터 수집·평가·점검 명령
-│   ├── eval/                # 평가 문항과 시나리오
-│   └── tests/               # API·질문·검색·계산·적재 등 기능별 백엔드 테스트
+│   ├── app/                         # FastAPI 서버
+│   │   ├── agent/                   # 검색 흐름, 복합 계산 계획, 대화형 보고서
+│   │   │   ├── planning/            # 계산 대상과 질문 조건을 계획에 반영
+│   │   │   └── report/              # 보고서 도구 호출, 실행 결과와 대화 상태
+│   │   ├── api/                     # HTTP API 공통 의존성
+│   │   │   └── routes/              # 질문·검색·대화 기록·보고서 등 API 경로
+│   │   ├── core/                    # 서버 설정, DB 연결, 인증
+│   │   ├── models/                  # 앱·카탈로그·원자료 DB 모델
+│   │   ├── prompts/                 # 모델별 지시문
+│   │   ├── schemas/                 # API 요청·응답 형식
+│   │   └── services/
+│   │       ├── accounts/            # 계정, 로그인 세션, 이메일 인증
+│   │       ├── ask/                 # 질문 세션과 대화 기록
+│   │       │   ├── turns/           # 요청 분기, 대화 상태와 이전 답 요약
+│   │       │   ├── followups/       # 이어 묻기 재작성, 조건 상속과 되묻기 응답
+│   │       │   └── answers/         # 통계 조회, 표 검색 연결과 답변 조립
+│   │       ├── calculation/         # 통계 수치 계산과 계획 실행
+│   │       │   ├── plans/           # 복합 계획의 검증, 조회와 단계별 연산
+│   │       │   ├── comparisons/     # 지표 간 비교·합산·비율
+│   │       │   └── values/          # 지표별 값, 월별·추이·인구이동 계산
+│   │       ├── language/            # 기간·연령·한국어 표현 처리
+│   │       ├── llm/                 # 모델 호출, 임베딩, 응답 JSON 처리
+│   │       ├── observability/       # 처리 단계, 요청 로그, 감사와 보존
+│   │       ├── presentation/        # 답변·요약·출처, 수치 표시, 차트
+│   │       │   ├── answer_text/     # 수치 단위, 답변 본문과 추이 문장
+│   │       │   └── chart/           # 차트 계열과 분류별 표시 데이터
+│   │       ├── qa/                  # 질문 해석과 질의응답 서비스 진입점
+│   │       │   ├── rules/           # 지표·지역·기간 표현의 파싱 및 확인
+│   │       │   └── corrections/     # 지표·범위·기간·측정 대상 조건 보정
+│   │       ├── reporting/           # 보고서 생성, 비교, 저장
+│   │       │   └── documents/       # 보고서 저장 단위와 서술 내용 검증
+│   │       ├── retrieval/           # 통계표 검색과 후보 표 검토
+│   │       │   ├── query/           # 검색어의 지역·기간·연령·제외 조건 해석
+│   │       │   └── candidates/      # 표 메타데이터, 검색 점수, 조건 확인과 계산 전달
+│   │       ├── review/              # 답변 불가 사유와 대안 조건·통계표 안내
+│   │       ├── statistics/          # 지표 사전, 원자료 조회와 적재 요청
+│   │       │   ├── indicator/       # 지표 정의, 지역·기간 조건, 결과 계산
+│   │       │   └── queries/         # 통계표 메타데이터·셀·기간별 수치 조회
+│   │       └── table_binding/       # 질문 조건을 통계표 항목·분류에 연결
+│   │           ├── rules/           # 구간·지표·분류 조건을 연결하는 공통 규칙
+│   │           └── dynamic/         # 동적 조회를 위한 표 구조·이름·기간 처리
+│   │               ├── columns/     # 조회할 항목과 분류 칸 선택
+│   │               ├── candidates/  # 후보 표 조회, 대안, 선택지와 조회 명세 캐시
+│   │               └── calculations/ # 표의 분류별 수치·비율 계산과 결과 구성
+│   ├── config/                      # 지표·일상어 사전과 단위 보정 규칙
+│   ├── data/
+│   │   └── embeddings/              # 임베딩 보정 데이터
+│   ├── docker/
+│   │   └── postgres/                # PostgreSQL 초기화 SQL
+│   ├── eval/                        # 평가 문항과 시나리오
+│   │   └── results/                 # 평가·실험 결과
+│   ├── migrations/
+│   │   └── versions/                # PostgreSQL 스키마 변경 이력
+│   ├── notebooks/                   # 임베딩 비교 노트북
+│   ├── pipeline/                    # 통계 데이터 전처리·적재·갱신
+│   │   ├── families/                # 표의 구성원과 시계열을 패밀리로 연결
+│   │   ├── ingestion/               # 원본 CSV 검증과 기존 적재 자료 병합
+│   │   └── preprocessing/           # 지역 코드와 수치 단위 표준화
+│   ├── scripts/                     # 데이터 수집·평가·점검 명령
+│   │   ├── collection/              # KOSIS 수집 요청 분할과 CSV 저장
+│   │   └── evaluation/              # 정답 수치 조회와 응답·조건 비교
+│   └── tests/                       # 앱 기능과 파이프라인의 백엔드 테스트
 ├── frontend/
+│   ├── public/                      # 공개 정적 파일
 │   └── src/
-│       ├── pages/           # 채팅·로그인·관리 화면
-│       ├── chat/            # 대화 공통 UI와 API
-│       │   ├── answer/      # 답변, 되묻기, 응답 대기 표시
-│       │   ├── charts/      # 차트와 표시 형식
-│       │   ├── history/     # 대화 기록과 사이드바 상태
-│       │   ├── maps/        # 지도 데이터
-│       │   └── reports/     # 보고서 작성·미리보기·문서 출력
-│       └── api/             # 서버 API 타입과 호출 코드
-├── docs/                    # 데이터 사전과 설계·평가 문서
-├── .github/workflows/       # 자동 검사와 운영 배포
-├── compose.yaml             # 로컬 개발용 Compose 설정
-└── compose.prod.yaml        # 운영용 Compose 설정
+│       ├── admin/                   # 관리자 화면과 API 호출
+│       ├── api/                     # 서버 API 스키마와 공통 타입
+│       ├── assets/                  # 로고와 마스코트 이미지
+│       ├── auth/                    # 인증 요청과 사용자 상태
+│       ├── chat/                    # 대화 공통 UI와 API 호출
+│       │   ├── answer/              # 답변, 되묻기, 응답 대기 표시
+│       │   ├── charts/              # 차트와 표시 형식
+│       │   ├── history/             # 대화 기록과 사이드바 상태
+│       │   ├── maps/                # 지도 데이터
+│       │   └── reports/             # 보고서 작성·미리보기·문서 출력
+│       ├── components/              # 공통 UI 컴포넌트
+│       ├── pages/                   # 채팅·계정·관리 페이지
+│       └── styles/                  # 페이지별 스타일
+├── docs/                            # 데이터 사전과 설계·평가 문서
+├── deploy/
+│   └── systemd/                     # 운영 서버의 작업 스케줄과 서비스 설정
+├── .github/workflows/               # 자동 검사와 운영 배포
+├── compose.yaml                     # 로컬 개발용 Compose 설정
+└── compose.prod.yaml                # 운영용 Compose 설정
 ```
+
+### 주요 진입점
+
+| 기능 | 시작 파일 |
+| --- | --- |
+| 채팅 질문과 이어 묻기 | `backend/app/api/routes/ask.py` → `backend/app/services/ask/ask_session.py` |
+| 공개 통계표 검색 | `backend/app/api/routes/search.py` → `backend/app/agent/graph.py` |
+| 채팅에서 찾은 후보 표의 계산 | `backend/app/services/ask/answers/turn_search.py` → `backend/app/services/table_binding/dynamic_indicator.py` |
+| 복합 계산 계획과 실행 | `backend/app/agent/plan.py` · `backend/app/services/calculation/plan_exec.py` |
+| 대화형 보고서와 보고서 API | `backend/app/agent/report_agent.py` · `backend/app/api/routes/reports.py` |
+| 표 묶기·원자료 전처리·적재 | `backend/pipeline/build_families.py` · `backend/pipeline/preprocess.py` · `backend/pipeline/load_raw.py` |
+| 통계표 수집과 응답 평가 | `backend/scripts/collect_all.py` · `backend/scripts/devset_grade.py` · `backend/scripts/eval_oracle.py` |
 
 ## 프로젝트 팀
 

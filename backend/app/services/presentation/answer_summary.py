@@ -190,6 +190,8 @@ def _compare_points(r: dict) -> list[str]:
 
 
 def _rank_points(r: dict) -> list[str]:
+    if r.get("listed"):
+        return []
     items, unit = r["ranking"], r.get("unit", "")
     target = r.get("target")
     if target and target.get("rank") not in (None, 1) and items:
@@ -212,7 +214,6 @@ def _leaf(r: dict) -> tuple[str, list[str]]:
         first, *rest = _sentences(qa._compare_text(r))
         return first, rest + _compare_points(r)
     if r.get("filtered"):
-        # 조건 거르기 결과도 지역 목록을 ranking 에 싣지만 순위가 아니다 ('2~3위는' 없이)
         first, *rest = _sentences(qa._filtered_text(r))
         return first, rest
     if "ranking" in r:

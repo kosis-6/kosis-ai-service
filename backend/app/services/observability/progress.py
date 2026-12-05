@@ -1,12 +1,3 @@
-"""답을 기다리는 동안 화면에 보여 줄 처리 단계 (POST /ask 의 progress_id → GET /ask/progress/{id})
-
-flow 는 관리자 화면용 기록이라 단계 이름이 내부 용어다. 여기에는 사용자에게 보일 이름 몇 개만 둔다.
-단계는 처리 함수가 시작할 때 now() 로 알린다. 같은 단계로 돌아오면(다시 계산) 맨 뒤로 옮겨서
-목록의 마지막이 늘 '지금 하는 일'이다.
-
-uvicorn 한 프로세스의 메모리에 둔다 (세션 잠금 · 캐시와 같은 가정). 답이 끝나면 지우고,
-끊긴 요청은 TTL 이 지나면 지운다"""
-
 import time
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field

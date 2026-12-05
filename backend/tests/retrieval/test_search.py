@@ -103,7 +103,7 @@ def test_child_count_checks_distinguish_an_exact_count_from_a_range() -> None:
 
 
 def test_year_item_matches_a_cohort_year_cell() -> None:
-    """입국연도별 표의 칸 이름은 '2024'다. 항목 '2024년'을 ✘로 보면 거짓 '조건 불충족'이 붙었다"""
+    """입국연도 칸 '2024'를 '2024년' 조건에 맞는 칸으로 본다."""
     years = [{"name": "외국인 - 계"}, {"name": "2025"}, {"name": "2024"}]
     entry, plain = se.prepare(
         [
@@ -194,7 +194,6 @@ def test_hybrid_candidates_and_thresholds() -> None:
     result = se.find(tables, s, dense=[0.30, 0.31, 0.29])
     assert len(result["candidates"]) == 3 and result["status"] == "out_of_scope"
     result = se.find(tables, s, dense=[0.600, 0.598, 0.30])
-    # 점수가 거의 같은 묶음은 되묻지 않고 고른다 (조건이 같으면 원래 1위)
     assert result["status"] in ("ok", "partial_match") and result["family"]["family_id"] == "FA"
     assert [f["family_id"] for f in result["close_families"]] == ["FA", "FB"]
 
@@ -290,8 +289,10 @@ def test_keyword_query_from_question_with_synonyms() -> None:
 
 
 def test_defined_word_searches_its_axis_not_its_parts() -> None:
-    """정의어('고령산모' = 모의 연령 35세 이상)는 한 낱말이다: 안의 '고령'을 고령자로 펼치지 않고
-    그 축('모의 연령')으로 찾는다. 그 축이 있는 표는 정의어 조건이 맞는 표다"""
+    """정의어는 낱말 조각이 아니라 그 말이 가리키는 분류로 찾는다.
+
+    '고령산모' 안의 '고령'을 고령자로 펼치지 않고 '모의 연령'으로 찾는다.
+    """
     q = se.keyword_query(_slots("2024년 서울 고령산모 비율", "고령산모 비율"))
     assert "모의 연령" in q and "고령자" not in q
     assert "고령자" in se.keyword_query(_slots("2024년 서울 고령인구 비율", "고령인구 비율"))
@@ -380,6 +381,44 @@ def test_adapter_scores_match_reference() -> None:
     finally:
         vs._adapter = None
     assert vs.scores(base, base[1])[1] > 0.999
+
+
+def test_sure_first_needs_all_checks_and_a_clear_gap() -> None:
+    from app.services.retrieval import llm_pick
+
+    tables = [{"tbl_id": "A", "family_id": "FA"}, {"tbl_id": "B", "family_id": "FB"}]
+    first = {"tbl_id": "A", "score": 0.8, "checks": {"year": True}}
+    second = {"tbl_id": "B", "score": 0.5, "checks": {}}
+    result = {"status": "ok", "table": tables[0], "candidates": [first, second]}
+    assert llm_pick.sure_first(result, tables)
+    assert not llm_pick.sure_first({**result, "status": "partial_match"}, tables)
+    assert not llm_pick.sure_first({**result, "table": tables[1]}, tables)
+    second["score"] = 0.7
+    assert not llm_pick.sure_first(result, tables)
+    assert llm_pick.sure_first(result, tables[:1])
+    first["checks"]["sex"] = False
+    assert not llm_pick.sure_first(result, tables[:1])
+
+
+def test_clear_first_table_skips_llm_review(monkeypatch) -> None:
+    import asyncio
+
+    from app.services.retrieval import llm_pick
+
+    tables = se.prepare([_t("A1", "출생아 수", 2020, 2025, "FA", survey_name="조사")])
+    result = {
+        "status": "ok",
+        "table": tables[0],
+        "candidates": [{"tbl_id": "A1", "score": 0.8, "checks": {"period": True}}],
+    }
+
+    async def unexpected_review(*args):
+        pytest.fail("확실한 검색 1위에 대해 LLM 표 검토를 실행했습니다")
+
+    monkeypatch.setattr(llm_pick.get_settings(), "llm_pick", True)
+    monkeypatch.setattr(llm_pick, "_ask", unexpected_review)
+    out = asyncio.run(llm_pick._review("출생아 수", result, tables, {}))
+    assert out["llm_pick"]["skipped"] == llm_pick.SURE_SKIP
 
 
 def test_llm_pick_review_switches_family_and_rejects(monkeypatch) -> None:
@@ -1561,7 +1600,6 @@ def test_with_together_failure_keeps_the_answer(monkeypatch) -> None:
 
 
 def test_spouse_condition_is_found_in_cells() -> None:
-    # 표 이름은 '외국인과의 이혼'이지만 항목에 '외국인 아내의 이혼'이 있다
     (t,) = se.prepare(
         [
             _t(
@@ -1579,7 +1617,7 @@ def test_spouse_condition_is_found_in_cells() -> None:
 
 
 def test_cells_split_by_sex_count_as_male_and_female_values() -> None:
-    """'기대수명 - 남' · '기대수명 - 여'처럼 한 값을 성별로 나눈 칸도 성별이 있는 표다"""
+    """'기대수명 - 남' · '기대수명 - 여'처럼 한 값을 성별로 나눈 칸도 성별이 있는 표다."""
     classes = [
         {
             "name": "기본항목별",
@@ -1603,7 +1641,6 @@ def test_cells_split_by_sex_count_as_male_and_female_values() -> None:
 
 @pytest.mark.parametrize("word", ["미혼 엄마", "미혼엄마", "미혼 아빠", "비혼 엄마"])
 def test_unmarried_parent_words_reach_unmarried_parent_tables(word) -> None:
-    # '미혼'만 보고 혼인상태 표로 펼치면 미혼모 · 미혼부 표를 놓친다
     assert "미혼모 미혼부" in se.synonyms.keyword_text(f"세종시 20대 초반 {word} 몇 명이야?")
 
 
@@ -1616,7 +1653,6 @@ def test_unmarried_parent_words_reach_unmarried_parent_tables(word) -> None:
     ],
 )
 def test_marriage_durations_said_in_numbers_reach_duration_tables(question, words) -> None:
-    # 사전의 '결혼하고 몇 년'은 글자로만 맞아 숫자로 말한 기간에 걸리지 않았다
     assert words in se.synonyms.keyword_text(question)
     assert "결혼생활기간" not in se.synonyms.keyword_text("부산에서 10년 살다 이사")
 
@@ -1632,7 +1668,7 @@ def test_target_said_in_the_question_is_filled_when_it_was_missed() -> None:
     assert filled("2015년 귀화자 수") is None
     assert filled("혼인 귀화자를 뺀 수", exclude=["혼인 귀화자"]) is None
     assert filled("혼인 귀화자 수", target="귀화자") == "귀화자"
-    assert filled("서울·경기 통근 인구") is None  # 지역은 대상이 아니라 지역 조건이다
+    assert filled("서울·경기 통근 인구") is None
 
 
 def test_tables_split_by_sex_meet_a_by_sex_condition_together() -> None:

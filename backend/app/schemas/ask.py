@@ -5,8 +5,6 @@ from pydantic import BaseModel, Field, StringConstraints
 Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 SessionId = Annotated[str, StringConstraints(max_length=64)]
 ProgressId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{8,64}$")]
-# 차트 보기: 꺾은선 · 막대 · 표 · 원그래프 · 증감 막대 · 산점도 · 지도 · 누적 막대 · 인구 피라미드
-# (services/charts.VIEWS)
 ChartViewName = Literal[
     "line", "bar", "table", "pie", "change", "scatter", "map", "stack", "pyramid"
 ]

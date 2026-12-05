@@ -42,7 +42,6 @@ describe("대화창 [보고서]: 이 대화의 답 고르기", () => {
     expect(html).toContain("요약은 보고서가 고른 답으로 직접 만들어요");
     expect(html).toContain(`0/${MAX_ITEMS} 선택`);
     expect(html).toContain(`수치 ${MAX_ITEMS}개까지`);
-    // 아직 고르지 않아 누를 수 없는 [보고서 만들기]만 꺼져 있다
     expect(html.match(/disabled=""/g)).toHaveLength(1);
   });
 
@@ -77,7 +76,7 @@ describe("대화창 [보고서]: 고른 답으로 만든 보고서", () => {
     expect(html).toContain("<h2>결과별 내용</h2>");
     expect(html).toContain("<h2>유의할 점</h2>");
     expect(html).not.toContain("<h2>비교 · 분석</h2>");
-    expect(html).not.toContain("<b>부산</b>"); // 질문 글은 HTML로 실행하지 않는다
+    expect(html).not.toContain("<b>부산</b>");
   });
 
   it("분석이 있으면 싣는다", () => {
@@ -131,8 +130,8 @@ describe("대화창 [보고서]: 만든 보고서 미리보기 · PDF", () => {
   it("미리보기 문서는 스타일을 파일로 불러오고 스크립트 · 문서 안 스타일이 없다 (페이지 보안 정책)", () => {
     const doc = reportDocument(report, at, "/chat/assets/report.css");
     expect(doc).toContain('<link rel="stylesheet" href="/chat/assets/report.css">');
-    expect(doc).toContain('<base target="_blank">'); // 출처 링크는 새 탭으로
-    expect(doc).toContain("<title>통계 분석 보고서 2026-11-27</title>"); // 'PDF로 저장' 파일 이름
+    expect(doc).toContain('<base target="_blank">');
+    expect(doc).toContain("<title>통계 분석 보고서 2026-11-27</title>");
     for (const bad of ["<script", "<style", 'style="', "onclick="]) expect(doc).not.toContain(bad);
   });
 
@@ -141,7 +140,7 @@ describe("대화창 [보고서]: 만든 보고서 미리보기 · PDF", () => {
     expect(html).toContain('title="보고서 미리보기"');
     expect(html).toContain('sandbox="allow-same-origin allow-modals allow-popups allow-popups-to-escape-sandbox"');
     expect(html).not.toContain("allow-scripts");
-    expect(html).toContain("통계 분석 보고서"); // 보고서 내용이 미리보기 문서에 들어 있다
+    expect(html).toContain("통계 분석 보고서");
     expect(html).toContain("PDF로 저장");
     expect(html).toContain("답 다시 고르기");
     expect(html).not.toContain("HTML");

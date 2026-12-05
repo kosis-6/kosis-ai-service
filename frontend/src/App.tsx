@@ -9,7 +9,6 @@ export function App() {
       <Routes>
         <Route path="/" element={<ChatPage />} />
         <Route path="/c/:sessionId" element={<ChatPage />} />
-        {/* 로그인 · 회원가입은 한 장에서 덮개가 밀리며 바뀐다: 두 화면을 AccountLayout이 함께 그린다 */}
         <Route element={<AccountLayout />}>
           <Route path="/login" />
           <Route path="/signup" />

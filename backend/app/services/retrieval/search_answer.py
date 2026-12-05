@@ -145,8 +145,10 @@ def notice(result: dict[str, Any]) -> str | None:
 
 def without_failed(notice_text: str | None) -> str | None:
     """표 찾기 안내에서 '○○ 조건을 충족하지 않습니다' 문장을 뺀다.
-    표 카드에서는 맞는 안내지만, 그 표의 칸으로 값을 계산한 답에서는 조건을 칸으로 풀었으므로
-    (못 풀면 구간 불일치 · 대안 답변으로 따로 안내) 남기면 맞는 답에 틀린 경고가 붙는다"""
+
+    표 카드에서는 맞는 안내지만, 그 표의 칸으로 값을 계산한 답에서는 조건을 칸으로 풀었으므로 (못
+    풀면 구간 불일치 · 대안 답변으로 따로 안내) 남기면 맞는 답에 틀린 경고가 붙는다.
+    """
     if not notice_text:
         return notice_text
     kept = [p for p in notice_text.split(NOTICE_SEP) if not p.rstrip(" .").endswith(FAILED_SUFFIX)]

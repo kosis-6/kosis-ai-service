@@ -169,17 +169,15 @@ CHILD_COUNT_AXES = re.compile(r"자녀|아이|자식")
 CHILD_PRESENCE = re.compile(r"(?:자녀|아이|자식)(?:가|이|는|를)?[-_:]*없")
 
 
-# '한 명도 안 낳은' · '하나도 없는': 하나를 센 것이 아니라 없다는 말이다 (0명)
 NOT_EVEN_ONE = re.compile(r"(?:한\s*명|하나|1\s*명)\s*도\s*(?:안|못|없)")
 
 
 def child_counts(text: str, *, child_axis: bool = False) -> set[tuple[int, int | None]]:
-    # 자녀 수는 사람의 나이·집계 인원과 다른 분류다. 숫자와 범위 경계를 함께 보존한다.
     none_at_all = bool(NOT_EVEN_ONE.search(text)) and bool(
         child_axis or re.search(CHILD_WORD, text)
     )
     if none_at_all:
-        text = NOT_EVEN_ONE.sub(" ", text)  # '한 명'을 1명으로 세지 않는다
+        text = NOT_EVEN_ONE.sub(" ", text)
     text = COUNT_BEFORE_UNIT.sub(lambda m: str(NATIVE_COUNT[m[1]]), text)
     text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text))
     out = (
@@ -201,8 +199,6 @@ def child_counts(text: str, *, child_axis: bool = False) -> set[tuple[int, int |
     return out
 
 
-# 출산 순위 (첫째 · 둘째 …): 칸은 '2아' · '셋째아' · '넷째아 이상', 질문은 '둘째 이상' ·
-# '둘째부터' · '첫째 말고'. 자녀 수와 같은 (처음, 끝) 범위로 읽는다 (끝 None = 이상)
 ORDINAL = {
     "첫": 1, "둘": 2, "셋": 3, "넷": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9,
 }  # fmt: skip
@@ -214,9 +210,17 @@ ORDER_ASK = re.compile(
 
 
 def birth_orders(text: str, *, cell: bool = False) -> set[tuple[int, int | None]]:
-    """출산 순위 범위. cell: 표의 칸 이름 하나 ('2아' → (2, 2), '넷째아 이상' → (4, None)).
-    질문은 범위 말(이상 · 부터 · 이하 · 까지)이 붙은 순위가 먼저고, 없으면 뺀 순위('첫째 말고' →
-    둘째 이상), 그것도 없으면 말한 순위 하나"""
+    """말이나 칸 이름에서 출산 순위 범위를 읽는다.
+
+    질문에서는 범위 말(이상, 이하)이 붙은 순위, 뺀 순위('첫째 말고'), 말한 순위 순으로 읽는다.
+
+    Args:
+        text: 읽을 글.
+        cell: 글이 표의 칸 이름 하나인지 여부.
+
+    Returns:
+        (시작, 끝) 집합. 끝이 없으면 None이다('넷째아 이상'은 (4, None)).
+    """
     if cell:
         m = ORDER_CELL.match(re.sub(r"\s+", "", text))
         if not m:
@@ -374,7 +378,6 @@ AGE_SPANS = [
     (AGE_OVER, lambda m: (lower_age(m[1], m[2]), None)),
     (re.compile(r"(\d+)\s*[~\-]\s*(\d+)\s*세"), lambda m: (int(m[1]), int(m[2]))),
     (re.compile(r"(\d+)\s*세\s*미만"), lambda m: (0, int(m[1]) - 1)),
-    # "스무 살 안 됐는데" · "열 살이 못 된": 그 나이 미만
     (AGE_NOT_YET, lambda m: (0, int(m[1]) - 1)),
     (re.compile(r"(\d+)\s*세\s*이하"), lambda m: (0, int(m[1]))),
 ]

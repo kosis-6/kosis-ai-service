@@ -3,7 +3,9 @@ import json
 
 import pytest
 
+from app.agent import graph
 from app.services.ask import dialog as dl
+from app.services.retrieval import llm_pick
 from app.services.retrieval import search as se
 from app.services.retrieval import slots as sl
 from tests.retrieval.test_search import _naturalized, _t
@@ -47,19 +49,23 @@ def chat(monkeypatch):
     async def no_dense(question):
         return None
 
-    async def search(question, trace=None, allow_clarify=True):
+    async def extract(question, trace=None):
         searched.append(question)
-        slots = sl.correct(question, sl.empty_slots(question))
-        return se.find(tables, slots, allow_clarify)
+        return sl.correct(question, sl.empty_slots(question))
+
+    async def review(question, result, tables, trace):
+        return result
 
     monkeypatch.setattr(dl, "load_state", load_state)
     monkeypatch.setattr(dl, "save_state", save_state)
     monkeypatch.setattr(dl.search, "load_tables", load_tables)
     monkeypatch.setattr(dl.search, "dense_scores", no_dense)
-    monkeypatch.setattr(dl.search, "search", search)
+    monkeypatch.setattr(sl, "extract", extract)
+    monkeypatch.setattr(graph.get_settings(), "llm_pick", False)
+    monkeypatch.setattr(llm_pick, "review", review)
 
     def ask(text, selections=None, session="S"):
-        return asyncio.run(dl.handle(text, session, selections))
+        return asyncio.run(graph.handle(text, session, selections))
 
     ask.searched = searched
     return ask

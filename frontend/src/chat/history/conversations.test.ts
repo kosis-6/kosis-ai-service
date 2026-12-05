@@ -42,7 +42,6 @@ describe("지난 대화 다시 그리기", () => {
     const saved = { status: "ok", answer: "답", sources: [], reportable: true, turn_id: 7 };
     expect(pickable([replayed(turn(saved), "A_1")])).toMatchObject([{ turnId: 7 }]);
     expect(pickable([replayed(turn({ status: "ok", answer: "답", sources: [] }), "A_1")])).toEqual([]);
-    // 지표 둘을 함께 물은 답은 수치 두 개로 센다
     expect(pickable([replayed(turn({ ...saved, figures: [{}, {}] }), "A_1")])).toMatchObject([{ turnId: 7, size: 2 }]);
   });
 });
@@ -123,7 +122,7 @@ describe("화면에서 바꾼 차트 모양 남기기", () => {
     const persist = vi.fn<typeof saveChartView>().mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue(undefined);
     const queue = createChartViewQueue(persist, [50, 50, 50]);
     const bar = queue.save("A_1", 7, "bar").catch(() => {});
-    await new Promise((resolve) => setTimeout(resolve, 10)); // 첫 저장이 실패해 다시 보내기를 기다리는 중
+    await new Promise((resolve) => setTimeout(resolve, 10));
     const table = queue.save("A_1", 7, "table");
     await Promise.all([bar, table]);
     expect(persist.mock.calls).toEqual([["A_1", 7, "bar"], ["A_1", 7, "table"]]);
@@ -133,10 +132,8 @@ describe("화면에서 바꾼 차트 모양 남기기", () => {
     const answer = (chart: Record<string, unknown> | null) =>
       replayed(turn({ status: "ok", answer: "답", sources: [], chart }), "A_1");
     const line = { type: "line", title: "출생아 수", unit: "명", rows: [] };
-    // 차트가 없는 뒤 답(인사 · 출처)은 건너뛰고, 바꾸지 않은 차트는 보내지 않는다
     expect(lastChartView([answer({ ...line, view: "bar" }), answer(null)])).toBe("bar");
     expect(lastChartView([answer({ ...line, view: "bar" }), answer(line)])).toBeUndefined();
     expect(lastChartView([])).toBeUndefined();
   });
 });
-

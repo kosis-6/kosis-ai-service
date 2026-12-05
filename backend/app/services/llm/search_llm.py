@@ -40,7 +40,7 @@ def falling_back() -> bool:
 
 
 def _mark_down() -> None:
-    """Gemma 에 닿지 않았다: GEMMA_DOWN_SECONDS 동안 어느 호출도 Gemma 를 기다리지 않는다"""
+    """Gemma 에 닿지 않았다: GEMMA_DOWN_SECONDS 동안 어느 호출도 Gemma 를 기다리지 않는다."""
     global _down_until
     if get_settings().search_llm == "auto":
         _down_until = time.monotonic() + GEMMA_DOWN_SECONDS
@@ -72,7 +72,7 @@ async def connection() -> str:
 
 
 def json_options(schema: dict[str, Any], max_tokens: int) -> dict[str, Any]:
-    """JSON 한 덩이로 답하게 하는 공통 옵션 (생각 끔 · 온도 0)"""
+    """JSON 한 덩이로 답하게 하는 공통 옵션 (생각 끔 · 온도 0)."""
     return {
         "thinking": {"effort": "none"},
         "maxCompletionTokens": max_tokens,
@@ -88,8 +88,18 @@ async def ask_json(
     schema: dict[str, Any],
     max_tokens: int,
 ) -> tuple[ChatResult, str]:
-    """시스템 · 사용자 메시지 하나씩으로 JSON 답을 받는 ask. system 은 글이거나,
-    쓸 LLM 이름("gemma" · "hcx")을 받아 글을 돌려주는 함수 (LLM 마다 프롬프트가 다를 때)"""
+    """시스템과 사용자 메시지 하나씩으로 JSON 답을 받는다.
+
+    Args:
+        model: HCX 모델 이름.
+        system: 시스템 프롬프트. LLM 이름을 받아 프롬프트를 돌려주는 함수도 된다.
+        user: 사용자 메시지.
+        schema: 답의 JSON 스키마.
+        max_tokens: 최대 출력 토큰 수.
+
+    Returns:
+        LLM 응답과 실제로 쓴 LLM 이름.
+    """
 
     def request(llm: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         text = system(llm) if callable(system) else system
@@ -123,9 +133,14 @@ async def ask(model: str, request: Request) -> tuple[ChatResult, str]:
 async def report_chat(
     model: str, messages: list[dict[str, Any]], **options: Any
 ) -> tuple[ChatResult, str]:
-    """보고서 에이전트 · 보고서 문장 LLM (REPORT_LLM). auto 는 Gemma 를 먼저 부르고, 닿지 않거나
-    오류면 HCX-007 로 넘어간다. Gemma 자체가 안 될 때(_gemma_down)만 GEMMA_DOWN_SECONDS 동안
-    다른 호출도 Gemma 를 건너뛴다. 쓴 LLM 이름도 돌려준다"""
+    """보고서 에이전트와 보고서 문장에 쓸 LLM을 부른다.
+
+    auto면 Gemma를 먼저 부르고, 닿지 않거나 오류면 HCX-007로 넘어간다. Gemma가 멈췄을 때는
+    GEMMA_DOWN_SECONDS 동안 다른 호출도 건너뛴다.
+
+    Returns:
+        LLM 응답과 실제로 쓴 LLM 이름.
+    """
     global _down_until
     settings = get_settings()
     mode = settings.report_llm
@@ -134,14 +149,13 @@ async def report_chat(
     if mode == "gemma":
         return await GemmaClient(retry_waits=()).chat(model, messages, **options), "gemma"
     if mode == "auto" and time.monotonic() >= _down_until:
-        # 보고서 생성 제한(report_timeout) 안에 HCX 로 넘어갈 시간을 남긴다
         timeout = min(settings.gemma_timeout, settings.report_timeout / 3)
         try:
             gemma = GemmaClient(timeout=timeout, retry_waits=())
             return await gemma.chat(model, messages, **options), "gemma"
         except HcxError as e:
             down = _gemma_down(e)
-            if down:  # 이 요청만의 오류(400 등)는 다른 질문의 Gemma 사용을 막지 않는다
+            if down:
                 _down_until = time.monotonic() + GEMMA_DOWN_SECONDS
             logger.warning(
                 "보고서 LLM: Gemma 실패 → HCX-007 로 넘어감%s: %s",
@@ -151,7 +165,7 @@ async def report_chat(
 
 
 def _gemma_down(e: HcxError) -> bool:
-    """Gemma 자체가 안 되는 오류인가 (닿지 않음 · 시간 초과 · 429 · 5xx)"""
+    """Gemma 자체가 안 되는 오류인가 (닿지 않음 · 시간 초과 · 429 · 5xx)."""
     return e.code == "gemma_unreachable" or e.is_rate_limit or (e.http_status or 0) >= 500
 
 
@@ -220,8 +234,6 @@ class GemmaClient:
             )
 
         if falling_back():
-            # 방금 다른 호출이 Gemma 에 닿지 못했다. 답 판정 · 함께 볼 표 · 다시 세우기처럼 Gemma 를
-            # 바로 부르는 곳도 연결 시간 초과(CONNECT_TIMEOUT)를 다시 기다리지 않는다
             error = HcxError("gemma_unreachable", "최근 연결 실패 → 잠시 건너뜀")
             log(error=error)
             raise error
@@ -235,7 +247,7 @@ class GemmaClient:
                     raise
             except httpx.TransportError as e:
                 if wait is None:
-                    _mark_down()  # 부른 곳이 ask 든 아니든 다음 호출이 기다리지 않게
+                    _mark_down()
                     error = HcxError("gemma_unreachable", f"{type(e).__name__}: {e}")
                     log(error=error)
                     raise error from e

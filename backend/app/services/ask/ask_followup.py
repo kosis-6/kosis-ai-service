@@ -79,7 +79,7 @@ def missing_year(parsed: dict[str, Any]) -> dict[str, Any]:
             tables.append(s["table"])
             try:
                 spans.append(lookup._years(lookup._effective(s, "계") or s))
-            except Exception:  # noqa: BLE001 - 적재 안 된 표는 기간 안내에서 뺀다
+            except Exception:  # noqa: BLE001
                 continue
     else:
         spans.append(indicators._data_years())

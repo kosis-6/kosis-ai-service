@@ -59,7 +59,7 @@ def test_unbound_condition_hands_off(monkeypatch) -> None:
         "spec",
         lambda n: {"sources": [{"table": "DT_X", "item_id": "T10"}]},
     )
-    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.presentation.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     u = {"topic": "출생아 수", "conditions": {"items": ["세쌍둥이 이상"], "classes": []}}
     rec = _run(
         monkeypatch,
@@ -80,7 +80,7 @@ def test_plain_question_keeps_the_answer(monkeypatch) -> None:
         "spec",
         lambda n: {"sources": [{"table": "DT_X", "item_id": "T10"}]},
     )
-    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.presentation.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     u = {
         "topic": "출생아 수",
         "conditions": {"items": [], "classes": ["성별"]},
@@ -116,7 +116,7 @@ def test_filter_cells_are_decided_by_the_dictionary(monkeypatch) -> None:
     items = Dim(0, "항목", {"H": "등록외국인"})
     nation = Dim(3, "국적별", {"B001": "계", "B002": "베트남", "B003": "중국"})
     monkeypatch.setattr(dict_binding.indicators, "spec", _spec({"c3_id": "B001"}))
-    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.presentation.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     u = {"topic": "등록외국인 수", "conditions": {"items": [], "classes": ["국적"]}}
     rec = _run(
         monkeypatch,
@@ -143,7 +143,7 @@ def test_filter_cells_are_decided_by_the_dictionary(monkeypatch) -> None:
 def test_period_and_grounded_topic_do_not_hand_off(monkeypatch) -> None:
     items = Dim(0, "항목", {"H": "등록외국인"})
     monkeypatch.setattr(dict_binding.indicators, "spec", _spec({}))
-    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.presentation.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     u = {"topic": "외국인 등록자", "conditions": {"items": [], "classes": [], "year": 2030}}
     parsed = {"indicator": "등록외국인 수", "grounded": True, "year": 2030}
     rec = _run(monkeypatch, "등록외국인 몇 명이야?", parsed, RESULT, [items], u)
@@ -171,7 +171,7 @@ def test_age_substitution_checks_remaining_conditions(monkeypatch, topic, condit
         "canonical_name",
         {"미혼": "미혼 비율", "미혼 비율": "미혼 비율", "등록외국인 수": "등록외국인 수"}.get,
     )
-    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.presentation.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     filters = ["33세 이상 38세 이하"] + ([condition] if condition else [])
     rec = _run(
         monkeypatch,
@@ -197,12 +197,10 @@ VOCAB = {"고양이", "단일고양이", "개", "아파트", "1인", "가구", "
 @pytest.mark.parametrize(
     ("question", "missed"),
     [
-        # 조건 뽑기가 놓친 말도 다른 표의 칸이면 조건이다: 답한 표에 그 칸이 없으면 버린 것
         ("1인가구 중 고양이 키우는 가구 수", ["고양이"]),
-        ("강아지 키우는 1인 가구", ["개"]),  # 일상어는 표의 말로
-        ("2020년 서울 1인 가구 수", []),  # 표의 칸 · 지표 이름 · 지역 · 연도는 조건이 아님
-        ("1인 가구 비율 변화", []),  # 값의 종류 · 변화를 묻는 말
-        # (12/01) 관계 · 전국 · 더하기 · 권역의 말은 다른 표에 칸이 있어도 조건이 아님
+        ("강아지 키우는 1인 가구", ["개"]),
+        ("2020년 서울 1인 가구 수", []),
+        ("1인 가구 비율 변화", []),
         ("서울이랑 부산 1인 가구 차이", []),
         ("한국 인구 중 1인 가구", []),
         ("수도권 1인 가구 전부 몇 가구", []),
@@ -239,19 +237,16 @@ def _pop_spec(monkeypatch, source=None):
         "spec",
         lambda n: {"name": "총인구", "sources": [source or {"table": "DT_X"}]},
     )
-    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.presentation.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
 
 
 def test_age_breakdown_asked_by_a_composition_split_by_age_keeps_the_answer(monkeypatch) -> None:
-    # 11/29 로컬 점검: '2020년 서울 연령대별 인구 구성비'를 사전이 연령 구성으로 냈는데
-    # '연령대'를 사전이 쓰지 않은 칸으로 보고 넘겨 15세이상 표로 답을 못 했다
     _pop_spec(monkeypatch)
     u = {"topic": "인구 구성비", "conditions": {"items": [], "classes": ["연령대"]}}
     q = "2020년 서울 연령대별 인구 구성비"
     parsed = {"indicator": "총인구", "term": "인구 구성비"}
     rec = _run(monkeypatch, q, parsed, AGE_SHARES, [POP_ITEMS, AGES], u)
     assert rec["decision"] == dict_binding.KEEP and rec["reasons"] == []
-    # 나눠 보이지 않은 답(값 하나)이면 같은 조건을 여전히 넘긴다
     one = {**RESULT, "value": 100}
     rec = _run(monkeypatch, q, parsed, one, [POP_ITEMS, AGES], u)
     assert rec["decision"] == dict_binding.HAND_OFF
@@ -259,7 +254,7 @@ def test_age_breakdown_asked_by_a_composition_split_by_age_keeps_the_answer(monk
 
 
 def test_age_breakdown_split_by_sex_keeps_the_answer(monkeypatch) -> None:
-    """인구 피라미드는 남 · 여 결과로 나뉘어 있어 맨 위에는 나눈 방식이 없다"""
+    """인구 피라미드는 남 · 여 결과로 나뉘어 있어 맨 위에는 나눈 방식이 없다."""
     _pop_spec(monkeypatch)
     u = {"topic": "인구 피라미드", "conditions": {"items": [], "classes": ["연령"]}}
     pyramid = {**RESULT, "split": [{**AGE_SHARES, "sex": sex} for sex in ("남", "여")]}
@@ -270,7 +265,7 @@ def test_age_breakdown_split_by_sex_keeps_the_answer(monkeypatch) -> None:
 
 
 def test_words_for_the_age_breakdown_itself_are_not_missing_conditions(monkeypatch) -> None:
-    """다른 통계표에 '구성비' 칸이 있어도 연령 구성으로 낸 답은 그 말을 담았다"""
+    """다른 통계표에 '구성비' 칸이 있어도 연령 구성으로 낸 답은 그 말을 담았다."""
     _pop_spec(monkeypatch)
     u = {"topic": "인구", "conditions": {"items": [], "classes": ["연령대"]}}
     parsed = {"indicator": "총인구", "term": "인구"}
@@ -294,7 +289,6 @@ def test_composition_parts_dim_covers_only_that_breakdown(monkeypatch) -> None:
 
 
 def test_plural_word_is_part_of_the_indicator() -> None:
-    # '아이들'의 '들'을 떼면 노령화지수 별칭('노인 대 아이')의 말이다: 사전 답을 넘기지 않는다
     words = dict_binding._indicator_words({"name": "노령화지수", "aliases": ["노인 대 아이"]}, {})
     assert dict_binding._in_indicator("아이들", words)
     assert not dict_binding._in_indicator("학생들", words)
@@ -302,18 +296,17 @@ def test_plural_word_is_part_of_the_indicator() -> None:
 
 def test_word_naming_one_shown_part_of_a_composition_is_not_an_unused_cell(monkeypatch) -> None:
     """구성 답이 나눠 보인 항목(첫째 · 둘째 …) 가운데 하나를 짚은 말은 사전 답이 담은 것이다.
-    보이지 않은 칸을 짚었으면 여전히 넘긴다"""
+
+    보이지 않은 칸을 짚었으면 여전히 넘긴다.
+    """
     from types import SimpleNamespace as NS
 
     order = Dim(2, "출산순위별", {"00": "계", "01": "1아", "02": "2아", "09": "미상"})
     dims = [Dim(0, "항목", {"T1": "출생아수"}), order]
     monkeypatch.setattr(d, "schema", lambda tbl_id: (dims, None, "시도"))
-    # 표의 칸 이름 그대로 보이는 구성: 답에 실린 항목만이다. 빼기로 한 '미상'(exclude_labels) ·
-    # 값이 없어 빠진 항목은 답에 없으니 보인 것이 아니다 (합계 칸도 아니다)
     plain = {"parts": [{"label": "1아"}, {"label": "2아"}]}
     shown = dict_binding._split_dims("DT_X", plain, {"parts_dim": "c2", "parts_total": "00"})
     assert shown == {2: {"01", "02"}}
-    # 칸을 묶어 이름 붙인 구성: 답에 실린 묶음의 칸만이다
     result = {"parts": [{"label": "첫째"}, {"label": "둘째"}]}
     grouped = {"parts_dim": "c2", "parts_total": "00", "parts": {"첫째": ["01"], "둘째": ["02"]}}
     assert dict_binding._split_dims("DT_X", result, grouped) == {2: {"01", "02"}}
@@ -345,7 +338,7 @@ def _resident_dims(monkeypatch) -> list:
     ("question", "cells"),
     [
         ("2024년 기타 외국인 수", ["기타 외국인"]),
-        ("혼인으로 귀화한 사람 수", ["혼인 귀화자"]),  # 칸 이름을 다 말하지 않아도 본다
+        ("혼인으로 귀화한 사람 수", ["혼인 귀화자"]),
         ("2024년 서울 외국인주민 수", []),
         ("2024년 외국인주민 몇 명이야?", []),
     ],
@@ -367,7 +360,7 @@ def test_answer_from_another_cell_is_handed_off(monkeypatch) -> None:
     source = {"table": "DT_X", "item_id": "H", "filters": {"c2_id": "T"}}
     spec = {"name": "외국인주민 수", "aliases": ["외국인주민"], "sources": [source]}
     monkeypatch.setattr(dict_binding.indicators, "spec", lambda n: spec)
-    monkeypatch.setattr("app.services.qa.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
+    monkeypatch.setattr("app.services.presentation.wording.sources", lambda r: [{"tbl_id": "DT_X"}])
     parsed = {"indicator": "외국인주민 수"}
 
     def judged(question: str) -> dict:
@@ -390,7 +383,7 @@ def test_people_of_a_nation_are_a_nationality_cell(monkeypatch, question, missed
 
 
 def test_josa_after_an_indicator_name_is_not_a_word(monkeypatch) -> None:
-    """'출생아 수도 같이'의 '수도'를 다른 통계표의 칸 '수도'로 보지 않는다"""
+    """'출생아 수도 같이'의 '수도'를 다른 통계표의 칸 '수도'로 보지 않는다."""
     _plain_words(monkeypatch)
     text = "출생아 수도 같이 보여줘"
     monkeypatch.setattr(
@@ -418,7 +411,7 @@ def _plain_words(monkeypatch) -> None:
 
 
 def test_cells_the_dictionary_adds_up_need_no_total_cell(monkeypatch) -> None:
-    """'외국인과의 혼인 건수'는 합계 칸이 없는 표에서 정해 둔 두 칸을 더한 값이다"""
+    """'외국인과의 혼인 건수'는 합계 칸이 없는 표에서 정해 둔 두 칸을 더한 값이다."""
     items = Dim(0, "항목", {"T02": "외국인 아내", "T04": "외국인 남편"})
     for item_id, kept in ((["T02", "T04"], True), (None, False)):
         _pop_spec(monkeypatch, {"table": "DT_X", "item_id": item_id})

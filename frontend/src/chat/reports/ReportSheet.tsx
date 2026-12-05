@@ -11,7 +11,6 @@ type Props = { sessionId: string | null; answers: AskResponse[]; onClose: () => 
 
 const NO_MAPS: Maps = {};
 
-/** 만든 보고서를 앱 안에서 먼저 보여 준다. [PDF로 저장]은 이 문서만 인쇄 창으로 보낸다 (대화 화면은 찍히지 않는다) */
 export function ReportPreview({ report, onBack }: { report: Report; onBack: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [at] = useState(() => new Date());
@@ -23,7 +22,6 @@ export function ReportPreview({ report, onBack }: { report: Report; onBack: () =
   useEffect(() => {
     if (!levels.length) return;
     let live = true;
-    // 지도를 불러오지 못하면 그 그래프는 막대로 그린다
     void Promise.all(levels.map((level) => loadMap(level).then((shape) => [level, shape] as const, () => null)))
       .then((found) => live && setLoaded(Object.fromEntries(found.filter((f) => f !== null))));
     return () => {
@@ -34,7 +32,6 @@ export function ReportPreview({ report, onBack }: { report: Report; onBack: () =
   function save() {
     const win = frame.current?.contentWindow;
     if (!win) return;
-    // 'PDF로 저장' 파일 이름은 문서 제목: 브라우저에 따라 바깥 페이지 제목을 쓰기도 해서 인쇄하는 동안 맞춘다
     const before = document.title;
     document.title = pdfName(report, at);
     try {
@@ -57,7 +54,6 @@ export function ReportPreview({ report, onBack }: { report: Report; onBack: () =
           PDF로 저장
         </button>
       </div>
-      {/* 스크립트는 돌지 않게 막고, 인쇄 창과 출처 링크(새 탭)만 허용한다 */}
       <iframe
         ref={frame}
         className="report-frame"
@@ -69,15 +65,12 @@ export function ReportPreview({ report, onBack }: { report: Report; onBack: () =
   );
 }
 
-/** 대화창 [보고서]: 이 대화의 답 중 고른 것만으로 보고서를 만들고, 앱 안에서 먼저 보여 준다
- *  (한 대화의 답만, 수치 MAX_ITEMS개까지) */
 export function ReportSheet({ sessionId, answers, onClose }: Props) {
   const picks = pickable(answers);
   const [chosen, setChosen] = useState<number[]>([]);
   const [making, setMaking] = useState(false);
   const [made, setMade] = useState<Report | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  // 한도는 수치 수로 센다: 지표 여럿을 함께 물은 답은 지표마다 하나 (서버 reports._add와 같다)
   const used = picks.filter((p) => chosen.includes(p.turnId)).reduce((n, p) => n + p.size, 0);
 
   function toggle(turnId: number) {
@@ -89,7 +82,6 @@ export function ReportSheet({ sessionId, answers, onClose }: Props) {
     if (!chosen.length || making) return;
     setMaking(true);
     setMessage(null);
-    // 보고서에는 대화 순서대로 담는다
     const order = picks.map((p) => p.turnId).filter((t) => chosen.includes(t));
     const chartViews = Object.fromEntries(answers.flatMap((answer) =>
       answer.turn_id != null && order.includes(answer.turn_id) && answer.chart?.view

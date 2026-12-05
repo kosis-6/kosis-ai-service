@@ -1,5 +1,3 @@
-/* 통계 보고서 (앱 안 미리보기 iframe · 인쇄/PDF 공용).
-   미리보기는 서비스와 다른 문서라 서비스 CSS가 닿지 않아, 같은 토큰 값을 여기에 둔다 (styles/base.css) */
 :root {
   color-scheme: light;
   --ink: #173b2e;
@@ -67,7 +65,6 @@ a {
 }
 a:hover { color: var(--accent); }
 
-/* 머리글: 서비스 이름 · 자료 기준 */
 .masthead {
   display: flex;
   flex-wrap: wrap;
@@ -86,17 +83,14 @@ a:hover { color: var(--accent); }
 .meta { margin-top: 6px; color: var(--muted); font-size: 13px; }
 .purpose { max-width: 68ch; margin-top: 12px; }
 
-/* 개요: 무엇을 다룬 보고서인지 */
 .scope { margin-top: 24px; border-top: 1px solid var(--line); font-size: 14px; }
 .scope div { display: grid; grid-template-columns: 96px 1fr; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .scope dt { color: var(--muted); }
 
 .overview p { max-width: 68ch; font-size: 16px; line-height: 1.8; }
 
-/* 핵심 수치: 결과마다 이름과 값 (카드가 아니라 굵은 선으로 나눈 줄) */
 .figures {
   display: grid;
-  /* auto-fill: 결과가 하나여도 한 칸 폭을 지킨다 (한 줄 전체로 늘지 않는다) */
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
   gap: 0 28px;
 }
@@ -114,7 +108,6 @@ a:hover { color: var(--accent); }
 
 .lines li { max-width: 68ch; }
 
-/* 결과별 내용 */
 .result { padding-bottom: 28px; }
 .result + .result { padding-top: 28px; border-top: 1px solid var(--line); }
 
@@ -141,7 +134,6 @@ a:hover { color: var(--accent); }
   font-size: 14px;
 }
 
-/* 표: 세로선 없이 가로선만, 숫자는 자릿수를 맞춰 오른쪽 */
 table {
   width: 100%;
   margin: 4px 0 16px;
@@ -161,7 +153,6 @@ th:last-child, td:last-child { padding-right: 0; }
 .num { text-align: right; white-space: nowrap; }
 tbody tr:last-child td { border-bottom-color: var(--ink); }
 
-/* 차트 */
 figure { margin: 8px 0 16px; break-inside: avoid; }
 figure h3 { margin-bottom: 2px; font-size: 14px; }
 figure > p { margin-bottom: 8px; color: var(--muted); font-size: 13px; }
@@ -173,7 +164,6 @@ svg text { font-family: var(--font); }
 .legend svg { flex: none; width: 10px; height: 10px; }
 .legend b { font-weight: 600; font-variant-numeric: tabular-nums; }
 svg + .legend { margin-top: 12px; }
-/* 원그래프 · 지도: 그림 옆에 범례 */
 .split { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 36px; }
 .split > svg { flex: 0 1 240px; }
 .map > svg { flex-basis: 460px; }
@@ -203,16 +193,12 @@ footer {
   .figures dd { font-size: 21px; }
   table { font-size: 13px; }
   th, td { padding: 7px 8px; }
-  /* 차트는 폭에 맞춰 줄어 글자가 7px까지 작아졌다: 그림 좌표 단위로 키운다 */
   figure svg text { font-size: 19px; }
 }
 
-/* PDF 쪽 여백: 브라우저 기본 머리글 · 바닥글(날짜 · 주소 about:srcdoc) 대신 서비스 이름과 쪽 번호를 찍는다.
-   크롬은 CSS로 채운 여백 상자 자리에는 기본 머리글 · 바닥글을 넣지 않는다 */
 @page {
   size: A4;
   margin: 16mm 14mm 18mm;
-  /* 위쪽은 비워 둔다: 기본 머리글(인쇄 날짜 · 제목) 자리 */
   @top-left { content: ""; }
   @top-center { content: ""; }
   @top-right { content: ""; }

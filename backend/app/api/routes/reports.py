@@ -33,8 +33,11 @@ def _http(e: ReportError) -> HTTPException:
 
 @router.post("", summary="보고서 만들기 (대화창 [보고서]: 고른 답으로)", status_code=201)
 async def create_report(body: ReportCreate, user: CurrentUser) -> ReportRead:
-    """고른 답(turn_ids)으로 보고서를 만든다. 한 대화의 답만 담을 수 있다.
-    generate가 true면 문장 생성까지 한 번에 한다 (생성이 실패해도 만든 보고서는 남는다)"""
+    """고른 답(turn_ids)으로 보고서를 만든다.
+
+    한 대화의 답만 담을 수 있다. generate가 true면 문장 생성까지 한 번에 한다 (생성이 실패해도 만든
+    보고서는 남는다).
+    """
     try:
         found = await reports.create(
             user.id, body.title, body.purpose, body.turn_ids, body.session_id, body.chart_views

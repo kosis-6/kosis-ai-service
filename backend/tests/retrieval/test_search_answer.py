@@ -41,8 +41,6 @@ def test_notice_uses_labels_and_skips_explained_year() -> None:
 
 
 def test_without_failed_keeps_other_notes() -> None:
-    # 표 칸으로 계산한 답에는 표 찾기의 '○○ 조건을 충족하지 않습니다'를 붙이지 않는다
-    # (12/01: '세 명 이상 조건을 충족하지 않습니다'가 칸을 더해 맞게 답한 답에 붙음)
     text = (
         "말하지 않은 구분은 합계로 계산했습니다; "
         "33세 조건을 충족하지 않습니다; 35세 조건을 충족하지 않습니다"

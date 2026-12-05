@@ -1,256 +1,16 @@
 import csv
-import json
-import os
-import re
 import sys
 from pathlib import Path
-
-import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from pipeline.region_map import (  # noqa: E402
-    REGION_COLUMN,
-    RegionIndex,
-    Source,
-    map_rows,
-)
+from pipeline.preprocessing import preprocess_facts, preprocess_regions  # noqa: E402
 from pipeline.stats_build import Build  # noqa: E402
-
-RAW_DIR = ROOT / os.environ.get("KOSIS_RAW_DIR", "data/raw/kosis_zip/processed")
-
-ORG_NAMES = {"101": "국가데이터처 (구 통계청)", "110": "행정안전부"}
-
-PROJECTION_TABLES = {"DT_1BPB002", "DT_1BPB003", "DT_1BPB101"}
-PROJECTION_BASE_YEAR = 2022
-
-LABEL_COLUMN = {
-    "INH_1B8000F_01": "c1_nm",
-    "DT_1BPB002": "c3_nm",
-    "DT_1BPB003": "c3_nm",
-    "DT_1BPB101": "c3_nm",
-}
-
-AGE_UNIT = {
-    "DT_1B04006": "1세",
-    "DT_1BPB101": "1세",
-    "DT_1B26002": "5세",
-    "DT_1B81A12": "5세",
-    "DT_1MR2060": "5세",
-}
-
-MISSING_REASONS = {
-    "-": "해당 자료 없음",
-    "*": "비밀보호 (5 미만)",
-    "x": "비밀보호",
-    "X": "비밀보호",
-    "…": "미상",
-}
-TABLE_MISSING_REASON = {"DT_1MR2060": "비밀보호 (개인정보 보호를 위해 5 미만 값 비공개)"}
-
-UNIT_OVERRIDES = {
-    ("DT_1B81A21", "T1"): "가임여성 1명당 명",
-    **{("DT_1B81A21", f"T{i}"): "해당 연령 여자인구 1천 명당 명" for i in range(2, 9)},
-    ("DT_1B81A23", "T1"): "명",
-}
-LABEL_UNIT_RULES = [
-    ("합계출산율", "가임여성 1명당 명"),
-    ("TFR", "가임여성 1명당 명"),
-    ("출생성비", "여아 100명당 남아 수"),
-    ("(?<!구)성비", "여자 100명당 남자 수"),
-    ("부양비", "생산연령인구 100명당 명"),
-    ("노령화지수", "유소년인구 100명당 명"),
-]
-UNIT_IN_PARENS = re.compile(r"\((명|천명|건|%|천명당|세)\)")
-TABLE_DEFAULT_UNIT = {"DT_1BPB101": "여자 1명당 명", "TX_11025_A000_A": "명"}
-
-SIDO_ALIASES = {
-    "00": ["전국", "전체", "계", "합계"],
-    "11": ["서울", "서울시"],
-    "26": ["부산", "부산시"],
-    "27": ["대구", "대구시"],
-    "28": ["인천", "인천시"],
-    "29": ["광주"],
-    "30": ["대전", "대전시"],
-    "31": ["울산", "울산시"],
-    "36": ["세종", "세종시"],
-    "41": ["경기"],
-    "43": ["충북"],
-    "44": ["충남"],
-    "46": ["전남"],
-    "47": ["경북"],
-    "48": ["경남"],
-    "50": ["제주", "제주도"],
-    "51": ["강원", "강원도"],
-    "52": ["전북", "전라북도"],
-    "12": ["전남광주", "광주전남"],
-}
-
-REGION_CHANGES = [
-    (2010, "경남 창원시·마산시·진해시가 창원시로 통합", "48110,48160,48190,48120"),
-    (2012, "세종특별자치시 출범 (충남 연기군 폐지)", "36,36110,44730"),
-    (2012, "충남 당진군이 당진시로 전환", "44830,44270"),
-    (2013, "경기 여주군이 여주시로 전환", "41730,41670"),
-    (2014, "충북 청주시·청원군 통합", "43710"),
-    (2016, "경기 부천시 일반구(원미·소사·오정) 폐지", "41195,41197,41199"),
-    (2018, "인천 남구가 미추홀구로 명칭 변경", "28170,28177"),
-    (2023, "경북 군위군이 대구광역시로 편입", "47720,27720"),
-    (2023, "강원도가 강원특별자치도로 전환", "51"),
-    (2024, "전라북도가 전북특별자치도로 전환", "52"),
-    (2024, "경기 부천시 일반구(원미·소사·오정) 재설치", "41192,41194,41196"),
-    (2026, "경기 화성시 일반구 신설 (2026-02-01)", "41590,41592,41594,41591,41593,41595,41597"),
-    (
-        2026,
-        "광주광역시와 전라남도가 전남광주통합특별시로 통합 (2026-07-01 출범)",
-        "29,46,12,"
-        "29110,29140,29155,29170,29200,"
-        "46110,46130,46150,46170,46230,46710,46720,46730,46770,46780,46790,"
-        "46800,46810,46820,46830,46840,46860,46870,46880,46890,46900,46910,"
-        "12110,12130,12150,12170,12190,12210,12240,12270,12300,12330,"
-        "12710,12720,12730,12740,12750,12760,12770,12780,12790,"
-        "12800,12810,12820,12830,12840,12850,12860,12870",
-    ),
-    (
-        2026,
-        "인천 행정구역 개편 (2026-07-01): 중구·동구 → 제물포구·영종구, 서구 → 서해구·검단구",
-        "28110,28140,28260,28125,28155,28275,28290",
-    ),
-]
-
-REGION_LAST_YEAR = {
-    "29": 2025,
-    "46": 2025,
-    "29110": 2025,
-    "29140": 2025,
-    "29155": 2025,
-    "29170": 2025,
-    "29200": 2025,
-    "46110": 2025,
-    "46130": 2025,
-    "46150": 2025,
-    "46170": 2025,
-    "46230": 2025,
-    "46710": 2025,
-    "46720": 2025,
-    "46730": 2025,
-    "46770": 2025,
-    "46780": 2025,
-    "46790": 2025,
-    "46800": 2025,
-    "46810": 2025,
-    "46820": 2025,
-    "46830": 2025,
-    "46840": 2025,
-    "46860": 2025,
-    "46870": 2025,
-    "46880": 2025,
-    "46890": 2025,
-    "46900": 2025,
-    "46910": 2025,
-    "41592": 2025,
-    "41594": 2025,
-    "28110": 2025,
-    "28114": 2025,
-    "28118": 2025,
-    "28140": 2025,
-    "28260": 2025,
-    "28265": 2025,
-}
-
-NEW_REGIONS = [
-    ("12", "전남광주통합특별시", "시도", 2026),
-    ("28125", "제물포구", "시군구", 2026),
-    ("28155", "영종구", "시군구", 2026),
-    ("28275", "서해구", "시군구", 2026),
-    ("28290", "검단구", "시군구", 2026),
-    ("41591", "만세구", "일반구", 2026),
-    ("41593", "효행구", "일반구", 2026),
-    ("41595", "병점구", "일반구", 2026),
-    ("41597", "동탄구", "일반구", 2026),
-    ("12110", "목포시", "시군구", 2026),
-    ("12130", "여수시", "시군구", 2026),
-    ("12150", "순천시", "시군구", 2026),
-    ("12170", "나주시", "시군구", 2026),
-    ("12190", "광양시", "시군구", 2026),
-    ("12210", "동구", "시군구", 2026),
-    ("12240", "서구", "시군구", 2026),
-    ("12270", "남구", "시군구", 2026),
-    ("12300", "북구", "시군구", 2026),
-    ("12330", "광산구", "시군구", 2026),
-    ("12710", "담양군", "시군구", 2026),
-    ("12720", "곡성군", "시군구", 2026),
-    ("12730", "구례군", "시군구", 2026),
-    ("12740", "고흥군", "시군구", 2026),
-    ("12750", "보성군", "시군구", 2026),
-    ("12760", "화순군", "시군구", 2026),
-    ("12770", "장흥군", "시군구", 2026),
-    ("12780", "강진군", "시군구", 2026),
-    ("12790", "해남군", "시군구", 2026),
-    ("12800", "영암군", "시군구", 2026),
-    ("12810", "무안군", "시군구", 2026),
-    ("12820", "함평군", "시군구", 2026),
-    ("12830", "영광군", "시군구", 2026),
-    ("12840", "장성군", "시군구", 2026),
-    ("12850", "완도군", "시군구", 2026),
-    ("12860", "진도군", "시군구", 2026),
-    ("12870", "신안군", "시군구", 2026),
-]
-
-PLACEHOLDER_REGIONS = {
-    "12": (
-        "전남광주통합특별시",
-        2026,
-        "통합특별시 출범(2026-07-01) 전 기간의 자리값으로 실제 자료 아님",
-    ),
-}
-
-
-def resolve_unit(tbl_id, item_id, label, raw_unit):
-    if (tbl_id, item_id) in UNIT_OVERRIDES:
-        return UNIT_OVERRIDES[(tbl_id, item_id)]
-    for pattern, unit in LABEL_UNIT_RULES:
-        if re.search(pattern, label):
-            return unit
-    m = UNIT_IN_PARENS.search(label)
-    if m:
-        return m.group(1)
-    if raw_unit:
-        return raw_unit
-    return TABLE_DEFAULT_UNIT.get(tbl_id)
-
-
-def build_catalog(con):
-    rows = []
-    for path in sorted(RAW_DIR.glob("*.meta.json")):
-        meta = json.loads(path.read_text(encoding="utf-8"))
-        tbl_id = meta["tbl_id"]
-        rows.append(
-            {
-                "tbl_id": tbl_id,
-                "tbl_nm": meta["tbl_nm"],
-                "org_id": meta["org_id"],
-                "org_nm": ORG_NAMES.get(meta["org_id"]),
-                "start_year": int(meta["start"]),
-                "end_year": int(meta["end"]),
-                "is_projection_table": tbl_id in PROJECTION_TABLES,
-                "age_unit": AGE_UNIT.get(tbl_id),
-                "items": json.dumps(meta["items"], ensure_ascii=False),
-                "classes": json.dumps(meta["classes"], ensure_ascii=False),
-                "rows": meta["rows"],
-                "collected_at": meta.get("collected_at"),
-            }
-        )
-    con.register("catalog_df", pd.DataFrame(rows))
-    con.sql("create table catalog as select * from catalog_df")
-    con.sql(
-        "alter table catalog alter column collected_at type timestamp using collected_at::timestamp"
-    )
-    con.unregister("catalog_df")
 
 
 def load_raw(con):
-    files = sorted(RAW_DIR.glob("*.csv"))
+    files = sorted(preprocess_facts.RAW_DIR.glob("*.csv"))
     headers = {}
     for path in files:
         with path.open(encoding="utf-8-sig", newline="") as f:
@@ -260,217 +20,11 @@ def load_raw(con):
     for path in files:
         with path.open(encoding="utf-8-sig", newline="") as f:
             con.copy_csv("raw", headers[path], f)
-    label_sql = " ".join(f"when '{t}' then {col}" for t, col in LABEL_COLUMN.items())
+    label_sql = " ".join(
+        f"when '{t}' then {col}" for t, col in preprocess_facts.LABEL_COLUMN.items()
+    )
     con.sql("alter table raw add column label varchar")
     con.sql(f"update raw set label = case tbl_id {label_sql} else item_nm end")
-
-
-def build_regions(con):
-    con.sql("""
-        create temp table r0 as
-        select c1_id as region_code, any_value(c1_nm) as region_name,
-               any_value(c1_level)::int as lvl,
-               min(period)::int as first_year, max(period)::int as last_year
-        from raw where tbl_id = 'DT_1B04006'
-        group by c1_id
-    """)
-    con.sql("""
-        create table regions as
-        select r.region_code, r.region_name,
-               case when r.region_code = '00' then '전국'
-                    when r.lvl = 1 then '시도'
-                    when r.region_name like '%출장소' then '출장소'
-                    when exists (
-                        select 1 from r0 c
-                        where c.lvl = 2 and c.region_code <> r.region_code
-                          and c.region_code like '%0' and c.region_name like '%시%'
-                          and left(c.region_code, 4) = left(r.region_code, 4)
-                    ) then '일반구'
-                    else '시군구' end as kind,
-               case when r.lvl = 1 then null else left(r.region_code, 2) end as sido_code,
-               r.first_year, r.last_year
-        from r0 r
-    """)
-    con.sql("""
-        alter table regions add column sido_name varchar;
-        update regions set sido_name = s.region_name
-        from regions s where s.region_code = regions.sido_code;
-        alter table regions add column is_basic boolean;
-        update regions set is_basic = (kind = '시군구');
-        alter table regions add column path varchar;
-        update regions set path = case when sido_name is null then region_name
-                                       else sido_name || ' > ' || region_name end;
-    """)
-    con.sql("""
-        alter table regions add column valid_from int;
-        alter table regions add column valid_to int;
-        update regions set
-            valid_from = case when first_year = (select min(first_year) from regions)
-                              then null else first_year end,
-            valid_to   = case when last_year  = (select max(last_year)  from regions)
-                              then null else last_year  end;
-    """)
-    for code, last in REGION_LAST_YEAR.items():
-        con.execute("update regions set valid_to = ? where region_code = ?", [last, code])
-    for code, name, kind, valid_from in NEW_REGIONS:
-        sido_code = None if kind == "시도" else code[:2]
-        sido_name = None
-        if sido_code:
-            rows = con.execute(
-                "select region_name from regions where region_code = ?", [sido_code]
-            ).fetchall()
-            if not rows:
-                raise ValueError(
-                    f"NEW_REGIONS: {code} {name}의 시도({sido_code})가 regions에 없습니다. "
-                    "시도를 시군구보다 먼저 적어 주세요"
-                )
-            sido_name = rows[0][0]
-        path = f"{sido_name} > {name}" if sido_name else name
-        con.execute(
-            """
-            insert into regions
-                (region_code, region_name, kind, sido_code, sido_name, is_basic, path, valid_from)
-            values (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-            [code, name, kind, sido_code, sido_name, kind == "시군구", path, valid_from],
-        )
-
-    alias_rows = [(a, code) for code, names in SIDO_ALIASES.items() for a in names]
-    alias_rows += con.sql(
-        "select region_name, region_code from regions "
-        "where sido_name is null or region_name != sido_name"
-    ).fetchall()
-    con.register("alias_df", pd.DataFrame(alias_rows, columns=["alias", "region_code"]))
-    con.sql("create table region_aliases as select distinct alias, region_code from alias_df")
-    con.unregister("alias_df")
-
-    con.register(
-        "chg_df", pd.DataFrame(REGION_CHANGES, columns=["year", "description", "region_codes"])
-    )
-    con.sql("create table region_changes as select * from chg_df")
-    con.unregister("chg_df")
-
-
-def build_region_map(con):
-    parts = []
-    for (tbl_id,) in con.sql("select distinct tbl_id from raw").fetchall():
-        col = REGION_COLUMN.get(tbl_id, "c1")
-        if col is None:
-            continue
-        parts.append(f"""
-            select distinct tbl_id, org_id, {col[1:]}::smallint as src_dim,
-                   {col}_id as src_code, {col}_nm as src_name,
-                   {col}_level as src_level, {col}_path as src_path
-            from raw where tbl_id = '{tbl_id}'
-        """)
-    src = con.sql(" union all ".join(parts)).df()
-    regions = con.sql("select region_code, region_name, kind, path from regions").fetchall()
-    idx = RegionIndex(regions)
-
-    rows = []
-    for row in src.itertuples():
-        source = Source(row.src_code, row.src_name, row.src_level, row.src_path)
-        rows += map_rows(idx, row.tbl_id, row.org_id, row.src_dim, [source])
-
-    con.register("map_df", pd.DataFrame(rows))
-    con.sql("""
-        create table region_code_map as
-        select m.*, g.valid_from, g.valid_to
-        from map_df m left join regions g using (region_code)
-    """)
-    con.unregister("map_df")
-
-
-def build_facts(con):
-    keys = con.sql("select distinct tbl_id, item_id, label, unit from raw").df()
-    keys["clean_unit"] = [
-        resolve_unit(
-            r.tbl_id, r.item_id, r.label or "", r.unit if isinstance(r.unit, str) else None
-        )
-        for r in keys.itertuples()
-    ]
-    con.register("unit_df", keys)
-
-    region_sql = " ".join(
-        f"when '{t}' then {col}_id" if col else f"when '{t}' then null"
-        for t, col in REGION_COLUMN.items()
-    )
-    region_nm_sql = " ".join(
-        f"when '{t}' then {col}_nm" if col else f"when '{t}' then null"
-        for t, col in REGION_COLUMN.items()
-    )
-    src_code = f"case r.tbl_id {region_sql} else r.c1_id end"
-    src_name = f"case r.tbl_id {region_nm_sql} else r.c1_nm end"
-    placeholder_reason = (
-        "case "
-        + " ".join(
-            f"when {src_code} = '{code}' and {src_name} = '{name}' "
-            f"and r.period::int < {year} then '{reason}'"
-            for code, (name, year, reason) in PLACEHOLDER_REGIONS.items()
-        )
-        + " end"
-    )
-
-    missing_sql = " ".join(f"when '{k}' then '{v}'" for k, v in MISSING_REASONS.items())
-    table_missing_sql = " ".join(f"when '{t}' then '{v}'" for t, v in TABLE_MISSING_REASON.items())
-    proj_list = ", ".join(f"'{t}'" for t in PROJECTION_TABLES)
-
-    con.sql(f"""
-        create table facts as
-        select r.tbl_id,
-               r.period::int as year,
-               r.item_id, r.item_nm, r.label,
-               m.region_code, m.match_method as region_match,
-               r.c1_id, r.c1_nm, r.c2_id, r.c2_nm, r.c3_id, r.c3_nm,
-               case when {placeholder_reason} is null
-                         and pg_input_is_valid(r.value, 'double precision')
-                    then r.value::double precision end as value,
-               u.clean_unit as unit,
-               r.value is null or {placeholder_reason} is not null as is_missing,
-               r.value_flag as missing_symbol,
-               coalesce({placeholder_reason},
-                        case when r.value is null
-                             then coalesce(case r.value_flag {missing_sql} end,
-                                           case r.tbl_id {table_missing_sql} end,
-                                           '값 없음') end) as missing_reason,
-               case when r.tbl_id in ({proj_list})
-                    then trim(split_part(r.c1_nm, '(', 1)) end as scenario,
-               r.tbl_id in ({proj_list})
-                   and r.period::int > {PROJECTION_BASE_YEAR} as is_projection,
-               case when pg_input_is_valid(r.last_changed, 'date')
-                    then r.last_changed::date end as last_changed
-        from raw r
-        left join unit_df u
-               on u.tbl_id = r.tbl_id and u.item_id = r.item_id
-              and u.label is not distinct from r.label and u.unit is not distinct from r.unit
-        left join region_code_map m
-               on m.tbl_id = r.tbl_id
-              and m.src_code = {src_code}
-              -- 그 연도에 유효한 코드만 (예: 부천 원미구 2015년 → 41195, 2024년 → 41192)
-              -- 장래추계는 추계 당시(2022년) 행정구역 기준이라 예외 (예: 광주광역시 2030년 추계)
-              and (r.tbl_id in ({proj_list}) or (
-                   (m.valid_from is null or r.period::int >= m.valid_from)
-                   and (m.valid_to is null or r.period::int <= m.valid_to)))
-        -- 연 단위 자료만 (월·분기 자료가 섞이면 같은 year에 값이 여러 개 생김,
-        -- lookup.py의 YEARLY와 같은 기준)
-        where r.prd_se in ('A', 'F')
-    """)
-    con.unregister("unit_df")
-
-
-def build_population(con):
-    con.sql("""
-        create table population as
-        select period::int as year,
-               c1_id as region_code,
-               case item_id when 'T2' then '계' when 'T3' then '남' when 'T4' then '여' end as sex,
-               case when c2_nm = '계' then null
-                    else substring(c2_nm from '(\\d+)')::int end as age,
-               c2_nm like '%이상' as is_open_age,
-               c2_nm as age_label,
-               value::bigint as population
-        from raw where tbl_id = 'DT_1B04006'
-    """)
 
 
 def print_summary(con):
@@ -514,6 +68,7 @@ def print_summary(con):
     )
 
     print("\n[지역 연결 검증] 모두 0이어야 정상")
+    projection_tables = ", ".join(f"'{t}'" for t in preprocess_facts.PROJECTION_TABLES)
     checks = {
         "코드는 연결됐지만 이름이 다른 행": """
             select count(*) from region_code_map m join regions r using (region_code)
@@ -530,7 +85,7 @@ def print_summary(con):
                 group by 1, 2, 3, 4, 5, 6, 7 having count(*) > 1) d""",
         "유효 기간 밖 연도에 연결된 행 (장래추계 제외)": f"""
             select count(*) from facts f join regions r using (region_code)
-            where f.tbl_id not in ({", ".join(f"'{t}'" for t in PROJECTION_TABLES)})
+            where f.tbl_id not in ({projection_tables})
               and ((r.valid_from is not null and f.year < r.valid_from)
                    or (r.valid_to is not null and f.year > r.valid_to))""",
     }
@@ -565,21 +120,21 @@ def print_summary(con):
 
 
 def main():
-    if not RAW_DIR.exists():
-        raise SystemExit(f"원본 폴더가 없습니다: {RAW_DIR}")
+    if not preprocess_facts.RAW_DIR.exists():
+        raise SystemExit(f"원본 폴더가 없습니다: {preprocess_facts.RAW_DIR}")
     con = Build()
     con.reset()
     print("1/5 catalog")
-    build_catalog(con)
+    preprocess_facts.build_catalog(con)
     print("2/5 raw 읽기")
     load_raw(con)
     print("3/5 regions")
-    build_regions(con)
-    build_region_map(con)
+    preprocess_regions.build_regions(con)
+    preprocess_regions.build_region_map(con)
     print("4/5 facts")
-    build_facts(con)
+    preprocess_facts.build_facts(con)
     print("5/5 population")
-    build_population(con)
+    preprocess_facts.build_population(con)
     print_summary(con)
     con.close()
     print("\n완료: build 스키마")

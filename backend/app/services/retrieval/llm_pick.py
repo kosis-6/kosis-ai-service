@@ -1,20 +1,3 @@
-"""검색 뒤 HCX-007 최종 검토: 상위 후보(TOP_K개) 중 질문에 맞는
-표 하나를 고르고,
-어느 후보도 질문 주제를 다루지 않으면 범위 밖으로 돌린다.
-
-- HCX-007, 생각 끄기(thinking none), Structured Outputs(responseFormat json + 후보 tbl_id enum)라
-  JSON이 깨지지 않고
-  약 1.5초·900토큰.
-- 고른 표의 패밀리가 1위와 다르면 그 패밀리로 멤버·판 선택을 다시 한다(resolve). 되묻기(clarify)가
-  필요한 결과는
-  건드리지 않는다. 호출이 실패하면 검색 결과를 그대로 둔다.
-- 모드(LLM_PICK_MODE): filter(기본) = 거르기만 / pick = 고른 표로 패밀리 교체 /
-  resolve = 확정 결과는 거르기만,
-  멤버 되묻기(clarify) 상태에서는 고른 표로 멤버·판까지 확정 (되묻기 횟수가 준다). 패밀리 모호는 1위
-  유지.
-- 설정 LLM_PICK=false 로 끈다.
-"""
-
 import json
 import logging
 import re
@@ -46,8 +29,10 @@ ANSWERED_BY = "_llm"
 
 
 def said_score(name: str, question_n: str) -> int:
-    """이름의 낱말이 질문에 나온 글자 수. 낱말 전체이거나 세 글자 이상 겹칠 때만 센다
-    ('전철지하철'과 '지하철로'는 3)"""
+    """이름의 낱말이 질문에 나온 글자 수를 센다.
+
+    낱말 전체이거나 세 글자 이상 겹칠 때만 센다. '전철지하철'과 '지하철로'는 3이다.
+    """
     total = 0
     for word in re.findall(r"[0-9A-Za-z가-힣]+", name or ""):
         shared = next(
@@ -64,7 +49,10 @@ def said_score(name: str, question_n: str) -> int:
 
 
 def shown_names(names: list[str], limit: int, question: str = "") -> str:
-    """앞의 limit개와, 그 뒤에서 질문에 나온 말이 든 이름. 나머지는 수만 적는다"""
+    """앞의 limit개와 그 뒤에서 질문에 나온 말이 든 이름을 고른다.
+
+    나머지는 수만 적는다.
+    """
     shown = names[:limit]
     if question_n := search.norm(question):
         rest = [(said_score(n, question_n), n) for n in names[limit:]]
@@ -169,15 +157,16 @@ def trust_exact(out: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# 검토를 건너뛰는 1위 · 2위 점수 차 (ANSWER_JUDGE=true 일 때만): 검색 상태 ok + 1위 조건 모두 ✔
-# + 차 0.15 이상이면 검토를 건너뛴다. 건너뛴 표는 검토가 '모두 충족'으로 본 것처럼 다룬다
 SURE_GAP = 0.15
 SURE_SKIP = "조건이 모두 맞고 2위와 점수 차가 커 검토를 건너뜀"
 
 
 def sure_first(result: dict[str, Any], cands: list[dict[str, Any]]) -> bool:
-    """검토 없이 1위 표를 그대로 써도 되는가: 검색이 표를 정했고(ok), 그 표가 후보 1위 패밀리이며,
-    확인한 조건이 모두 ✔이고, 2위(다른 패밀리)와 점수 차가 SURE_GAP 이상"""
+    """검토 없이 1위 표를 그대로 써도 되는지 본다.
+
+    검색이 표를 정했고, 그 표가 1위 패밀리이며, 조건이 모두 맞고, 다른 패밀리와 점수 차가 SURE_GAP
+    이상이어야 한다.
+    """
     if result.get("status") != "ok" or not cands:
         return False
     if (result.get("table") or {}).get("family_id") != cands[0]["family_id"]:
@@ -301,13 +290,15 @@ async def with_together(
     return {**out, "together": together} if together else out
 
 
-# 검토가 '주제 없음'이라 해도 이 사유면 주제는 맞고 조건 일부만 다르다
 CONDITION_CODES = frozenset({"partial_match", "no_region_level", "band_mismatch"})
 
 
 async def _condition_only(question: str, parsed: dict[str, Any] | None) -> str | None:
-    """검토가 후보 표를 '주제 없음'(none)으로 본 이유가 조건 일부만 다른 것이면 그 사유 코드
-    ('장애인 가구 수 표가 있으나 시군구 단위 집계가 없음' → no_region_level). 아니면 None"""
+    """검토가 표를 거른 이유가 조건 일부만 다른 것이면 그 사유를 찾는다.
+
+    Returns:
+        사유 코드('시군구 집계가 없음'이면 no_region_level). 아니면 None.
+    """
     reason = str((parsed or {}).get("reason") or "").strip()
     if not reason:
         return None
@@ -321,8 +312,11 @@ async def _condition_only(question: str, parsed: dict[str, Any] | None) -> str |
 def drops_target(
     slots: dict[str, Any], current: dict[str, Any] | None, picked: dict[str, Any]
 ) -> bool:
-    """검색이 고른 표에는 질문에서 말한 대상이 있는데 검토가 고른 표에는 없는가
-    ('기타 외국인' → 외국인 전체를 센 표). 목록의 분류 값은 일부뿐이라 표의 칸도 본다"""
+    """검토가 고른 표에만 질문의 대상이 빠졌는지 본다.
+
+    '기타 외국인'을 물었는데 외국인 전체를 센 표를 고른 경우다. 목록의 분류 값은 일부뿐이라 표의
+    칸도 본다.
+    """
     from app.services.table_binding import dynamic_indicator as di
 
     target = search.norm(slots.get("target") or "")
@@ -363,7 +357,7 @@ async def _review(
             "reason": f"'{m.group(0)}'은 인구 통계 범위 밖입니다",
             "llm_pick": trace["llm_pick"],
         }
-    if get_settings().answer_judge and sure_first(result, cands):
+    if sure_first(result, cands):
         trace["llm_pick"] = {"raw": {"match": "exact"}, "pick": cand_ids[0], "skipped": SURE_SKIP}
         return {**result, "llm_pick": trace["llm_pick"]}
     start = time.perf_counter()
@@ -386,8 +380,6 @@ async def _review(
     answerable = match != "none" if match else bool((parsed or {}).get("answerable", True))
     if pick is None or (pick != "__unknown__" and not answerable):
         if kept := await _condition_only(question, parsed):
-            # '주제 없음'이라 했지만 이유는 조건 일부(지역 단위 · 구간 · 조건)만 다른 것이다: 범위
-            # 밖으로 끝내지 않고 검색 결과를 계산으로 넘긴다 (지역 대안 · 구간 대안이 이어받는다)
             trace["llm_pick"]["kept"] = kept
             return {**result, "llm_pick": trace["llm_pick"]}
         return {

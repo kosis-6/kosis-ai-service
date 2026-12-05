@@ -4,9 +4,9 @@ from uuid import uuid4
 
 from fastapi import APIRouter
 
+from app.agent import graph
 from app.api.deps import OptionalUser
 from app.schemas.search import SearchRequest, SearchResponse
-from app.services.ask import dialog
 from app.services.observability import search_log
 from app.services.retrieval import search, search_answer
 from app.services.review import refusal
@@ -34,7 +34,7 @@ async def search_tables(body: SearchRequest, user: OptionalUser) -> SearchRespon
                 "reason": "인구 분야 통계 질문이 아닙니다.",
             }
         else:
-            result = await dialog.handle(
+            result = await graph.handle(
                 body.question, session_id, body.selections, trace, user_id=user.id if user else None
             )
             session_id = trace.get("search_session_id", session_id)
