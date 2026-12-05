@@ -253,3 +253,16 @@ def test_default_backend_is_gemma() -> None:
     from app.core.config import Settings
 
     assert Settings.model_fields["answer_llm"].default == "gemma"
+
+
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [("true", "gemma"), ("false", "off"), ("GEMMA", "gemma"), ("claude", "claude"), ("off", "off")],
+)
+def test_answer_llm_accepts_old_true_false(
+    monkeypatch: pytest.MonkeyPatch, raw: str, want: str
+) -> None:
+    from app.core.config import Settings
+
+    monkeypatch.setenv("ANSWER_LLM", raw)
+    assert Settings(_env_file=None).answer_llm == want

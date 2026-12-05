@@ -81,6 +81,18 @@ class Settings(BaseSettings):
     alternative_answer: bool = True
     handoff_cell_llm: bool = True
 
+    @field_validator("answer_llm", mode="before")
+    @classmethod
+    def _answer_llm_from_flag(cls, value: object) -> object:
+        """실험 때 쓰던 ANSWER_LLM=true/false도 받는다 (true는 gemma, false는 off)."""
+        if isinstance(value, bool):
+            return "gemma" if value else "off"
+        if isinstance(value, str) and value.strip().lower() in ("true", "1", "yes", "on"):
+            return "gemma"
+        if isinstance(value, str) and value.strip().lower() in ("false", "0", "no", ""):
+            return "off"
+        return value.strip().lower() if isinstance(value, str) else value
+
     @field_validator("admin_allow_ips")
     @classmethod
     def _check_admin_ips(cls, value: str) -> str:
