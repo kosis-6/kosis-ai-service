@@ -109,9 +109,9 @@ def single_plan(intake: dict) -> dict | None:
         intake: from_a 의 결과.
 
     Returns:
-        steps · answer 가 담긴 계획. 지표가 없으면 None.
+        steps · answer 가 담긴 계획. 지표가 없거나 A 가 빠진 조건을 알렸으면 None.
     """
-    if not intake.get("targets"):
+    if not intake.get("targets") or intake.get("missing"):
         return None
     parsed = intake.get("parsed") or {}
     step: dict[str, Any] = {
@@ -134,3 +134,24 @@ def _year_list(parsed: dict) -> list[str]:
         return [str(y) for y in range(lo, hi + 1)]
     one = lo if isinstance(lo, int) else hi
     return [str(one)] if isinstance(one, int) else ["latest"]
+
+
+def ask_back(intake: dict) -> dict | None:
+    """A 가 빠진 조건(missing_conditions)을 알렸으면 계획을 만들지 않고 A 에 돌려줄 결과.
+
+    빠진 조건을 기본값(모든 지역 · 최신 해)으로 채워 답하면 사용자가 묻지 않은 답이 나가므로,
+    B 는 계획을 만들지 않고 A 가 되묻게 한다.
+
+    Args:
+        intake: from_a 의 결과.
+
+    Returns:
+        status ask_back 과 빠진 조건 목록. 빠진 조건이 없으면 None (계획을 만들어도 된다).
+    """
+    if not intake.get("missing"):
+        return None
+    return {
+        "status": "ask_back",
+        "missing": list(intake["missing"]),
+        "question": intake["question"],
+    }
