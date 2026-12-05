@@ -118,8 +118,25 @@ def _unit(target: dict) -> str | None:
     return (sp or {}).get("unit") or None
 
 
+YEARS = re.compile(r"\d{4}\s*년?(\s*[~∼-]\s*\d{4}\s*년?)?(\s*(부터|까지|대비|의))?")
+
+
 def _label(target: dict) -> str | None:
-    return target.get("span") or target.get("dict")
+    """조회의 이름표. 지표 이름이 비었으면 통계표 찾기가 그 지표에 붙인 질문 문장을 쓴다."""
+    if name := target.get("span") or target.get("dict"):
+        return name
+    return bare_label(target.get("question") or "") or None
+
+
+def bare_label(text: str) -> str:
+    """질문 문장에서 연도 · 지역을 뺀 이름표 (둘은 handoff 의 common 에 따로 있다).
+
+    '2023년 서울 혼인 지속기간 20년 이상 이혼 건수' → '혼인 지속기간 20년 이상 이혼 건수'
+    """
+    for start, end, _ in sorted(indicators.region_mentions(text), reverse=True):
+        text = text[:start] + re.sub(r"^\s*의\s", " ", text[end:])
+    text = YEARS.sub(" ", text)
+    return " ".join(text.split())
 
 
 def _bind_step(

@@ -196,3 +196,22 @@ def test_population_indicator_keeps_asked_ages():
     steps, _ = bind([get(["부산"], ["2024"])], targets=[total], ages=[[20, 29]])
     assert steps[0]["population"] == "총인구"
     assert steps[0]["ages"] == [[20, 29]]
+
+
+def test_empty_name_labels_with_question():
+    question = "2023년 서울 혼인 지속기간 20년 이상 이혼 건수"
+    nameless = {"span": None, "dict": None, "question": question}
+    steps, _ = bind([get(["서울"], ["2023"])], targets=[nameless])
+    assert steps[0]["label"] == "혼인 지속기간 20년 이상 이혼 건수"
+
+
+@pytest.mark.parametrize(
+    ("text", "label"),
+    [
+        ("2020~2024년 부산의 출생아 수", "출생아 수"),
+        ("2020년부터 2024년까지 대구 사망자 수", "사망자 수"),
+        ("해운대구 외국인 가구 수", "외국인 가구 수"),
+    ],
+)
+def test_bare_label_drops_years_and_regions(text, label):
+    assert plan_binding.bare_label(text) == label

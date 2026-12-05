@@ -219,6 +219,18 @@ def cell_unit(picked: dict) -> str | None:
     return unit or None
 
 
+def item_name(picked: dict) -> str | None:
+    """고른 칸의 이름 (이름표가 끝내 비었을 때 쓴다). 끝의 단위 괄호는 뺀다."""
+    try:
+        dims = dynamic_schema.schema(picked["table"])[0]
+    except StatsNotLoadedError:
+        return None
+    name = dims[0].codes.get(picked["item"]) if dims else None
+    if not name:
+        return None
+    return re.sub(r"\s*\([^)]*\)\s*$", "", name) or name
+
+
 def filter_keys(filters: dict) -> dict:
     """LLM 이 분류 이름을 줄여 적은 것을 바로잡는다 (c2 · C2 → c2_id). 다른 이름은 그대로 둔다."""
     out = {}
@@ -255,7 +267,7 @@ async def _pick(s: dict, target: dict, parsed: dict, text: str, record: dict) ->
             s.update(
                 table=picked["table"],
                 item=picked["item"],
-                label=s.get("label") or target.get("span"),
+                label=s.get("label") or target.get("span") or item_name(picked),
             )
             if filters:
                 s["filters"] = filters
