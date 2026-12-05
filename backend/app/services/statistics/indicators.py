@@ -271,6 +271,9 @@ SHORT_SIDES = re.compile(
 PROVINCES = {"충": "충청", "전": "전라", "경": "경상"}
 
 
+SPACED_SIDE = re.compile(r"(?<![가-힣])(충청|전라|경상)\s+([남북]도)")
+
+
 BARE_CHUNGCHEONG = re.compile(
     r"(?<![가-힣])충청(?=(?:의|은|는|이|가|에서|에)?(?:\s+(?!지역|권)|$|[?.]))"
 )
@@ -287,6 +290,7 @@ def spell_out_regions(text: str) -> str:
         join = re.sub("과|이(?=[랑나])", lambda j: "와" if j[0] == "과" else "", join)
         return f"{name}{a}도{join}{name}{b}도"
 
+    text = SPACED_SIDE.sub(r"\1\2", text)
     return BARE_CHUNGCHEONG.sub("충청도", SHORT_SIDES.sub(full, text))
 
 
