@@ -123,13 +123,7 @@ def _age_codes(d: dynamic_schema.Dim, ages: list | None) -> list[tuple[str, str]
     total = d.total()
     if not ages:
         return [(total, d.codes[total])] if total else list(d.codes.items())[:MAX_CODES]
-    lo, hi = ages[0]
-    inside = []
-    for c, n in d.codes.items():
-        band = lookup.parse_age(n)
-        if band and band[0] >= lo and band[1] is not None and (hi is None or band[1] <= hi):
-            inside.append((c, n))
-    return inside[:MAX_CODES]
+    return [(c, d.codes[c]) for c in plan_check.band_codes(d, ages)][:MAX_CODES]
 
 
 def user_text(question: str, step: dict, target: dict, parsed: dict, shown: list[Card]) -> str:
@@ -217,7 +211,7 @@ def cell_unit(picked: dict) -> str | None:
     cells = {}
     for k, v in (picked.get("filters") or {}).items():
         if m := FILTER_KEY.fullmatch(str(k)):
-            cells[int(m.group(1))] = [str(v)]
+            cells[int(m.group(1))] = [str(c) for c in plan_check.codes_of(v)]
     try:
         unit, _ = dynamic_schema._unit(picked["table"], picked["item"], cells or None)
     except StatsNotLoadedError:
