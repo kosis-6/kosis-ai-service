@@ -55,17 +55,27 @@ def fake_schema(monkeypatch: pytest.MonkeyPatch) -> None:
         return SCHEMAS[tbl_id]
 
     monkeypatch.setattr(psb.dynamic_schema, "schema", schema)
+    monkeypatch.setattr(
+        psb.plan_check.indicators,
+        "resolve_region",
+        lambda name, year=None, sigungu=False: {"status": "ok", "kind": KINDS[name]},
+    )
+
+
+KINDS = {"전국": "전국", "부산": "시도", "해운대구": "시군구"}
 
 
 @pytest.fixture
 def llm(monkeypatch: pytest.MonkeyPatch) -> list:
-    """LLM 대신 정해 둔 답을 돌려주고, 받은 글을 모은다."""
+    """LLM 대신 정해 둔 답을 차례로 돌려주고 (마지막 답은 되풀이), 받은 글을 모은다."""
     calls: list = []
 
-    def answer(raw):
+    def answer(*raws):
+        queue = list(raws)
+
         async def ask(text):
             calls.append(text)
-            return raw
+            return queue.pop(0) if len(queue) > 1 else queue[0]
 
         monkeypatch.setattr(psb, "_ask", ask)
 
@@ -150,3 +160,75 @@ def test_dictionary_steps_do_not_call_llm(llm):
     plan, log = run([done, {"op": "rank", "of": 0, "top": 3}])
     assert plan["steps"][0] == done
     assert log == [] and len(llm) == 1
+
+
+def test_wrong_cell_is_asked_again_with_problem(llm):
+    llm[0](
+        {"table": "T_STUDENT", "item": "T9", "why": "잘못 적음"},
+        {"table": "T_STUDENT", "item": "T1", "filters": {"c2_id": "000"}, "why": "고침"},
+    )
+    plan, log = run([search_step()])
+    assert (plan["steps"][0]["table"], plan["steps"][0]["item"]) == ("T_STUDENT", "T1")
+    assert len(llm) == 3
+    assert "앞서 낸 답의 틀린 점 (고쳐서 다시 낸다): 표 T_STUDENT 에 칸 T9 가 없음" in llm[2]
+    assert [len(c) for c in log[0]["checks"]] == [1, 0]
+
+
+def test_wrong_twice_gives_up(llm):
+    llm[0]({"table": "T_OTHER", "item": "T1", "why": "후보 밖"})
+    plan, log = run([search_step()])
+    assert "table" not in plan["steps"][0]
+    assert plan["steps"][0]["bind"]["cannot"] == "no_table"
+    assert plan["steps"][0]["bind"]["problems"] == ["표 T_OTHER 는 후보 목록에 없음"]
+    assert len(llm) == 3
+
+
+DISTRICT = (
+    [Dim(0, "항목", {"T1": "유학생 수 (명)"}), Dim(1, "행정구역별", {"21090": "해운대구"})],
+    1,
+    "시군구",
+)
+
+BOTH = [*CANDIDATES[:1], {"tbl_id": "T_DISTRICT", "tbl_nm": "시군구 유학생",
+                          "start_year": 2010, "end_year": 2025, "score": 0.6}]  # fmt: skip
+
+
+@pytest.fixture
+def with_district(monkeypatch: pytest.MonkeyPatch) -> dict:
+    monkeypatch.setitem(SCHEMAS, "T_DISTRICT", DISTRICT)
+    return {**TARGET, "candidates": BOTH}
+
+
+def test_candidates_without_asked_region_level_are_not_shown(llm, with_district):
+    llm[0]({"table": "T_DISTRICT", "item": "T1", "why": "시군구 표"})
+    plan, log = run([search_step(regions=["해운대구"])], targets=[with_district])
+    assert (plan["steps"][0]["table"], plan["steps"][0]["item"]) == ("T_DISTRICT", "T1")
+    assert "T_STUDENT" not in llm[1] and "T_DISTRICT" in llm[1]
+    assert log[0]["dropped"] == [["T_STUDENT", "시도 단위까지만 있음 (시군구 물음)"]]
+    assert len(llm) == 2
+
+
+def test_dropped_table_picked_by_llm_is_asked_again(llm, with_district):
+    llm[0](
+        {"table": "T_STUDENT", "item": "T1", "why": "유학생 수"},
+        {"table": "T_DISTRICT", "item": "T1", "why": "시군구 표"},
+    )
+    plan, log = run([search_step(regions=["해운대구"])], targets=[with_district])
+    assert plan["steps"][0]["table"] == "T_DISTRICT"
+    assert "표 T_STUDENT 는 후보 목록에 없음" in llm[2]
+
+
+def test_no_candidate_with_asked_years_skips_llm(llm):
+    llm[0]({"table": "T_STUDENT", "item": "T1", "why": "유학생 수"})
+    plan, log = run([search_step(years=["2000"])])
+    assert "table" not in plan["steps"][0]
+    assert plan["steps"][0]["bind"]["cannot"] == "period_unsupported"
+    assert log[0]["dropped"] == [["T_STUDENT", "2006~2025년만 있음 (2000 물음)"]]
+    assert len(llm) == 1
+
+
+def test_no_candidate_with_asked_region_level_skips_llm(llm):
+    llm[0]({"table": "T_STUDENT", "item": "T1", "why": "유학생 수"})
+    plan, log = run([search_step(regions=["해운대구"])])
+    assert plan["steps"][0]["bind"]["cannot"] == "category_unsupported"
+    assert len(llm) == 1
