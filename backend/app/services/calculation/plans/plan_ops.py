@@ -48,8 +48,10 @@ async def plan(question: str, spans: list[str], parsed: dict, record: dict) -> d
         steps 와 answer 를 담은 계획. 쓸 수 없으면 None.
     """
     problems: list[str] = []
+    expected = required_years(question, parsed)
+    period = f"\n질문 해석에서 확정한 연도: {', '.join(sorted(expected))}" if expected else ""
     for _ in range(ATTEMPTS):
-        raw = await _ask(composite.user_text(question, spans, problems or None))
+        raw = await _ask(composite.user_text(question, spans, problems or None) + period)
         record.setdefault("raw", []).append(raw)
         if raw is None:
             problems = ["JSON 이 아님"]
@@ -61,14 +63,18 @@ async def plan(question: str, spans: list[str], parsed: dict, record: dict) -> d
             fixed = [*fixed, *plan_steps.ground_change(question, steps, spans)]
             if fixed:
                 record.setdefault("fixed", []).extend(fixed)
-            problems = [*unasked_years(question, steps), *unasked_regions(question, steps, parsed)]
+            problems = [
+                *unasked_years(question, steps, parsed),
+                *missing_years(question, steps, parsed),
+                *unasked_regions(question, steps, parsed),
+            ]
             if not problems:
                 return {"steps": steps, "answer": raw.get("answer") or {}}
         record.setdefault("problems", []).append(problems)
     return None
 
 
-def unasked_years(question: str, steps: list[dict]) -> list[str]:
+def unasked_years(question: str, steps: list[dict], parsed: dict | None = None) -> list[str]:
     """질문에 숫자로 없는 연도를 쓴 계획의 틀린 점 (composite.plan 과 같은 검사).
 
     질문이 구간('2020년부터 2024년까지', '2020~2024년')을 말하면 그 사이 해도 질문에 있는
@@ -84,8 +90,42 @@ def unasked_years(question: str, steps: list[dict]) -> list[str]:
         ]
         if isinstance(year, (str, int)) and timeref.BARE_YEAR.fullmatch(str(year))
     }
-    if extra := years - asked_years(question):
+    if extra := years - required_years(question, parsed or {}):
         return [f"질문에 없는 연도: {', '.join(sorted(extra))}. latest-N을 사용하세요."]
+    return []
+
+
+def required_years(question: str, parsed: dict) -> set[str]:
+    years = asked_years(question)
+    if years:
+        return years
+    if (parsed.get("asked") or {}).get("latest"):
+        return set()
+    lo, hi = parsed.get("start_year"), parsed.get("end_year")
+    if isinstance(lo, int) and isinstance(hi, int) and lo <= hi:
+        return {str(y) for y in range(lo, hi + 1)}
+    year = parsed.get("year")
+    return {str(year)} if isinstance(year, int) else set()
+
+
+def missing_years(question: str, steps: list[dict], parsed: dict) -> list[str]:
+    """확정된 기간이 조회 단계에서 빠지거나 최신으로 바뀌는 것을 막는다."""
+    expected = required_years(question, parsed)
+    if not expected:
+        return []
+    covered = set()
+    allows_relative = (parsed.get("asked") or {}).get("latest")
+    for i, step in enumerate(steps):
+        if step.get("op") != "get":
+            continue
+        years = set(composite_result._years(step.get("years")))
+        if not allows_relative and any(y.startswith("latest") for y in years):
+            return [f"step {i}: 확정된 연도 {', '.join(sorted(expected))}를 써야 합니다."]
+        if not allows_relative and (extra := years - expected):
+            return [f"step {i}: 조회 기간이 확정된 연도를 벗어남 ({', '.join(sorted(extra))})"]
+        covered.update(years)
+    if missing := expected - covered:
+        return [f"조회 계획에 확정된 연도가 빠짐: {', '.join(sorted(missing))}"]
     return []
 
 

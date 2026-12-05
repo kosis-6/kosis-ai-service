@@ -82,3 +82,15 @@ def test_unasked_region_is_asked_again(answers):
     assert out is not None
     assert record["problems"] == [["step 0: 질문에 없는 지역 '서울'"]]
     assert "질문에 없는 지역 '서울'" in answers[1][1]
+
+
+def test_rank_retries_when_resolved_year_is_replaced_with_latest(answers):
+    get = {"op": "get", "indicator": 0, "regions": "all", "years": ["latest"]}
+    rank = {"op": "rank", "of": 0, "top": 3}
+    answers[0] += [
+        {"steps": [get, rank], "answer": {"step": 1}},
+        {"steps": [{**get, "years": ["2023"]}, rank], "answer": {"step": 1}},
+    ]
+    result = asyncio.run(plan_ops.plan("출생아 수 상위 3곳", ["출생아 수"], {"year": 2023}, {}))
+    assert result["steps"][0]["years"] == ["2023"]
+    assert "확정된 연도 2023" in answers[1][1]
