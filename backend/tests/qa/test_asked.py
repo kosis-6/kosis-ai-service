@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 from app.services import qa
+from app.services.ask.answers import turn_answer
 from app.services.qa import asked
 from app.services.statistics import indicators
 from app.services.table_binding import dict_binding
@@ -389,11 +390,22 @@ def test_fill_out_of_scope_target_without_searching_tables(monkeypatch):
     assert res["parsed"]["also_asked"] is None
 
 
-def test_fill_missing_target_through_the_also_asked_path(monkeypatch):
-    res = _res()
+@pytest.mark.parametrize(
+    ("request_type", "read_as", "expected"),
+    [("new", None, True), ("change", "q", True), ("change", None, False)],
+)
+def test_fill_missing_target_through_the_also_asked_path(
+    monkeypatch, request_type, read_as, expected
+):
+    res = {**_res(), "request_type": request_type}
+    if read_as:
+        res[turn_answer.READ_AS] = read_as
     placed = _fill(monkeypatch, res, ["1인 가구 수"], {"1인 가구 수": _one("1인 가구 수", 1)})
+    assert bool(placed) is expected
+    if not expected:
+        return
     assert [span for span, _ in placed[0]] == ["출생아 수", "1인 가구 수"]
-    assert res["request_type"] == "new" and res["question"] == "q"
+    assert res["request_type"] == request_type and res["question"] == "q"
 
 
 def test_fill_leaves_composite_answers_alone(monkeypatch):

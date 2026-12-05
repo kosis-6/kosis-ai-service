@@ -190,6 +190,8 @@ def _compare_points(r: dict) -> list[str]:
 
 
 def _rank_points(r: dict) -> list[str]:
+    if r.get("listed"):
+        return []
     items, unit = r["ranking"], r.get("unit", "")
     target = r.get("target")
     if target and target.get("rank") not in (None, 1) and items:

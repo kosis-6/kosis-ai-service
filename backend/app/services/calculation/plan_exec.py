@@ -17,13 +17,13 @@ COMBINE_HOW = ("diff", "ratio", "sum", "which_larger")
 FILTER_KEYS = ("ge", "gt", "le", "lt", "above", "below", "top_pct", "bottom_pct")
 
 
-AGG_HOW = ("mean", "sum", "max", "min")
+AGG_HOW = ("mean", "median", "sum", "max", "min")
 
 
 AGG_OVER = ("regions", "years")
 
 
-AGG_KO = {"mean": "평균", "sum": "합", "max": "최댓값", "min": "최솟값"}
+AGG_KO = {"mean": "평균", "median": "중앙값", "sum": "합", "max": "최댓값", "min": "최솟값"}
 
 
 MAX_RANGE_YEARS = 11

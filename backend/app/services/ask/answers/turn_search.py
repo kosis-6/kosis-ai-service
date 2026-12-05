@@ -5,7 +5,7 @@ import re
 
 from app.services import qa
 from app.services.ask import ask_session, rephrase
-from app.services.ask.answers import turn_answer_merge, turn_table_values
+from app.services.ask.answers import turn_answer, turn_answer_merge, turn_table_values
 from app.services.ask.followups import turn_subject
 from app.services.ask.turns import turn_request_kinds, turn_summary
 from app.services.calculation import cross_indicator, region_share
@@ -177,9 +177,8 @@ def _tables_first(res: dict) -> bool:
     연도 대안(수록 기간 전이라 첫해로 답함)이나 연령 구간 대안이 해당한다.
     """
     cc = substitute.common_change(res.get("result")) or {}
-    return bool(cc.get("tables_first")) and res.get("request_type") in (
-        turn_request_kinds.NEW,
-        turn_request_kinds.REPLY,
+    return bool(cc.get("tables_first")) and (
+        res.get("request_type") == turn_request_kinds.REPLY or turn_answer.uses_question_lookup(res)
     )
 
 
@@ -242,15 +241,12 @@ def searchable_after(res: dict) -> bool:
         )
     ):
         return True
-    if (
-        status == "unknown_region"
-        and kind in (turn_request_kinds.NEW, turn_request_kinds.REPLY)
-        and _asks_town(res)
-    ):
+    question_lookup = kind == turn_request_kinds.REPLY or turn_answer.uses_question_lookup(res)
+    if status == "unknown_region" and question_lookup and _asks_town(res):
         return True
     return (
         status in table_guide.SEARCH_AFTER
-        and kind in (turn_request_kinds.NEW, turn_request_kinds.REPLY)
+        and question_lookup
         and not (result.get("suggestion") or {}).get("status") == "ok"
     )
 

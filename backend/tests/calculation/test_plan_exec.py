@@ -359,12 +359,38 @@ def test_validation_of_new_ops_and_year_ranges() -> None:
     assert pe.expand_years(["latest-2~latest"]) == ["latest-2", "latest-1", "latest"]
     bad = [
         {"op": "get", "indicator": 0, "regions": "all", "years": ["latest-20~latest"]},
-        {"op": "aggregate", "of": 0, "how": "median"},
+        {"op": "aggregate", "of": 0, "how": "mode"},
         {"op": "filter", "of": 0, "cond": {"ge": {"from_step": 1}}},
     ]
     problems = " / ".join(pe.validate(bad, 1))
     assert "구간은 11개 해까지" in problems and "aggregate.how" in problems
     assert "기준 from_step" in problems
+
+
+@pytest.mark.parametrize(
+    ("over", "rows", "expected"),
+    [
+        ("regions", {"가": {"2024": 0}, "나": {"2024": 100}, "다": {"2024": 10}}, 10),
+        ("years", {"가": {"2022": 11, "2023": 3, "2024": 2, "2025": 4}}, 3.5),
+    ],
+)
+def test_median_runs_as_a_regional_or_yearly_aggregate(over, rows, expected) -> None:
+    async def get(*args):
+        return Table(rows, unit="%")
+
+    steps = [
+        {"op": "get", "indicator": 0, "years": ["2024"] if over == "regions" else ["2022~2025"]},
+        {"op": "aggregate", "of": 0, "how": "median", "over": over},
+    ]
+    result, _ = asyncio.run(pe.run({"indicators": [{}], "steps": steps}, get))
+    assert result.single(result.regions()[0]) == expected
+    assert result.unit == "%" and "중앙값" in result.label
+
+
+def test_yearly_median_needs_each_requested_year() -> None:
+    table = Table({"가": {"2022": 1, "2023": None, "2024": 2}})
+    with pytest.raises(pe.PlanError, match="기간 전체의 값이 없어"):
+        pe.aggregate(table, "median", "years")
 
 
 def _two_tables(newer_has_old_year: bool = True):

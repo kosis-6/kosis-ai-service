@@ -4,8 +4,8 @@ from starlette.concurrency import run_in_threadpool
 
 from app.services import qa
 from app.services.ask import ask_session
-from app.services.ask.answers import turn_answer_merge
-from app.services.ask.turns import turn_request_kinds, turn_summary
+from app.services.ask.answers import turn_answer, turn_answer_merge
+from app.services.ask.turns import turn_summary
 from app.services.calculation import cross_indicator, multi_indicator
 from app.services.observability import flow
 from app.services.retrieval import table_guide
@@ -217,7 +217,7 @@ def ungrounded(res: dict) -> bool:
     parsed = res.get("parsed") or {}
     return (
         res.get("status") in turn_answer_merge.DICTIONARY_ANSWERED
-        and res.get("request_type") == turn_request_kinds.NEW
+        and turn_answer.uses_question_lookup(res)
         and parsed.get("grounded") is False
         and not parsed.get("dynamic_spec")
     )

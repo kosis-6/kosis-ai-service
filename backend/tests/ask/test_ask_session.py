@@ -2690,6 +2690,70 @@ def test_year_followup_outside_table_range_searches_with_inherited_conditions(ta
     assert res["figure"]["is_projection"] is True
 
 
+@pytest.mark.parametrize("dictionary_case", ["out_of_range", "ungrounded", "tables_first"])
+def test_rewritten_followup_uses_the_same_table_search_as_a_new_question(
+    talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch, dictionary_case: str
+) -> None:
+    resolved = "2023년 부산 출생아 수"
+    talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None}
+    talk.say("2024년 부산 출생아 수")
+    talk.parsed["year"] = 2023
+    original = talk._result
+    computed_with = []
+
+    async def rewrite(question, system):
+        return '{"relation":"followup","question":"2023년 부산 출생아 수"}'
+
+    def dictionary_answer(parsed, question=""):
+        res = original(parsed, question)
+        if dictionary_case == "out_of_range":
+            res["status"] = res["result"]["status"] = "out_of_range"
+        elif dictionary_case == "ungrounded":
+            res["parsed"]["grounded"] = False
+        else:
+            res["result"]["changed_condition"] = {
+                "name": "연도",
+                "from": "2023년",
+                "to": "2024년",
+                "tables_first": True,
+            }
+        return res
+
+    async def compute(question, parsed, found, trace):
+        computed_with.append((question, parsed["year"], parsed["regions"], parsed["indicator"]))
+        return {
+            "status": "ok",
+            "answer": "2023년 부산 출생아 수는 42명입니다.",
+            "parsed": {**talk.parsed},
+            "result": {"status": "ok", "value": 42, "year": 2023},
+            "sources": [{"name": "대체 표", "basis": "기준", "tbl_id": "DT_ALT"}],
+        }
+
+    talk._result = dictionary_answer
+    monkeypatch.setattr(s, "_follow_chat", rewrite)
+    monkeypatch.setattr(dynamic_indicator, "compute_from_handoff", compute)
+
+    followup = talk.say("2023년은?")
+    talk.sid = None
+    standalone = talk.say(resolved)
+
+    assert followup["request_type"] == "change" and standalone["request_type"] == "new"
+    assert "read_as" not in followup
+    assert (
+        followup["result"]
+        == standalone["result"]
+        == {
+            "status": "ok",
+            "value": 42,
+            "year": 2023,
+        }
+    )
+    assert followup["sources"] == standalone["sources"]
+    assert followup["sources"][0]["tbl_id"] == "DT_ALT"
+    assert [query for query, _, _ in talk.searched] == [resolved, resolved]
+    assert computed_with == [(resolved, 2023, ["부산"], "출생아 수")] * 2
+
+
 @pytest.mark.parametrize(
     ("reply", "selections", "value"),
     [

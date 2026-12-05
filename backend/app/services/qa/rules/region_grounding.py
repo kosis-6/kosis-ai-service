@@ -29,7 +29,9 @@ def _region_years(question, parsed):
 def _read_region_list(question, parsed, fix):
     """해석한 연도와 질문에 나온 지역을 바탕으로 지역별 조회 유형을 정한다."""
     kind = parsed.get("type")
-    if kind not in ("value", "compare", "trend", "rank") or not BY_REGION.search(question):
+    if kind not in ("value", "compare", "trend", "rank") or not (
+        by_region := BY_REGION.search(question)
+    ):
         return False
     if kind == "rank" and parsed.get("target"):
         return False
@@ -62,7 +64,10 @@ def _read_region_list(question, parsed, fix):
     if kind == "value" or (kind == "compare" and scope_ok):
         fix("type", "rank", "지역별 목록")
     elif kind != "rank" or not (
-        parsed.get("regions") or parsed.get("sido") or parsed.get("within")
+        parsed.get("regions")
+        or parsed.get("sido")
+        or parsed.get("within")
+        or by_region[1] in ("시도", "시군구")
     ):
         return False
     _region_list(question, parsed, fix, named)

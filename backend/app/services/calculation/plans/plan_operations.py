@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import re
 from decimal import Decimal
+from statistics import median
 from typing import Any
 
 from app.services.calculation import plan_exec
@@ -175,7 +176,7 @@ def _combine_scalars(
 def _agg(how: str, xs: list[float]) -> float:
     if how == "mean":
         return sum(xs) / len(xs)
-    return {"sum": sum, "max": max, "min": min}[how](xs)
+    return {"median": median, "sum": sum, "max": max, "min": min}[how](xs)
 
 
 def aggregate(
@@ -204,6 +205,10 @@ def aggregate(
         for r, row in t.rows.items():
             xs = [v for p in ps if (v := row.get(p)) is not None]
             rows[r] = {span: _round(_agg(how, xs)) if len(xs) == len(ps) else None}
+        if not any(v[span] is not None for v in rows.values()):
+            raise plan_validation.PlanError(
+                "missing_data", None, f"기간 전체의 값이 없어 {plan_exec.AGG_KO[how]}을 낼 수 없음"
+            )
         label = f"{t.label or t.indicator or ''} {plan_exec.AGG_KO[how]}".strip()
         out = plan_validation.Table(rows, t.indicator, t.unit, label, order=t.order)
         out.meta["agg"] = {"how": how, "over": over, "periods": ps}
@@ -221,7 +226,7 @@ def aggregate(
             )
     skipped = [r for r in t.regions() if r != plan_exec.NATION and r not in members]
     skipped += [r for r in t.meta.get("no_data") or [] if r not in t.rows and r not in skipped]
-    if len(members) == 1 and len(t.rows) == 1 and not skipped:
+    if how != "median" and len(members) == 1 and len(t.rows) == 1 and not skipped:
         out = plan_validation.Table(dict(t.rows), t.indicator, t.unit, t.label, order=t.order)
         out.meta = {**t.meta, "agg": {"how": how, "over": over, "members": members, "single": True}}
         return out
