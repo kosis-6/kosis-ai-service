@@ -1,0 +1,90 @@
+from __future__ import annotations
+
+from typing import Any
+
+from app.services.calculation import composite
+from app.services.calculation.plans import plan_handoff, plan_intake, plan_maker
+from app.services.retrieval import table_guide
+from app.services.statistics import indicators
+
+
+async def plan_question(
+    question: str, parsed: dict, found: dict | None = None, trace: dict | None = None
+) -> dict:
+    """질문 한 문장으로 계산 단계에 넘길 계획을 만든다 (지표가 여럿인 복합 질문 포함).
+
+    A 는 이어 묻기를 완전한 질문 한 문장으로 다시 써서 넘긴다. 지표 나누기는 서비스의 통계표
+    찾기가, 계산 순서는 기존 연산 LLM(composite.plan)이 하고, B 는 그 계획의 조회마다 표 · 칸을
+    채운다. 순서는 지금 서비스의 복합 경로(composite.answer)와 같다.
+
+    1. 통계표 찾기로 지표를 나누고 지표마다 후보 표를 받는다 (found 가 있으면 그것을 쓴다).
+    2. 연산 LLM 이 계산 순서를 짠다. 연산이 하나뿐인 질문(차이 · 순위)도 계산 단계에 연산을
+       넘겨야 하므로 서비스의 복합 판별(is_composite)을 거치지 않는다. 계획을 못 짜면 지표와
+       지역이 하나 이하일 때만 조회 한 단계짜리 계획으로 넘긴다. 연산 LLM 은 지역 이름을 쓰지
+       못해 '부산과 대구 차이' 같은 지역 비교는 계획을 못 짜므로, 연산을 빠뜨린 채 넘기지 않고
+       plan_failed 로 돌려 기존 경로가 답하게 한다.
+    3. make_plan 으로 표 · 칸을 채우고, to_handoff 로 계산 단계 형식으로 바꾼다.
+
+    Args:
+        question: 해석을 마친 질문 한 문장.
+        parsed: 질문 조건 (regions · year · sex · ages · level · asked).
+        found: 이미 받은 통계표 찾기 결과. 없으면 새로 찾는다.
+        trace: 처리 기록.
+
+    Returns:
+        plan_handoff.to_handoff 의 결과. 지표를 못 찾거나 계산 순서를 못 짜면 status cannot.
+    """
+    trace = {} if trace is None else trace
+    if found is None:
+        session = table_guide.new_search_session()
+        found = await table_guide.find_tables(question, session, None, None)
+    handoff = (found or {}).get("handoff") or {}
+    targets = [t for t in handoff.get("targets") or [] if (t.get("scope") or "in") == "in"]
+    if not targets:
+        return {"status": "cannot", "reason": "no_table", "failed": []}
+    one = parsed.get("indicator") if len(targets) == 1 else None
+    targets = [_named(t, one) for t in targets]
+    record: dict[str, Any] = {"spans": [t.get("span") or t.get("question") for t in targets]}
+    trace["plan_entry"] = record
+    plan = await composite.plan(question, record["spans"], record)
+    if plan is not None:
+        record["route"] = "plan"
+        _pin_regions(plan, parsed)
+    elif len(targets) == 1 and len(parsed.get("regions") or []) <= 1:
+        record["route"] = "single"
+        plan = plan_intake.single_plan({"targets": targets, "parsed": parsed})
+    if plan is None:
+        record["route"] = "failed"
+        return {"status": "cannot", "reason": "plan_failed", "failed": []}
+    record["steps"] = plan["steps"]
+    result = await plan_maker.make_plan(plan, targets, parsed, question, trace)
+    return plan_handoff.to_handoff(result, parsed)
+
+
+def _named(target: dict, name: str | None = None) -> dict:
+    """지표 꾸러미의 이름을 채운다.
+
+    이름이 비었으면 질문 조건의 지표 이름(name)을 쓰고, 그 이름이 사전에 있으면 dict 에 사전
+    이름을 채운다. 통계표 찾기의 지표 꾸러미는 사전 지표여도 dict 가 비어 올 때가 있어, 비우면
+    사전으로 낼 지표가 검색으로 넘어간다.
+    """
+    span = target.get("span") or name
+    if not span:
+        return target
+    sp = None if target.get("dict") else indicators.spec(str(span))
+    return {**target, "span": span, "dict": target.get("dict") or (sp["name"] if sp else None)}
+
+
+def _pin_regions(plan: dict, parsed: dict) -> None:
+    """질문에 지역이 있으면 모든 지역('all')을 가져오는 조회를 그 지역으로 좁힌다.
+
+    순위 · 조건 거르기 · 고르기가 있으면 모든 지역이 필요하므로 그대로 둔다.
+    (composite.answer 와 같다.)
+    """
+    asked = [r for r in parsed.get("regions") or [] if r]
+    steps = plan.get("steps") or []
+    if not asked or any(s.get("op") in ("rank", "filter", "pick") for s in steps):
+        return
+    for s in steps:
+        if s.get("op") == "get" and s.get("regions", "all") == "all":
+            s["regions"] = list(asked)

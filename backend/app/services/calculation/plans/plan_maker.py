@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from uuid import uuid4
-
 from app.services.calculation.plans import plan_binding, plan_search_binding
 from app.services.retrieval import table_guide
 
@@ -71,7 +69,7 @@ async def search_candidates(question: str) -> list[dict]:
 
     세션은 부를 때마다 새로 만든다. 같은 세션을 쓰면 다른 질문의 되묻기를 이어받을 수 있다.
     """
-    found = await table_guide.find_tables(question, f"plan-binding-{uuid4().hex}", None, None)
+    found = await table_guide.find_tables(question, table_guide.new_search_session(), None, None)
     seen: set[str] = set()
     out: list[dict] = []
     for t in ((found or {}).get("handoff") or {}).get("targets") or []:
