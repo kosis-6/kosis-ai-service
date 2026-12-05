@@ -24,7 +24,7 @@ async def make_plan(
     """
     bound, _ = plan_binding.bind_plan(plan, targets, parsed)
     bound, search_log = await plan_search_binding.bind_search(bound, targets, parsed, question)
-    result = finish(bound)
+    result = finish(name_roles(bound))
     if trace is not None:
         trace["plan_binding"] = {
             "search_scores": [
@@ -34,6 +34,33 @@ async def make_plan(
             "final": result,
         }
     return result
+
+
+def name_roles(plan: dict) -> dict:
+    """연산 단계에 비교 기준과 비율의 분자 · 분모를 이름으로 붙인다.
+
+    a · b 순서로만 정해지던 역할을 계산 단계가 바로 읽게 한다. 기존 키는 그대로 둔다.
+    - combine ratio: numerator(a) · denominator(b)  (a ÷ b)
+    - combine diff · which_larger: base(b)  (a − b, a 와 b 비교)
+    - change: base(from)  (from → to)
+    - filter above · below: base(전국 또는 {"from_step": k})
+    """
+    steps = []
+    for s in plan.get("steps") or []:
+        s = dict(s)
+        op, how = s.get("op"), s.get("how")
+        if op == "combine" and how == "ratio":
+            s.update(numerator=s.get("a"), denominator=s.get("b"))
+        elif op == "combine" and how in ("diff", "which_larger"):
+            s["base"] = s.get("b")
+        elif op == "change":
+            s["base"] = s.get("from")
+        elif op == "filter":
+            key, value = next(iter((s.get("cond") or {"": None}).items()))
+            if key in ("above", "below"):
+                s["base"] = value
+        steps.append(s)
+    return {**plan, "steps": steps}
 
 
 def finish(plan: dict) -> dict:

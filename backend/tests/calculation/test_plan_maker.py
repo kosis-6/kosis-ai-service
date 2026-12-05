@@ -103,3 +103,42 @@ def test_make_plan_logs_scores_picks_and_final(monkeypatch: pytest.MonkeyPatch):
          "item": "T1"},
     ]  # fmt: skip
     assert log["final"] is out
+
+
+@pytest.mark.parametrize(
+    ("step", "named"),
+    [
+        ({"op": "combine", "a": 0, "b": 1, "how": "ratio", "scale": 100},
+         {"numerator": 0, "denominator": 1}),
+        ({"op": "combine", "a": 2, "b": 0, "how": "diff"}, {"base": 0}),
+        ({"op": "combine", "a": 0, "b": 1, "how": "which_larger"}, {"base": 1}),
+        ({"op": "change", "of": 0, "from": "latest-5", "to": "latest", "how": "rate"},
+         {"base": "latest-5"}),
+        ({"op": "filter", "of": 0, "cond": {"above": "전국"}}, {"base": "전국"}),
+        ({"op": "filter", "of": 0, "cond": {"below": {"from_step": 1}}},
+         {"base": {"from_step": 1}}),
+    ],
+    ids=["비율", "차이", "큰쪽", "변화", "전국보다", "앞단계값보다"],
+)  # fmt: skip
+def test_roles_are_named(step, named):
+    out = plan_maker.name_roles({"steps": [step]})["steps"][0]
+    assert out == {**step, **named}
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"op": "combine", "a": 0, "b": 1, "how": "sum"},
+        {"op": "filter", "of": 0, "cond": {"ge": 10}},
+        {"op": "rank", "of": 0, "top": 3},
+    ],
+)
+def test_steps_without_base_are_unchanged(step):
+    assert plan_maker.name_roles({"steps": [step]})["steps"][0] == step
+
+
+def test_name_roles_does_not_change_input():
+    plan = {"steps": [{"op": "combine", "a": 0, "b": 1, "how": "ratio"}], "answer": {"step": 0}}
+    named = plan_maker.name_roles(plan)
+    assert "numerator" not in plan["steps"][0]
+    assert named["answer"] == {"step": 0}
