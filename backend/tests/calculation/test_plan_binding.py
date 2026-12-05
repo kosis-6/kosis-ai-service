@@ -172,3 +172,20 @@ def test_ratio_with_own_denominator_filters():
 def test_count_indicator_has_no_ratio():
     steps, _ = bind([get(["부산"], ["2024"])])
     assert "ratio" not in steps[0]
+
+
+def test_population_indicator_gets_name_and_latest_year(monkeypatch: pytest.MonkeyPatch):
+    asked = []
+
+    def latest(names, sex="계"):
+        asked.append((names, sex))
+        return 2025
+
+    monkeypatch.setattr(plan_binding.indicators, "latest_year", latest)
+    older = {"span": "고령인구 비율", "dict": "고령인구 비율"}
+    steps, _ = bind([get(["부산"], ["latest"])], targets=[older])
+    assert steps[0]["bind"]["route"] == "dict_population"
+    assert steps[0]["population"] == "고령인구 비율"
+    assert steps[0]["resolved_years"] == [2025]
+    assert asked == [(["부산"], "계")]
+    assert "table" not in steps[0]

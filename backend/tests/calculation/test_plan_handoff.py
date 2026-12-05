@@ -92,12 +92,15 @@ def test_age_codes_go_into_filters():
     assert handoff([item_age])["steps"][0]["item_id"] == "T3"
 
 
-def test_population_path_has_no_table():
-    population = {"op": "get", "indicator": 0, "regions": ["부산"], "years": ["2024"],
-                  "label": "총인구", "bind": {"route": "dict_population"}}  # fmt: skip
-    lookup = handoff([population])["steps"][0]
-    assert lookup == {"id": "s0", "op": "lookup", "label": "총인구", "table_id": None,
-                      "path": "dict_population"}  # fmt: skip
+def test_population_indicator_goes_as_population_step():
+    older = {"op": "get", "indicator": 0, "regions": ["부산"], "years": ["latest"],
+             "resolved_years": [2025], "label": "고령인구 비율", "unit": "%",
+             "population": "고령인구 비율", "bind": {"route": "dict_population"}}  # fmt: skip
+    out = handoff([older])
+    assert out["common"] == {"region": "부산광역시", "year": 2025, "unit": "%"}
+    assert out["steps"] == [
+        {"id": "s0", "op": "population", "indicator": "고령인구 비율", "label": "고령인구 비율"}
+    ]
 
 
 def test_cannot_has_reason_only():
