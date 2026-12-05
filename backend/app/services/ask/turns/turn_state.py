@@ -10,7 +10,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.services.ask import ask_session, conversations
 from app.services.ask import conditions as ask_conditions
-from app.services.ask.followups import turn_clarification, turn_region_changes, turn_subject
+from app.services.ask.followups import (
+    turn_clarification,
+    turn_region_changes,
+    turn_restatement,
+    turn_subject,
+)
 from app.services.ask.turns import turn_request_kinds, turn_summary
 from app.services.memory_cache import MISSING
 from app.services.observability.log_redaction import mask, redact
@@ -60,6 +65,9 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
         pending = {"missing": "indicator", "place": res[ask_session.ASK_INDICATOR]}
         return {**prev, "pending": pending, "recent": recent, "turn_no": turn_no}
     if res.get("request_type") in (turn_request_kinds.UNCLEAR, ask_session.CHAT):
+        if words := (res.get("trace") or {}).get(turn_restatement.UNRESOLVED):
+            pending = {"missing": "followup", "words": list(words)}
+            return {**prev, "pending": pending, "recent": recent, "turn_no": turn_no}
         return {**prev, "recent": recent, "turn_no": turn_no}
     if res.get("status") in (ask_session.TABLES, *table_guide.REFUSED):
         parsed = res.get("parsed") or {}
@@ -129,7 +137,7 @@ def next_state(state: dict | None, question: str, res: dict, sources: dict) -> d
     if ranked := turn_region_changes.ranked_regions(res.get("result") or {}):
         last["ranked"] = ranked
     answered = [*(prev.get("answered") or [])]
-    if entry := turn_summary.answered_entry(res, turn_summary.answer_line(last)):
+    if entry := turn_summary.answered_entry(res, turn_summary.answer_line(last), asked):
         answered.append(entry)
     return {
         "conditions": conditions,

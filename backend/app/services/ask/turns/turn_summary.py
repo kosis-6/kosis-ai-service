@@ -59,7 +59,7 @@ def whole_talk_summary_request(question: str, answered: list[dict] | None = None
     return turn_inheritance.talked_about(answered, scope)
 
 
-def answered_entry(res: dict, line: str) -> dict | None:
+def answered_entry(res: dict, line: str, asked: str = "") -> dict | None:
     """대화 상태에 남길 답 하나: 정리 범위를 견줄 조건(지표 · 지역 · 기간)과 요약 줄."""
     fig = res.get("figure") or {}
     if not fig:
@@ -70,7 +70,37 @@ def answered_entry(res: dict, line: str) -> dict | None:
         "conditions": {"region": cond.get("region"), "period": cond.get("period")},
         "rows": [{"label": r.get("label")} for r in fig.get("rows") or []],
     }
-    return {"line": line, "figure": kept}
+    return {"line": line, "figure": kept, "question": asked or res.get("question") or ""}
+
+
+EARLIER_TURNS = 4
+
+
+def earlier_turns(state: dict | None) -> list[dict]:
+    """이어 묻기 복원에 참고로 보일 최근 답들 (오래된 것부터). 마지막 것이 [-1]이다."""
+    return list((state or {}).get("answered") or [])[-EARLIER_TURNS:]
+
+
+def earlier_text(earlier: list[dict]) -> str:
+    """앞선 대화를 [-n] 번호를 붙여 한 줄씩 쓴다. [-1]이 가장 최근 답이다."""
+    if not earlier:
+        return "(없음)"
+    lines = []
+    for i, entry in enumerate(earlier):
+        fig = entry.get("figure") or {}
+        cond = fig.get("conditions") or {}
+        facts = " · ".join(
+            f"{name}: {value}"
+            for name, value in (
+                ("지표", fig.get("indicator")),
+                ("지역", cond.get("region")),
+                ("기간", cond.get("period")),
+            )
+            if value
+        )
+        said = entry.get("question") or entry.get("line") or ""
+        lines.append(f"[{i - len(earlier)}] {said} → {facts}")
+    return "\n".join(lines)
 
 
 def talk_scope(question: str) -> dict[str, set]:

@@ -142,11 +142,23 @@ def sex_not_split(parsed: dict, result: dict) -> bool:
     )
 
 
-def inherited_notice(conditions: dict, sources: dict[str, str]) -> str | None:
+def inherited_notice(
+    conditions: dict, sources: dict[str, str], previous: dict | None = None
+) -> str | None:
+    """앞 질문에서 이어받은 조건을 알린다.
+
+    Args:
+        conditions: 최종 조회 조건 (effective). 질문을 읽은 조건이나 LLM이 쓴 문장이 아니다.
+        sources: 조건마다의 출처.
+        previous: 직전 턴의 최종 조회 조건. 주면 값이 그대로인 조건만 이어받았다고 알린다
+            ('2024년'을 이어받았어도 실제로 2025년을 조회했으면 알리지 않는다).
+    """
+    before = {row["name"]: row["value"] for row in applied(previous, {})} if previous else None
     parts = [
         f"{row['name']} {row['value']}"
         for row in applied(conditions, sources)
         if row["source"] == "inherited"
+        and (before is None or before.get(row["name"]) == row["value"])
     ]
     return f"앞 질문의 조건을 이어받았습니다: {', '.join(parts)}" if parts else None
 
