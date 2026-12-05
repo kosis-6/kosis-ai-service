@@ -3452,6 +3452,59 @@ def test_gemma_routes_later_questions_before_legacy_inheritance(talk: Talk, monk
     assert talk.asked == ["2024년 부산 출생아 수", "2024년 서울 출생아 수", "사망자 수는?"]
 
 
+@pytest.fixture
+def gemma_restate(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = s.get_settings()
+    monkeypatch.setattr(settings, "follow_restate", True)
+    monkeypatch.setattr(settings, "follow_llm", "gemma")
+    monkeypatch.setattr(settings, "gemma_base_url", "https://gemma.example.invalid/v1")
+
+
+@pytest.mark.parametrize("gemma_fails", ["raises", "prose"])
+def test_restate_asks_hcx_again_when_gemma_fails(
+    talk: Talk, gemma_restate: None, monkeypatch: pytest.MonkeyPatch, gemma_fails: str
+) -> None:
+    """Gemma 호출이 실패하거나 JSON을 내지 않으면 같은 프롬프트로 HCX에 한 번 더 묻는다."""
+    hcx_systems: list[str] = []
+
+    async def gemma(question, system):
+        if gemma_fails == "raises":
+            raise RuntimeError("gemma_unreachable")
+        return "죄송하지만 이해하지 못했습니다"
+
+    async def hcx(question, system):
+        hcx_systems.append(system)
+        return '{"relation":"followup","question":"2024년 서울 출생아 수"}'
+
+    monkeypatch.setattr(s, "_follow_chat", gemma)
+    monkeypatch.setattr(s, "_chat", hcx)
+    talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None}
+    talk.say("2024년 부산 출생아 수")
+    talk.parsed = {**talk.parsed, "regions": ["서울"]}
+    res = talk.say("서울은?")
+    assert len(hcx_systems) == 1 and "[직전 질문]" in hcx_systems[0]
+    assert _has_step(res, "이어 묻기 판단", "HCX로 다시")
+    assert res["request_type"] == "change" and res["question"] == "2024년 서울 출생아 수"
+
+
+def test_restate_answers_as_new_question_when_gemma_and_hcx_fail(
+    talk: Talk, gemma_restate: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def gemma(question, system):
+        raise RuntimeError("gemma_unreachable")
+
+    async def hcx(question, system):
+        raise RuntimeError("HCX 42901")
+
+    monkeypatch.setattr(s, "_follow_chat", gemma)
+    monkeypatch.setattr(s, "_chat", hcx)
+    talk.say("2024년 부산 출생아 수")
+    res = talk.say("2022년만")
+    assert _has_step(res, "이어 묻기 판단", "HCX로 다시")
+    assert _has_step(res, "이어 묻기 판단", "실패")
+    assert res["request_type"] == "new" and res["question"] == "2022년만"
+
+
 def test_verify_restate_does_not_override_gemma_on_explicit_region_or_year() -> None:
     prior = {**BASE, "regions": ["부산"]}
     sentence = {"relation": "followup", "question": "2023년 부산 출생아 수"}

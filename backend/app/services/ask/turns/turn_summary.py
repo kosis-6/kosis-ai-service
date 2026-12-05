@@ -406,11 +406,12 @@ def last_text(last: dict | None) -> str:
     return "\n".join(line for line in lines if line)
 
 
+@llm_calls.staged("follow_restate")
 async def _follow_chat(prompt: str, system: str) -> str:
     """이어 묻기 복원 LLM (FOLLOW_LLM).
 
-    hcx 는 변경 추출과 같은 _chat, gemma 는 GemmaClient를 쓴다. gemma 실패를 HCX로 넘기지 않는다
-    (부른 쪽이 실패로 처리한다).
+    hcx 는 변경 추출과 같은 _chat, gemma 는 GemmaClient를 쓴다. gemma 실패는 여기서 HCX로 넘기지
+    않고, 부른 쪽(turn_restatement.restate)이 HCX로 한 번 더 묻는다.
     """
     if get_settings().follow_llm != "gemma":
         return await ask_session._chat(prompt, system)

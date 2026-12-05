@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import re
 
+from app.core.config import get_settings
 from app.prompts.qa import FOLLOW_SYSTEM, RESTATE_SYSTEM
 from app.services import qa
 from app.services.ask import ask_session, periods
@@ -78,6 +79,9 @@ RELATIVE_WORD = re.compile(r"(?:작년|지난해|재작년|올해|금년)(?:에|
 async def restate(state: dict, question: str, trace: dict) -> dict:
     """직전 대화를 보고 이어 묻는 말을 혼자 서는 질문으로 복원한다.
 
+    FOLLOW_LLM이 gemma인데 호출이 실패하거나 JSON을 내지 않으면 같은 프롬프트로 HCX에 한 번 더
+    묻는다.
+
     Args:
         state: 직전 질문, 조건, 답을 담은 대화 상태.
         question: 이어 묻는 말.
@@ -92,7 +96,20 @@ async def restate(state: dict, question: str, trace: dict) -> dict:
         .replace("{STATE}", turn_summary.state_text(state["conditions"], state["sources"]))
         .replace("{LAST}", turn_summary.last_text(state.get("last")))
     )
-    raw = await ask_session._follow_chat(question, system)
+    gemma = get_settings().follow_llm == "gemma"
+    try:
+        raw = await ask_session._follow_chat(question, system)
+    except Exception as e:
+        if not gemma:
+            raise
+        ask_session.logger.warning("이어 묻기 복원 Gemma 실패 → HCX로 다시: %s", e)
+        raw, why = None, f"{type(e).__name__}: {e}"
+    else:
+        why = "JSON 없음"
+    if gemma and not qa._json_objects(raw or ""):
+        trace["restate_gemma_raw"] = raw
+        flow.add("이어 묻기 판단", "HCX로 다시", f"Gemma {why}"[:200])
+        raw = await ask_session._chat(question, system)
     trace["restate_raw"] = raw
     return parse_restate(raw)
 
