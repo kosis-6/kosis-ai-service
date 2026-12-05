@@ -3,12 +3,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from app.services.calculation import composite
-from app.services.calculation.plans import plan_handoff, plan_intake, plan_maker
+from app.services.calculation.plans import plan_handoff, plan_intake, plan_maker, plan_ops
 from app.services.retrieval import table_guide
 from app.services.statistics import indicators
 
 TIMES = re.compile(r"몇\s*배")
+
+SHARE = re.compile(r"비율|비중|퍼센트|%")
 
 
 async def plan_question(
@@ -17,15 +18,15 @@ async def plan_question(
     """질문 한 문장으로 계산 단계에 넘길 계획을 만든다 (지표가 여럿인 복합 질문 포함).
 
     A 는 이어 묻기를 완전한 질문 한 문장으로 다시 써서 넘긴다. 지표 나누기는 서비스의 통계표
-    찾기가, 계산 순서는 기존 연산 LLM(composite.plan)이 하고, B 는 그 계획의 조회마다 표 · 칸을
-    채운다. 순서는 지금 서비스의 복합 경로(composite.answer)와 같다.
+    찾기가, 계산 순서는 연산 LLM(plan_ops: 서비스의 복합 계획기에 지역 이름을 허용한 것)이 하고,
+    B 는 그 계획의 조회마다 표 · 칸을 채운다. 순서는 지금 서비스의 복합 경로(composite.answer)와
+    같다.
 
     1. 통계표 찾기로 지표를 나누고 지표마다 후보 표를 받는다 (found 가 있으면 그것을 쓴다).
     2. 연산 LLM 이 계산 순서를 짠다. 연산이 하나뿐인 질문(차이 · 순위)도 계산 단계에 연산을
        넘겨야 하므로 서비스의 복합 판별(is_composite)을 거치지 않는다. 계획을 못 짜면 지표와
-       지역이 하나 이하일 때만 조회 한 단계짜리 계획으로 넘긴다. 연산 LLM 은 지역 이름을 쓰지
-       못해 '부산과 대구 차이' 같은 지역 비교는 계획을 못 짜므로, 연산을 빠뜨린 채 넘기지 않고
-       plan_failed 로 돌려 기존 경로가 답하게 한다.
+       지역이 하나 이하일 때만 조회 한 단계짜리 계획으로 넘긴다. 지역이 둘 이상인데 계획을 못
+       짜면 연산을 빠뜨린 채 넘기지 않고 plan_failed 로 돌려 기존 경로가 답하게 한다.
     3. make_plan 으로 표 · 칸을 채우고, to_handoff 로 계산 단계 형식으로 바꾼다.
 
     Args:
@@ -49,11 +50,11 @@ async def plan_question(
     targets = [_named(t, one) for t in targets]
     record: dict[str, Any] = {"spans": [t.get("span") or t.get("question") for t in targets]}
     trace["plan_entry"] = record
-    plan = await composite.plan(question, record["spans"], record)
+    plan = await plan_ops.plan(question, record["spans"], parsed, record)
     if plan is not None:
         record["route"] = "plan"
         _pin_regions(plan, parsed)
-        if fixed := times_scale(question, plan):
+        if fixed := times_scale(question, plan) or share_scale(question, plan):
             record.setdefault("fixed", []).extend(fixed)
     elif len(targets) == 1 and len(parsed.get("regions") or []) <= 1:
         record["route"] = "single"
@@ -107,13 +108,40 @@ def times_scale(question: str, plan: dict) -> list[str]:
     """
     if not TIMES.search(question):
         return []
-    steps = plan.get("steps") or []
-    filtered = {s.get("of") for s in steps if s.get("op") == "filter"}
     fixed = []
-    for i, s in enumerate(steps):
-        if s.get("op") != "combine" or s.get("how") != "ratio" or i in filtered:
-            continue
+    for i, s in _free_ratios(plan):
         if float(s.get("scale") or 1) != 1:
             fixed.append(f"step {i}: scale {s['scale']} → 1 ('몇 배')")
             s["scale"] = 1
     return fixed
+
+
+def share_scale(question: str, plan: dict) -> list[str]:
+    """'비율 · 비중 · 퍼센트'를 물은 비율은 %로 낸다 (scale 100, unit %).
+
+    연산 LLM 이 scale 을 비우면 계산 단계는 1 로 계산해 95% 가 0.95 로 나온다. '몇 배'를 물었으면
+    times_scale 이 맡으므로 건드리지 않는다. 그 비율로 지역을 거르는 단계가 있으면 그대로 둔다.
+
+    Returns:
+        고친 내용 목록.
+    """
+    if TIMES.search(question) or not SHARE.search(question):
+        return []
+    fixed = []
+    for i, s in _free_ratios(plan):
+        if float(s.get("scale") or 1) != 100:
+            fixed.append(f"step {i}: scale {s.get('scale')} → 100 ('비율')")
+            s["scale"] = 100
+        s["unit"] = "%"
+    return fixed
+
+
+def _free_ratios(plan: dict) -> list[tuple[int, dict]]:
+    """지역을 거르는 데 쓰이지 않는 비율(combine ratio) 단계들."""
+    steps = plan.get("steps") or []
+    filtered = {s.get("of") for s in steps if s.get("op") == "filter"}
+    return [
+        (i, s)
+        for i, s in enumerate(steps)
+        if s.get("op") == "combine" and s.get("how") == "ratio" and i not in filtered
+    ]
