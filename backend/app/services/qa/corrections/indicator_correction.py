@@ -85,7 +85,7 @@ def _asks_age_share(question, names, ages):
     """
     if not names <= {"총인구"} or len(ages or []) != 1 or not PCT_ASK.search(question):
         return False
-    text = SHARE_WORDS.sub(" ", question)
+    text = BY_REGION.sub(" ", SHARE_WORDS.sub(" ", question))
     spans = [(a, b) for a, b, _ in agegroup.spans(text)]
     spans += [(a, b) for a, b, _ in parsing.age_spans(text)]
     for start, end in spans:
