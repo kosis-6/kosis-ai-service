@@ -20,6 +20,8 @@ MAX_TOKENS = 400
 
 BARE_DIM = re.compile(r"[cC](\d+)")
 
+FILTER_KEY = re.compile(r"c(\d+)_id")
+
 
 MAX_CODES = 30
 
@@ -210,6 +212,19 @@ async def bind_search(
     return {**plan, "steps": steps}, log
 
 
+def cell_unit(picked: dict) -> str | None:
+    """고른 표 · 칸 · 필터 값의 단위 (DB 에 적힌 단위, 없으면 칸 이름 끝 괄호). 모르면 None."""
+    cells = {}
+    for k, v in (picked.get("filters") or {}).items():
+        if m := FILTER_KEY.fullmatch(str(k)):
+            cells[int(m.group(1))] = [str(v)]
+    try:
+        unit, _ = dynamic_schema._unit(picked["table"], picked["item"], cells or None)
+    except StatsNotLoadedError:
+        return None
+    return unit or None
+
+
 def filter_keys(filters: dict) -> dict:
     """LLM 이 분류 이름을 줄여 적은 것을 바로잡는다 (c2 · C2 → c2_id). 다른 이름은 그대로 둔다."""
     out = {}
@@ -250,6 +265,8 @@ async def _pick(s: dict, target: dict, parsed: dict, text: str, record: dict) ->
             )
             if filters:
                 s["filters"] = filters
+            if not s.get("unit") and (unit := cell_unit(picked)):
+                s["unit"] = unit
             record["picked"] = {"table": picked["table"], "item": picked["item"]}
             return
         if not (plan_check.retryable(problems) and attempt + 1 < ATTEMPTS):
