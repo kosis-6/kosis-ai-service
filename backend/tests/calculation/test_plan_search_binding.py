@@ -249,3 +249,13 @@ def test_bare_dim_names_become_filter_keys():
 
 def test_cell_unit_unknown_is_none():
     assert psb.cell_unit({"table": "T_STUDENT", "item": "T2", "filters": {}}) is None
+
+
+def test_label_falls_back_to_item_name(llm):
+    llm[0]({"table": "T_STUDENT", "item": "T1", "filters": {"c2_id": "000"}, "why": "유학생 수"})
+    plan, log = run([search_step()], targets=[{**TARGET, "span": None}])
+    assert plan["steps"][0]["label"] == "유학생 수"
+
+
+def test_item_name_unknown_table_is_none():
+    assert psb.item_name({"table": "T_MISSING", "item": "T1"}) is None

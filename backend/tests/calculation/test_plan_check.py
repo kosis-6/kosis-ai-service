@@ -84,3 +84,55 @@ def test_retry_only_for_llm_mistakes():
 )
 def test_reason_of_problems(changed, reason):
     assert plan_check.reason_of(plan_check.check_step(step(**changed), TARGET, {})) == reason
+
+
+AGE_SCHEMA = (
+    [
+        Dim(0, "항목", {"T00": "1인가구"}),
+        Dim(1, "행정구역별", {"00": "전국", "11": "서울특별시"}),
+        Dim(2, "연령별", {"000": "합계", "200": "20대", "025": "20~24세", "030": "25~29세",
+                        "035": "30~34세", "080": "80~84세", "085": "85세이상"}),
+    ],
+    1,
+    "시도",
+)  # fmt: skip
+
+
+def age_problems(filters, ages, monkeypatch):
+    monkeypatch.setattr(plan_check.dynamic_schema, "schema", lambda tbl: AGE_SCHEMA)
+    s = step(item="T00", filters=filters)
+    return [p["why"] for p in plan_check.check_step(s, TARGET, {"ages": ages})]
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [{"c2_id": ["025", "030"]}, {"c2_id": "200"}],
+)
+def test_age_codes_covering_the_band_pass(filters, monkeypatch: pytest.MonkeyPatch):
+    assert age_problems(filters, [[20, 29]], monkeypatch) == []
+
+
+def test_half_of_the_band_is_asked_again(monkeypatch: pytest.MonkeyPatch):
+    why = age_problems({"c2_id": "025"}, [[20, 29]], monkeypatch)
+    assert why == ["20~29세는 c2_id 코드 200, 025, 030 를 모두 골라야 함"]
+    assert plan_check.retryable([{"code": "no_code"}])
+
+
+def test_total_code_for_asked_age_is_asked_again(monkeypatch: pytest.MonkeyPatch):
+    assert age_problems({"c2_id": "000"}, [[20, 29]], monkeypatch)
+
+
+def test_overlapping_age_codes_are_asked_again(monkeypatch: pytest.MonkeyPatch):
+    why = age_problems({"c2_id": ["200", "025", "030"]}, [[20, 29]], monkeypatch)
+    assert why and "겹침" in why[0]
+
+
+def test_open_band_needs_top_code(monkeypatch: pytest.MonkeyPatch):
+    assert age_problems({"c2_id": ["080", "085"]}, [[80, None]], monkeypatch) == []
+    assert age_problems({"c2_id": "080"}, [[80, None]], monkeypatch)
+    assert plan_check.band_codes(AGE_SCHEMA[0][2], [[80, None]]) == ["080", "085"]
+
+
+def test_unknown_code_in_list(monkeypatch: pytest.MonkeyPatch):
+    why = age_problems({"c2_id": ["025", "999"]}, [[20, 29]], monkeypatch)
+    assert why == ["표 T_DIVORCE 의 c2_id 에 코드 999 가 없음"]

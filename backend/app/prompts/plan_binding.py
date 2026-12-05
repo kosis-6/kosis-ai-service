@@ -13,6 +13,7 @@ SYSTEM = """너는 KOSIS 인구 통계 질문의 값 하나를 가져올 통계�
 2. 조건의 지역 단위와 연도가 그 표에 있어야 한다.
 3. 지역 분류는 고르지 않는다 (코드가 따로 맞춘다).
 4. 나머지 분류는 질문이 말한 값의 코드를 고른다. 질문이 말하지 않은 분류는 합계(계 · 합계 · 전체) 코드를 고른다.
+   물은 연령이 여러 코드에 걸치면 그 코드를 모두 목록으로 고른다 (20~29세 → {"c2_id": ["025", "030"]}). 더하기는 계산 단계가 한다.
 5. 표 ID · 칸 코드 · 분류 코드는 후보 목록에 적힌 것만 그대로 쓴다. 지어내지 않는다.
 
 답 (JSON 하나)
@@ -28,7 +29,12 @@ SCHEMA = {
     "properties": {
         "table": {"type": "string"},
         "item": {"type": "string"},
-        "filters": {"type": "object", "additionalProperties": {"type": "string"}},
+        "filters": {
+            "type": "object",
+            "additionalProperties": {
+                "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]
+            },
+        },
         "cannot": {"type": "string", "enum": list(CANNOT)},
         "why": {"type": "string"},
     },

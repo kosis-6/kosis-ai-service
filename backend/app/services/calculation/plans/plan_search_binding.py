@@ -123,13 +123,7 @@ def _age_codes(d: dynamic_schema.Dim, ages: list | None) -> list[tuple[str, str]
     total = d.total()
     if not ages:
         return [(total, d.codes[total])] if total else list(d.codes.items())[:MAX_CODES]
-    lo, hi = ages[0]
-    inside = []
-    for c, n in d.codes.items():
-        band = lookup.parse_age(n)
-        if band and band[0] >= lo and band[1] is not None and (hi is None or band[1] <= hi):
-            inside.append((c, n))
-    return inside[:MAX_CODES]
+    return [(c, d.codes[c]) for c in plan_check.band_codes(d, ages)][:MAX_CODES]
 
 
 def user_text(question: str, step: dict, target: dict, parsed: dict, shown: list[Card]) -> str:
@@ -217,12 +211,24 @@ def cell_unit(picked: dict) -> str | None:
     cells = {}
     for k, v in (picked.get("filters") or {}).items():
         if m := FILTER_KEY.fullmatch(str(k)):
-            cells[int(m.group(1))] = [str(v)]
+            cells[int(m.group(1))] = [str(c) for c in plan_check.codes_of(v)]
     try:
         unit, _ = dynamic_schema._unit(picked["table"], picked["item"], cells or None)
     except StatsNotLoadedError:
         return None
     return unit or None
+
+
+def item_name(picked: dict) -> str | None:
+    """고른 칸의 이름 (이름표가 끝내 비었을 때 쓴다). 끝의 단위 괄호는 뺀다."""
+    try:
+        dims = dynamic_schema.schema(picked["table"])[0]
+    except StatsNotLoadedError:
+        return None
+    name = dims[0].codes.get(picked["item"]) if dims else None
+    if not name:
+        return None
+    return re.sub(r"\s*\([^)]*\)\s*$", "", name) or name
 
 
 def filter_keys(filters: dict) -> dict:
@@ -261,7 +267,7 @@ async def _pick(s: dict, target: dict, parsed: dict, text: str, record: dict) ->
             s.update(
                 table=picked["table"],
                 item=picked["item"],
-                label=s.get("label") or target.get("span"),
+                label=s.get("label") or target.get("span") or item_name(picked),
             )
             if filters:
                 s["filters"] = filters

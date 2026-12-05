@@ -53,6 +53,8 @@ def check_step(step: dict, target: dict, parsed: dict) -> list[dict]:
         out.append(_problem("no_item", f"표 {table} 에 칸 {item} 가 없음"))
     for key, code in (step.get("filters") or {}).items():
         out += _filter_problems(table, key, code, by_no, region_dim)
+    if not out:
+        out += _age_problems(table, step.get("filters") or {}, by_no, parsed.get("ages"))
     asked = asked_level(step, parsed)
     if lookup.LEVELS.get(level, 0) < lookup.LEVELS.get(asked, 0):
         out.append(
@@ -93,8 +95,65 @@ def _filter_problems(
         return [_problem("no_code", f"표 {table} 에 분류 {key} 가 없음")]
     if no == region_dim:
         return [_problem("no_code", f"{key} 는 지역 분류라 고르지 않음")]
-    if str(code) not in by_no[no].codes:
-        return [_problem("no_code", f"표 {table} 의 {key} 에 코드 {code} 가 없음")]
+    missing = [str(c) for c in codes_of(code) if str(c) not in by_no[no].codes]
+    if missing or not codes_of(code):
+        shown = ", ".join(missing) or "(비어 있음)"
+        return [_problem("no_code", f"표 {table} 의 {key} 에 코드 {shown} 가 없음")]
+    return []
+
+
+def codes_of(code: Any) -> list:
+    """필터 값의 코드 목록 (코드 하나 또는 목록)."""
+    return list(code) if isinstance(code, (list, tuple)) else [code]
+
+
+OLDEST = 120
+
+
+def band_codes(d: dynamic_schema.Dim, ages: list | None) -> list[str]:
+    """연령 분류에서 물은 연령 구간 안에 드는 코드들 (위가 열린 구간이면 'N세 이상' 코드까지)."""
+    if not ages:
+        return []
+    lo, hi = ages[0][0] or 0, ages[0][1]
+    out = []
+    for c, n in d.codes.items():
+        band = lookup.parse_age(n)
+        if not band or band[0] < lo:
+            continue
+        if (band[1] is None and hi is None) or (
+            band[1] is not None and (hi is None or band[1] <= hi)
+        ):
+            out.append(c)
+    return out
+
+
+def _age_problems(
+    table: str, filters: dict, by_no: dict[int, Any], ages: list | None
+) -> list[dict]:
+    """물은 연령을 고른 연령 코드들이 빠짐없이 겹침없이 덮는지 본다.
+
+    표의 연령이 20~24세 · 25~29세처럼 나뉘어 있으면 20대는 두 코드를 함께 골라야 한다. 하나만
+    고르면 값이 절반만 나온다.
+    """
+    if not ages:
+        return []
+    lo, hi = ages[0][0] or 0, ages[0][1]
+    asked = set(range(lo, (hi if hi is not None else OLDEST) + 1))
+    for no, d in by_no.items():
+        if not no or not d.is_age():
+            continue
+        key = f"c{no}_id"
+        covered: list[int] = []
+        for c in codes_of(filters.get(key)):
+            band = lookup.parse_age(d.codes.get(str(c)) or "")
+            if band:
+                covered += range(band[0], (band[1] if band[1] is not None else OLDEST) + 1)
+        need = ", ".join(band_codes(d, ages))
+        if len(covered) != len(set(covered)):
+            return [_problem("no_code", f"{key} 의 연령 코드가 겹침 ({need} 중에서 고름)")]
+        if not asked <= set(covered):
+            span = f"{lo}~{hi if hi is not None else ''}세"
+            return [_problem("no_code", f"{span}는 {key} 코드 {need} 를 모두 골라야 함")]
     return []
 
 
