@@ -111,6 +111,13 @@ def test_latest_minus_years():
     assert cell(steps[0]) == BIRTH_CELL
 
 
+def test_latest_and_ranges_become_real_years():
+    steps, _ = bind([get(["부산"], ["latest-1", "latest"]), get(["부산"], ["2020~2022"])])
+    assert steps[0]["resolved_years"] == [2024, 2025]
+    assert steps[1]["resolved_years"] == [2020, 2021, 2022]
+    assert steps[0]["years"] == ["latest-1", "latest"]
+
+
 def test_indicator_outside_dictionary_goes_search():
     outside = {"span": "외국인 유학생 전공", "dict": None}
     steps, log = bind([get(["부산"], ["2024"])], targets=[outside])

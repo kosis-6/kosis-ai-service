@@ -123,3 +123,10 @@ def test_partial_keeps_usable_steps_and_failed():
 def test_unknown_region_name_is_kept():
     assert plan_handoff.official("어딘가") == "어딘가"
     assert plan_handoff.official("해운대구") == "부산광역시 해운대구"
+
+
+def test_resolved_years_replace_latest():
+    out = handoff([bound(years=["latest"], resolved_years=[2024])])
+    assert out["common"]["year"] == 2024
+    many = handoff([bound(years=["2020~2022"], resolved_years=[2020, 2021, 2022])])
+    assert many["common"]["year"] == [2020, 2021, 2022]
