@@ -17,7 +17,8 @@ DEFAULT_LEVEL = "시도"
 def bind_plan(plan: dict, targets: list[dict], parsed: dict) -> tuple[dict, list[dict]]:
     """계획의 get 단계마다 쓸 사전 표와 칸을 채운다.
 
-    지표 번호만 적힌 get 단계에 table · item · filters · age_codes 를 더한다. 사전으로 안 되는
+    지표 번호만 적힌 get 단계에 table · item · filters · age_codes 를 더한다. latest · 구간으로
+    적힌 해는 실제 해로 풀어 resolved_years 에 담는다. 사전으로 안 되는
     단계는 표를 채우지 않고 bind 에 검색으로 넘기는 까닭을 남긴다. 원래 키는 그대로 두므로 지금
     실행 경로도 그대로 돈다.
 
@@ -35,7 +36,7 @@ def bind_plan(plan: dict, targets: list[dict], parsed: dict) -> tuple[dict, list
         if s.get("op") != "get":
             continue
         target = _target(targets, s.get("indicator"))
-        r = _bind_step(s, target, parsed)
+        r, years = _bind_step(s, target, parsed)
         s["bind"] = {"route": r.route, **({"reason": r.reason} if r.reason else {})}
         s["label"] = _label(target)
         if unit := _unit(target):
@@ -44,6 +45,8 @@ def bind_plan(plan: dict, targets: list[dict], parsed: dict) -> tuple[dict, list
             s["bind"]["spans"] = r.spans
         if r.table:
             s.update(table=r.table, item=r.item)
+            if years:
+                s["resolved_years"] = years
             if filters := (r.source or {}).get("filters"):
                 s["filters"] = dict(filters)
             if r.age_codes:
@@ -114,10 +117,13 @@ def _label(target: dict) -> str | None:
     return target.get("span") or target.get("dict")
 
 
-def _bind_step(s: dict, target: dict, parsed: dict) -> lookup_precheck.Precheck:
+def _bind_step(
+    s: dict, target: dict, parsed: dict
+) -> tuple[lookup_precheck.Precheck, list[int] | None]:
+    """사전 확인 결과와 조회할 해 목록 (latest · 구간을 실제 해로 푼 것)."""
     name = target.get("dict")
     if not name:
-        return lookup_precheck.Precheck("search", "not_in_dict")
+        return lookup_precheck.Precheck("search", "not_in_dict"), None
     asked = parsed.get("asked") or {}
     regs = s.get("regions", "all")
     names, level = (regs, None) if isinstance(regs, list) else ([], _level(parsed))
@@ -133,10 +139,10 @@ def _bind_step(s: dict, target: dict, parsed: dict) -> lookup_precheck.Precheck:
     if any(y.startswith("latest") for y in years):
         first = lookup_precheck.precheck(name, names, None, None, **kw)
         if first.year is None:
-            return first
+            return first, None
         latest = first.year
     ints = [_year(y, latest) for y in years]
-    return lookup_precheck.precheck(name, names, min(ints), max(ints), **kw)
+    return lookup_precheck.precheck(name, names, min(ints), max(ints), **kw), ints
 
 
 def _level(parsed: dict) -> str:

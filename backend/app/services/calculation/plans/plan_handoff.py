@@ -85,7 +85,8 @@ def _lookups(i: int, s: dict) -> list[dict]:
     base = {"op": "lookup", "label": s.get("label")}
     if s.get("unit") and not s.get("ratio"):
         base["unit"] = s["unit"]
-    where = {k: v for k, v in (("regions", s.get("regions")), ("years", s.get("years"))) if v}
+    years = s.get("resolved_years") or s.get("years")
+    where = {k: v for k, v in (("regions", s.get("regions")), ("years", years)) if v}
     if isinstance(where.get("regions"), dict):
         where["regions"] = _refs_in(where["regions"])
     elif isinstance(where.get("regions"), list):
