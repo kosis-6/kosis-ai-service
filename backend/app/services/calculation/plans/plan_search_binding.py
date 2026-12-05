@@ -232,7 +232,11 @@ async def _pick(s: dict, target: dict, parsed: dict, text: str, record: dict) ->
         problems = plan_check.check_step({**s, **picked}, target, parsed)
         record.setdefault("checks", []).append(problems)
         if not problems:
-            s.update(table=picked["table"], item=picked["item"], label=target.get("span"))
+            s.update(
+                table=picked["table"],
+                item=picked["item"],
+                label=s.get("label") or target.get("span"),
+            )
             if filters:
                 s["filters"] = filters
             record["picked"] = {"table": picked["table"], "item": picked["item"]}

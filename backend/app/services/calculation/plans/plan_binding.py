@@ -31,10 +31,11 @@ def bind_plan(plan: dict, targets: list[dict], parsed: dict) -> tuple[dict, list
         target = _target(targets, s.get("indicator"))
         r = _bind_step(s, target, parsed)
         s["bind"] = {"route": r.route, **({"reason": r.reason} if r.reason else {})}
+        s["label"] = _label(target)
         if r.spans:
             s["bind"]["spans"] = r.spans
         if r.table:
-            s.update(table=r.table, item=r.item, label=_label(target))
+            s.update(table=r.table, item=r.item)
             if filters := (r.source or {}).get("filters"):
                 s["filters"] = dict(filters)
             if r.age_codes:
