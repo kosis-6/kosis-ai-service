@@ -18,6 +18,8 @@ MODEL = "HCX-007"
 
 MAX_TOKENS = 400
 
+BARE_DIM = re.compile(r"[cC](\d+)")
+
 
 MAX_CODES = 30
 
@@ -208,6 +210,15 @@ async def bind_search(
     return {**plan, "steps": steps}, log
 
 
+def filter_keys(filters: dict) -> dict:
+    """LLM 이 분류 이름을 줄여 적은 것을 바로잡는다 (c2 · C2 → c2_id). 다른 이름은 그대로 둔다."""
+    out = {}
+    for k, v in filters.items():
+        m = BARE_DIM.fullmatch(str(k).strip())
+        out[f"c{m.group(1)}_id" if m else k] = v
+    return out
+
+
 async def _pick(s: dict, target: dict, parsed: dict, text: str, record: dict) -> None:
     """LLM 이 고른 표 · 칸을 검사해 맞으면 단계에 채운다.
 
@@ -227,7 +238,7 @@ async def _pick(s: dict, target: dict, parsed: dict, text: str, record: dict) ->
         if not (raw.get("table") and raw.get("item")):
             bind["error"] = record["error"] = "no_pick"
             return
-        filters = dict(raw.get("filters") or {})
+        filters = filter_keys(raw.get("filters") or {})
         picked = {"table": raw["table"], "item": raw["item"], "filters": filters}
         problems = plan_check.check_step({**s, **picked}, target, parsed)
         record.setdefault("checks", []).append(problems)
