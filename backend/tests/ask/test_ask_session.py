@@ -3349,20 +3349,20 @@ def test_parse_restate_reads_relation_and_question() -> None:
     assert s.parse_restate('{"relation": "maybe", "question": "x"}')["relation"] == ""
 
 
-def test_verify_restate_falls_back_and_checks_indicator_and_period() -> None:
+def test_verify_restate_keeps_gemma_sentence() -> None:
+    """Gemma가 고른 관계와 문장을 그대로 쓰고, 앞 조건을 덧붙이거나 판단을 뒤집지 않는다."""
     cond = {"type": "value", "indicator": "출생아 수", "regions": ["부산광역시"], "year": 2024}
     assert s.verify_restate({"relation": "", "question": ""}, cond, "대구는?") == (
         "new",
         "대구는?",
         "복원 못 읽음 → 새 말 그대로",
     )
-    rel, q, note = s.verify_restate(
+    assert s.verify_restate(
         {"relation": "followup", "question": "2024년 대구 혼인 건수는?"}, cond, "대구는?"
-    )
-    assert rel == "unclear" and q == "" and "직전 지표" in note
+    ) == ("followup", "2024년 대구 혼인 건수는?", "")
     assert s.verify_restate(
         {"relation": "followup", "question": "대구 출생아 수는?"}, cond, "대구는?"
-    ) == ("followup", "2024년 대구 출생아 수는?", "직전 기간 2024년 붙임")
+    ) == ("followup", "대구 출생아 수는?", "")
     assert (
         s.verify_restate({"relation": "unclear", "question": ""}, cond, "거기는?")[0] == "unclear"
     )
@@ -3452,43 +3452,46 @@ def test_gemma_routes_later_questions_before_legacy_inheritance(talk: Talk, monk
     assert talk.asked == ["2024년 부산 출생아 수", "2024년 서울 출생아 수", "사망자 수는?"]
 
 
-def test_verify_restate_rejects_changes_to_explicit_region_or_year() -> None:
+def test_verify_restate_does_not_override_gemma_on_explicit_region_or_year() -> None:
     prior = {**BASE, "regions": ["부산"]}
-    wrong_region = {"relation": "followup", "question": "2023년 부산 출생아 수"}
-    wrong_year = {"relation": "followup", "question": "2024년 서울 출생아 수"}
-    assert s.verify_restate(wrong_region, prior, "2023년 서울은?")[0] == "unclear"
-    assert s.verify_restate(wrong_year, prior, "2023년 서울은?")[0] == "unclear"
+    sentence = {"relation": "followup", "question": "2023년 부산 출생아 수"}
+    assert s.verify_restate(sentence, prior, "2023년 서울은?") == (
+        "followup",
+        "2023년 부산 출생아 수",
+        "",
+    )
 
 
 def _has_step(res: dict, stage: str, result: str) -> bool:
     return any(x["stage"] == stage and x["result"] == result for x in res["trace"]["flow"])
 
 
-def test_follow_restate_call_failure_goes_back_to_existing_path(
+def test_follow_restate_call_failure_answers_as_new_question(
     talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """복원 호출이 실패하면 규칙과 변경 추출로 이어 간다.
-
-    '2022년만'은 연도만 말한 답의 규칙(YEAR_ONLY_REPLY)이 변경 추출보다 먼저 잡는다.
-    """
+    """복원 호출이 실패하면 앞 조건을 잇지 않고 사용자 말 그대로 새 질문으로 답한다."""
     tried: list[str] = []
 
     async def broken(state, question, trace):
         tried.append(question)
         raise RuntimeError("HCX 42901")
 
+    def no_inheritance(*args):
+        pytest.fail("복원 실패 뒤 앞 조건을 이어받았습니다")
+
     monkeypatch.setattr(s, "restate", broken)
     talk.say("부산 출생아 최근 5년 보여 줘")
+    monkeypatch.setattr(s, "inherit", no_inheritance)
     res = talk.say("2022년만", request_type="change", changes={"year": 2022})
     assert tried == ["2022년만"]
     assert _has_step(res, "이어 묻기 판단", "실패")
-    assert _has_step(res, "후속 질문", "연도 변경")
-    assert res["request_type"] == "change"
-    assert res["parsed"]["year"] == 2022 and res["parsed"]["regions"] == ["부산"]
-    assert talk.asked == ["부산 출생아 최근 5년 보여 줘"]
+    assert not _has_step(res, "후속 질문", "연도 변경")
+    assert res["request_type"] == "new" and res["question"] == "2022년만"
+    assert talk.extracted == []
+    assert talk.asked == ["부산 출생아 최근 5년 보여 줘", "2022년만"]
 
 
-def test_follow_restate_unreadable_answer_goes_back_to_existing_path(
+def test_follow_restate_unreadable_answer_answers_as_new_question(
     talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tried: list[str] = []
@@ -3502,9 +3505,9 @@ def test_follow_restate_unreadable_answer_goes_back_to_existing_path(
     res = talk.say("2022년만", request_type="change", changes={"year": 2022})
     assert tried == ["2022년만"]
     assert _has_step(res, "이어 묻기 판단", "실패")
-    assert _has_step(res, "후속 질문", "연도 변경")
-    assert res["parsed"]["year"] == 2022 and res["parsed"]["regions"] == ["부산"]
-    assert talk.asked == ["부산 출생아 최근 5년 보여 줘"]
+    assert res["request_type"] == "new"
+    assert talk.extracted == []
+    assert talk.asked == ["부산 출생아 최근 5년 보여 줘", "2022년만"]
 
 
 def test_follow_restate_unclear_shows_fixed_sentence_not_llm_note(
