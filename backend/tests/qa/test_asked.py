@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 from app.services import qa
+from app.services.ask.answers import turn_answer
 from app.services.qa import asked
 from app.services.statistics import indicators
 from app.services.table_binding import dict_binding
@@ -389,11 +390,22 @@ def test_fill_out_of_scope_target_without_searching_tables(monkeypatch):
     assert res["parsed"]["also_asked"] is None
 
 
-def test_fill_missing_target_through_the_also_asked_path(monkeypatch):
-    res = _res()
+@pytest.mark.parametrize(
+    ("request_type", "read_as", "expected"),
+    [("new", None, True), ("change", "q", True), ("change", None, False)],
+)
+def test_fill_missing_target_through_the_also_asked_path(
+    monkeypatch, request_type, read_as, expected
+):
+    res = {**_res(), "request_type": request_type}
+    if read_as:
+        res[turn_answer.READ_AS] = read_as
     placed = _fill(monkeypatch, res, ["1인 가구 수"], {"1인 가구 수": _one("1인 가구 수", 1)})
+    assert bool(placed) is expected
+    if not expected:
+        return
     assert [span for span, _ in placed[0]] == ["출생아 수", "1인 가구 수"]
-    assert res["request_type"] == "new" and res["question"] == "q"
+    assert res["request_type"] == request_type and res["question"] == "q"
 
 
 def test_fill_leaves_composite_answers_alone(monkeypatch):
@@ -801,3 +813,20 @@ def test_gap_takes_a_non_boolean_verdict_as_no_verdict(monkeypatch):
     _meaning(monkeypatch, [{"answered": "false", "why": ""}])
     need = asyncio.run(asked.gap("q", {}, MOVED_IN_ANSWER))
     assert need["missing"] == ["이사 온 사람"] and "same" not in need
+
+
+def test_age_band_split_answers_each_band(monkeypatch) -> None:
+    """연령대마다 나눈 답은 연령대마다 물은 대상 하나에 답한 것이다."""
+    split = {
+        "status": "ok",
+        "split_by": "age",
+        "split": [
+            {"status": "ok", "indicator": "10대 인구", "value": 45592},
+            {"status": "ok", "indicator": "20대 인구", "value": 43836},
+        ],
+    }
+    assert [p["indicator"] for p in asked.answered(split)] == ["10대 인구", "20대 인구"]
+    teens = {"span": "10대 인구", "search": "양천구 10대 인구", "scope": "in"}
+    twenties = {"span": "20대 인구", "search": "양천구 20대 인구", "scope": "in"}
+    monkeypatch.setattr(asked, "plan", _fixed(_plan_with(teens, twenties)))
+    assert asyncio.run(asked.gap("q", {}, split))["missing"] == []

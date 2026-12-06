@@ -168,6 +168,8 @@ def _result(table: Table, getter: composite.Getter, level: str) -> dict:
             base["notes"].append(f"자료가 없어 빼고 계산한 지역: {', '.join(skipped)}")
     if len(regions) == 1 and table.order is None:
         r = regions[0]
+        if agg and agg.get("how") == "median" and agg.get("over") == "regions":
+            return {**base, "region": f"{level} {len(agg['members'])}곳", "value": table.single(r)}
         return {**base, "region": r, "value": table.single(r)}
     if table.order is None:
         regions = sorted(regions, key=lambda r: (table.single(r) is None, -(table.single(r) or 0)))
@@ -184,6 +186,8 @@ def _result(table: Table, getter: composite.Getter, level: str) -> dict:
     }
     if unranked:
         out["unranked"] = unranked
+    if agg and agg.get("over") == "years":
+        out["listed"] = {"by": f"각 {level}", "count": len(items)}
     return out
 
 

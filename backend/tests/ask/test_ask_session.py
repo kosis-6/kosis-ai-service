@@ -12,9 +12,11 @@ from app.services.ask import ask_session as s
 from app.services.ask import chart_views, periods
 from app.services.ask import conditions as ask_conditions
 from app.services.ask.turns import turn_summary
+from app.services.calculation.plans import plan_entry, plan_ops, plan_search_binding
 from app.services.retrieval import table_guide
 from app.services.statistics import indicators, lookup
 from app.services.table_binding import dynamic_indicator
+from app.services.table_binding.dynamic import dynamic_schema
 from tests.conftest import memory_turn_writer
 
 BASE = {
@@ -533,15 +535,24 @@ class Talk:
             result = {"status": "out_of_range"}
         elif parsed.get("type") == "trend":
             years = range(parsed["start_year"], parsed["end_year"] + 1)
-            result = {"status": "ok", "series": [{"year": y, "value": y - 2000} for y in years]}
-            result.update(indicator=parsed["indicator"], region=regions[0], unit="명")
             first, last = years[0], years[-1]
-            result["change"] = {
-                "from_year": first,
-                "to_year": last,
-                "diff": last - first,
-                "diff_unit": "명",
-            }
+            parts = [
+                {
+                    "status": "ok",
+                    "series": [{"year": y, "value": y - 2000} for y in years],
+                    "indicator": parsed["indicator"],
+                    "region": region,
+                    "unit": "명",
+                    "change": {
+                        "from_year": first,
+                        "to_year": last,
+                        "diff": last - first,
+                        "diff_unit": "명",
+                    },
+                }
+                for region in regions or [None]
+            ]
+            result = parts[0] if len(parts) == 1 else {"status": "ok", "split": parts}
         else:
             result = {"status": "ok", "value": 1}
         text = f"{parsed.get('type')} {regions} {ask_conditions.period_text(parsed)}"
@@ -620,6 +631,97 @@ class Talk:
 @pytest.fixture
 def talk(monkeypatch: pytest.MonkeyPatch) -> Talk:
     return Talk(monkeypatch)
+
+
+@pytest.mark.parametrize("selected", ["PETS", None])
+def test_bound_plan_uses_selected_cell_through_ask(talk: Talk, monkeypatch, selected) -> None:
+    monkeypatch.setattr(s.get_settings(), "plan_binding", "on")
+    monkeypatch.setattr(s.get_settings(), "answer_llm", "off")
+    question = "2024년 부산 반려동물 수"
+    talk.parsed = {
+        **BASE,
+        "type": "value",
+        "indicator": "반려동물 수",
+        "start_year": None,
+        "end_year": None,
+    }
+    talk.found["handoff"] = {
+        "status": "ok",
+        "targets": [{"span": "반려동물 수", "candidates": [{"tbl_id": "DT_PET"}]}],
+    }
+    dims = [
+        dynamic_schema.Dim(0, "항목", {"TOTAL": "가구-계", "PETS": "반려동물보유가구-계"}),
+        dynamic_schema.Dim(1, "지역", {"26": "부산", "11": "서울"}),
+        dynamic_schema.Dim(2, "가구원수", {"A": "계", "B": "1인"}),
+    ]
+    monkeypatch.setattr(dynamic_schema, "schema", lambda table: (dims, 1, "시도"))
+    monkeypatch.setattr(dynamic_schema, "_unit", lambda *args: ("가구", True))
+
+    async def plan(text):
+        assert question in text
+        return {
+            "steps": [{"op": "get", "indicator": 0, "years": ["latest"]}],
+            "answer": {"step": 0},
+        }
+
+    async def pick(text):
+        assert "DT_PET" in text
+        if selected is None:
+            return {"cannot": "category_unsupported"}
+        return {"table": "DT_PET", "item": selected, "filters": {"c2_id": "A"}}
+
+    calls = []
+
+    def value(spec, region, year, sex, ages):
+        source = spec["sources"][0]
+        calls.append((source["table"], source["item_id"], source["filters"], region, year))
+        return {
+            "status": "ok",
+            "region": region,
+            "year": year,
+            "unit": "가구",
+            "value": 123,
+            "source": "국가데이터처, 반려동물 가구",
+            "basis": "인구총조사",
+            "tbl_id": "DT_PET",
+        }
+
+    async def legacy(*args):
+        pytest.fail("B 계획을 사용한 질문에서 기존 칸을 다시 골랐습니다")
+
+    monkeypatch.setattr(plan_entry, "dict_name", lambda span: None)
+    monkeypatch.setattr(plan_ops, "_ask", plan)
+    monkeypatch.setattr(plan_search_binding, "_ask", pick)
+    monkeypatch.setattr(lookup, "value", value)
+    monkeypatch.setattr(dynamic_indicator, "compute_from_handoff", legacy)
+    monkeypatch.setattr(dynamic_indicator, "cached_answer", legacy)
+    res = talk.say(question)
+    if selected:
+        assert res["status"] == "ok"
+        assert "123가구" in res["answer"]
+        assert res["sources"][0]["tbl_id"] == "DT_PET"
+        assert calls == [("DT_PET", "PETS", {"c2_id": "A"}, "부산", 2024)]
+        assert len(talk.searched) == 1
+
+        async def rewrite(current, system):
+            assert current == "2023년 서울은?"
+            return '{"relation":"followup","question":"2023년 서울 반려동물 수"}'
+
+        question = "2023년 서울 반려동물 수"
+        monkeypatch.setattr(s.get_settings(), "follow_restate", True)
+        monkeypatch.setattr(s, "_follow_chat", rewrite)
+        talk.parsed = {**talk.parsed, "regions": ["서울"], "year": 2023}
+        followup = talk.say("2023년 서울은?")
+        assert followup["request_type"] == "change"
+        assert followup["result"]["year"] == 2023
+        assert followup["result"]["region"] == "서울"
+        assert calls[-1] == ("DT_PET", "PETS", {"c2_id": "A"}, "서울", 2023)
+        assert len(talk.searched) == 2
+    else:
+        assert res["status"] == "missing_data"
+        assert "분류" in res["answer"]
+        assert calls == []
+        assert len(talk.searched) == 1
 
 
 def test_conversation_deleted_while_answering_is_not_saved_again(
@@ -2679,6 +2781,70 @@ def test_year_followup_outside_table_range_searches_with_inherited_conditions(ta
     assert talk.searched[0][0] == "2040년 서울 1인 가구 수"
     assert res["request_type"] == "change" and res["result"]["value"] == 1842002
     assert res["figure"]["is_projection"] is True
+
+
+@pytest.mark.parametrize("dictionary_case", ["out_of_range", "ungrounded", "tables_first"])
+def test_rewritten_followup_uses_the_same_table_search_as_a_new_question(
+    talk: Talk, restate_on: None, monkeypatch: pytest.MonkeyPatch, dictionary_case: str
+) -> None:
+    resolved = "2023년 부산 출생아 수"
+    talk.parsed = {**BASE, "type": "value", "start_year": None, "end_year": None}
+    talk.say("2024년 부산 출생아 수")
+    talk.parsed["year"] = 2023
+    original = talk._result
+    computed_with = []
+
+    async def rewrite(question, system):
+        return '{"relation":"followup","question":"2023년 부산 출생아 수"}'
+
+    def dictionary_answer(parsed, question=""):
+        res = original(parsed, question)
+        if dictionary_case == "out_of_range":
+            res["status"] = res["result"]["status"] = "out_of_range"
+        elif dictionary_case == "ungrounded":
+            res["parsed"]["grounded"] = False
+        else:
+            res["result"]["changed_condition"] = {
+                "name": "연도",
+                "from": "2023년",
+                "to": "2024년",
+                "tables_first": True,
+            }
+        return res
+
+    async def compute(question, parsed, found, trace):
+        computed_with.append((question, parsed["year"], parsed["regions"], parsed["indicator"]))
+        return {
+            "status": "ok",
+            "answer": "2023년 부산 출생아 수는 42명입니다.",
+            "parsed": {**talk.parsed},
+            "result": {"status": "ok", "value": 42, "year": 2023},
+            "sources": [{"name": "대체 표", "basis": "기준", "tbl_id": "DT_ALT"}],
+        }
+
+    talk._result = dictionary_answer
+    monkeypatch.setattr(s, "_follow_chat", rewrite)
+    monkeypatch.setattr(dynamic_indicator, "compute_from_handoff", compute)
+
+    followup = talk.say("2023년은?")
+    talk.sid = None
+    standalone = talk.say(resolved)
+
+    assert followup["request_type"] == "change" and standalone["request_type"] == "new"
+    assert "read_as" not in followup
+    assert (
+        followup["result"]
+        == standalone["result"]
+        == {
+            "status": "ok",
+            "value": 42,
+            "year": 2023,
+        }
+    )
+    assert followup["sources"] == standalone["sources"]
+    assert followup["sources"][0]["tbl_id"] == "DT_ALT"
+    assert [query for query, _, _ in talk.searched] == [resolved, resolved]
+    assert computed_with == [(resolved, 2023, ["부산"], "출생아 수")] * 2
 
 
 @pytest.mark.parametrize(

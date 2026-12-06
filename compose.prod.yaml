@@ -55,6 +55,9 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-kosis}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-kosis}
       FORWARDED_ALLOW_IPS: "*"
+      # 운영 반영 동안 검증이 끝난 코드 계산·응답 경로를 사용한다.
+      PLAN_BINDING: "off"
+      ANSWER_LLM: "off"
     command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers
     depends_on:
       migrate:

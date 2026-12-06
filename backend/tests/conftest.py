@@ -50,6 +50,12 @@ def admin_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 
 
 @pytest.fixture(autouse=True)
+def answer_llm_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """답 문장 다시 쓰기는 끄고 시작한다. 켜야 하는 테스트는 그 안에서 다시 켠다."""
+    monkeypatch.setattr(search_llm.get_settings(), "answer_llm", "off", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def search_llm_is_hcx(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(search_llm.get_settings(), "search_llm", "hcx", raising=False)
 

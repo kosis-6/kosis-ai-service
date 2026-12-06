@@ -98,6 +98,15 @@ def _lookup_trend(q, sp, region, year, sex, ages):
             notes.append(f"{sp['name']} 자료가 {hi}년까지 있어 {hi}년까지 봤습니다")
         result["notes"] = result["notes"] + notes
         if q.get("aggregate") == "sum" and result.get("kind") == "count":
+            wanted = set(range(q.get("start_year") or start, (said_end or end) + 1))
+            missing = sorted(wanted - {s["year"] for s in result["series"]})
+            if missing:
+                years = _years_text(missing)
+                return {
+                    "status": "missing_data",
+                    "indicator": sp["name"],
+                    "reason": f"{years} 자료가 없어 요청한 기간의 합계를 낼 수 없습니다.",
+                }
             return combined_values._sum_years(result)
         if tail:
             _period_tail(result, sp, region, start, said_end, sex, ages)

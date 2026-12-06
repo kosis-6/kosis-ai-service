@@ -15,6 +15,7 @@ from app.services.ask.answers import turn_household, turn_search
 from app.services.ask.followups import turn_inheritance
 from app.services.ask.turns import turn_request_kinds, turn_summary
 from app.services.calculation import multi_indicator
+from app.services.calculation.plans import bound_answer
 from app.services.llm import prefetch
 from app.services.llm.hcx_client import HcxError
 from app.services.observability import flow
@@ -98,9 +99,12 @@ async def _new(
     _prefetch(question)
     res = await qa.ask(question, adjust=adjust)
     stated = kept.get("original") or res.get("parsed") or {}
-    if alt := await _composite(question, {**res, "parsed": stated}, state):
+    if alt := await _composite(
+        question, {**res, "parsed": stated}, state, resolved=res.get("parsed")
+    ):
         res = alt
-        kept["sources"] = ask_conditions.sources_of(question, stated)
+        if not (res.get("trace") or {}).get("plan_handoff"):
+            kept["sources"] = ask_conditions.sources_of(question, stated)
     parsed = res.get("parsed") or {}
     sources = kept.get("sources") or ask_conditions.sources_of(question, parsed)
     notice = ask_conditions.inherited_notice(
@@ -112,7 +116,7 @@ async def _new(
         res["search_question"] = " ".join(filter(None, (when, ", ".join(regions), question)))
     elif sources.get("indicator") == "inherited" and not scoped_age_ratio:
         res["search_question"] = turn_inheritance.inherited_question(parsed)
-    if res.get("status") in {
+    if not (res.get("result") or {}).get("plan_reason") and res.get("status") in {
         "out_of_range",
         "region_not_in_year",
         "missing_data",
@@ -163,7 +167,9 @@ def _ranked_by_other(question: str, scope, parsed: dict, trace: dict) -> bool:
     return bool(found - {asked})
 
 
-async def _composite(question: str, res: dict, state: dict | None) -> dict | None:
+async def _composite(
+    question: str, res: dict, state: dict | None, *, resolved: dict | None = None
+) -> dict | None:
     """복합 질문: Gemma 판별이 복합이라 하면 통계표를 찾아 계산 계획(steps)으로 답한다.
 
     계획이 단순하거나(연산 하나) 못 세우거나 값을 못 내면 None (사전 답이 그대로).
@@ -173,8 +179,10 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     parsed = res.get("parsed") or {}
     if res.get("clarification") or res.get("status") in table_guide.REFUSED:
         return None
+    aggregate = composite.requested_aggregate(question)
     if (
-        res.get("status") == "ok"
+        not aggregate
+        and res.get("status") == "ok"
         and {"year_of", "extreme"} & set(parsed.get("asked") or {})
         and all(qa._year_text(r) for r in qa._leaves(res.get("result") or {}))
     ):
@@ -185,9 +193,11 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     if filter_scope and (trace.get("dict_meaning") or {}).get("same") is True:
         filter_scope = None
     fixed = (
-        None if ranked_scope else await asyncio.to_thread(composite.fixed_plan, question, parsed)
+        None
+        if ranked_scope or aggregate
+        else await asyncio.to_thread(composite.fixed_plan, question, parsed)
     )
-    gated = ranked_scope or filter_scope or fixed
+    gated = ranked_scope or filter_scope or fixed or aggregate
     if not gated and not await composite.is_composite(question, trace):
         return None
     why = "값의 조건을 만족하는 지역을 물음" if filter_scope and not ranked_scope else ""
@@ -197,9 +207,30 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     try:
         if fixed:
             found = composite.dictionary_handoff(parsed["indicator"])
+        elif (
+            aggregate
+            and res.get("status") == "ok"
+            and parsed.get("grounded")
+            and not any(
+                parsed.get(k)
+                for k in ("indicators", "cross", "region_share", "dynamic_spec", "unsupported")
+            )
+        ):
+            found = composite.dictionary_handoff(
+                parsed["indicator"], res["result"].get("indicator")
+            )
         else:
             found = await table_guide.find_tables(question, sid, None, None)
-        alt = await composite.answer(question, parsed, found, trace, fixed)
+        effective = resolved or parsed
+        if (
+            get_settings().plan_binding == "on"
+            and fixed is None
+            and (res.get("status") != "ok" or not parsed.get("grounded"))
+            and bound_answer.eligible(effective, found)
+        ):
+            alt = await bound_answer.answer(question, effective, found, trace)
+        else:
+            alt = await composite.answer(question, parsed, found, trace, fixed)
     except Exception as e:
         if composite.busy(e):
             raise
@@ -209,6 +240,7 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     if (
         alt is None
         and filter_scope
+        and not aggregate
         and not ranked_scope
         and parsed.get("dictionary_shortcut")
         and steps
@@ -216,11 +248,18 @@ async def _composite(question: str, res: dict, state: dict | None) -> dict | Non
     ):
         flow.add("복합 계산", "사전 답 유지", "계획이 단순 · 사전 답이 조건을 모두 담음")
         return None
-    if alt is None and filter_scope and not ranked_scope:
-        flow.add("복합 계산", "답변 불가", "조건을 만족하는 지역을 고르지 못함")
+    if alt is None and (aggregate or (filter_scope and not ranked_scope)):
+        reason = (
+            "요청하신 범위에서 중앙값을 계산하지 못했습니다."
+            if aggregate == "median"
+            else "요청하신 기간의 지역별 합계를 계산하지 못했습니다."
+            if aggregate == "sum"
+            else "질문의 조건을 만족하는 지역을 골라 계산하지 못했습니다."
+        )
+        flow.add("복합 계산", "답변 불가", reason)
         return {
             "status": "partial_match",
-            "answer": "질문의 조건을 만족하는 지역을 골라 계산하지 못했습니다.",
+            "answer": reason,
             "parsed": parsed,
             "result": {"status": "partial_match", "final": True},
             "sources": [],
@@ -360,6 +399,14 @@ async def _movement(question: str, scope: str, user_id: int | None, told: str | 
 
 
 READ_AS = "read_as"
+
+
+def uses_question_lookup(res: dict) -> bool:
+    """새 질문이나 재작성한 이어 묻기를 질문 전체로 조회한 결과인지 확인한다."""
+    kind = res.get("request_type")
+    return kind == turn_request_kinds.NEW or (
+        kind == turn_request_kinds.CHANGE and bool(res.get(READ_AS))
+    )
 
 
 def talk_text(state: dict | None) -> str:

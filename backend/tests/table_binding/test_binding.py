@@ -607,3 +607,24 @@ def test_retry_plan_narrows_to_the_part_of_the_counted_subject(
     assert plan is not None
     assert plan.forced.get(0) == forced
     assert (plan.multi[2] if plan.multi else None) == multi
+
+
+def test_every_asked_age_band_is_bound(monkeypatch) -> None:
+    """'10대 20대 30대'처럼 연령 구간을 여럿 물으면 첫 구간만이 아니라 구간마다 맞춘다."""
+    items = Dim(0, "항목", {"T1": "총인구"})
+    region = Dim(1, "행정구역별", {"00": "전국", "11": "서울특별시"})
+    age = Dim(2, "연령별", {"000": "계", **{f"{i:03d}": f"{i}세" for i in range(1, 60)}})
+    _table(monkeypatch, [items, region, age], region_dim=1)
+    q, ages = "양천구 10대 20대 30대 인구 비교해줘", [[10, 19], [20, 29], [30, 39]]
+    b = binding.bind("T", q, {"ages": ages}, _slots(items=["10대", "20대", "30대"]))
+    assert not [u for u in b.unbound if u.cond in ("age", "item")]
+    assert [x.value for x in b.bound if x.cond == "age"] == ["10~19세", "20~29세", "30~39세"]
+    aged = binding.Binding("T", bound=[x for x in b.bound if x.cond == "age"])
+    assert aged.status == binding.BOUND and binding.retry_plan(aged, q, {"ages": ages}) is None
+    bands = Dim(2, "연령별", {"1": "20~29세", "2": "30~39세", "3": "40~49세"})
+    _table(monkeypatch, [items, bands])
+    b = binding.bind(
+        "T", "20대와 30대", {"ages": [[20, 29], [30, 39]]}, _slots(items=["20대", "30대"])
+    )
+    assert [x.codes for x in b.bound if x.cond == "age"] == [["1"], ["2"]]
+    assert not b.unbound

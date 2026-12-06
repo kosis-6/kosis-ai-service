@@ -245,6 +245,9 @@ def _read_question(question, parsed, fix):
         text = PREV_YEAR.sub(" ", question)
         said = YEAR.search(text) or patterns._says_year(text) or timeref.resolve(text)
         year = parsed.get("year") or parsed.get("end_year")
+        years = {int(y) for y in YEAR.findall(text)}
+        if len(years) == 1:
+            year = years.pop()
         if parsed.get("type") != "trend" and (year or not said):
             fix("type", "trend", "전년 대비를 물음")
         if not said:

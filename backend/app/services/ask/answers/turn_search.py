@@ -3,12 +3,14 @@ from __future__ import annotations
 import asyncio
 import re
 
+from app.core.config import get_settings
 from app.services import qa
 from app.services.ask import ask_session, rephrase
-from app.services.ask.answers import turn_answer_merge, turn_table_values
+from app.services.ask.answers import turn_answer, turn_answer_merge, turn_table_values
 from app.services.ask.followups import turn_subject
 from app.services.ask.turns import turn_request_kinds, turn_summary
 from app.services.calculation import cross_indicator, region_share
+from app.services.calculation.plans import bound_answer
 from app.services.observability import flow
 from app.services.retrieval import table_guide
 from app.services.review import substitute
@@ -46,6 +48,12 @@ async def _movement_tables(question: str, user_id: int | None, told: str | None 
     return res, {}, " ".join(filter(None, [told, "수치로 답하지 못해 통계표를 찾았습니다."]))
 
 
+async def _compute_tables(question: str, parsed: dict, found: dict, trace: dict) -> dict | None:
+    if get_settings().plan_binding == "on" and bound_answer.eligible(parsed, found):
+        return await bound_answer.answer(question, parsed, found, trace)
+    return await dynamic_indicator.compute_from_handoff(question, parsed, found, trace)
+
+
 async def _attach_tables(res: dict, state: dict | None, question: str, user_id: int | None) -> None:
     if res.get("tables") is not None or res.get("request_type") in (
         turn_request_kinds.CHART,
@@ -59,6 +67,10 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
         return
     asked = res.get("question") or question
     searched = res.get("search_question") or asked
+    if (res.get("trace") or {}).get("plan_handoff"):
+        if res.get("status") == "ok":
+            await ask_session._attach_cards(res, asked)
+        return
     if res.get("status") == qa.CROSS_DYNAMIC:
         if await turn_table_values._cross_dynamic(res, state, asked, user_id):
             return
@@ -70,7 +82,9 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
     if res.get("status") in table_guide.SEARCH_INSTEAD:
         sid = (state or {}).get("search_session") or table_guide.new_search_session()
         kind, trace, parsed = res.get("request_type"), res.get("trace") or {}, res.get("parsed")
-        computed = await dynamic_indicator.cached_answer(searched, parsed or {}, trace)
+        computed = None
+        if get_settings().plan_binding != "on":
+            computed = await dynamic_indicator.cached_answer(searched, parsed or {}, trace)
         if computed is not None:
             await turn_answer_merge._replace_answer(
                 res, computed, asked, sid=sid, chart="unless_clarify"
@@ -82,9 +96,7 @@ async def _attach_tables(res: dict, state: dict | None, question: str, user_id: 
             ask_session.logger.exception("통계표 찾기 실패")
             return
         try:
-            computed = await dynamic_indicator.compute_from_handoff(
-                searched, parsed or {}, found, trace
-            )
+            computed = await _compute_tables(searched, parsed or {}, found, trace)
         except Exception:
             ask_session.logger.exception("동적 지표 계산 실패")
             computed = None
@@ -177,9 +189,8 @@ def _tables_first(res: dict) -> bool:
     연도 대안(수록 기간 전이라 첫해로 답함)이나 연령 구간 대안이 해당한다.
     """
     cc = substitute.common_change(res.get("result")) or {}
-    return bool(cc.get("tables_first")) and res.get("request_type") in (
-        turn_request_kinds.NEW,
-        turn_request_kinds.REPLY,
+    return bool(cc.get("tables_first")) and (
+        res.get("request_type") == turn_request_kinds.REPLY or turn_answer.uses_question_lookup(res)
     )
 
 
@@ -197,12 +208,13 @@ async def _table_for_asked_year(
     parsed = {**(res.get("parsed") or {}), **(cc.get("asked") or {})}
     try:
         found = await table_guide.find_tables(searched or asked, sid, None, user_id)
-        computed = await dynamic_indicator.compute_from_handoff(
-            searched or asked, parsed, found, trace
-        )
+        computed = await _compute_tables(searched or asked, parsed, found, trace)
     except Exception:
         ask_session.logger.exception("대안 답변 전 통계표 찾기 · 계산 실패 → 대안 그대로")
         return False
+    if computed and (computed.get("result") or {}).get("plan_reason"):
+        await turn_answer_merge._replace_answer(res, computed, asked, sid=sid, chart="if_ok")
+        return True
     if not computed or computed.get("status") != "ok" or computed.get("clarification"):
         flow.add("대안 답변", "표 먼저", f"{cc.get('from')} 값을 통계표에서 못 냄 → 대안 그대로")
         return False
@@ -242,15 +254,12 @@ def searchable_after(res: dict) -> bool:
         )
     ):
         return True
-    if (
-        status == "unknown_region"
-        and kind in (turn_request_kinds.NEW, turn_request_kinds.REPLY)
-        and _asks_town(res)
-    ):
+    question_lookup = kind == turn_request_kinds.REPLY or turn_answer.uses_question_lookup(res)
+    if status == "unknown_region" and question_lookup and _asks_town(res):
         return True
     return (
         status in table_guide.SEARCH_AFTER
-        and kind in (turn_request_kinds.NEW, turn_request_kinds.REPLY)
+        and question_lookup
         and not (result.get("suggestion") or {}).get("status") == "ok"
     )
 
@@ -314,9 +323,7 @@ async def _search_after(
     parsed = res.get("parsed") or {}
     try:
         found = await table_guide.find_tables(searched or asked, sid, None, user_id)
-        computed = await dynamic_indicator.compute_from_handoff(
-            searched or asked, parsed, found, trace
-        )
+        computed = await _compute_tables(searched or asked, parsed, found, trace)
         pairs = parsed.get("pairs") or []
         if (
             parsed.get("aggregate") == "sum"
@@ -333,6 +340,9 @@ async def _search_after(
         "found": found.get("status"),
         "computed": (computed or {}).get("status"),
     }
+    if computed and (computed.get("result") or {}).get("plan_reason"):
+        await turn_answer_merge._replace_answer(res, computed, asked, sid=sid, chart="if_ok")
+        return True
     if computed is None or (computed.get("status") != "ok" and not computed.get("clarification")):
         recs = found.get("recommendations") or []
         if (head := _year_found_elsewhere(res, found, searched or asked)) is not None:

@@ -1328,6 +1328,21 @@ def test_sex_split_sentence_compares_sexes(monkeypatch: pytest.MonkeyPatch) -> N
     assert qa._split_text(r).strip() == "여성이 30명 더 많습니다 (1.3배)."
 
 
+def test_three_age_bands_end_with_the_largest_and_smallest(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(qa.wording, "summary", lambda p: "")
+    part = {"status": "ok", "unit": "명", "kind": "count"}
+    bands = ((10, 45592), (20, 43836), (50, 70420))
+    r = {
+        "split_by": "age",
+        "split": [{**part, "indicator": f"{a}대 인구", "value": v} for a, v in bands],
+    }
+    assert qa._split_text(r).strip() == (
+        "50대 인구가 70,420명으로 가장 많고, 20대 인구가 43,836명으로 가장 적습니다."
+    )
+    two = {**r, "split": r["split"][:2]}
+    assert qa._split_text(two).strip() == "10대 인구가 1,756명 더 많습니다 (1.04배)."
+
+
 @pytest.fixture
 def data_end_2025(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(indicators, "_data_years", lambda: (2008, 2025))

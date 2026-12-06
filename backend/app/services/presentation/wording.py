@@ -311,6 +311,8 @@ def _split_tail(r, parts):
     vals = [p.get("value") for p in parts]
     if r.get("split_by") == "indicator":
         return text
+    if r.get("split_by") == "age" and len(parts) > 2:
+        return _age_ends(parts)
     if len(parts) == 2 and None not in vals and all("value" in p for p in parts):
         a, b = parts
         if vals[0] != vals[1]:
@@ -328,6 +330,27 @@ def _split_tail(r, parts):
             times = f" ({times[2:]})" if times else ""
             text += f" {_josa(who, '이가')} {_val(gap, unit, full=True)} 더 {word}{times}."
     return text
+
+
+def _age_ends(parts):
+    """연령대 셋 이상을 나란히 놓은 답 끝에 가장 큰 연령대와 가장 작은 연령대를 붙인다.
+
+    단위가 다르거나 값이 빠진 연령대가 있거나 모두 같으면 붙이지 않는다.
+    """
+    if any(p.get("value") is None for p in parts) or len({p.get("unit") for p in parts}) != 1:
+        return ""
+    hi = max(parts, key=lambda p: p["value"])
+    lo = min(parts, key=lambda p: p["value"])
+    if hi["value"] == lo["value"]:
+        return ""
+    count = hi.get("kind", "count") == "count"
+    big, small = ("많고", "적습니다") if count else ("높고", "낮습니다")
+    unit = hi.get("unit", "")
+
+    def said(p):
+        return f"{_josa(p['indicator'], '이가')} {_ro(_val(p['value'], unit, full=True))}"
+
+    return f" {said(hi)} 가장 {big}, {said(lo)} 가장 {small}."
 
 
 def summary(r):
