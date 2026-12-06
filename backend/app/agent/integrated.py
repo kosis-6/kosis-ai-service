@@ -37,7 +37,7 @@ import httpx
 
 from app.agent import chart_tool, regions, router
 from app.agent import combine as combine_tool
-from app.askflow import engine, llm
+from app.askflow import engine, follow, llm
 from app.prompts import integrated as prompt
 from app.services import llm_json
 
@@ -195,7 +195,7 @@ async def _run_tool(
                     "error": "지역 대조",
                     "problems": problems,
                 }, None
-            st = await engine.lookup(text)
+            st = await engine.lookup(text, state.get("context"))
             obs = _observe_lookup(rid, text, engine.result(st), state)
             shown = (st.get("facts") or {}).get("shown") or []
             if shown:
@@ -278,6 +278,47 @@ def unsupported_numbers(answer: str, allowed_text: str) -> list[str]:
             continue
         bad.append(m.group())
     return bad
+
+
+# ── 앞 대화 정보 · 표 안내 ─────────────────────────────────────────────
+
+PREV_TABLES = 3
+
+
+def _context(state: dict[str, Any], relation: str) -> dict[str, Any] | None:
+    """이어 묻기 · 되묻기 답 턴: 앞 턴 조회가 쓴 표 · 계획 조건을 엔진에 참고로 넘긴다
+    (askflow 에서 고친 구조 C · 조건 기억을 통합 경로에도, 12/06). 새 질문이면 넘기지 않는다."""
+    if relation not in ("followup", "clarify_reply"):
+        return None
+    for turn in reversed(state["history"]):
+        done = [ev for ev in turn.get("evidence") or [] if ev.get("status") == "answered"]
+        if not done:
+            continue
+        tables: list[dict[str, Any]] = []
+        for ev in done:
+            for t in ev.get("tables") or []:
+                if t not in [x["tbl_id"] for x in tables]:
+                    tables.append({"tbl_id": t, "asked": ev.get("input")})
+        conds = [
+            {"asked": ev.get("input"), **ev["conditions"]} for ev in done if ev.get("conditions")
+        ]
+        ctx = {}
+        if tables:
+            ctx["prev_tables"] = tables[:PREV_TABLES]
+        if conds:
+            ctx["prev_conditions"] = conds[:2]
+        return ctx or None
+    return None
+
+
+async def _tables_for(engine_states: dict[str, Any]) -> list[dict[str, Any]]:
+    """표 안내는 항상 (세진 12/05): 이번 턴 조회들이 고른 표 + 다음 후보, 겹치지 않게 최대 6개"""
+    out: list[dict[str, Any]] = []
+    for st in engine_states.values():
+        for t in await engine.table_list(st):
+            if t.get("tbl_id") and t["tbl_id"] not in [x["tbl_id"] for x in out]:
+                out.append(t)
+    return out[:6]
 
 
 # ── 한 턴 ─────────────────────────────────────────────────────────────
@@ -401,6 +442,8 @@ async def handle(
     engine_states: dict[str, Any] = {}
     steps: list[dict[str, Any]] = []
     asked = False
+    tables_seen: list[dict[str, Any]] = []
+    state["context"] = _context(state, route.relation)
     if route.route == "numeric":
         done, observations, engine_states, steps = await _lookup(question, route.relation, state)
         evidence["asked"] = [
@@ -412,6 +455,14 @@ async def handle(
         if done and done.get("action") == "ask":
             asked = True
             evidence["ask"] = {"ask": done.get("ask"), "options": done.get("options") or []}
+        tables_seen = await _tables_for(engine_states)
+        answered = any(
+            o.get("status") == "answered"
+            for o in observations
+            if o.get("tool") == "query_statistics"
+        )
+        if tables_seen and not answered and not asked:  # 못 냈으면 볼 수 있는 표를 안내
+            evidence["tables"] = tables_seen
     elif route.route == "concept":
         evidence["definitions"] = await asyncio.to_thread(_definitions, question) or [
             "(이 서비스의 지표 사전에서 찾지 못함)"
@@ -432,7 +483,13 @@ async def handle(
             user + prompt.NUMBER_FIX.format(answer=answer, numbers=", ".join(bad))
         )
         bad = unsupported_numbers(answer2, allowed)
-        if bad:
+        if bad and os.environ.get("ASKFLOW_SHOW_DRAFT", "1") != "0":
+            # 시험 기간(세진 12/05): 정형 문장 대신 LLM 답을 보여 주고 걸린 이유를 주의로 밝힌다
+            checks.append({"unsupported_numbers": bad, "draft": True})
+            answer2 = (
+                answer2.rstrip() + f"\n\n※ 답 검사(시험 표시): 근거에 없는 숫자 {', '.join(bad)}"
+            )
+        elif bad:
             checks.append({"unsupported_numbers": bad, "fallback": True})
             answer2 = _fallback(observations)
         answer = answer2
@@ -459,6 +516,11 @@ async def handle(
                     "input": o.get("input"),
                     "status": o.get("status"),
                     "restated": o.get("restated"),
+                    # 다음 이어 묻기 턴에 엔진으로 넘길 표 · 계획 조건 (_context)
+                    "tables": [t]
+                    if (t := ((engine_states.get(o["id"]) or {}).get("pick") or {}).get("tbl_id"))
+                    else [],
+                    "conditions": follow._conditions(engine_states.get(o["id"])),  # noqa: SLF001
                 }
                 for o in lookups
             ],
@@ -476,6 +538,7 @@ async def handle(
         "answer": answer,
         "full_answer": True,
         "sources": [{"name": s} for s in sources],
+        "tables": tables_seen if route.route == "numeric" else evidence.get("tables"),
         "chart": state["drawn"][0] if state["drawn"] else None,
         "charts": state["drawn"] if len(state["drawn"]) > 1 else None,
         "trace": {

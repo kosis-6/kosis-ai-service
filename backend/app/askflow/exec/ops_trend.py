@@ -14,6 +14,11 @@ def _series(a: Frame) -> list[list[tuple[Key, float | None]]]:
     return [sorted(g.items(), key=lambda kv: kv[0].period) for g in a.groups("period").values()]
 
 
+def _when(p: int) -> str:
+    """글에 넣는 시점: 2021 → '2021년', 202611 → '2026년 11월'"""
+    return f"{p // 100}년 {p % 100}월" if p > 9999 else f"{p}년"
+
+
 def _num(v: float, a: Frame) -> str:
     """글에 넣는 숫자도 보여 주기 규칙대로 반올림 (12/05 점검: 2.391954837598778 이 그대로 나옴)"""
     return units.show(v, a.kind, a.unit, a.digits)
@@ -33,7 +38,7 @@ def trend_summary(f, args):
         yrs = _years(k0.period, k1.period)
         cagr = ((x1 / x0) ** (1 / yrs) - 1) * 100 if x0 and x0 > 0 and x1 >= 0 and yrs > 0 else None
         text[k1] = (
-            f"{k0.period} {_num(x0, a)} → {k1.period} {_num(x1, a)}"
+            f"{_when(k0.period)} {_num(x0, a)} → {_when(k1.period)} {_num(x1, a)}"
             + (f", 증감률 {pct:.1f}%" if pct is not None else "")
             + (f", 연평균 {cagr:.1f}%" if cagr is not None else "")
         )

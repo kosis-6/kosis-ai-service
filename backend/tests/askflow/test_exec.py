@@ -262,3 +262,14 @@ def test_change_records_compared_span():
     from app.askflow.nodes.answer import _span_text
 
     assert _span_text([[2021, 2025]]) == " (비교한 두 시점: 2021년 → 2025년, 4년 사이)"
+
+
+def test_years_between_annual_and_month_endpoint():
+    """연간 값 뒤에 올해 최신 달을 붙인 줄: 2021(12월로 봄) → 2026년 11월 = 4년 11개월"""
+    from app.askflow.exec.ops_arith import _years
+
+    assert _years(2021, 202611) == pytest.approx(4 + 11 / 12)
+    a = Frame({Key("원주시", 2021, ""): 100.0, Key("원주시", 202611, ""): 90.0},
+              kind="count", unit="명")  # fmt: skip
+    (text,) = IMPL["trend_summary"]([a], {}).text.values()
+    assert text.startswith("2021년 100명 → 2026년 11월 90명") and "연평균 -2.1%" in text

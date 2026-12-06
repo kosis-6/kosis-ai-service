@@ -432,6 +432,8 @@ def test_progress_steps_follow_graph_nodes(monkeypatch):
 
 def test_period_text_orders_years_and_months_by_time():
     assert respond._period_text([202611, 2052]) == "2026년 11월 · 2052년"
+    # 연간 값 뒤에 올해 최신 달이 이어지면 하나의 기간 (2026년까지 포함, 12/06)
+    assert respond._period_text([2021, 2022, 2023, 2024, 2025, 202611]) == "2021년~2026년 11월"
     assert respond._period_text([202610, 202512]) == "2025년 12월~2026년 10월"
     assert respond._period_text([2024, 2015, 2020]) == "2015~2024년"
 

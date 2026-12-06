@@ -363,7 +363,12 @@ def _period_text(times: list[int]) -> str | None:
         return f"{times[0]}~{times[-1]}년"
     if all(p > 9999 for p in times):
         return f"{_when(times[0])}~{_when(times[-1])}"
-    # 연도 값과 월 값이 섞임 = 시점이 다른 값들 (예: 추계 연도 + 최신 월). 기간처럼 잇지 않는다
+    years = [p for p in times if p <= 9999]
+    months = [p for p in times if p > 9999]
+    if max(years) < min(months) // 100:
+        # 연간 값 뒤에 올해 최신 달이 이어짐 (예: 2021~2025년 + 2026년 11월) → 하나의 기간
+        return f"{_when(times[0])}~{_when(times[-1])}"
+    # 그 밖에 연도 값과 월 값이 섞임 = 시점이 다른 값들 (예: 최신 월 + 2052년 추계). 잇지 않는다
     return " · ".join(_when(p) or "" for p in times[:3]) + (" 외" if len(times) > 3 else "")
 
 

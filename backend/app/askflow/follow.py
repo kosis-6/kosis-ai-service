@@ -281,7 +281,17 @@ def context(fol: Follow, stored: dict | None) -> dict | None:
         for tbl in t.get("tables") or []:
             if tbl not in [o["tbl_id"] for o in out]:
                 out.append({"tbl_id": tbl, "asked": t.get("asked") or t.get("said")})
-    return {"prev_tables": out[:PREV_TABLES]} if out else None
+    conds = [
+        {"asked": t.get("asked") or t.get("said"), **t["conditions"]}
+        for t in picked
+        if t.get("conditions")
+    ]
+    ctx: dict = {}
+    if out:
+        ctx["prev_tables"] = out[:PREV_TABLES]
+    if conds:
+        ctx["prev_conditions"] = conds[:2]
+    return ctx or None
 
 
 def mark(state: dict, fol: Follow) -> dict:
@@ -441,6 +451,23 @@ def _metric_text(m: Any) -> str:
 # ── 기록 남기기 ─────────────────────────────────────────────────────────
 
 
+def _conditions(state: dict | None) -> dict | None:
+    """계획의 값별 조건(무엇 · 지역 · 시점 · 나눔)과 가정 · 지표 정의 — 기록에 있는 글만 옮김"""
+    plan = (state or {}).get("plan") or {}
+    values = [
+        {k: v.get(k) for k in ("measure", "region", "period", "breakdown") if v.get(k) is not None}
+        for v in plan.get("values") or []
+        if isinstance(v, dict)
+    ]
+    if not values:
+        return None
+    return {
+        "values": values[:6],
+        "assumptions": [t for a in plan.get("assumptions") or [] if (t := _assumption_text(a))][:6],
+        "metrics": [t for m in plan.get("metrics") or [] if (t := _metric_text(m))][:4],
+    }
+
+
 def remember(
     stored: dict | None, said: str, fol: Follow | None, state: dict | None, resp: dict
 ) -> dict[str, Any]:
@@ -460,6 +487,9 @@ def remember(
             for f in (resp.get("facts") or [])[:8]
         ],
         "chart": (resp.get("chart") or {}).get("type"),
+        # 그 턴 계획이 정한 조건 (12/07 세진: 같은 대화에서 정한 연령 정의 · 성별 · 분류는 사용자가
+        # 바꾸라고 하지 않는 한 이어 묻기에서도 그대로 — 계획 LLM 이 보도록 넘긴다)
+        "conditions": _conditions(state),
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     out: dict[str, Any] = {"turns": [*turns, turn][-MAX_TURNS:], "last": (stored or {}).get("last")}

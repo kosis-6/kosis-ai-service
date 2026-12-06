@@ -206,3 +206,12 @@ it("자기 점검 번호가 있으면 첫 답을 먼저 그리고 그 아래에 
   const html = render({ status: "ok", answer: "첫 답 10명입니다.", parsed: {}, result: {}, sources: [], reflect_id: "abc" });
   expect(html.indexOf("첫 답 10명입니다.")).toBeLessThan(html.indexOf("답을 한 번 더 점검하고 있어요"));
 });
+
+it("예/아니요 결론 문장은 숫자가 없어도 핵심 문장으로 (작은 앞 안내로 두지 않음)", () => {
+  const parts = answerParts("아니요, 두 지역 모두 출생아 수는 줄었지만 혼인 건수는 늘었습니다. 춘천시는 출생아 수가 26명 줄었습니다.");
+  expect(parts.preface).toEqual([]);
+  expect(parts.lead).toBe("아니요, 두 지역 모두 출생아 수는 줄었지만 혼인 건수는 늘었습니다.");
+  expect(parts.points).toEqual(["춘천시는 출생아 수가 26명 줄었습니다."]);
+  // 앞 안내는 그대로: 숫자 앞 조건 설명 문장
+  expect(answerParts("표에 해당 구간이 없어 가까운 구간으로 답합니다. 인구는 10명입니다.").preface).toHaveLength(1);
+});

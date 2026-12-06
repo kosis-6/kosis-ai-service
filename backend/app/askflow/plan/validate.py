@@ -108,6 +108,7 @@ def validate(
             made_by[s["id"]] = str(s.get("op"))
         errs += _step_year_errors(s, i, asked, today)
         errs += _same_period_errors(s, i, values)
+        errs += _reduce_period_errors(s, i, values)
         errors += errs
         if isinstance(s, dict) and isinstance(s.get("id"), str):
             if s["id"] in kinds:
@@ -173,6 +174,41 @@ def _year_errors(
 
 
 TWO_POINT_OPS = ("change", "pct_change", "pp_change")
+REDUCE_OPS = ("sum", "mean", "median", "min", "max", "range", "std", "variance", "cv")
+SINGLE_KINDS = ("latest", "year", "month", "this_year", "last_year", "years_ago", "month_of",
+                "last_month", "same_month_last_year")  # fmt: skip
+
+
+def _multi_period(v: dict) -> bool:
+    """값이 여러 시점을 읽나 (시점 꼴 목록이거나 범위 꼴)"""
+    p = v.get("period")
+    if isinstance(p, list):
+        return len(p) > 1 or any(
+            isinstance(x, dict) and x.get("kind") not in SINGLE_KINDS for x in p
+        )
+    return isinstance(p, dict) and p.get("kind") not in SINGLE_KINDS
+
+
+def _reduce_period_errors(s: Any, i: int, values: list) -> list[str]:
+    """여러 시점을 읽은 값을 over 없이 묶어 세면 시점까지 하나로 합쳐진다 (12/07 8003: 연도별
+    아동 인구를 sum 해 6개 연도가 317,873명 하나로 — 연령은 칸 고르기가 이미 더해 읽음).
+    고쳐 쓰지 않고 이유를 붙여 다시 짜게 한다."""
+    if (
+        not isinstance(s, dict)
+        or s.get("op") not in REDUCE_OPS
+        or (s.get("args") or {}).get("over")
+    ):
+        return []
+    by_id = {v.get("id"): v for v in values if isinstance(v, dict)}
+    multi = [x for x in s.get("in") or [] if x in by_id and _multi_period(by_id[x])]
+    if not multi:
+        return []
+    return [
+        f"steps[{i}] {s['op']}: 여러 시점을 읽은 값 {multi}을 over 없이 묶으면"
+        " 시점까지 하나로 합쳐짐"
+        " — 연령 · 분류를 더하는 것이면 칸 고르기가 이미 더해 읽으므로 이 단계를 빼고,"
+        " 지역 · 분류끼리 묶을 거면 over 를, 기간 합계를 원하면 over: 'period' 를 적을 것"
+    ]
 
 
 def _same_period_errors(s: Any, i: int, values: list) -> list[str]:

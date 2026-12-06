@@ -62,20 +62,23 @@ _GRAPH = None
 _TABLES_GRAPH = None
 
 
-def _start(question: str, route: str) -> AskState:
+def _start(question: str, route: str, context: dict | None = None) -> AskState:
     return {
         "question": question,
         "pending": None,
         "route": {"route": route, "question_full": question, "reason": "대화 계층", "ask": ""},
+        # 이어 묻기 턴의 앞 대화 정보 {prev_tables, prev_conditions} — 표 고르기 · 계획이 참고만 함
+        # (구조 C · 조건 기억, 12/05~07 세진). 쓸지는 LLM 이 정한다
+        "context": context,
         "notices": [],
         "trace": [],
     }
 
 
-async def lookup(question: str) -> AskState:
+async def lookup(question: str, context: dict | None = None) -> AskState:
     global _GRAPH
     _GRAPH = _GRAPH or _build()
-    return await _GRAPH.ainvoke(_start(question, "numeric"))
+    return await _GRAPH.ainvoke(_start(question, "numeric", context))
 
 
 async def find_tables(question: str) -> AskState:

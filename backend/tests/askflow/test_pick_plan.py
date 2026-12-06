@@ -126,3 +126,20 @@ def test_same_point_errors_resolves_periods_in_table(monkeypatch):
     errs = plan_node.same_point_errors(p, date(2026, 12, 6))
     assert errs and "2025" in errs[0]
     assert not plan_node.same_point_errors(p, date(2025, 12, 6))  # 2025년이면 작년=2024 ≠ 최신
+
+
+def test_unread_year_with_monthly_data_is_reported(monkeypatch):
+    """'2026년까지 포함' 인데 연간만 읽으면, 그 해 월별이 표에 있다고 알린다 (12/07)"""
+    from datetime import date
+
+    from app.askflow.nodes import plan as plan_node
+
+    have = {"A": tuple(range(2008, 2026)), "M": tuple(202600 + m for m in range(1, 12))}
+    monkeypatch.setattr(plan_node.catalog, "periods", lambda t, item=None: have)
+    v = {"id": "kids", "measure": "어린이 인구", "unit_kind": "count", "region": "all",
+         "table": "T", "period": {"kind": "last_n_years", "n": 5}}  # fmt: skip
+    today = date(2026, 12, 7)
+    errs = plan_node.unread_year_errors({"values": [v]}, "2026년까지 포함해서", today)
+    assert errs and "2026년 11월" in errs[0]
+    v["period"] = [{"kind": "last_n_years", "n": 5}, {"kind": "latest", "grain": "month"}]
+    assert not plan_node.unread_year_errors({"values": [v]}, "2026년까지", date(2026, 12, 7))

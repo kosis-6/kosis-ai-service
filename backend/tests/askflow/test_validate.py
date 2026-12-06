@@ -221,3 +221,15 @@ def test_two_point_change_with_same_period_is_rejected():
     assert any("시점이 같은 꼴" in e for e in errs)
     plan["values"][0]["period"] = {"kind": "years_ago", "n": 5}
     assert not any("시점이 같은 꼴" in e for e in validate(plan, "q", date(2026, 12, 6)))
+
+
+def test_reduce_without_over_on_multi_period_value_is_rejected():
+    """연도별 값을 over 없이 sum 하면 연도까지 합쳐진다 (12/07 8003: 6개 연도 → 317,873명 하나)"""
+    from app.askflow.plan.validate import _reduce_period_errors
+
+    v = [{"id": "kids", "period": [{"kind": "last_n_years", "n": 5}, {"kind": "latest"}]}]
+    step = {"id": "s1", "op": "sum", "in": ["kids"], "args": {}}
+    assert _reduce_period_errors(step, 0, v)
+    assert not _reduce_period_errors({**step, "args": {"over": "period"}}, 0, v)
+    one = [{"id": "kids", "period": {"kind": "latest"}}]
+    assert not _reduce_period_errors(step, 0, one)

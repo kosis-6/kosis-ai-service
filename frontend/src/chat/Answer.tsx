@@ -57,6 +57,7 @@ const VALUE_PARTS = new RegExp(`(${VALUE})`, "g");
 // 문장 끝: '~다.' · '~요.' · '(증감률 -3.02%).' 뒤의 빈칸. 소수점('3.02')은 뒤에 빈칸이 없어 나뉘지 않는다
 const SENTENCE_END = /(?<=[다요)]\.)\s+/;
 const POINT = /^[-•·]\s+(.*)$/;
+const YES_NO = /^(?:네|예|아니요|아니오)(?:[,.!\s]|$)/;
 
 /** 답 본문을 핵심 한 문장 · 나머지 문장(들여쓴 목록)으로 나눈다. 핵심은 수치가 처음 나오는
  *  문장이고, 그 앞 문장('표에 33~38세 구간이 없어 …로 답합니다.')은 앞 안내로 둔다 */
@@ -69,7 +70,9 @@ export function answerParts(text: string): { preface: string[]; lead: string; po
     if (point) items.push({ text: point[1], point: true });
     else items.push(...line.split(SENTENCE_END).filter(Boolean).map((s) => ({ text: s, point: false })));
   }
-  let at = items.findIndex((it) => !it.point && HAS_VALUE.test(it.text));
+  // 예/아니요 질문의 결론("아니요, 두 지역 모두 …")은 숫자가 없어도 핵심 문장 — 작은 앞 안내로 두지 않는다
+  let at = items.findIndex((it) => !it.point && YES_NO.test(it.text));
+  if (at < 0) at = items.findIndex((it) => !it.point && HAS_VALUE.test(it.text));
   if (at < 0) at = items.findIndex((it) => !it.point);
   if (at < 0) return { preface: [], lead: "", points: items.map((it) => it.text) };
   return {
@@ -235,7 +238,9 @@ function ReflectFollow({ id, props }: { id: string; props: Props }) {
     return () => { stopped = true; clearTimeout(timer); };
   }, [id]);
   if (job.status === "checking") return <p className="answer-notice reflect-checking">답을 한 번 더 점검하고 있어요…</p>;
-  if (job.status === "same" || job.status === "error") return null;
+  // 점검이 돌았다는 것이 보이게: 고칠 것이 없으면 짧은 완료 표시, 점검을 못 했으면 그렇다고
+  if (job.status === "same") return <p className="answer-notice reflect-done">✓ 답을 한 번 더 점검했어요. 고칠 것이 없습니다.</p>;
+  if (job.status === "error") return <p className="answer-notice">답 점검을 마치지 못했어요. 위 답은 첫 계산 그대로입니다.</p>;
   if (job.status === "kept") {
     return <div className="answer-reflect" role="note"><p>{`${job.note ?? "다시 확인해 봤지만"} 다시 계산했지만 처음 답을 유지합니다.`}</p></div>;
   }

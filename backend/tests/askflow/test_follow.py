@@ -353,3 +353,25 @@ def test_followup_without_explain_has_no_lead(monkeypatch):
     stored = {"turns": [_turn("춘천 인구 변화")], "last": LAST}
     fol = asyncio.run(follow.decide("부산은?", stored))
     assert fol.relation == "followup" and fol.explain_lead is None
+
+
+def test_previous_conditions_reach_the_plan(monkeypatch):
+    """같은 대화에서 정한 연령 정의는 지역만 바꾼 턴의 계획에도 넘어간다 (12/07)"""
+    state = {
+        "plan": {
+            "values": [{"id": "kids", "measure": "어린이 인구", "region": {"names": ["춘천시"]},
+                        "period": {"kind": "last_n_years", "n": 5},
+                        "breakdown": {"sex": "계", "age": {"from": 0, "to": 13}}}],
+            "assumptions": [{"what": "어린이", "chosen": "0~13세", "why": "질문 기준"}],
+        },
+        "facts": {"shown": []},
+        "answer": {},
+    }  # fmt: skip
+    resp = {"status": "answered", "answer": "줄었습니다.", "sources": [{"tbl_id": "T1"}]}
+    mem = follow.remember(None, "춘천 어린이 인구 변화", None, state, resp)
+    turn = mem["turns"][-1]
+    assert turn["conditions"]["values"][0]["breakdown"]["age"] == {"from": 0, "to": 13}
+    fol = follow.Follow(relation="followup", question="원주 어린이 인구 변화는?", said="원주였어")
+    ctx = follow.context(fol, mem)
+    assert ctx["prev_tables"][0]["tbl_id"] == "T1"
+    assert ctx["prev_conditions"][0]["assumptions"] == ["어린이: 0~13세 (질문 기준)"]

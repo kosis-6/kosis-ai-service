@@ -16,7 +16,7 @@ from app.askflow.exec import catalog
 from app.askflow.llm import chat_json
 from app.askflow.plan import period
 from app.askflow.plan.ops import OPS, STATS
-from app.askflow.plan.validate import TWO_POINT_OPS, validate
+from app.askflow.plan.validate import TWO_POINT_OPS, mentioned_years, validate
 from app.askflow.state import AskState
 
 MAX_ATTEMPTS = 3  # 처음 1번 + 다시 쓰기 2번
@@ -106,6 +106,14 @@ async def plan(state: AskState) -> dict[str, Any]:
             ]
         else:
             parts.append("\n[다음 후보 표] " + ", ".join(pick["fallback"]))
+    prev = (state.get("context") or {}).get("prev_conditions")
+    if prev:  # 이어 묻기 턴: 앞 턴이 정한 조건 (12/07 세진 결정 — 바꾸라고 하지 않은 것은 그대로)
+        parts.append(
+            "\n[앞 턴에서 정한 조건 — 사용자가 이번 말에서 바꾸라고 하지 않은"
+            " 연령 정의 · 성별 · 분류 · 기간 꼴 · 지표 정의는 그대로 쓴다."
+            " 바꾸라고 한 것만 바꾼다]\n"
+            + json.dumps(prev, ensure_ascii=False)
+        )
     if (state.get("reflection") or {}).get("text"):  # 자기 점검 뒤 다시 (12/06 실험)
         parts.append("\n" + state["reflection"]["text"])
     if state.get("plan_errors"):
@@ -138,6 +146,8 @@ def check(state: AskState) -> dict[str, Any]:
     )
     if not errors:
         errors = same_point_errors(state["plan"], date.today())
+    if not errors:
+        errors = unread_year_errors(state["plan"], state["route"]["question_full"], date.today())
     return {
         "plan_errors": errors,
         "trace": [*state.get("trace", []), {"node": "check", "errors": errors}],
@@ -172,6 +182,39 @@ def same_point_errors(plan: dict, today: date) -> list[str]:
                 " 증감이 늘 0 — '작년보다 · 전년 대비'처럼 최신과 그 앞 시점을 비교하려면 값 하나를"
                 " last_n_years n=2 로 읽어 입력 하나로 처음 → 끝을 비교할 것"
             )
+    return errors
+
+
+def unread_year_errors(plan: dict, question: str, today: date) -> list[str]:
+    """질문이 말한 해가 읽을 시점에 없는데 그 표의 월별 자료에는 있으면 이유를 돌려준다 (12/07:
+    '2026년까지 포함해서' → 연간 2021~2025 만 읽고 '자료 부족'. 표에는 2026년 1~11월 월별이 있음).
+    시점 계산은 코드, 어떻게 더할지는 계획 LLM."""
+    asked = mentioned_years(question)
+    errors = []
+    for v in plan.get("values") or []:
+        if not isinstance(v, dict) or not v.get("table"):
+            continue
+        have = catalog.periods(v["table"])
+        specs = v.get("period") if isinstance(v.get("period"), list) else [v.get("period")]
+        read: set[int] = set()
+        for spec in specs:
+            if not isinstance(spec, dict):
+                continue
+            try:
+                got = period.resolve(spec, have, today)
+            except ValueError:
+                continue
+            read |= {p if p <= 9999 else p // 100 for p in got.periods}
+        months = sorted(have.get("M") or ())
+        for y in sorted(asked):
+            in_month = [m for m in months if m // 100 == y]
+            if read and y not in read and in_month:
+                last = f"{in_month[-1] // 100}년 {in_month[-1] % 100}월"
+                errors.append(
+                    f"values '{v.get('id')}': 질문이 말한 {y}년이 읽을 시점에 없음"
+                    f" — 그 표에는 {y}년 월별 자료(최신 {last})가 있으니 period 를 목록으로"
+                    ' [지금 꼴, {"kind": "latest", "grain": "month"}] 처럼 최신 달을 더할 것'
+                )
     return errors
 
 
