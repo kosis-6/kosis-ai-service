@@ -12,10 +12,11 @@ from functools import cache
 from typing import Any
 
 from app.askflow import prompts, table_detail, tables
+from app.askflow.exec import catalog
 from app.askflow.llm import chat_json
 from app.askflow.plan import period
 from app.askflow.plan.ops import OPS, STATS
-from app.askflow.plan.validate import validate
+from app.askflow.plan.validate import TWO_POINT_OPS, validate
 from app.askflow.state import AskState
 
 MAX_ATTEMPTS = 3  # 처음 1번 + 다시 쓰기 2번
@@ -77,6 +78,11 @@ def system_prompt() -> str:
         for k, fields in period.KINDS.items()
     )
     kinds += '\n- latest 에만 "grain": "year" (연간 값을 꼭 원할 때. 없으면 월별 최신 우선)'
+    kinds += (
+        "\n- latest · last_n_years · since · all 은 오늘까지의 자료만 센다."
+        " 사용자가 장래추계 · 미래 값을 원하면서 연도를 말하지 않았을 때만"
+        ' "future": true (예: "장래추계 마지막 해까지")'
+    )
     text = prompts.load("plan").replace("{ops}", ops).replace("{periods}", kinds)
     if STATS:  # 통계 검정 · 예측 (12/06 실험)
         text += "\n" + prompts.load("plan_stats")
@@ -130,10 +136,43 @@ def check(state: AskState) -> dict[str, Any]:
     errors = validate(
         state["plan"], state["route"]["question_full"], date.today(), tables=allowed or None
     )
+    if not errors:
+        errors = same_point_errors(state["plan"], date.today())
     return {
         "plan_errors": errors,
         "trace": [*state.get("trace", []), {"node": "check", "errors": errors}],
     }
+
+
+def same_point_errors(plan: dict, today: date) -> list[str]:
+    """두 시점 비교의 두 값이 그 표에서 같은 시점으로 풀리는지 (12/06 세진 결정 · 8003 실측:
+    '최신'과 '작년'이 둘 다 2025 로 풀려 증감 0). 시점 계산은 코드(period.resolve)가,
+    고치기는 계획 LLM 이 한다 — 여기서는 이유만 돌려준다."""
+    by_id = {v.get("id"): v for v in plan.get("values") or [] if isinstance(v, dict)}
+    errors = []
+    for i, s in enumerate(plan.get("steps") or []):
+        if not isinstance(s, dict) or s.get("op") not in TWO_POINT_OPS:
+            continue
+        ins = [by_id.get(x) for x in s.get("in") or []]
+        if len(ins) != 2 or not all(v and v.get("table") for v in ins):
+            continue
+        got = []
+        for v in ins:
+            spec = v.get("period")
+            if not isinstance(spec, dict):
+                break
+            try:
+                r = period.resolve(spec, catalog.periods(v["table"]), today)
+            except ValueError:
+                break
+            got.append(tuple(r.periods))
+        if len(got) == 2 and got[0] == got[1] and len(got[0]) == 1:
+            errors.append(
+                f"steps[{i}] {s['op']}: 두 입력 {s['in']}이 표에서 같은 시점 {got[0][0]}으로 풀려"
+                " 증감이 늘 0 — '작년보다 · 전년 대비'처럼 최신과 그 앞 시점을 비교하려면 값 하나를"
+                " last_n_years n=2 로 읽어 입력 하나로 처음 → 끝을 비교할 것"
+            )
+    return errors
 
 
 def next_after_check(state: AskState) -> str:

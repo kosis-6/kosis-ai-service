@@ -16,6 +16,21 @@ export type AskResponse = Omit<Schemas["AskResponse"], "tables"> & {
   figures?: { label?: string }[] | null;
   /** 보고서 에이전트(request_type report)가 바꾼 뒤의 보고서 (/reports/{id} 응답과 같은 모양) */
   report?: Record<string, unknown> | null;
+  /** 새 흐름 자기 점검이 답을 고쳤을 때 (askflow ASKFLOW_REFLECT) */
+  reflection?: Reflection | null;
+  /** 새 흐름 자기 점검이 뒤에서 도는 번호 — GET /ask/reflect/{id} 로 결과를 읽는다 */
+  reflect_id?: string | null;
+  /** 새 흐름 검정 · 예측 결과 (askflow ASKFLOW_STATS). svg 는 서버가 만든 그림 글 */
+  analysis?: Analysis[] | null;
+};
+export type ReflectJob = {
+  status: "checking" | "rechecking" | "same" | "kept" | "revised" | "error";
+  note?: string; why?: string; answer?: AskResponse;
+};
+export type Reflection = { note: string; first_text?: string | null; problems?: string[]; kept_first?: boolean };
+export type Analysis = {
+  title?: string; kind?: string; h0?: string | null; alpha?: number | null; p?: number | null;
+  how?: string | null; caveats?: string[] | null; svg?: string | null;
 };
 export type Chart = Schemas["Chart"];
 export type ChartView = NonNullable<Chart["view"]>;

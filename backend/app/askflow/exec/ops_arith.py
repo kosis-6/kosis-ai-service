@@ -6,6 +6,8 @@ args 의 from · to 는 run 이 실제 시점(int)으로 바꿔 넘긴다.
 증감 · 증감률은 항상 '나중 − 이전'(결정 C3).
 """
 
+import math
+
 from app.askflow.exec import units
 from app.askflow.exec.align import binary
 from app.askflow.exec.frame import Frame, Key
@@ -69,20 +71,32 @@ def multiple(ins, args):
 
 
 def scale(ins, args):
-    """값 × factor (결정 C4: 100으로 나누기 = factor 0.01, 천 명당 등)"""
+    """값 × factor (결정 C4: 100으로 나누기 = factor 0.01, 천 명당 등).
+    factor 가 10의 거듭제곱이면 자릿수도 그만큼 옮긴다 (12/07: 천명당 4.9 × 0.1 = 0.49 가 종류 기본
+    자릿수로 0.5 가 되던 것). 원래 자릿수 = 공표 자릿수, 없으면 종류 규칙. 정해진 계산 규칙"""
     a, f = ins[0], float(args["factor"])
+    digits = None
+    if f > 0 and abs(math.log10(f) - round(math.log10(f))) < 1e-9:
+        base = a.digits if a.digits is not None else units.digits_for(a.kind, a.unit, None, None)
+        digits = max(0, base - round(math.log10(f)))
     return a.derive(
         {k: (None if v is None else v * f) for k, v in a.cells.items()},
         unit=args.get("unit", a.unit),
+        digits=digits,
     )
 
 
 # 시점 사이 변화: 입력 하나(시점이 여러 개인 값)면 from → to, 입력 둘이면 [이전, 나중]
 def _change(ins: list[Frame], args: dict, fn, **kw) -> Frame:
     if len(ins) == 2:
-        return binary(ins[1], ins[0], fn, **kw)  # 나중, 이전
+        out = binary(ins[1], ins[0], fn, **kw)  # 나중, 이전
+        old, new = ({k.period for k in f.cells} for f in ins)
+        if len(old) == 1 and len(new) == 1 and old != new:
+            out.meta = {"compare": [[next(iter(old)), next(iter(new))]]}
+        return out
     a = ins[0]
     cells: dict[Key, float | None] = {}
+    spans: list[list[int]] = []
     missing = list(a.missing)
     for _, g in a.groups("period").items():
         periods = sorted({k.period for k in g})
@@ -97,8 +111,14 @@ def _change(ins: list[Frame], args: dict, fn, **kw) -> Frame:
             continue
         x0, x1 = g[k0], g[k1]
         cells[k1] = None if x0 is None or x1 is None else fn(x1, x0)
+        if [p0, p1] not in spans:
+            spans.append([p0, p1])
     out = a.derive(cells, **kw)
     out.missing = missing
+    # 어느 두 시점을 비교했는지 (12/07: 2021→2025 증감을 답 쓰기가 '전년 대비'로 씀 — 결과 칸에는
+    # 나중 시점만 남아 기간을 알 수 없었음). 답 쓰기 입력 · 화면이 읽는다
+    if spans:
+        out.meta = {"compare": spans}
     return out
 
 

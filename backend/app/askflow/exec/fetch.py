@@ -36,6 +36,9 @@ class CellSpec:
     kind: str = "count"
     each: set[int] | None = None  # 칸을 따로 둘 축. None = 지역 축만 따로, 빈 집합 = 모두 더함
     roles: dict[int, str] = field(default_factory=dict)  # code_key → total|subtotal|other|detail
+    # 표 메타에 단위가 없을 때 칸 고르기 LLM 이 항목 · 칸 이름에서 읽은 단위 (12/07, 코드가 이름을
+    # 잘라 읽지 않음). 메타에 단위가 있으면 메타가 먼저
+    unit: str | None = None
 
 
 @dataclass
@@ -123,7 +126,7 @@ def fetch(spec: CellSpec, today: date | None = None) -> Fetched:
     )
 
     item_name = names[spec.item].name
-    factor, unit = units.to_base(catalog.units(spec.table).get(item_name, ""))
+    factor, unit = units.to_base(catalog.units(spec.table).get(item_name, "") or spec.unit or "")
     acc: dict[Key, dict] = {}
     for r in got:
         key = _key(r, each, label, ax)

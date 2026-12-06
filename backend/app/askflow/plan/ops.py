@@ -66,7 +66,8 @@ OPS: dict[str, Op] = {
         (1, 1),
         required=("factor",),
         optional=("unit",),
-        note="값 × factor (예: 100으로 나누기 = 0.01, 단위가 바뀌면 unit)",
+        note="값 × factor (예: 100으로 나누기 = 0.01). 단위가 바뀌면 unit 에 새 단위 이름만"
+        " (예: 천명당 → 100명당이면 factor 0.1 · unit '100명당'). 자릿수는 코드가 맞춘다",
     ),
     "change": Op(
         (1, 2),

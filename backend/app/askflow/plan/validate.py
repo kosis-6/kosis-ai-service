@@ -107,6 +107,7 @@ def validate(
         if isinstance(s, dict) and isinstance(s.get("id"), str):
             made_by[s["id"]] = str(s.get("op"))
         errs += _step_year_errors(s, i, asked, today)
+        errs += _same_period_errors(s, i, values)
         errors += errs
         if isinstance(s, dict) and isinstance(s.get("id"), str):
             if s["id"] in kinds:
@@ -169,6 +170,27 @@ def _year_errors(
         if y > today.year and not projection:
             errors.append(f"{where}.period: 미래 연도 {y}는 장래추계 표(projection=true)만")
     return errors
+
+
+TWO_POINT_OPS = ("change", "pct_change", "pp_change")
+
+
+def _same_period_errors(s: Any, i: int, values: list) -> list[str]:
+    """두 시점 비교(change · pct_change · pp_change)의 두 입력이 같은 시점 꼴이면 증감이 늘 0이다
+    (12/06 세진 결정 · 8003 실측: 이전 · 나중 값을 둘 다 latest 로 적어 '변화량 0명').
+    고쳐 쓰지 않고 이유를 붙여 다시 짜게 한다."""
+    if not isinstance(s, dict) or s.get("op") not in TWO_POINT_OPS or len(s.get("in") or []) != 2:
+        return []
+    by_id = {v.get("id"): v for v in values if isinstance(v, dict)}
+    a, b = (by_id.get(x) for x in s["in"])
+    if not a or not b or a.get("period") is None or a.get("period") != b.get("period"):
+        return []
+    return [
+        f"steps[{i}] {s['op']}: 두 입력 {s['in']}의 시점이 같은 꼴({a.get('period')})이라"
+        " 증감이 늘 0"
+        " — 이전 · 나중 시점을 다르게 적을 것 (기간을 말하지 않았으면 값 하나를 last_n_years n=5 로"
+        " 읽고 입력 하나로 처음 → 끝을 비교)"
+    ]
 
 
 def _step_errors(s: Any, i: int, kinds: dict[str, str]) -> tuple[list[str], str]:

@@ -489,3 +489,47 @@ def test_flow_lines_show_each_node_briefly():
     assert lines["표 고르기"][0] == "T1"
     assert "사유: 계" in lines["계획"][1] and "s1=value(v1)" in lines["계획"][1]
     assert lines["칸 고르기"][0] == "찾음 1 · 못 찾음 0" and "axes" in lines["칸 고르기"][1]
+
+
+def test_shown_value_reads_unit_first_texts():
+    """'100명당 0.49' · '천명당 4.9'처럼 단위가 값 앞에 와도 화면 글의 자릿수로"""
+    assert respond._shown_value({"value": 0.4912, "text": "100명당 0.49"}) == 0.49
+    assert respond._shown_value({"value": 4.912, "text": "천명당 4.9"}) == 4.9
+    assert respond._shown_value({"value": 41605.0, "text": "41,605명"}) == 41605
+
+
+def test_reflect_runs_after_first_answer(monkeypatch):
+    """첫 답은 점검을 기다리지 않고, 점검 · 다시 계산은 뒤에서 (세진 12/06)"""
+    import asyncio
+
+    from app.askflow import reflect
+
+    first = _answered([{"value": 9.0, "period": 2024, "region": "서울특별시", "label": None}])
+    second = _answered([{"value": 10.0, "period": 2024, "region": "서울특별시", "label": None}])
+    second["answer"]["text"] = "고친 답 10입니다."
+    gate = asyncio.Event()
+
+    async def check(state):
+        await gate.wait()  # 점검이 끝나지 않은 동안에도 첫 답은 이미 나가야 한다
+        return {"retry": "replan", "user_note": "앗, 연도를 잘못 봤어요.", "problems": ["연도"]}
+
+    async def rerun(reflection):
+        assert reflection["text"]
+        return second
+
+    monkeypatch.setattr(reflect, "check", check)
+    monkeypatch.setattr(reflect, "hint_text", lambda r: "힌트")
+
+    async def main():
+        rid = legacy.start_reflect(first, rerun, "sid")
+        assert legacy.reflect_result(rid)["status"] == "checking"
+        gate.set()
+        for _ in range(50):
+            await asyncio.sleep(0)
+            if legacy.reflect_result(rid)["status"] == "revised":
+                break
+        return legacy.reflect_result(rid)
+
+    got = asyncio.run(main())
+    assert got["status"] == "revised" and got["note"] == "앗, 연도를 잘못 봤어요."
+    assert got["answer"]["answer"].startswith("고친 답 10입니다.")

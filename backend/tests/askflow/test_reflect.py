@@ -95,3 +95,23 @@ def test_rerun_failure_keeps_first_answer(fake, monkeypatch):
     monkeypatch.setattr(reflect.graph, "run", run)
     types = [e["type"] for e in _events()]
     assert "keep_first" in types and types.count("answer") == 1
+
+
+def test_revise_for_screen_path(fake):
+    """/ask 경로용 revise: 진행 안내를 띄우고, 고친 상태와 고친 정보를 돌려준다"""
+    fake["check"] = WRONG
+    said = []
+
+    async def rerun(reflection):
+        assert "다른 표" in reflection["text"]
+        return _state(tbl="T2")
+
+    async def go():
+        return await reflect.revise(_state(), rerun, said.append)
+
+    state, info = asyncio.run(go())
+    assert state["pick"]["tbl_id"] == "T2" and info["first_text"] == "답"
+    assert said == ["답 점검", WRONG["user_note"]] and not info["kept_first"]
+    fake["check"] = {"verdict": "ok", "problems": [], "retry": "none", "hint": "", "user_note": ""}
+    state, info = asyncio.run(go())
+    assert info is None and state["pick"]["tbl_id"] == "T1"

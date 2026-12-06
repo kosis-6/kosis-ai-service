@@ -8,6 +8,8 @@
   month_of · month_range · quarter 의 years_ago(0 = 올해, 1 = 작년)
 - 표 기준: latest · last_n_years('최근 N년' = 표에 있는 마지막 해부터 N개) · last_n_months · since
 - latest 기본: 월별 자료가 있으면 최신 달, 없으면 최신 해 (결정 B5: 연도 없는 질문은 올해 월별까지)
+- 표 기준 시점은 오늘까지의 자료로만 센다 (12/07): 장래추계 표의 미래 연도는 빼고,
+  사용자가 미래 · 추계를 원해 계획이 future: true 를 적었을 때만 넣는다
 - 시점 하나를 묻는데 표에 없으면 가장 가까운 시점으로 바꾸고 changed 에 밝힌다 (결정 B4).
   여러 시점(범위)은 있는 것만 쓰고 없는 것은 missing 으로 알린다.
 - 분기: 표에 분기 자료(YYYYQQ)가 있으면 그것, 없으면 월 3개
@@ -104,7 +106,24 @@ def spec_errors(spec: Any) -> list[str]:
             errors.append("시점 month_range: from_month가 to_month보다 큼")
     if "grain" in spec and spec["grain"] not in GRAINS:
         errors.append(f"시점 grain은 {GRAINS} 중 하나")
+    if "future" in spec and not isinstance(spec["future"], bool):
+        errors.append("시점 future는 true 또는 false")
     return errors
+
+
+TABLE_BASED = ("latest", "last_n_years", "last_n_months", "since", "all", "same_month_last_year")
+
+
+def _until_today(available: dict[str, list[int]], today: date) -> tuple[dict[str, list[int]], bool]:
+    """오늘 이후 시점(장래추계의 미래 연도 · 달)을 뺀 수록 시점. (남은 시점, 뺀 것이 있나).
+    다 빠지면(미래 시점만 있는 표) 그대로 둔다 — 그 표에는 미래 값밖에 없다."""
+    limits = {"A": today.year, "F": today.year, "M": today.year * 100 + today.month,
+              "Q": today.year * 100 + (today.month - 1) // 3 + 1}  # fmt: skip
+    kept = {se: [p for p in ps if p <= limits.get(se, p)] for se, ps in available.items()}
+    cut = any(len(kept[se]) != len(ps) for se, ps in available.items())
+    if cut and not any(kept.values()):
+        return available, False
+    return kept, cut
 
 
 def _annual(available: dict[str, list[int]]) -> list[int]:
@@ -125,6 +144,22 @@ def resolve(spec: dict[str, Any], available: dict[str, list[int]], today: date) 
     if errs := spec_errors(spec):
         raise ValueError("; ".join(errs))
     kind = spec["kind"]
+    # 연도를 말하지 않은 시점(최신 · 최근 N년 · 그 해부터 · 전체)은 오늘까지의 자료로 센다
+    # (12/07 세진: 장래추계 표의 '최신'이 2052가 되던 것). 사용자가 미래 · 추계를 원하면 계획이
+    # future: true 를 적는다. 사용자가 말한 연도(year · range 등)는 그대로.
+    future_cut = False
+    if kind in TABLE_BASED and not spec.get("future"):
+        available, future_cut = _until_today(available, today)
+    got = _resolve(spec, kind, available, today)
+    if future_cut and got.periods:
+        extra = f"추계 표라 {today.year}년 이후의 미래 추계 시점은 빼고 오늘까지의 자료로 봄"
+        got.note = f"{got.note}; {extra}" if got.note else extra
+    return got
+
+
+def _resolve(
+    spec: dict[str, Any], kind: str, available: dict[str, list[int]], today: date
+) -> Resolved:
     years = _annual(available)
     months = sorted(available.get("M") or [])
     quarters = sorted(available.get("Q") or [])

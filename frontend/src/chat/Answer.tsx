@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import type { Applied, AskResponse, ChartView, Parsed, Recommendation, SearchResponse } from "../api/types";
+import type { Analysis, Applied, AskResponse, ChartView, Parsed, Recommendation, Reflection, ReflectJob, SearchResponse } from "../api/types";
+import { askReflect } from "./api";
 import { Icon } from "../components/Icon";
 import { safeUrl, splitLinks } from "./format";
 import { Reply, TopCard, type Send } from "./Reply";
@@ -158,6 +159,97 @@ function Conditions({ applied }: { applied: Applied[] }) {
   );
 }
 
+/** 자기 점검이 답을 고쳤을 때: 답 위 노란 안내 + 접힌 '처음 답 보기' */
+function ReflectionNote({ r }: { r: Reflection }) {
+  return (
+    <div className="answer-reflect" role="note">
+      <p>{r.kept_first ? `${r.note} 다시 계산했지만 처음 답을 유지합니다.` : r.note}</p>
+      {r.first_text && !r.kept_first && (
+        <details>
+          <summary>처음 답 보기</summary>
+          <p className="answer-reflect-first">{r.first_text}</p>
+        </details>
+      )}
+    </div>
+  );
+}
+
+export function pText(p: number | null | undefined): string {
+  if (p == null) return "";
+  return p < 0.001 ? "p < 0.001" : `p = ${p.toFixed(3)}`;
+}
+
+/** 서버가 만든 SVG 를 그림(img)으로: 그림 안의 글이 무엇이든 스크립트로 돌지 않는다 */
+export function svgSrc(svg: string): string {
+  const fixed = svg.includes("xmlns=") ? svg : svg.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(fixed)}`;
+}
+
+/** 검정 · 예측 결과: 제목 · 귀무가설 · p값 · 방법 한 줄 · 그림 · 주의 */
+function AnalysisCards({ items }: { items: Analysis[] }) {
+  return (
+    <>
+      {items.map((a, i) => (
+        <figure key={i} className="analysis-card">
+          <figcaption>
+            <strong>{a.title}</strong>
+            {a.h0 && <span>{` · 귀무가설: ${a.h0}`}</span>}
+            {a.p != null && <span>{` · ${pText(a.p)}${a.alpha != null ? ` (유의수준 ${a.alpha})` : ""}`}</span>}
+          </figcaption>
+          {a.how && <p className="analysis-how">{a.how}</p>}
+          {a.svg && <img className="analysis-svg" src={svgSrc(a.svg)} alt={a.title ?? "분석 그림"} />}
+          {(a.caveats?.length ?? 0) > 0 && (
+            <ul className="analysis-caveats">
+              {a.caveats!.map((c, j) => <li key={j}>{c}</li>)}
+            </ul>
+          )}
+        </figure>
+      ))}
+    </>
+  );
+}
+
+const REFLECT_POLL_MS = 1500;
+const REFLECT_GIVE_UP_MS = 180_000;
+
+/** 첫 답을 먼저 보여 준 뒤 뒤에서 도는 자기 점검: 점검 중 표시 → 고쳤으면 '앗, …' + 고친 답을 아래에 */
+function ReflectFollow({ id, props }: { id: string; props: Props }) {
+  const [job, setJob] = useState<ReflectJob>({ status: "checking" });
+  const box = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    // 고친 답이 붙으면 그쪽으로 내려 보여 준다
+    if (job.status === "revised") box.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [job.status]);
+  useEffect(() => {
+    let stopped = false;
+    const started = Date.now();
+    const tick = async () => {
+      const got = await askReflect(id).catch(() => null);
+      if (stopped) return;
+      if (!got) { setJob({ status: "error" }); return; }
+      setJob(got);
+      const waiting = got.status === "checking" || got.status === "rechecking";
+      if (waiting && Date.now() - started < REFLECT_GIVE_UP_MS) timer = setTimeout(tick, REFLECT_POLL_MS);
+    };
+    let timer = setTimeout(tick, REFLECT_POLL_MS);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [id]);
+  if (job.status === "checking") return <p className="answer-notice reflect-checking">답을 한 번 더 점검하고 있어요…</p>;
+  if (job.status === "same" || job.status === "error") return null;
+  if (job.status === "kept") {
+    return <div className="answer-reflect" role="note"><p>{`${job.note ?? "다시 확인해 봤지만"} 다시 계산했지만 처음 답을 유지합니다.`}</p></div>;
+  }
+  return (
+    <div className="reflect-follow" ref={box}>
+      <div className="answer-reflect" role="note">
+        <p>{job.note}</p>
+        {job.status === "rechecking" && <p className="reflect-checking">다시 계산하고 있어요…</p>}
+      </div>
+      {job.status === "revised" && job.answer && <Answer {...props} data={{ ...job.answer, reflect_id: null }} />}
+    </div>
+  );
+}
+
 type Props = {
   data: AskResponse;
   busy: boolean;
@@ -236,7 +328,9 @@ function ReportLink({ report, id, onShow }: { report?: Report; id?: number; onSh
   );
 }
 
-export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, onSend, onOthers, onAskAgain }: Props) {
+export function Answer(allProps: Props) {
+  const { data, busy, onReport, onShowReport, onChartViewChange, onSend, onOthers, onAskAgain } = allProps;
+  const follow = data.reflect_id ? <ReflectFollow key={data.reflect_id} id={data.reflect_id} props={allProps} /> : null;
   const notice = data.notice && <p className="answer-notice">{data.notice}</p>;
   const tables = data.tables;
   const clarification = data.clarification;
@@ -274,10 +368,12 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
     );
   }
 
+  const reflected = data.reflection && <ReflectionNote r={data.reflection} />;
   if (data.status !== "ok") {
     return (
       <>
         {notice}
+        {reflected}
         <div className="bubble">
           <AnswerText text={data.answer} />
         </div>
@@ -308,6 +404,7 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
             ))}
           </div>
         )}
+        {follow}
       </>
     );
   }
@@ -319,6 +416,7 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
   return (
     <>
       {notice}
+      {reflected}
       <div className="bubble">
         <AnswerText text={lead} structured />
       </div>
@@ -330,6 +428,7 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
           <ChartCard chart={data.chart} onViewChange={onChartViewChange} />
         </Suspense>
       )}
+      {(data.analysis?.length ?? 0) > 0 && <AnalysisCards items={data.analysis!} />}
       {detail && data.request_type !== "chart" && data.request_type !== "summary" && (
         <details className="answer-detail" open={!data.chart || data.request_type === "detail"}>
           <summary>수치와 계산식 보기</summary>
@@ -371,6 +470,7 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
           ))}
         </ul>
       )}
+      {follow}
     </>
   );
 }

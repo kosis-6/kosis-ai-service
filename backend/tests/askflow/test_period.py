@@ -117,3 +117,26 @@ def test_bad_specs(spec):
 def test_years_from():
     r = resolve({"kind": "years_from", "year": 2010, "n": 5}, YEARLY, TODAY)
     assert r.periods == [2010, 2011, 2012, 2013, 2014, 2015]
+
+
+def test_table_based_periods_stop_at_today():
+    """장래추계 표: 연도 없는 '최신' · '최근 N년'은 오늘까지 (12/07: 최신이 2052가 되던 것)"""
+    today = date(2026, 12, 7)
+    proj = {"A": list(range(2000, 2053))}
+    got = resolve({"kind": "latest"}, proj, today)
+    assert got.periods == [2026] and "미래 추계 시점은 빼고" in got.note
+    assert resolve({"kind": "last_n_years", "n": 3}, proj, today).periods == [2024, 2025, 2026]
+    assert resolve({"kind": "since", "year": 2024}, proj, today).periods == [2024, 2025, 2026]
+    # 사용자가 미래 · 추계를 원함 → 계획이 future: true
+    assert resolve({"kind": "latest", "future": True}, proj, today).periods == [2052]
+    # 사용자가 말한 연도는 그대로
+    assert resolve({"kind": "year", "year": 2030}, proj, today).periods == [2030]
+    # 보통 표(미래 시점 없음)는 그대로, 설명도 붙지 않음
+    plain = resolve({"kind": "latest"}, {"A": [2023, 2024, 2025]}, today)
+    assert plain.periods == [2025] and plain.note is None
+    # 미래 시점만 있는 표는 빼지 않는다
+    assert resolve({"kind": "latest"}, {"A": [2030, 2035]}, today).periods == [2035]
+    # 월 자료: 이번 달 이후는 뺀다
+    months = {"M": [202610, 202611, 202612, 202701]}
+    assert resolve({"kind": "latest"}, months, today).periods == [202612]
+    assert spec_errors({"kind": "latest", "future": "yes"})

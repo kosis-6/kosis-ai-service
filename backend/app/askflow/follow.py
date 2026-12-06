@@ -61,6 +61,28 @@ RELATION_Q = (
     "A Korean population-statistics chatbot conversation is in the state. "
     "How does the user's new message relate to the earlier conversation?"
 )
+# 한 말에 요청이 둘 섞일 수 있다 (12/07 세진: "17세가 어린이야? 14세까지만" — 갈래를 하나만 고르니
+# '설명'이 되고 다시 계산을 버림). 갈래 고르기와 함께 요청 종류를 예/아니오로 따로 묻고, 둘을 합치는
+# 순서만 코드가 정한다: 다시 계산이 있으면 다시 계산이 본 답, 설명 요청은 그 앞에 붙는 말.
+YES_NO = {"yes": "Yes", "no": "No"}
+INTENT_Q = {
+    "recompute": {
+        "instructions": (
+            "Does the new message ask to compute the earlier answer again under different or added "
+            "conditions (another region, period, sex, age range, definition, comparison target), "
+            "including when it rejects or disputes a definition or range the previous answer used "
+            "and says which one to use instead?"
+        ),
+        "criteria": YES_NO,
+    },
+    "explain": {
+        "instructions": (
+            "Does the new message ask about the chatbot's previous answer itself: why it used a "
+            "definition, range, source table or calculation, or what a term in it means?"
+        ),
+        "criteria": YES_NO,
+    },
+}
 SHAPE_Q = {
     "instructions": "If the new message asks for a chart shape, which one?",
     "criteria": {
@@ -92,6 +114,8 @@ class Follow:
     refers_to: list[int] = field(default_factory=list)  # 다시 쓰기가 가리킨 앞 턴 번호 (1부터)
     by: str = "jev"  # 갈래를 누가 골랐나: jev | llm | none
     confidence: float | None = None
+    # 다시 계산하면서 직전 답의 기준 설명도 원할 때: 답 앞에 붙일 말 (직전 답의 가정 · 지표 · 출처)
+    explain_lead: str | None = None
     notices: list[str] = field(default_factory=list)
     trace: dict[str, Any] = field(default_factory=dict)
 
@@ -150,10 +174,21 @@ async def decide(question: str, stored: dict | None) -> Follow | None:
     try:
         got, model = await jev.choose(
             state,
-            {"relation": {"instructions": RELATION_Q, "criteria": criteria}, "shape": SHAPE_Q},
+            {
+                "relation": {"instructions": RELATION_Q, "criteria": criteria},
+                "shape": SHAPE_Q,
+                **INTENT_Q,
+            },
         )
         rel, shape = got["relation"], got["shape"]
         fol.relation, fol.confidence = rel.choice, rel.confidence
+        intents = {k: got[k].choice == "yes" for k in INTENT_Q if k in got}
+        fol.trace["intents"] = {
+            k: {"choice": got[k].choice, "confidence": got[k].confidence}
+            for k in INTENT_Q
+            if k in got
+        }
+        _combine(fol, intents, stored)
         fol.chart = shape.choice if shape.choice != "none" else None
         fol.trace["jev"] = {
             "model": model,
@@ -170,6 +205,32 @@ async def decide(question: str, stored: dict | None) -> Follow | None:
         return fol
     await _rewrite(fol, state)
     return fol
+
+
+def _combine(fol: Follow, intents: dict[str, bool], stored: dict | None) -> None:
+    """갈래 하나 + 요청 예/아니오를 합친다 (순서 규칙만, 판단은 Jev).
+    - 다시 계산 요청이 있는데 갈래가 다시 쓰지 않는 갈래(설명 · 차트 · 요약 · 모름)면 followup 으로
+    - 다시 계산과 함께 설명도 원하면(갈래가 explain 이었거나 explain 예) 직전 답의 기준을 답 앞에"""
+    first = fol.relation
+    if intents.get("recompute") and first not in REWRITE:
+        fol.relation = "followup"
+        fol.trace["combined"] = f"{first} + 다시 계산 → followup"
+    wants_explain = first == "explain" or intents.get("explain")
+    if fol.relation in REWRITE and fol.relation != "clarify_reply" and wants_explain:
+        last = (stored or {}).get("last") or {}
+        if lead := _basis_lead(last):
+            fol.explain_lead = lead
+            fol.trace["explain_lead"] = True
+
+
+def _basis_lead(last: dict) -> str | None:
+    """직전 답이 쓴 가정 · 지표를 한 문단으로 (기록에 있는 글만 옮김)"""
+    basis = (last.get("resp") or {}).get("basis") or {}
+    parts = [t for a in basis.get("assumptions") or [] if (t := _assumption_text(a))]
+    parts += [t for m in basis.get("metrics") or [] if (t := _metric_text(m))]
+    if not parts:
+        return None
+    return "앞 답은 이렇게 보았습니다: " + " / ".join(parts[:4])
 
 
 async def _rewrite(fol: Follow, state: str) -> None:
@@ -224,7 +285,11 @@ def context(fol: Follow, stored: dict | None) -> dict | None:
 
 
 def mark(state: dict, fol: Follow) -> dict:
-    """그래프 결과에 이어 묻기 기록 · 주의 문구를 붙인다 (trace 맨 앞에 follow)."""
+    """그래프 결과에 이어 묻기 기록 · 주의 문구를 붙인다 (trace 맨 앞에 follow).
+    설명도 원한 말이면 직전 답의 기준을 답 앞에 붙인다 (응답 모양만, 값 · 판단은 그대로)."""
+    ans = state.get("answer") or {}
+    if fol.explain_lead and ans.get("text"):
+        state = {**state, "answer": {**ans, "text": f"{fol.explain_lead}\n\n{ans['text']}"}}
     return {
         **state,
         "notices": [*fol.notices, *(state.get("notices") or [])],

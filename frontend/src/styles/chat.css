@@ -881,3 +881,18 @@ button.pill:active { transform: scale(0.97); }
 }
 .option-list .btn:hover:not(:disabled) { border-color: var(--sage); background: var(--accent-soft); }
 .option-list .btn:disabled { opacity: .6; }
+
+/* 새 흐름: 자기 점검 안내 (답을 고쳤을 때) */
+.answer-reflect { margin: 0 0 8px; padding: 10px 14px; border-radius: 12px; background: #fff6d6; border: 1px solid #f0dc8c; color: #5b4a12; font-size: 13px; line-height: 20px; }
+.answer-reflect p { margin: 0; }
+.answer-reflect details { margin-top: 6px; }
+.answer-reflect summary { cursor: pointer; font-weight: 600; }
+.answer-reflect-first { margin-top: 6px !important; color: var(--muted); white-space: pre-wrap; }
+/* 새 흐름: 검정 · 예측 결과 */
+.analysis-card { width: 100%; box-sizing: border-box; margin: 10px 0 0; padding: 14px 16px; border: 1px solid var(--line, #e1e9df); border-radius: 14px; background: #fff; }
+.analysis-card figcaption { font-size: 13px; line-height: 20px; }
+.analysis-how { margin: 6px 0 0; color: var(--muted); font-size: 12px; line-height: 18px; }
+.analysis-svg { display: block; width: 100%; height: auto; margin-top: 10px; }
+.analysis-caveats { margin: 8px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; line-height: 18px; }
+.reflect-checking { font-style: italic; }
+.reflect-follow { width: 100%; box-sizing: border-box; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line, #e1e9df); }

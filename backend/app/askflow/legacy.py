@@ -12,9 +12,11 @@
 import asyncio
 import json
 import logging
+import secrets
+import time
 from typing import Any
 
-from app.askflow import follow, graph, respond, session, tables
+from app.askflow import follow, graph, reflect, respond, session, tables
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +62,7 @@ def to_legacy(
         "question": resp.get("question"),
         "clarification": _clarification(resp.get("clarification")),
         "trace": {"askflow": resp.get("trace") or [], "basis": resp.get("basis")},
+        "analysis": resp.get("analysis") or None,
     }
     figs = resp.get("figures") or []
     out["figure"] = figs[0] if len(figs) == 1 else None
@@ -77,7 +80,10 @@ NEXT_STEP = {
 
 
 async def run_with_progress(
-    question: str, pending: dict | None, context: dict | None = None
+    question: str,
+    pending: dict | None,
+    context: dict | None = None,
+    reflection: dict | None = None,
 ) -> dict:
     """graph.run 과 같은 일을 하되, 노드가 끝날 때마다 다음 처리 단계를 화면에 알린다
     (/ask/progress). 그래프 · 노드는 건드리지 않고 단계 흐름(astream)만 지켜본다"""
@@ -90,6 +96,8 @@ async def run_with_progress(
         "notices": [],
         "trace": [],
     }
+    if reflection:  # 자기 점검이 다시 돌릴 때 붙이는 문제 · 힌트 (graph.run 과 같은 칸)
+        init["reflection"] = reflection
     progress.now("질문 이해")
     final: dict = init
     async for mode, data in graph.build().astream(init, stream_mode=["updates", "values"]):
@@ -100,6 +108,62 @@ async def run_with_progress(
             if step := NEXT_STEP.get(node):
                 progress.now(step)
     return final
+
+
+# 뒤에서 도는 자기 점검 (번호 → 상태). 시험 단계라 서버 메모리에만, 10분 뒤 지움
+REFLECT_KEEP = 600
+_reflect_jobs: dict[str, dict] = {}
+
+
+def start_reflect(state: dict, rerun, sid: str) -> str | None:
+    """첫 답 뒤에 점검을 뒤에서 돌린다. 점검할 답(수치 답 · 답하지 못함)이 아니면 None"""
+    if (state.get("answer") or {}).get("status") not in reflect.CHECKED:
+        return None
+    now = time.monotonic()
+    for key in [k for k, v in _reflect_jobs.items() if v["at"] + REFLECT_KEEP < now]:
+        _reflect_jobs.pop(key, None)
+    rid = secrets.token_urlsafe(9)
+    _reflect_jobs[rid] = {"status": "checking", "at": now}
+    task = asyncio.create_task(_reflect_job(rid, state, rerun, sid))
+    _reflect_tasks.add(task)
+    task.add_done_callback(_reflect_tasks.discard)
+    return rid
+
+
+_reflect_tasks: set = set()  # 끝나기 전에 사라지지 않게 잡아 둠
+
+
+async def _reflect_job(rid: str, first: dict, rerun, sid: str) -> None:
+    """reflect.stream 과 같은 순서: 점검 → (고칠 것이 있으면) 안내 · 다시 계산 → 고친 답"""
+    job = _reflect_jobs[rid]
+    try:
+        r = await reflect.check(first)
+        if r["retry"] == "none":
+            job.update(status="same")
+            return
+        note = (r.get("user_note") or "").strip() or reflect.DEFAULT_NOTE
+        job.update(status="rechecking", note=note)
+        r["prev"] = {"tbl_id": (first.get("pick") or {}).get("tbl_id"), "plan": first.get("plan")}
+        second = await rerun({**r, "text": reflect.hint_text(r)})
+        s1 = (first.get("answer") or {}).get("status")
+        s2 = (second.get("answer") or {}).get("status")
+        if s2 != "answered" and s1 == "answered":  # 다시 돈 답이 값을 못 냄 → 첫 답 유지
+            job.update(status="kept", why=f"다시 계산했지만 값을 내지 못함 ({s2})")
+            return
+        resp = await asyncio.to_thread(respond.build, second, sid)
+        answer = to_legacy(resp, state=second)
+        answer["reportable"] = False  # 고친 답은 대화 기록에 아직 없어 보고서에 담지 않는다
+        job.update(status="revised", answer=answer)
+    except Exception as e:  # 점검이 깨져도 첫 답은 이미 나갔다 — 화면에는 '점검 못 함'만
+        logger.exception("자기 점검 실패")
+        job.update(status="error", why=type(e).__name__)
+
+
+def reflect_result(rid: str) -> dict | None:
+    """화면이 읽는 점검 상태:
+    checking · rechecking(note) · same · kept · revised(note, answer) · error"""
+    job = _reflect_jobs.get(rid)
+    return None if job is None else {k: v for k, v in job.items() if k != "at"}
 
 
 # 계획 시점 꼴 중 사용자가 시점을 말하지 않아 기본(최신)으로 둔 것
@@ -295,7 +359,7 @@ def _card(tbl_id: str) -> dict | None:
 async def handle(session_id: str | None, question: str, user_id: int | None) -> dict[str, Any]:
     """기존 /ask 자리의 새 흐름. 응답은 AskResponse 모양"""
     from app.agent import report_offer, report_router
-    from app.services import ask_session, figure, flow, indicators, llm_calls
+    from app.services import ask_session, figure, flow, indicators, llm_calls, progress
 
     sid = session_id or session.new_id()
     steps = flow.start()
@@ -334,13 +398,22 @@ async def handle(session_id: str | None, question: str, user_id: int | None) -> 
                     f"{fol.relation} ({fol.by}{conf})",
                     f"{question} → {fol.question}" if fol.question else question,
                 )
+        fixed = None
         if fol and fol.relation not in follow.REWRITE:
             state, resp = None, follow.reply(fol, stored, sid)
         else:
             asked = fol.question if fol else question
-            state = await run_with_progress(
-                asked, None if fol else pending, follow.context(fol, stored) if fol else None
-            )
+            ctx = follow.context(fol, stored) if fol else None
+            again = None if fol else pending
+            state = await run_with_progress(asked, again, ctx)
+            if reflect.ENABLED and state:
+                # 답 뒤 자기 점검 (ASKFLOW_REFLECT, 12/06 실험, 세진: 답을 먼저 주고 돌아간다).
+                # 첫 답은 지금 돌려주고, 점검 · 다시 계산은 뒤에서 (화면이 /ask/reflect/{id})
+                fixed = start_reflect(
+                    state,
+                    lambda r, a=asked, g=again, c=ctx: run_with_progress(a, g, c, reflection=r),
+                    sid,
+                )
             if fol:
                 state = follow.mark(state, fol)
             for stage, result, detail in _flow_lines(state):  # 관리 화면 처리 흐름 (디버깅)
@@ -357,6 +430,7 @@ async def handle(session_id: str | None, question: str, user_id: int | None) -> 
             },
         )
         res = to_legacy(resp, pending_used=bool(pending) and not fol, state=state)
+        res["reflect_id"] = fixed  # 뒤에서 도는 자기 점검의 번호 (없으면 점검 안 함)
         if fol:
             res["request_type"] = REQUEST_TYPE.get(fol.relation, "new")
         res["reportable"] = figure.reportable(res)

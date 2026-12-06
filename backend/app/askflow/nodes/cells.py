@@ -35,6 +35,7 @@ VALUE_SCHEMA = {
         "each": {"type": ["array", "null"], "items": {"type": "string"}},
         "roles": {"type": "object", "additionalProperties": {"type": "string"}},
         "changed": {"type": ["string", "null"]},
+        "unit": {"type": ["string", "null"]},
         "axes": {"type": "object", "additionalProperties": NAMES},  # 긴 목록은 맨 끝
     },
     "required": ["id", "found", "why", "each"],  # each 는 매번 정하게 (빠지면 칸이 더해짐, 12/05)
@@ -218,6 +219,9 @@ def to_spec(tbl_id: str, ans: dict, value: dict) -> tuple[CellSpec | None, list[
         kind=value.get("unit_kind") or "count",
         each=each,
         roles=roles,
+        unit=ans.get("unit")
+        if isinstance(ans.get("unit"), str) and ans.get("unit").strip()
+        else None,
     )
     errs = check(spec)
     return (None, errs) if errs else (spec, [])

@@ -17,6 +17,9 @@
 import asyncio
 import copy
 import os
+import tomllib
+from functools import cache
+from pathlib import Path
 from typing import Any
 
 from app.askflow import embed, prompts
@@ -38,6 +41,16 @@ RULES_OFF: tuple[str, ...] = ()
 # 세진(12/05): 검색 단계에서 새 방식이 D만 못하면 D를 유지.
 # 어느 쪽이든 검색 순위에만 쓰고 계획 노드로는 넘기지 않는다.
 SLOT_MODE = os.environ.get("ASKFLOW_SEARCH_SLOTS", "new")
+# 12/07 실험 (세진): 계산으로 만드는 지표(고령인구 비율 등)는 표 이름에 지표 이름이 없어
+# 실제 값 표가 후보에 못 들어옴 — 낱말도 안 겹치고 임베딩도 수백 위.
+# 가 INGREDIENT: 검색 조건 LLM 이 '재료 검색어'(예: 시도별 연령별 주민등록인구)도 쓰고,
+#   그 임베딩 상위 표를 더함
+# 나 DICT: 검색 조건 LLM 이 공식 지표 사전(config/catalog_notes.toml) 70개 중 지표를 고르면,
+#   사전에 적힌 실제 값 표 · 추계 표를 더함 (고르기는 LLM, 코드는 사전의 표 목록을 붙이기만)
+INGREDIENT = os.environ.get("ASKFLOW_SEARCH_INGREDIENT", "0") == "1"
+DICT = os.environ.get("ASKFLOW_SEARCH_DICT", "0") == "1"
+INGREDIENT_ADD = 5
+NOTES = Path(__file__).resolve().parents[3] / "config" / "catalog_notes.toml"
 EMBED_WAITS = (0.0, 2.0, 5.0)
 DEGRADED_NOTICE = "표 검색의 일부(의미 검색)가 실패해 찾은 표가 정확하지 않을 수 있습니다."
 SCHEMA = {
@@ -64,6 +77,70 @@ SCHEMA = {
     },
     "required": ["topic", "search_query", "exclude", "conditions", "query_type"],
 }
+
+
+@cache
+def indicators() -> dict[str, list[str]]:
+    """공식 지표 사전: 지표 이름 → [실제 값 표 …, 추계 표] (사전에 적힌 순서, 중복 없이)"""
+    data = tomllib.loads(NOTES.read_text(encoding="utf-8"))
+    out = {}
+    for x in data.get("indicators") or []:
+        ids = [s.get("table") for s in x.get("sources") or []]
+        ids.append((x.get("projection") or {}).get("table"))
+        out[x["name"]] = list(dict.fromkeys(t for t in ids if t))
+    return out
+
+
+@cache
+def indicator_lines() -> str:
+    data = tomllib.loads(NOTES.read_text(encoding="utf-8"))
+    return "\n".join(
+        f"- {x['name']}" + (f" (별칭: {', '.join(x['aliases'])})" if x.get("aliases") else "")
+        for x in data.get("indicators") or []
+    )
+
+
+def slots_prompt(ingredient: bool = INGREDIENT, use_dict: bool = DICT) -> tuple[str, dict]:
+    """검색 조건 프롬프트 · 출력 틀 (스위치에 따라 칸을 더함)"""
+    text, schema = prompts.load("search_slots"), copy.deepcopy(SCHEMA)
+    if ingredient:
+        text += "\n" + prompts.load("search_slots_ingredient")
+        schema["properties"]["ingredient_query"] = {"type": ["string", "null"]}
+    if use_dict:
+        text += "\n" + prompts.load("search_slots_dict").replace("{indicators}", indicator_lines())
+        schema["properties"]["indicator"] = {"type": ["string", "null"]}
+    return text, schema
+
+
+def extra_candidates(
+    tables: list[dict],
+    have: set[str],
+    ingredient_dense: list[float] | None,
+    indicator: str | None,
+) -> list[dict]:
+    """사전 표(나) → 재료 검색어 임베딩 상위(가) 순서로, 이미 후보에 있는 표는 빼고"""
+    by_id = {t["tbl_id"]: t for t in tables}
+    out: list[dict] = []
+
+    def add(tid: str, via: str, dense: float | None = None) -> None:
+        if tid in by_id and tid not in have:
+            have.add(tid)
+            t = by_id[tid]
+            out.append({"tbl_id": tid, "table_name": t.get("table_name") or t.get("name"),
+                        "score": None, "keyword": None, "dense": dense, "via": via})  # fmt: skip
+
+    for tid in indicators().get(indicator or "", []):
+        add(tid, "dict")
+    if ingredient_dense is not None:
+        top = sorted(range(len(tables)), key=lambda i: -ingredient_dense[i])
+        n = 0
+        for i in top:
+            if n >= INGREDIENT_ADD:
+                break
+            if tables[i]["tbl_id"] not in have:
+                add(tables[i]["tbl_id"], "ingredient", round(ingredient_dense[i], 3))
+                n += 1
+    return out
 
 
 async def _legacy_slots(question: str):
@@ -107,7 +184,8 @@ async def search(state: AskState) -> dict[str, Any]:
     if SLOT_MODE == "legacy":
         slots, res = await _legacy_slots(question)
     else:
-        res = await chat_json(prompts.load("search_slots"), question, SCHEMA, effort="off")
+        system, schema = slots_prompt(INGREDIENT, DICT)
+        res = await chat_json(system, question, schema, effort="off")
         slots = slot_parser.normalize(question, res.data)
         slots["exclude"] = list(slots.get("llm_exclude") or [])
         slots["fixes"] = []
@@ -143,6 +221,13 @@ async def search(state: AskState) -> dict[str, Any]:
         {k: c[k] for k in ("tbl_id", "table_name", "score", "keyword", "dense")}
         for c in (found.get("candidates") or [])[:TOP_K]
     ]
+    ingredient = (res.data.get("ingredient_query") or "").strip() if INGREDIENT else ""
+    ing_dense = None
+    if ingredient and matrix is not None and len(matrix) == len(tables):
+        vec, _ = await _embed(ingredient)
+        ing_dense = vector_search.scores(matrix, vec) if vec is not None else None
+    indicator = res.data.get("indicator") if DICT else None
+    candidates += extra_candidates(tables, {c["tbl_id"] for c in candidates}, ing_dense, indicator)
     if DENSE_ADD and dense is not None:
         candidates += _dense_extra(tables, dense, {c["tbl_id"] for c in candidates})
     out = {
@@ -152,6 +237,8 @@ async def search(state: AskState) -> dict[str, Any]:
         "status": found.get("status"),
         "degraded": degraded,
         "embedded_by": embedded_by,
+        "ingredient_query": ingredient or None,
+        "indicator": indicator,
     }
     notices = [*state.get("notices", []), *res.notices] + ([DEGRADED_NOTICE] if degraded else [])
     return {

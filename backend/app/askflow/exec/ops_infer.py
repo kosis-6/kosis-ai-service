@@ -53,6 +53,10 @@ def _p(p: float) -> str:
     return "0.001 미만" if p < 0.001 else f"{p:.3f}"
 
 
+def _p_text(p: float) -> str:
+    return "p < 0.001" if p < 0.001 else f"p = {p:.3f}"
+
+
 def _decide(p: float, alpha: float) -> str:
     return "기각" if p < alpha else "채택(기각하지 못함)"
 
@@ -167,6 +171,14 @@ def trend_test(f: list[Frame], args: dict) -> Frame:
         "title": "추세 검정 (선형 회귀 t 검정 · 맨-켄달)",
         "h0": "시간에 따른 추세가 없다 (기울기 0)",
         "alpha": alpha,
+        # 화면 카드용: 줄이 하나면 그 p값, 여럿이면 줄마다 how 에 (12/07: p 가 비어 보임)
+        "p": tests[0]["p_t"] if len(tests) == 1 else None,
+        "how": "; ".join(
+            f"{t['name'] or '값'} {t['points'][0][0]}~{t['points'][-1][0]}"
+            f" 기울기 {_sig(t['slope'])}{t['unit']}, R² {t['r2']:.2f},"
+            f" t 검정 {_p_text(t['p_t'])}, 맨-켄달 {_p_text(t['p_mk'])}"
+            for t in tests
+        ),
         "series": tests,
         "caveats": [
             POPULATION_NOTE,
@@ -552,6 +564,12 @@ def structural_break(f: list[Frame], args: dict) -> Frame:
         "title": f"구조 변화 검정 (차우, 기준 {at})",
         "h0": "기준 시점 앞뒤의 추세가 같다",
         "alpha": alpha,
+        "p": out[0]["p"] if len(out) == 1 else None,
+        "how": "; ".join(
+            f"{x['name'] or '값'} {at} 앞 기울기 {_sig(x['slope_before'])} → {at}부터"
+            f" {_sig(x['slope_after'])}, 차우 F {x['f']:.2f}, {_p_text(x['p'])}"
+            for x in out
+        ),
         "series": out,
         "caveats": [POPULATION_NOTE, CAUSAL_NOTE, "기준 시점의 사건이 변화의 원인이라는 뜻은 아님"],
         "viz": {"type": "break_fit"},

@@ -106,3 +106,23 @@ def test_plan_schema_lets_model_write_every_planned_field():
     # 출력 틀에 없는 칸은 vLLM이 쓰지 못하게 막는다 — 프롬프트가 쓰라고 한 칸은 모두 틀에 있어야 함
     props = set(plan_node.SCHEMA["properties"])
     assert {"clarify", "assumptions", "metrics", "values", "steps", "output"} <= props
+
+
+def test_same_point_errors_resolves_periods_in_table(monkeypatch):
+    """'최신'과 '작년'이 그 표에서 같은 해로 풀리면 이유를 돌려준다 (12/06)"""
+    from datetime import date
+
+    from app.askflow.nodes import plan as plan_node
+
+    monkeypatch.setattr(
+        plan_node.catalog, "periods", lambda t, item=None: {"A": (2023, 2024, 2025)}
+    )
+    v = {"measure": "혼인 건수", "unit_kind": "count", "region": "all", "table": "T"}
+    p = {
+        "values": [{**v, "id": "now", "period": {"kind": "latest"}},
+                   {**v, "id": "prev", "period": {"kind": "last_year"}}],
+        "steps": [{"id": "s1", "op": "change", "in": ["prev", "now"], "args": {}}],
+    }  # fmt: skip
+    errs = plan_node.same_point_errors(p, date(2026, 12, 6))
+    assert errs and "2025" in errs[0]
+    assert not plan_node.same_point_errors(p, date(2025, 12, 6))  # 2025년이면 작년=2024 ≠ 최신

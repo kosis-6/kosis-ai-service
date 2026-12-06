@@ -25,6 +25,8 @@ CROWDED = 6
 MANY_REGIONS = 3  # 이보다 많으면 figure 의 지역 조건을 지역 단위(시도 · 시군구)로
 # 숫자 표시 글: '-3.2%' · '2.26배' · '41,605명' · '100.0' (숫자 뒤에는 숫자 없는 단위만)
 _NUMBER_TEXT = re.compile(r"[+-]?[\d,]+(?:\.(\d+))?[^\d]*")
+# 단위가 값 앞에 오는 글: '100명당 0.49' · '천명당 4.9' (units.show 12/06)
+_UNIT_FIRST_TEXT = re.compile(r"\S*당\s+[+-]?[\d,]+(?:\.(\d+))?|\d\S*\s+[+-]?[\d,]+(?:\.(\d+))?")
 TEXT_KINDS = ("label", "labels", "bool")  # 글로 답하는 결과 (최빈 · 등급 · 예/아니오 · 방향 · 시점)
 
 
@@ -48,6 +50,8 @@ def build(state: dict, session_id: str | None) -> dict[str, Any]:
         "session_id": session_id,
         "figures": _figures(shown, state) if status == "answered" else None,
         "tables": ans.get("tables"),
+        # 검정 · 예측 결과 (ASKFLOW_STATS, 12/06 실험): [{title, h0, p, how, caveats, svg …}]
+        "analysis": ans.get("analysis") if status == "answered" else None,
         "trace": [
             {k: v for k, v in t.items() if k in ("node", "model", "missing", "status", "errors")}
             for t in state.get("trace") or []
@@ -162,7 +166,12 @@ def _chart(shown: list[dict], want: dict | None) -> dict | None:
         {_place(c) for x in picked for c in x.get("cells") or []}
     ) < len(picked)
     cells = [
-        {**c, "_name": (x.get("label") or x["from"]) if by_name else _place(c)}
+        {
+            **c,
+            # 차트 값도 화면 글의 자릿수로 (예측 값 195820.511 → 195,821)
+            "value": _shown_value(c, x.get("kind") or "", x.get("unit") or ""),
+            "_name": (x.get("label") or x["from"]) if by_name else _place(c),
+        }
         for x in picked
         for c in x.get("cells") or []
         if c.get("value") is not None
@@ -290,12 +299,14 @@ def _shown_value(c: dict, kind: str = "", unit: str = "") -> float:
     규칙(units.show)을 따른다.
     """
     value = c["value"]
-    m = _NUMBER_TEXT.fullmatch((c.get("text") or "").strip())
+    text = (c.get("text") or "").strip()
+    m = _NUMBER_TEXT.fullmatch(text) or _UNIT_FIRST_TEXT.fullmatch(text)
     if not m:
-        m = _NUMBER_TEXT.fullmatch(units.show(value, kind, unit))
+        shown = units.show(value, kind, unit)
+        m = _NUMBER_TEXT.fullmatch(shown) or _UNIT_FIRST_TEXT.fullmatch(shown)
     if not m:
         return value
-    places = len(m.group(1) or "")
+    places = len(next((g for g in m.groups() if g), ""))
     return round(value, places) if places else round(value)
 
 

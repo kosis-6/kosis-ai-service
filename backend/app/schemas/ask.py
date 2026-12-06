@@ -274,4 +274,19 @@ class AskResponse(BaseModel):
         " (/reports/{id} 응답과 같은 모양)",
     )
     report_ref: ReportReference | None = None
+    reflection: dict[str, Any] | None = Field(
+        default=None,
+        description="새 흐름 자기 점검이 답을 고쳤을 때 {note, first_text, problems, kept_first}."
+        " 화면은 답 위에 note, 접힌 '처음 답 보기'에 first_text",
+    )
+    reflect_id: str | None = Field(
+        default=None,
+        description="새 흐름 자기 점검이 뒤에서 도는 번호."
+        " 화면이 GET /ask/reflect/{id} 로 결과를 읽는다",
+    )
+    analysis: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="새 흐름 검정 · 예측 결과 [{title, kind, h0, alpha, p, how, caveats, svg}]."
+        " svg 는 서버가 만든 그림 글",
+    )
     talk_summary: TalkSummary | None = None

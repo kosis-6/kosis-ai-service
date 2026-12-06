@@ -201,3 +201,23 @@ def test_top_n_on_rank_numbers_rejected():
         ["s2"],
     )
     assert any("순위 번호" in e for e in validate(p, "q", TODAY))
+
+
+def test_two_point_change_with_same_period_is_rejected():
+    """이전 · 나중 값을 둘 다 latest 로 적으면 증감이 늘 0 (12/06 세진 결정 · 8003 실측)"""
+    from datetime import date
+
+    from app.askflow.plan.validate import validate
+
+    v = {"measure": "아동 인구", "unit_kind": "count", "region": {"names": ["춘천시"]}}
+    plan = {
+        "restated": "x", "shape": "value", "status": "ready", "clarify": None, "assumptions": [],
+        "values": [{**v, "id": "prev", "period": {"kind": "latest"}},
+                   {**v, "id": "cur", "period": {"kind": "latest"}}],
+        "steps": [{"id": "s1", "op": "change", "in": ["prev", "cur"], "args": {}}],
+        "output": {"show": [{"from": "s1", "label": "x"}]},
+    }  # fmt: skip
+    errs = validate(plan, "춘천 어린이 인구 변화량은?", date(2026, 12, 6))
+    assert any("시점이 같은 꼴" in e for e in errs)
+    plan["values"][0]["period"] = {"kind": "years_ago", "n": 5}
+    assert not any("시점이 같은 꼴" in e for e in validate(plan, "q", date(2026, 12, 6)))

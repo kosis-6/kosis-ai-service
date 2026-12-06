@@ -82,6 +82,15 @@ async def ask(body: AskRequest, user: OptionalUser) -> AskResponse:
     return AskResponse(**res)
 
 
+@router.get("/ask/reflect/{reflect_id}", summary="답 뒤 자기 점검 결과 (새 흐름, 시험)")
+async def ask_reflect(reflect_id: Annotated[str, Path(max_length=32)]) -> dict:
+    """checking · rechecking(note) · same · kept · revised(note, answer) · error. 없으면 404"""
+    got = askflow_legacy.reflect_result(reflect_id)
+    if got is None:
+        raise HTTPException(status_code=404, detail="점검 기록이 없습니다.")
+    return got
+
+
 @router.get("/ask/progress/{progress_id}", summary="답을 기다리는 동안 처리 단계 보기")
 async def ask_progress(progress_id: Annotated[ProgressId, Path()]) -> AskProgress:
     return AskProgress(steps=progress.get(progress_id))

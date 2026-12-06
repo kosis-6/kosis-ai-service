@@ -1,4 +1,4 @@
-import type { Applied, AskResponse, Chart, ChartView, Source } from "../api/types";
+import type { Applied, AskResponse, Chart, ChartView, Source, Analysis } from "../api/types";
 import { authFetch } from "../auth/client";
 import { postJson } from "./api";
 
@@ -39,7 +39,7 @@ export type Figure = {
   operands?: { label: string; value: number | null; unit: string }[];
 };
 // 담을 때 복사한 답 화면 내용 중 보고서가 쓰는 것
-export type ReportSnapshot = { applied?: Applied[]; figure?: Figure | null; figures?: Figure[] | null };
+export type ReportSnapshot = { applied?: Applied[]; figure?: Figure | null; figures?: Figure[] | null; analysis?: Analysis[] | null };
 export type Report = {
   id: number;
   session_id: string | null;

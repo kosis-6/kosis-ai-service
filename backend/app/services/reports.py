@@ -27,6 +27,7 @@ SNAPSHOT_KEYS = (
     "summary",
     "notice",
     "applied",
+    "analysis",
 )
 
 

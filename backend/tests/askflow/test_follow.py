@@ -298,3 +298,58 @@ def test_pick_without_context_is_unchanged(monkeypatch):
     }
     asyncio.run(pick_node.pick(state))
     assert users[0].startswith("질문: q\n\n[후보 1] DT_1")
+
+
+def _jev_intents(relation, recompute, explain):
+    async def choose(state, questions):
+        assert {"recompute", "explain"} <= set(questions)
+        yn = lambda v: jev.Choice("yes" if v else "no", 0.9, {})  # noqa: E731
+        return (
+            {
+                "relation": jev.Choice(relation, 0.84, {}),
+                "shape": jev.Choice("none", 1.0, {}),
+                "recompute": yn(recompute),
+                "explain": yn(explain),
+            },
+            "jev-test",
+        )
+
+    return choose
+
+
+LAST = {
+    "resp": {
+        "basis": {
+            "assumptions": [{"what": "어린이 연령", "chosen": "0~17세", "why": "아동복지법"}],
+            "metrics": [],
+        }
+    }
+}
+
+
+def test_explain_plus_recompute_becomes_followup_with_lead(monkeypatch):
+    """설명을 묻는 모양이지만 다른 조건으로 다시 계산해 달라는 말 (12/07)"""
+    monkeypatch.setattr(follow.jev, "choose", _jev_intents("explain", True, True))
+    monkeypatch.setattr(follow, "chat_json", _llm(_out("followup", "춘천 0~14세 인구 변화는?")))
+    stored = {"turns": [_turn("춘천 아이들 얼마나 줄었어?")], "last": LAST}
+    fol = asyncio.run(follow.decide("그 나이가 어린이야? 다른 범위로", stored))
+    assert fol.relation == "followup" and fol.question == "춘천 0~14세 인구 변화는?"
+    assert "0~17세" in fol.explain_lead and "explain + 다시 계산" in fol.trace["combined"]
+    state = follow.mark({"answer": {"text": "값입니다."}, "trace": []}, fol)
+    assert state["answer"]["text"].startswith("앞 답은 이렇게 보았습니다: 어린이 연령: 0~17세")
+    assert state["answer"]["text"].endswith("값입니다.")
+
+
+def test_explain_only_stays_explain(monkeypatch):
+    monkeypatch.setattr(follow.jev, "choose", _jev_intents("explain", False, True))
+    stored = {"turns": [_turn("춘천 아이들 얼마나 줄었어?")], "last": LAST}
+    fol = asyncio.run(follow.decide("어느 표에서 가져왔어?", stored))
+    assert fol.relation == "explain" and fol.explain_lead is None
+
+
+def test_followup_without_explain_has_no_lead(monkeypatch):
+    monkeypatch.setattr(follow.jev, "choose", _jev_intents("followup", True, False))
+    monkeypatch.setattr(follow, "chat_json", _llm(_out("followup", "부산 인구 변화는?")))
+    stored = {"turns": [_turn("춘천 인구 변화")], "last": LAST}
+    fol = asyncio.run(follow.decide("부산은?", stored))
+    assert fol.relation == "followup" and fol.explain_lead is None

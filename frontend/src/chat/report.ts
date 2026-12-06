@@ -1,4 +1,5 @@
-import type { Applied, Chart, Source } from "../api/types";
+import type { Analysis, Applied, Chart, Source } from "../api/types";
+import { svgSrc } from "./Answer";
 import { DOWN, LINE_COLORS, UP, changeRows, changeUnit, chartViews, pairRows, shortRegion } from "./chartFormat";
 import { safeUrl } from "./format";
 import type { Figure, Report, ReportLine, ReportResult } from "./reports";
@@ -124,7 +125,7 @@ function pairSvg(chart: Chart): string {
 const REF = "#b4532a";
 const refValues = (chart: Chart) => (chart.refs ?? []).map((r) => r.value).filter(number);
 const refNote = (chart: Chart) => chart.refs?.length
-  ? `<p>${escape(`기준선: ${chart.refs.map((r) => `${r.label} ${value(r.value)}${chart.unit}`).join(" · ")}`)}</p>` : "";
+  ? `<p>${escape(`기준선: ${chart.refs.map((r) => `${r.label} ${unitFirst(chart.unit) ? `${chart.unit} ${value(r.value)}` : `${value(r.value)}${chart.unit}`}`).join(" · ")}`)}</p>` : "";
 
 export function chartSvg(chart: Chart): string {
   const rows = chart.rows;
@@ -209,7 +210,10 @@ function sourceList(sources: Source[]): string {
 // 문서 머리글: 어느 서비스가 만든 보고서인지 (인쇄 · PDF에도 남는다)
 const MASTHEAD = `<header class="masthead"><p><strong>LIKE SNAKE</strong>인구 통계 안내</p><p>KOSIS 국가통계포털 자료 기준</p></header>`;
 
-const withUnit = (v: number | null | undefined, unit = "") => number(v) ? `${value(v)}${unit}` : "자료 없음";
+/** '100명당' · '천명당'처럼 숫자로 시작하거나 '…당'으로 끝나는 단위는 값 앞에 (서버 units.show 와 같은 규칙) */
+export const unitFirst = (unit = "") => /^\d/.test(unit) || unit.endsWith("당");
+const withUnit = (v: number | null | undefined, unit = "") =>
+  number(v) ? (unitFirst(unit) ? `${unit} ${value(v)}` : `${value(v)}${unit}`) : "자료 없음";
 
 /** 핵심 수치 줄에 쓸 한 값: 값이 하나면 그 값, 추이는 마지막 해, 순위는 1위, 구성비는 가장 큰 조각 */
 function headline(fig: Figure | null | undefined, valueText: string | null | undefined): string {
@@ -259,6 +263,18 @@ function conditionList(applied: Applied[]): string {
 
 /** 대화창 [보고서]: 이 대화에서 고른 답들로 서버가 만든 보고서.
  *  머리글 → 제목 → 핵심 수치 → 요약 → 분석(있을 때) → 결과별 내용(조건 · 표 · 차트 · 출처) → 유의할 점 */
+/** 검정 · 예측 결과 (새 흐름): 화면과 같은 그림 · p값 · 주의. 그림은 img 로 (스크립트로 돌지 않게) */
+function analysisBlock(items: Analysis[] | null | undefined): string {
+  return (items ?? []).map((a) => {
+    const p = a.p == null ? "" : ` · ${a.p < 0.001 ? "p < 0.001" : `p = ${a.p.toFixed(3)}`}${a.alpha != null ? ` (유의수준 ${a.alpha})` : ""}`;
+    const head = `<p><strong>${escape(a.title ?? "")}</strong>${a.h0 ? escape(` · 귀무가설: ${a.h0}`) : ""}${escape(p)}</p>`;
+    const how = a.how ? `<p>${escape(a.how)}</p>` : "";
+    const svg = a.svg ? `<img class="analysis-svg" style="width:100%;height:auto" alt="${escape(a.title ?? "분석 그림")}" src="${escape(svgSrc(a.svg))}">` : "";
+    const cav = a.caveats?.length ? `<ul class="notes">${a.caveats.map((c) => `<li>${escape(c)}</li>`).join("")}</ul>` : "";
+    return `<figure class="analysis">${head}${how}${svg}${cav}</figure>`;
+  }).join("");
+}
+
 export function bundleBody(report: Report, at: Date): string {
   const c = report.content ?? {};
   const items = c.items ?? [];
@@ -282,7 +298,7 @@ export function bundleBody(report: Report, at: Date): string {
       const caption = group.length > 1 ? `<h4>${escape(fig?.label || g.label || "")}</h4>` : "";
       return caption + figureTable(fig, g.value_text);
     }).join("");
-    return `<section class="result"><h3>${escape(it.question || it.label || "")}</h3>${conditionList(snaps.get(it.turn_id)?.applied ?? [])}${tables}${it.chart ? chartSvg(it.chart) : ""}${it.sources?.length ? `<ul class="sources">${sourceList(it.sources)}</ul>` : ""}</section>`;
+    return `<section class="result"><h3>${escape(it.question || it.label || "")}</h3>${conditionList(snaps.get(it.turn_id)?.applied ?? [])}${tables}${it.chart ? chartSvg(it.chart) : ""}${analysisBlock(snaps.get(it.turn_id)?.analysis)}${it.sources?.length ? `<ul class="sources">${sourceList(it.sources)}</ul>` : ""}</section>`;
   }).join("");
   const notes = [...(c.limits ?? []), ...(c.warnings ?? [])].map((n) => `<li>${escape(n)}</li>`).join("");
   const when = at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "long", timeStyle: "short" });

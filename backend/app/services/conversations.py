@@ -23,6 +23,8 @@ REPLAY_KEYS = (
     "report_ref",
     "talk_summary",
     "sources",
+    "reflection",
+    "analysis",
 )
 
 

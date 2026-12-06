@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import date
 from typing import Any
 
@@ -149,6 +149,41 @@ async def stream(question: str, pending: dict | None = None) -> AsyncIterator[di
     else:
         yield {"type": "answer", "round": 2, "revised": True, "state": second}
     yield {"type": "done", "reflected": True}
+
+
+async def revise(
+    state: AskState,
+    rerun: Callable[[dict[str, Any]], Awaitable[AskState]],
+    say: Callable[[str], None] | None = None,
+) -> tuple[AskState, dict[str, Any] | None]:
+    """화면 경로(/ask)용 한 줄 연결 (12/07): 이미 낸 상태를 점검하고,
+    고쳐야 하면 rerun(reflection) 으로 다시 돈다.
+    say 는 진행 안내(예: progress.now)로 '답 점검' · '앗, …'을 화면에 띄운다.
+    돌려주는 것: (최종 상태, 고쳤으면 {"note", "first_text", "problems", "kept_first"} 아니면 None).
+    다시 돈 답이 값을 못 내면 첫 상태를 그대로 돌려주고 kept_first=True."""
+    status = (state.get("answer") or {}).get("status")
+    if status not in CHECKED:
+        return state, None
+    if say:
+        say("답 점검")
+    r = await check(state)
+    if r["retry"] == "none":
+        return state, None
+    note = (r.get("user_note") or "").strip() or DEFAULT_NOTE
+    if say:
+        say(note)
+    r["prev"] = {"tbl_id": (state.get("pick") or {}).get("tbl_id"), "plan": state.get("plan")}
+    second = await rerun({**r, "text": hint_text(r)})
+    info = {
+        "note": note,
+        "first_text": (state.get("answer") or {}).get("text"),
+        "problems": r.get("problems") or [],
+        "kept_first": False,
+    }
+    s2 = (second.get("answer") or {}).get("status")
+    if s2 != "answered" and status == "answered":
+        return state, {**info, "kept_first": True}
+    return second, info
 
 
 async def run(question: str, pending: dict | None = None) -> dict[str, Any]:

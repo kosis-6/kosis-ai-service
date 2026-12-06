@@ -64,4 +64,7 @@ def show(
     text = f"{value:,.{d}f}"
     if text.startswith("-") and not any(ch in "123456789" for ch in text):
         text = text[1:]  # 반올림해 0이 된 음수: '-0.0%' 대신 '0.0%' (표시만)
+    if unit and (unit[0].isdigit() or unit.endswith("당")):
+        # '100명당' · '천명당' 같은 기준 단위는 값 앞에 (12/07: '0.5100명당'으로 붙던 것). 모양만
+        return f"{unit} {text}"
     return f"{text}{unit}" if unit else text

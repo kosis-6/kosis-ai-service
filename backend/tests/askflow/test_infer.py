@@ -27,6 +27,7 @@ def test_trend_test_matches_scipy():
     assert k.period == 2021
     assert "기각" in out.text[k] and "증가 추세" in out.text[k]
     assert out.meta["series"][0]["slope"] == pytest.approx(lr.slope)
+    assert out.meta["p"] == pytest.approx(lr.pvalue) and "기울기" in out.meta["how"]
 
 
 def test_trend_test_needs_five_points():

@@ -183,3 +183,26 @@ describe("표 안내는 항상 (새 흐름)", () => {
     expect(html).toContain("관련 통계표 1개 보기");
   });
 });
+
+describe("자기 점검 · 검정 그림 (새 흐름)", () => {
+  const ok: AskResponse = { status: "ok", answer: "고친 답 10명입니다.", parsed: {}, result: {}, sources: [] };
+  it("고친 답이면 위에 안내와 접힌 처음 답을 보인다", () => {
+    const html = render({ ...ok, reflection: { note: "앗, 연도를 잘못 봤어요. 다시 계산했습니다.", first_text: "처음 답 9명입니다." } });
+    expect(html).toContain("앗, 연도를 잘못 봤어요");
+    expect(html).toContain("처음 답 보기");
+    expect(html).toContain("처음 답 9명입니다.");
+  });
+  it("검정 결과는 p값 · 귀무가설 · 그림(img) · 주의를 보인다", () => {
+    const html = render({ ...ok, analysis: [{ title: "추세 검정", h0: "추세 없음", p: 0.0002, alpha: 0.05, how: "맨-켄달", caveats: ["전수 자료라 p값은 참고"], svg: "<svg><script>x()</script></svg>" }] });
+    expect(html).toContain("p &lt; 0.001");
+    expect(html).toContain("귀무가설: 추세 없음");
+    expect(html).toContain('<img class="analysis-svg"');
+    expect(html).not.toContain("<script>");  // 서버 그림 속 글은 img 안에서만 (스크립트로 돌지 않음)
+    expect(html).toContain("전수 자료라 p값은 참고");
+  });
+});
+
+it("자기 점검 번호가 있으면 첫 답을 먼저 그리고 그 아래에 '점검 중'을 띄운다", () => {
+  const html = render({ status: "ok", answer: "첫 답 10명입니다.", parsed: {}, result: {}, sources: [], reflect_id: "abc" });
+  expect(html.indexOf("첫 답 10명입니다.")).toBeLessThan(html.indexOf("답을 한 번 더 점검하고 있어요"));
+});

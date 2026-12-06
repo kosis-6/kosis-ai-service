@@ -228,3 +228,37 @@ def test_add_single_values_names_every_place():
     d = Frame({Key("강남구", 2024, ""): 1.0}, kind="count", unit="명")
     mixed = IMPL["add"]([a, d], {})
     assert list(mixed.cells) == [Key("강남구", 2025, "")]  # 시점이 다르면 시점은 첫 값 그대로
+
+
+def test_scale_by_power_of_ten_moves_digits():
+    """천명당 4.9 × 0.1 = 100명당 0.49 (12/07: 종류 기본 자릿수로 0.5 가 되던 것)"""
+    a = Frame({Key("서울", 2024, ""): 4.9}, kind="ratio", unit="천명당", digits=1)
+    out = IMPL["scale"]([a], {"factor": 0.1, "unit": "100명당"})
+    assert out.digits == 2
+    (v,) = out.cells.values()
+    assert units.show(v, out.kind, out.unit, out.digits) == "100명당 0.49"
+    no_digits = Frame({Key(): 12.0}, kind="ratio", unit="%")
+    assert IMPL["scale"]([no_digits], {"factor": 0.01}).digits == 3  # 비율 기본 1 + 2
+    assert IMPL["scale"]([a], {"factor": 100}).digits == 0
+    assert IMPL["scale"]([a], {"factor": 0.5}).digits is None  # 10의 거듭제곱이 아니면 종류 규칙
+
+
+def test_per_units_go_before_the_value():
+    assert units.show(4.9, "ratio", "천명당", 1) == "천명당 4.9"
+    assert units.show(5.2, "ratio", "10,000당") == "10,000당 5.2"
+    assert units.show(19.3, "ratio", "%") == "19.3%"
+    assert units.show(1200.0, "count", "명") == "1,200명"
+
+
+def test_change_records_compared_span():
+    """증감 결과에 비교한 두 시점을 남긴다 (12/07: 5년 증감을 '전년 대비'로 씀)"""
+    a = Frame({Key("춘천시", y, ""): v for y, v in [(2021, 100.0), (2024, 90.0), (2025, 80.0)]},
+              kind="count", unit="명")  # fmt: skip
+    out = IMPL["change"]([a], {})
+    assert out.meta == {"compare": [[2021, 2025]]}
+    old = Frame({Key("춘천시", 2024, ""): 90.0}, kind="count", unit="명")
+    new = Frame({Key("춘천시", 2025, ""): 80.0}, kind="count", unit="명")
+    assert IMPL["change"]([old, new], {}).meta == {"compare": [[2024, 2025]]}
+    from app.askflow.nodes.answer import _span_text
+
+    assert _span_text([[2021, 2025]]) == " (비교한 두 시점: 2021년 → 2025년, 4년 사이)"

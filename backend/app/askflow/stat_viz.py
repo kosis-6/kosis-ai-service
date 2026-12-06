@@ -354,7 +354,7 @@ def analyses(shown: list[dict]) -> list[dict[str, Any]]:
     out = []
     for s in shown:
         m = s.get("meta")
-        if not m:
+        if not m or not m.get("test"):  # 검정 · 예측 결과만 (증감의 비교 시점 meta 는 아님)
             continue
         out.append(
             {

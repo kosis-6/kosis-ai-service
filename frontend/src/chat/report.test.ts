@@ -183,3 +183,14 @@ describe("기준선 (chart.refs: 평균 · 중앙값 등)", () => {
     expect(chartSvg(bar)).not.toContain("기준선");
   });
 });
+
+describe("단위가 값 앞에 오는 꼴 ('100명당 0.49')", () => {
+  it("보고서 기준선 줄도 단위를 값 앞에 둔다", () => {
+    const svg = chartSvg({
+      type: "bar", title: "조혼인율", unit: "천명당", category: "지역",
+      rows: [{ label: "가", value: 4.2 }, { label: "나", value: 3.1 }], refs: [{ label: "전국", value: 3.8 }],
+    });
+    expect(svg).toContain("기준선: 전국 천명당 3.8");
+    expect(svg).not.toContain("3.8천명당");
+  });
+});

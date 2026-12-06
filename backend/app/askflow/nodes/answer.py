@@ -76,8 +76,9 @@ def facts_text(state: AskState) -> str:
         cells = s.get("cells") or []
         rows = "; ".join(_cell(c) for c in cells[:MAX_ROWS])
         more = f" … 외 {len(cells) - MAX_ROWS}칸" if len(cells) > MAX_ROWS else ""
-        out.append(f"- [결과 이름 {s['from']}] {s.get('label') or s['from']}: {rows}{more}")
-    methods = [s["meta"] for s in facts.get("shown") or [] if s.get("meta")]
+        span = _span_text((s.get("meta") or {}).get("compare"))
+        out.append(f"- [결과 이름 {s['from']}] {s.get('label') or s['from']}{span}: {rows}{more}")
+    methods = [s["meta"] for s in facts.get("shown") or [] if (s.get("meta") or {}).get("test")]
     if methods:  # 검정 · 예측 (12/06 실험): 기법 · 가설 · 주의를 답에 밝히도록
         out.append("\n[통계 기법]")
         for m in methods:
@@ -139,6 +140,18 @@ def _steps(plan: dict, facts: dict) -> list[str]:
             line += f" ⚠ {done[s['id']]['missing'][:2]}"
         out.append(line)
     return out
+
+
+def _span_text(spans: list | None) -> str:
+    """증감 결과가 비교한 두 시점 — '전년 대비'인지 몇 해 사이인지 답 쓰기가 알 수 있게"""
+    if not spans:
+        return ""
+    parts = []
+    for p0, p1 in spans[:3]:
+        a, b = _when(p0), _when(p1)
+        gap = (p1 - p0) if p1 <= 9999 else None
+        parts.append(f"{a} → {b}" + (f", {gap}년 사이" if gap else ""))
+    return " (비교한 두 시점: " + " / ".join(parts) + ")"
 
 
 def _cell(c: dict) -> str:
