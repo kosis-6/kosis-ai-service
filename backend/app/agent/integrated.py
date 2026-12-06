@@ -459,6 +459,11 @@ async def handle(
         basis.choose(router.state_text(state["history"], question)),
     )
     state["context"] = _context(state, route.relation)
+    if pick.clarify and (state["context"] or {}).get("prev_tables"):
+        # 이어 묻기 · 되묻기 답 턴에 앞 턴이 표로 답했으면 기준을 되묻지 않는다 (세진 12/07:
+        # 앞 턴 표에서 찾을 수 있으면 그대로). 기준은 정하지 않고, 엔진 표 고르기가 앞 턴 표를
+        # 먼저 본다. 확신도가 문턱 근처에서 흔들려 '원주는?'이 되묻던 것 (0.44 · 0.52)
+        pick = basis.Pick(group=pick.group, trace=pick.trace | {"kept_prev_table": True})
     out, turn = await _answer(sid, question, route, pick, state, screen, start)
     state["history"].append(turn)
     return out
