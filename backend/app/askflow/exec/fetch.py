@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import itertools
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 
 from app.askflow.exec import catalog, units
@@ -99,7 +99,41 @@ def _each(spec: CellSpec, ax: dict) -> set[int]:
     return {d for d, a in ax.items() if a.is_region}
 
 
+LATEST_FALLBACK_STEPS = 3  # 최신 시점 값이 비었을 때 거슬러 올라갈 시점 수
+
+
 def fetch(spec: CellSpec, today: date | None = None) -> Fetched:
+    """칸 값을 읽는다. '최신'(latest)을 물었는데 최신 시점 값이 모두 비어 있으면
+    (아직 공표 전 '-' · 비공개 · 줄 없음) 직전 시점으로 내려가 다시 읽고 changed 에 밝힌다 (12/06).
+    사용자가 말한 시점(year · last_year 등)은 내려가지 않는다 — 그 시점이 없다는 것을 그대로 알린다."""
+    got = _fetch_once(spec, today)
+    if spec.period.get("kind") != "latest" or not got.resolved.periods or _has_value(got):
+        return got
+    first = got.resolved.periods[0]
+    have = catalog.periods(spec.table, spec.item).get(got.prd_se) or []
+    for p in sorted((x for x in have if x < first), reverse=True)[:LATEST_FALLBACK_STEPS]:
+        older = _fetch_once(replace(spec, period=_exact(p, got.resolved.grain)), today)
+        if _has_value(older):
+            older.resolved.changed = (
+                f"최신 시점 {first} 값이 아직 없어(해당 없음 · 비공개 · 미공표) 직전 시점 {p} 값"
+            )
+            older.resolved.missing = [first]
+            return older
+    return got
+
+
+def _has_value(got: Fetched) -> bool:
+    return any(v is not None for v in got.frame.cells.values())
+
+
+def _exact(p: int, grain: str) -> dict:
+    """시점 하나를 정확히 가리키는 꼴 (연간 2024 · 월별 202410)"""
+    if grain == "month":
+        return {"kind": "month", "year": p // 100, "month": p % 100}
+    return {"kind": "year", "year": p}
+
+
+def _fetch_once(spec: CellSpec, today: date | None = None) -> Fetched:
     if errors := check(spec):
         raise FetchError("; ".join(errors))
     today = today or date.today()
