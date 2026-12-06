@@ -29,6 +29,7 @@ from typing import Any
 
 from app.services.josa import josa, ro
 
+# 개수 단위: 합 · 비중을 말할 수 있다. 돈(원)은 평균일 수 있어 넣지 않는다
 COUNT_UNITS = (
     "명",
     "가구",
@@ -39,9 +40,6 @@ COUNT_UNITS = (
     "호",
     "천명",
     "천가구",
-    "원",
-    "백만원",
-    "억원",
 )
 TOTAL_ITEMS = ("계", "합계", "전체", "총계", "소계", "총")
 NATIONAL = ("전국",)
@@ -65,7 +63,9 @@ SCORE = {
     "change": 2,
     "cagr": 1,
     "biggest_step": 1,
+    "value": 0,
 }
+MAX_VALUE_CANDIDATES = 12
 
 
 # ---------------------------------------------------------------- 칸 모으기
@@ -104,8 +104,9 @@ def facts_of(lookups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for lk in lookups:
         for r in lk.get("results") or []:
             cells = r.get("cells") or []
+            has_keys = any("region" in c or "period" in c for c in cells)
             regions = {str(c.get("region")) for c in cells if c.get("region")}
-            if not regions:
+            if not has_keys:  # 대화 계층에 보여 준 모양(ref · where · text)만 있을 때
                 regions = {(c.get("where") or "").split()[0] for c in cells if c.get("where")}
             name = indicator_name(r.get("label") or "", regions)
             for i, c in enumerate(cells, 1):
@@ -115,11 +116,12 @@ def facts_of(lookups: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if value is None:
                     continue
                 where = (c.get("where") or "").split()
-                region = c.get("region") or (where[0] if where else None)
-                period = c.get("period") or next((w for w in where if YEAR.search(w)), None)
-                item = c.get("label")
-                if item is None and len(where) > 2:
-                    item = " ".join(where[2:])
+                if has_keys:  # 엔진 칸: 빈 지역("")은 지역 축이 없는 표 · 지역을 합친 결과
+                    region, period, item = c.get("region"), c.get("period"), c.get("label")
+                else:
+                    region = where[0] if where else None
+                    period = next((w for w in where if YEAR.search(w)), None)
+                    item = " ".join(where[2:]) if len(where) > 2 else None
                 out.append(
                     {
                         "ref": c.get("ref") or f"{lk.get('id')}#{i}",
@@ -132,6 +134,9 @@ def facts_of(lookups: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         "value": float(value),
                         "text": c.get("text"),
                         "sources": lk.get("sources") or [],
+                        # 결과의 칸이 일부만 담겼다 (엔진이 MAX_CELLS_SHOWN 개만 보여 줌):
+                        # 순위의 '가장 낮은 곳' · 전국보다 높은 곳의 수는 말할 수 없다
+                        "partial": bool(r.get("more")),
                     }
                 )
     return out
@@ -390,8 +395,11 @@ def _section_insights(cells: list[dict]) -> list[dict]:
     if cells[0].get("item") and cells[0]["item"] not in TOTAL_ITEMS:
         name += f"({cells[0]['item']})"
     head = f"{when} {name}" if when else name
+    partial = any(c.get("partial") for c in cells)
     nat = [c for c in cells if c["region"] in NATIONAL]
     local = [c for c in cells if c["region"] not in NATIONAL]
+    if partial and len(local) > 3:
+        nat = []  # 일부 칸만으로 '전국보다 높은 곳 N곳'을 세지 않는다
     if nat and len(local) > 3 and nat[0]["value"] and not count:
         base = nat[0]
         above = sorted((c for c in local if c["value"] > base["value"]), key=lambda c: -c["value"])
@@ -448,7 +456,7 @@ def _section_insights(cells: list[dict]) -> list[dict]:
             )
             text = text.replace("습니다(", "습니다 (")
             out.append({"kind": "gap", "statement": text, "refs": [hi["ref"], lo["ref"]]})
-    elif len(local) >= 3:
+    elif len(local) >= 3 and not partial:
         ranked = sorted(local, key=lambda c: -c["value"])
         hi, lo = ranked[0], ranked[-1]
         word = ("가장 많은", "가장 적은") if count else ("가장 높은", "가장 낮은")
@@ -501,6 +509,8 @@ def _cross_insights(series: dict[tuple, list[dict]]) -> list[dict]:
         ch = _change(rows)
         if ch["rate"] is None and not _is_pct(unit):
             continue
+        if item and item not in TOTAL_ITEMS:
+            name = f"{name}({item})"
         changes.append({"name": name, "unit": unit, "region": region, "item": item,
                         "span": (rows[0]["period"], rows[-1]["period"]), **ch})  # fmt: skip
     out = []
@@ -572,6 +582,13 @@ def _cross_insights(series: dict[tuple, list[dict]]) -> list[dict]:
     return out
 
 
+def _value_insight(f: dict) -> dict:
+    when = _period_word(f.get("period"))
+    text = f.get("text") or fmt(f["value"], f["unit"])
+    subj = " ".join(x for x in (when, _subject(f)) if x)
+    return {"kind": "value", "statement": f"{josa(subj, '은는')} {text}입니다.", "refs": [f["ref"]]}
+
+
 def candidates(facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """인사이트 후보. 점수(score) 높은 순, id 는 i1, i2 …"""
     series = _series(facts)
@@ -582,6 +599,8 @@ def candidates(facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
         found += _section_insights(cells)
     found += _share_insights(facts)
     found += _cross_insights(series)
+    if not found:  # 비교할 것이 없는 답(값 하나 · 서로 다른 지표 하나씩): 값 소개만
+        found = [_value_insight(f) for f in facts[:MAX_VALUE_CANDIDATES]]
     seen, out = set(), []
     for c in sorted(found, key=lambda c: -SCORE.get(c["kind"], 0)):
         if c["statement"] in seen:

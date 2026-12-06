@@ -50,33 +50,81 @@ LIMITS = [
 ]
 
 
-def _texts(out: dict) -> list[str]:
-    w = out.get("wrapup") or {}
-    lines = [out.get("topic") or "", out.get("intro") or ""]
-    lines += [p.get("why") or "" for p in out.get("picked") or []]
+def _lines(x: object) -> list[dict]:
+    """정리 문장 목록 모양 맞추기: [{text, refs}] (문자열 하나 · 잘못된 칸은 버린다)"""
+    out = []
+    for item in x if isinstance(x, list) else []:
+        if isinstance(item, str):
+            item = {"text": item, "refs": []}
+        if isinstance(item, dict) and isinstance(item.get("text"), str):
+            refs = item.get("refs")
+            refs = [r for r in refs if isinstance(r, str)] if isinstance(refs, list) else []
+            out.append({"text": item["text"], "refs": refs})
+    return out
+
+
+def shape(got: object) -> dict:
+    """LLM 출력 모양 맞추기 (Sonnet 은 스키마가 강제되지 않는다). 빠진 칸은 빈 값으로"""
+    got = got if isinstance(got, dict) else {}
+    picked = []
+    for p in got.get("picked") if isinstance(got.get("picked"), list) else []:
+        if isinstance(p, str):
+            p = {"id": p, "why": ""}
+        if isinstance(p, dict) and isinstance(p.get("id"), str):
+            picked.append({"id": p["id"], "why": str(p.get("why") or "")})
+    w = got.get("wrapup") if isinstance(got.get("wrapup"), dict) else {}
+    missing = w.get("missing") if isinstance(w.get("missing"), list) else []
+    return {
+        "topic": str(got.get("topic") or ""),
+        "topic_kind": "claim" if got.get("topic_kind") == "claim" else "question",
+        "intro": str(got.get("intro") or ""),
+        "picked": picked,
+        "wrapup": {
+            "summary": _lines(w.get("summary")),
+            "supports": _lines(w.get("supports")),
+            "against": _lines(w.get("against")),
+            "missing": [str(m) for m in missing if isinstance(m, (str, int, float))],
+        },
+    }
+
+
+def _texts(out: dict, topic_given: bool) -> list[str]:
+    w = out["wrapup"]
+    # 사용자가 준 주제는 검사하지 않는다 (그 말 그대로 싣는다: '필요' · '영향'이 들어 있을 수 있다)
+    lines = ([] if topic_given else [out["topic"]]) + [out["intro"]]
+    lines += [p["why"] for p in out["picked"]]
     for key in ("summary", "supports", "against"):
-        lines += [x.get("text") or "" for x in w.get(key) or []]
-    return lines + [str(m) for m in w.get("missing") or []]
+        lines += [x["text"] for x in w[key]]
+    return lines + w["missing"]
 
 
-def check(out: dict, cands: dict[str, dict], allowed: str) -> list[str]:
-    """LLM 출력의 문제 (없으면 빈 목록). allowed: 숫자를 써도 되는 글 (주제 · 질문)"""
+def check(out: dict, cands: dict[str, dict], allowed: str, topic_given: bool = False) -> list[str]:
+    """LLM 출력(shape 를 거친 것)의 문제 (없으면 빈 목록)
+
+    allowed: 숫자를 써도 되는 글 (주제 · 질문)
+    """
     problems = []
-    picked = [p.get("id") for p in out.get("picked") or []]
+    picked = [p["id"] for p in out["picked"]]
     if not picked:
         problems.append("picked 가 비었습니다. 후보에서 3~6개를 고르세요.")
+    if len(picked) > PICK_MAX:
+        problems.append(f"picked 를 {len(picked)}개 골랐습니다. {PICK_MAX}개까지만 고르세요.")
+    if dup := sorted({i for i in picked if picked.count(i) > 1}):
+        problems.append(f"picked 에 같은 id {dup} 가 두 번 있습니다.")
     if bad := [i for i in picked if i not in cands]:
         problems.append(f"candidates 에 없는 id {bad} 를 골랐습니다.")
-    w = out.get("wrapup") or {}
+    if not topic_given and not out["topic"].strip():
+        problems.append("topic 이 비었습니다.")
+    w = out["wrapup"]
     for key in ("summary", "supports", "against"):
-        for x in w.get(key) or []:
-            if stray := [r for r in x.get("refs") or [] if r not in picked]:
+        for x in w[key]:
+            if stray := [r for r in x["refs"] if r not in picked]:
                 problems.append(f"{key} 의 refs {stray} 는 picked 에 없습니다.")
-    if out.get("topic_kind") != "claim" and (w.get("supports") or w.get("against")):
+    if out["topic_kind"] != "claim" and (w["supports"] or w["against"]):
         problems.append("topic_kind 가 question 이면 supports · against 는 빈 목록입니다.")
-    for text in _texts(out):
-        nums = [n for n in NUMBER.findall(text) if n not in allowed]
-        if nums:
+    ok_numbers = set(NUMBER.findall(allowed))  # 주제 · 질문에 있는 숫자 그대로만 (부분 일치 아님)
+    for text in _texts(out, topic_given):
+        if nums := [n for n in NUMBER.findall(text) if n not in ok_numbers]:
             problems.append(
                 f"숫자 {nums} 를 썼습니다 ('{text[:40]}'). 숫자는 후보 문장에만 있습니다."
             )
@@ -141,7 +189,7 @@ async def write(
     facts = insights.facts_of(lookups)
     all_cands = insights.candidates(facts)
     if not all_cands:
-        raise ValueError("비교할 수 있는 결과가 없어 인사이트를 만들지 못했습니다")
+        raise ValueError("담긴 답에서 수치를 찾지 못해 보고서를 만들지 못했습니다")
     shown = all_cands[:MAX_CANDIDATES]
     by_id = {c["id"]: c for c in shown}
     allowed = " ".join([topic or "", *questions])
@@ -164,7 +212,8 @@ async def write(
             logger.warning("인사이트 보고서 LLM 실패: %s", e)
             warnings.append("자동 정리를 만들지 못해 계산된 비교 결과를 점수 순으로 실었습니다.")
             break
-        problems = check(got, by_id, allowed)
+        got = shape(got)
+        problems = check(got, by_id, allowed, topic_given=bool(topic))
         if not problems:
             out = got
             break
@@ -184,9 +233,9 @@ async def write(
         out, how = _fallback(topic, shown), "fallback"
     if topic:  # 사용자가 말한 주제는 그대로
         out["topic"] = topic
-    picked = [p for p in out["picked"] if p.get("id") in by_id][:PICK_MAX]
-    w = out.get("wrapup") or {}
-    claim = out.get("topic_kind") == "claim"
+    picked = list({p["id"]: p for p in out["picked"] if p["id"] in by_id}.values())[:PICK_MAX]
+    w = out["wrapup"]
+    claim = out["topic_kind"] == "claim"
     sources = list(dict.fromkeys(s for lk in lookups for s in lk.get("sources") or []))
     return {
         "kind": "insight",

@@ -73,3 +73,45 @@ def test_check_rejects_numbers_and_banned_words():
     assert any("12,000" in p for p in problems)
     assert any("때문" in p for p in problems)
     assert any("i9" in p for p in problems)
+
+
+def _out(**over):
+    base = {
+        "topic": "t",
+        "topic_kind": "question",
+        "intro": "",
+        "picked": [{"id": "i1", "why": ""}],
+        "wrapup": {"summary": [], "supports": [], "against": [], "missing": []},
+    }
+    return insight_report.shape(base | over)
+
+
+def test_user_topic_with_banned_word_is_not_checked():
+    out = _out(topic="카페 창업이 필요한지 판단의 근거")
+    assert insight_report.check(out, {"i1": {}}, "", topic_given=True) == []
+    assert insight_report.check(out, {"i1": {}}, "", topic_given=False)
+
+
+def test_malformed_llm_output_is_shaped_not_crashing():
+    out = insight_report.shape({"picked": ["i1", "i1", 3], "wrapup": "x"})
+    assert out["picked"] == [{"id": "i1", "why": ""}, {"id": "i1", "why": ""}]
+    problems = insight_report.check(out, {"i1": {}}, "")
+    assert any("두 번" in p for p in problems) and any("topic" in p for p in problems)
+
+
+def test_numbers_match_whole_not_substring():
+    out = _out(intro="서울이 3배 많습니다.")
+    assert insight_report.check(out, {"i1": {}}, "2023년 서울 인구")
+    assert (
+        insight_report.check(_out(intro="2023년 기준입니다."), {"i1": {}}, "2023년 서울 인구") == []
+    )
+
+
+def test_report_text_for_insight_content():
+    from app.services import ask_session
+
+    text = ask_session.report_text(
+        {"kind": "insight", "topic": "주제", "insights": [{"statement": "A가 늘었습니다."}],
+         "wrapup": {"summary": [{"text": "정리 문장", "refs": []}]}, "limits": ["한계"]}
+    )  # fmt: skip
+    assert text.startswith("주제") and "1. A가 늘었습니다." in text and "- 정리 문장" in text

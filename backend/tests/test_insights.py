@@ -162,3 +162,68 @@ def test_unitless_count_name_reads_as_count():
         ]
     )
     assert "줄었습니다" in kinds["change"]["statement"]
+
+
+def test_single_value_answer_still_gets_a_value_candidate():
+    kinds, cands = _kinds(
+        [_lk("S1", "서울특별시 총인구", "명", [("서울특별시", "2023", "계", 9386034)])]
+    )
+    assert [c["kind"] for c in cands] == ["value"]
+    assert cands[0]["statement"] == "2023년 서울특별시 총인구는 9,386,034명입니다."
+
+
+def test_empty_region_is_no_region_not_the_period():
+    """지역 축이 없는 표: 엔진은 region='' · where='2021 계'.
+    where 첫 말(연도)을 지역으로 쓰지 않는다"""
+    lk = {
+        "id": "S1",
+        "results": [
+            {
+                "label": "합계출산율",
+                "unit": "명",
+                "cells": [
+                    {"ref": f"S1#{i}", "where": f"{p} 계", "text": f"{v}명", "value": v,
+                     "period": p, "region": "", "label": "계"}
+                    for i, (p, v) in enumerate([("2021", 0.81), ("2022", 0.78), ("2023", 0.72)], 1)
+                ],
+            }
+        ],
+    }  # fmt: skip
+    kinds, _ = _kinds([lk])
+    assert kinds["change"]["statement"].startswith("합계출산율은 2021년 0.81명에서 2023년 0.72명")
+
+
+def test_partial_section_has_no_lowest_rank():
+    """엔진이 칸 일부만 보여 준 결과(more>0): '가장 적은 곳'을 말하지 않는다"""
+    lk = _lk("S1", "시군구 인구", "명", [(f"지역{i}", "2024", "계", 1000 - i) for i in range(24)])
+    lk["results"][0]["more"] = 200
+    _, cands = _kinds([lk])
+    assert not [c for c in cands if c["kind"] == "rank"]
+
+
+def test_item_named_in_cross_series():
+    _, cands = _kinds(
+        [
+            _lk("S1", "인구", "명", [("서울", "2020", "남자", 100), ("서울", "2024", "남자", 120)]),
+            _lk("S2", "출생아 수", "명", [("서울", "2020", "계", 100), ("서울", "2024", "계", 80)]),
+        ]
+    )
+    d = next(c for c in cands if c["kind"] == "divergence")
+    assert "인구(남자) +20.0%" in d["statement"]
+
+
+def test_money_average_is_not_shared_out_of_total():
+    _, cands = _kinds(
+        [
+            _lk(
+                "S1",
+                "월평균 임금",
+                "원",
+                [
+                    ("전국", "2024", it, v)
+                    for it, v in [("계", 3000000), ("남자", 3600000), ("여자", 2400000)]
+                ],
+            )
+        ]  # fmt: skip
+    )
+    assert not [c for c in cands if c["kind"] == "share"]

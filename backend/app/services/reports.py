@@ -49,6 +49,7 @@ CHANGED = "changed"
 EMPTY = "empty"
 OTHER_TALK = "other_conversation"
 NOT_SHORTER = "not_shorter"
+INSIGHT_NOT_SHORTER = "인사이트 보고서는 계산된 문장을 그대로 실어서 줄이지 않고 그대로 두었어요."
 ALREADY_SHORT = "핵심 수치를 유지하면서 더 줄이기 어려워 기존 보고서를 그대로 두었어요."
 NO_FIGURE = "검증된 수치로 답한 결과만 보고서에 담을 수 있습니다."
 # 담지 못하는 이유를 사용자에게 그대로 알린다 (figure.why_not). 에이전트도 이 문구로 안내한다
@@ -433,16 +434,25 @@ async def generate(
         raise ReportError(CHANGED, "축약은 생성된 보고서에서 할 수 있습니다.")
     if not report["items"]:
         raise ReportError(EMPTY, "보고서에 담긴 결과가 없습니다.")
+    insight = all((i["snapshot"] or {}).get("report_data") for i in report["items"])
+    if insight and shorten:  # 인사이트 보고서는 코드가 쓴 문장 그대로 싣는다 (줄이기 없음)
+        raise ReportError(NOT_SHORTER, INSIGHT_NOT_SHORTER)
     seen = [(i["turn_id"], i["sort_order"]) for i in report["items"]]
     stamp = report["updated_at"]
     try:
         options = {"compact": True} if shorten else {}
-        if all((i["snapshot"] or {}).get("report_data") for i in report["items"]):
+        if insight:
             content = await _insight_content(report)  # 통합판 답만 담긴 보고서
         else:
             content = await report_writer.write(
                 report["title"], report["purpose"], report["items"], style, **options
             )
+            if mixed := sum(1 for i in report["items"] if (i["snapshot"] or {}).get("report_data")):
+                # 통합판 답은 이 형식(figure)에 담기지 않는다: 말없이 빠지지 않게 알린다
+                content.setdefault("warnings", []).append(
+                    f"새 방식(통합판)으로 답한 결과 {mixed}개는 이 보고서 형식에 담지 못했습니다."
+                    " 그 답들만 골라 따로 만들면 인사이트 보고서로 만들어집니다."
+                )
         status = "ready"
     except ValueError as e:
         content, status = {"error": str(e)}, "failed"
