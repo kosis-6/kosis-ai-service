@@ -3,6 +3,7 @@ import type { Analysis, Applied, AskResponse, ChartView, Parsed, Recommendation,
 import { askReflect } from "./api";
 import { Icon } from "../components/Icon";
 import { safeUrl, splitLinks } from "./format";
+import { Markdown } from "./Markdown";
 import { Reply, TopCard, type Send } from "./Reply";
 import { getReport, type Report } from "./reports";
 
@@ -102,12 +103,23 @@ function Marked({ text }: { text: string }) {
 
 /** 본문 아래에 ※ 안내를 구분선 · 작은 글자로 따로 둔다. structured: 답 말풍선의 본문을
  *  핵심 문장 + 들여쓴 목록 + 수치 강조로 그린다 (답 글 자체는 그대로 · 보고서 · 판정도 같은 글을 쓴다) */
-function AnswerText({ text, structured = false }: { text: string; structured?: boolean }) {
+function AnswerText({
+  text,
+  structured = false,
+  markdown = false,
+}: {
+  text: string;
+  structured?: boolean;
+  /** 통합판: 답 쓰기가 쓴 마크다운(표 · 목록 · 굵게)을 그대로 그린다 */
+  markdown?: boolean;
+}) {
   const { body, notes } = splitNotes(text);
-  const parts = structured && body ? answerParts(body) : null;
+  const parts = structured && body && !markdown ? answerParts(body) : null;
   return (
     <>
-      {parts ? (
+      {markdown ? (
+        body && <Markdown text={body} render={(s) => <Marked text={s} />} />
+      ) : parts ? (
         <>
           {parts.preface.map((p, i) => (
             <p key={i} className="answer-preface">
@@ -362,7 +374,7 @@ export function Answer(allProps: Props) {
         {notice}
         <Reply
           data={search}
-          fullAnswer={Boolean(data.talk_summary && search.clarify)}
+          fullAnswer={Boolean(data.talk_summary && search.clarify) || Boolean(data.full_answer)}
           busy={busy}
           onSend={onSend}
           onOthers={onOthers}
@@ -380,7 +392,7 @@ export function Answer(allProps: Props) {
         {notice}
         {reflected}
         <div className="bubble">
-          <AnswerText text={data.answer} />
+          <AnswerText text={data.answer} markdown={Boolean(data.full_answer)} />
         </div>
         {reportButton}
         {/* 답하지 못했어도 고른 표 · 후보는 안내한다 (새 흐름, 세진 12/05 "표 안내는 항상") */}
@@ -414,7 +426,9 @@ export function Answer(allProps: Props) {
     );
   }
 
-  const { lead, detail } = data.talk_summary ? { lead: data.answer, detail: "" } : splitAnswer(data.answer);
+  const whole = Boolean(data.talk_summary) || Boolean(data.full_answer);
+  const { lead, detail } = whole ? { lead: data.answer, detail: "" } : splitAnswer(data.answer);
+  const drawn = data.charts?.length ? data.charts : data.chart ? [data.chart] : [];
   const cards = tables?.recommendations ?? [];
   const carded = new Set(cards.map((c) => c.tbl_id));
   const sources = data.sources.filter((s) => !s.tbl_id || !carded.has(s.tbl_id));
@@ -423,16 +437,16 @@ export function Answer(allProps: Props) {
       {notice}
       {reflected}
       <div className="bubble">
-        <AnswerText text={lead} structured />
+        <AnswerText text={lead} structured markdown={Boolean(data.full_answer)} />
       </div>
       <Conditions applied={data.applied ?? []} />
       {reportButton}
       <ReportOffer data={data} busy={busy} onReport={onReport} onSend={onSend} />
-      {data.chart && (
-        <Suspense fallback={<div className="chart-card chart-loading">차트를 그리고 있어요</div>}>
-          <ChartCard chart={data.chart} onViewChange={onChartViewChange} />
+      {drawn.map((chart, i) => (
+        <Suspense key={i} fallback={<div className="chart-card chart-loading">차트를 그리고 있어요</div>}>
+          <ChartCard chart={chart} onViewChange={i === 0 ? onChartViewChange : undefined} />
         </Suspense>
-      )}
+      ))}
       {(data.analysis?.length ?? 0) > 0 && <AnalysisCards items={data.analysis!} />}
       {detail && data.request_type !== "chart" && data.request_type !== "summary" && (
         <details className="answer-detail" open={!data.chart || data.request_type === "detail"}>

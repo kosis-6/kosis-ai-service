@@ -29,7 +29,14 @@ async def ask(body: AskRequest, user: OptionalUser) -> AskResponse:
     except progress.ProgressInUse as e:
         raise HTTPException(status_code=409, detail="이미 진행 중인 요청 ID입니다.") from e
     try:
-        if get_settings().ask_flow == "askflow":
+        if get_settings().ask_flow == "integrated":
+            # 통합 실험판 (대화 계층 + askflow 엔진). 화면 모양 · 대화 저장은 integrated_screen
+            from app.agent import integrated_screen
+
+            res = await integrated_screen.handle(
+                body.session_id, question, user.id if user else None
+            )
+        elif get_settings().ask_flow == "askflow":
             # 새 흐름 (재설계 그래프). 선택지 버튼 값은 말로 함께 오므로 selections 는 쓰지 않는다
             res = await askflow_legacy.handle(body.session_id, question, user.id if user else None)
         else:

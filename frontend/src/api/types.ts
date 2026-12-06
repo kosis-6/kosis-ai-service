@@ -16,6 +16,9 @@ export type AskResponse = Omit<Schemas["AskResponse"], "tables"> & {
   figures?: { label?: string }[] | null;
   /** 보고서 에이전트(request_type report)가 바꾼 뒤의 보고서 (/reports/{id} 응답과 같은 모양) */
   report?: Record<string, unknown> | null;
+  /** 통합 실험: 차트가 여럿일 때 전부, 답을 나누지 않고 모두 보여 줄지 */
+  charts?: Schemas["Chart"][] | null;
+  full_answer?: boolean;
   /** 새 흐름 자기 점검이 답을 고쳤을 때 (askflow ASKFLOW_REFLECT) */
   reflection?: Reflection | null;
   /** 새 흐름 자기 점검이 뒤에서 도는 번호 — GET /ask/reflect/{id} 로 결과를 읽는다 */

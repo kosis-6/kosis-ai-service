@@ -39,7 +39,7 @@ from app.agent import chart_tool, regions, router
 from app.agent import combine as combine_tool
 from app.askflow import engine, follow, llm
 from app.prompts import integrated as prompt
-from app.services import llm_json
+from app.services import llm_json, progress
 
 logger = logging.getLogger(__name__)
 
@@ -431,11 +431,14 @@ def _writer_input(
 
 
 async def handle(
-    session_id: str | None, question: str, user_id: int | None = None
+    session_id: str | None, question: str, user_id: int | None = None, screen: bool = False
 ) -> dict[str, Any]:
+    """screen: 화면(/ask)용. 출처를 답 글에 붙이지 않고(화면이 출처 목록으로 그림)
+    엔진 상태(engine_states)를 함께 돌려준다 — integrated_screen 이 표 카드 · 조건 칩을 만든다"""
     start = time.perf_counter()
     sid, state = _session(session_id)
     state["drawn"] = []
+    progress.now("질문 이해")
     route = await router.choose(question, state["history"])
     evidence: dict[str, Any] = {}
     observations: list[dict[str, Any]] = []
@@ -445,6 +448,7 @@ async def handle(
     tables_seen: list[dict[str, Any]] = []
     state["context"] = _context(state, route.relation)
     if route.route == "numeric":
+        progress.now("통계 조회·계산")
         done, observations, engine_states, steps = await _lookup(question, route.relation, state)
         evidence["asked"] = [
             {"id": o["id"], "input": o.get("input"), "restated": o.get("restated")}
@@ -468,10 +472,12 @@ async def handle(
             "(이 서비스의 지표 사전에서 찾지 못함)"
         ]
     elif route.route == "tables":
+        progress.now("통계표 찾기")
         st = await engine.find_tables(question)
         engine_states["T"] = st
         evidence["tables"] = await engine.table_list(st) or ["(맞는 표를 찾지 못함)"]
 
+    progress.now("답변 정리")
     user = _writer_input(question, route, state, evidence)
     answer, writer_model = await _write(user)
     allowed = " ".join([user])
@@ -502,7 +508,7 @@ async def handle(
             for s in o.get("sources") or []
         )
     )
-    if sources and not asked:
+    if sources and not asked and not screen:
         answer = answer.rstrip() + "\n\n" + "\n".join(f"출처: {s}" for s in sources)
     lookups = [o for o in observations if o.get("tool") == "query_statistics"]
     state["history"].append(
@@ -526,10 +532,11 @@ async def handle(
             ],
         }
     )
-    return {
+    out = {
         "session_id": sid,
         "question": question,
         "route": route.route,
+        "relation": route.relation,
         "status": "clarify"
         if asked
         else "chart"
@@ -558,6 +565,10 @@ async def handle(
             "agent_ms": round((time.perf_counter() - start) * 1000),
         },
     }
+    if screen:
+        out["engine_states"] = engine_states
+        out["ask"] = evidence.get("ask")
+    return out
 
 
 def _status(route: str, lookups: list[dict[str, Any]]) -> str:
