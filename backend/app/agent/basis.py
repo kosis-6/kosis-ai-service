@@ -35,11 +35,18 @@ MIN_CONFIDENCE = float(os.environ.get("BASIS_MIN_CONFIDENCE", "0.5"))
 NONE = "none"
 UNCLEAR = "unclear"
 
+# 12/06 세진: '혼인 건수' · '출생아 수' · '사망자 수'가 율 묶음으로 가서 되묻거나 율로 고정됨 →
+# 묶음은 설명에 적힌 그 양일 때만, 같은 주제의 다른 양이면 none (율 묶음 desc 에 '건수 아님').
+# 기준 보기에 '다른 양(other)'을 더하는 것도 시험했으나 맞는 기준의 확신도를 떨어뜨려
+# (세대 0.88→0.57, 외국인 비율 0.92→0.55) 되묻기가 늘어 뺐다 — 묶음 단계에서 걸러지면 충분
 GROUP_Q = (
     "A Korean population-statistics chatbot. Some statistics are counted in several different "
     "ways, so the same words can mean different numbers. Does the new message ask for a value of "
     "one of these statistics? Choose the one it asks about. Choose none if it asks about none of "
-    "them (other statistics, greetings, or a question that is not about a value)."
+    "them (other statistics, greetings, or a question that is not about a value). "
+    "Each statistic is exactly the quantity its description says: if the message asks for a "
+    "different quantity on the same topic (for example the plain number of events or people "
+    "when the statistic is a rate), choose none."
 )
 OPTION_Q = (
     "The new message asks about '{name}'. Which way of counting does the user mean? "

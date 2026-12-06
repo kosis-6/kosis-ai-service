@@ -1,4 +1,4 @@
-"""이어 묻기 턴에 앞 턴이 표로 답했으면 기준 묶음이 되묻지 않는다 (세진 12/07)"""
+"""기준 묶음이 정하지 못해도 엔진보다 먼저 되묻지 않는다 (세진 12/07)"""
 
 import asyncio
 
@@ -51,10 +51,14 @@ def test_followup_with_previous_table_does_not_ask(run):
     assert pick.trace["kept_prev_table"] is True
 
 
-def test_new_question_still_asks(run):
-    assert run([ANSWERED_TURN], "new").clarify
+def test_new_question_does_not_ask_before_engine(run):
+    """12/07: 새 질문도 기준을 못 정했다고 엔진보다 먼저 되묻지 않는다"""
+    pick = run([ANSWERED_TURN], "new")
+    assert not pick.clarify and pick.fixed_text() is None
+    assert pick.trace["deferred_clarify"] is True and pick.trace["kept_prev_table"] is False
 
 
-def test_followup_without_answered_table_still_asks(run):
+def test_followup_without_answered_table_does_not_ask_either(run):
     turn = {**ANSWERED_TURN, "evidence": [{**ANSWERED_TURN["evidence"][0], "status": "failed"}]}
-    assert run([turn], "followup").clarify
+    pick = run([turn], "followup")
+    assert not pick.clarify and pick.trace["kept_prev_table"] is False

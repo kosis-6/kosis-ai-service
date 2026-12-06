@@ -170,9 +170,25 @@ async def _call_claude(system: str, user: str, schema: dict, effort: str, max_to
     r = await client.messages.create(
         model=model,
         max_tokens=max(max_tokens, 16000),
-        system=system + CLAUDE_JSON_RULE + json.dumps(schema, ensure_ascii=False),
+        # 지시문 · 스키마는 부를 때마다 같다 → 캐시 (12/06 세진: 크레딧). 5분 안에 다시 읽으면
+        # 그 부분은 입력값의 약 1/20 로 계산된다. 바뀌는 근거는 user 에만 둔다
+        system=[
+            {
+                "type": "text",
+                "text": system + CLAUDE_JSON_RULE + json.dumps(schema, ensure_ascii=False),
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
         output_config={"effort": "low" if effort in ("off", "low") else effort},
         messages=[{"role": "user", "content": user}],
+    )
+    u = r.usage
+    logger.info(
+        "Claude 토큰: 입력 %s · 캐시 읽음 %s · 캐시 씀 %s · 출력 %s",
+        u.input_tokens,
+        getattr(u, "cache_read_input_tokens", None),
+        getattr(u, "cache_creation_input_tokens", None),
+        u.output_tokens,
     )
     if r.stop_reason in ("max_tokens", "refusal"):
         raise LLMBadOutput(f"Claude 출력 멈춤: {r.stop_reason}")

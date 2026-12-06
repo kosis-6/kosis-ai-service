@@ -84,6 +84,14 @@ OPS: dict[str, Op] = {
         note="연평균 증감률, 지수는 실제 기간",
     ),
     "cumulative": Op((1, 1), ADDITIVE, shape="series", note="누적 합"),
+    "yoy_change": Op(
+        (1, 1),
+        optional=("pct",),
+        shape="series",
+        note="해마다 직전 시점 대비 증감을 시점마다 줄로 (첫 시점은 빠짐). pct=true 면 증감률(%)."
+        " '연도별 전년 대비 증감'을 다른 값과 짝짓거나 검정할 때"
+        " — change 는 처음 → 끝 값 하나만 낸다",
+    ),
     "index": Op((1, 1), required=("base",), result="index", shape="series", note="기준 시점=100"),
     # 묶어 세기
     "sum": Op((1, 1), ADDITIVE, optional=("over",), note="합 (비율 · 지수 · 평균은 안 됨)"),
@@ -164,6 +172,15 @@ STATS_OPS: dict[str, Op] = {
         shape="series",
         note="추세 검정: 시점에 따라 유의하게 늘거나 주는가 (선형 t 검정 · 맨-켄달, 시점 5개 이상)",
     ),
+    "slope_compare": Op(
+        (2, 2),
+        optional=("names", "alpha"),
+        result="number",
+        shape="series",
+        note="변화 속도 비교: 두 값(같은 지역의 시점 줄)의 연간 변화 크기(기울기)가 다른가"
+        " — 예: 출생아 감소 속도와 사망자 증가 속도 중 어느 쪽이 큰가. names=[값 이름 둘],"
+        " 같은 시점 5개 이상",
+    ),
     "group_test": Op(
         (2, 6),
         optional=("paired", "names", "alpha"),
@@ -176,7 +193,17 @@ STATS_OPS: dict[str, Op] = {
         (1, 1),
         optional=("alpha",),
         result="number",
-        note="정규성 검정: 지역 · 항목 값들이 정규분포인가 (샤피로-윌크, 왜도 · 첨도)",
+        note="정규성 검정: 여러 지역 · 항목의 값들(구별 인구 25개 등)이 정규분포인가"
+        " (샤피로-윌크, 왜도 · 첨도)",
+    ),
+    "distribution_fit": Op(
+        (1, 1),
+        frozenset({"count"}),
+        optional=("alpha",),
+        result="number",
+        note="분포 모양 검정(건수만): 순서 있는 구간별 건수(나이 1세 · 5세 구간별 인구 등,"
+        " 계 제외)의 분포가 정규분포 모양(종 모양)인가 — 건수로 가중한 평균 · 표준편차,"
+        " 겹침 비율, 카이제곱 적합도",
     ),
     "correlation_test": Op(
         (2, 2),

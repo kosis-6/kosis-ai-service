@@ -227,3 +227,17 @@ def test_money_average_is_not_shared_out_of_total():
         ]  # fmt: skip
     )
     assert not [c for c in cands if c["kind"] == "share"]
+
+
+def test_forecast_and_test_results_are_not_facts():
+    """예측값 · 검정 p값은 관측값이 아니라 인사이트 재료에서 뺀다 (12/07)"""
+    from app.services import insights
+
+    observed = {"label": "혼인 건수", "unit": "건",
+                "cells": [{"ref": "S1#1", "where": "2025", "text": "240,326건", "value": 240326.0,
+                           "period": 2025, "region": "", "label": ""}]}  # fmt: skip
+    later = {**observed["cells"][0], "ref": "S1#2", "period": 2030, "value": 173052.0}
+    method = {"kind": "forecast"}
+    forecast = {**observed, "label": "혼인 건수 예측", "method": method, "cells": [later]}
+    facts = insights.facts_of([{"id": "S1", "results": [observed, forecast]}])
+    assert [f["period"] for f in facts] == ["2025"]

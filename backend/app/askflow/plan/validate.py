@@ -109,6 +109,7 @@ def validate(
         errs += _step_year_errors(s, i, asked, today)
         errs += _same_period_errors(s, i, values)
         errs += _reduce_period_errors(s, i, values)
+        errs += _single_into_test_errors(s, i, made_by)
         errors += errs
         if isinstance(s, dict) and isinstance(s.get("id"), str):
             if s["id"] in kinds:
@@ -208,6 +209,29 @@ def _reduce_period_errors(s: Any, i: int, values: list) -> list[str]:
         " 시점까지 하나로 합쳐짐"
         " — 연령 · 분류를 더하는 것이면 칸 고르기가 이미 더해 읽으므로 이 단계를 빼고,"
         " 지역 · 분류끼리 묶을 거면 over 를, 기간 합계를 원하면 over: 'period' 를 적을 것"
+    ]
+
+
+# 값 여러 개(시점 줄 · 지역 묶음)를 받아야 하는 검정 · 예측 연산 (12/07)
+MANY_POINT_OPS = (
+    "trend_test", "slope_compare", "group_test", "normality", "distribution_fit",
+    "correlation_test", "structural_break", "forecast",
+)  # fmt: skip
+# 처음 → 끝 값 하나 · 묶어 센 값 하나를 내는 연산
+SINGLE_OUT_OPS = (*TWO_POINT_OPS, "cagr")
+
+
+def _single_into_test_errors(s: Any, i: int, made_by: dict[str, str]) -> list[str]:
+    """증감(처음 → 끝 값 하나)을 상관 · 추세 · 묶음 검정에 넣으면 값 하나가 모든 시점에 붙어 계산이
+    안 된다 (12/07 8003: '연도별 전년 대비 증감'을 change 로 내 상관 검정 nan). 이유만 돌려준다."""
+    if not isinstance(s, dict) or s.get("op") not in MANY_POINT_OPS:
+        return []
+    single = [x for x in s.get("in") or [] if made_by.get(x) in SINGLE_OUT_OPS]
+    if not single:
+        return []
+    return [
+        f"steps[{i}] {s['op']}: 입력 {single}은 처음 → 끝을 비교한 값 하나라 검정에 쓸 수 없음"
+        " — 해마다의 증감을 줄로 넣으려면 yoy_change, 수 자체의 줄이면 그 값을 그대로 넣을 것"
     ]
 
 

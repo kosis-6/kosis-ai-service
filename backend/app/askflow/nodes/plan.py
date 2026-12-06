@@ -112,8 +112,7 @@ async def plan(state: AskState) -> dict[str, Any]:
         parts.append(
             "\n[앞 턴에서 정한 조건 — 사용자가 이번 말에서 바꾸라고 하지 않은"
             " 연령 정의 · 성별 · 분류 · 기간 꼴 · 지표 정의는 그대로 쓴다."
-            " 바꾸라고 한 것만 바꾼다]\n"
-            + json.dumps(prev, ensure_ascii=False)
+            " 바꾸라고 한 것만 바꾼다]\n" + json.dumps(prev, ensure_ascii=False)
         )
     if (state.get("reflection") or {}).get("text"):  # 자기 점검 뒤 다시 (12/06 실험)
         parts.append("\n" + state["reflection"]["text"])
@@ -128,6 +127,16 @@ async def plan(state: AskState) -> dict[str, Any]:
         system_prompt(), "\n".join(parts), SCHEMA, effort="low", max_tokens=8000, node="plan"
     )
     attempts = state.get("plan_attempts", 0) + 1
+    clar = res.data.get("clarify") if isinstance(res.data, dict) else None
+    if (
+        res.data.get("status") == "clarify"
+        and isinstance(clar, dict)
+        and clar.get("kind") == FUTURE
+    ):
+        # 미래 값: 안내 · 보기는 코드가 표(실제 값 표 · 장래추계 표 · 수록 기간)를 보고 채운다
+        got = await asyncio.to_thread(future_choice, pick, question, date.today())
+        if got:
+            res.data["clarify"] = {**clar, **got}
     return {
         "plan": res.data,
         "plan_attempts": attempts,
@@ -190,7 +199,52 @@ def same_point_errors(plan: dict, today: date) -> list[str]:
 
 # 사용자가 추계 · 미래 값을 원한다는 말 (이 말이 없고 미래 연도도 없으면 실제 값 질문)
 # ('2015년 이후'처럼 과거 범위에도 쓰는 '이후'는 넣지 않는다. 'N년 후 · 뒤'만)
-WANTS_PROJECTION = re.compile(r"추계|장래|전망|예상|예측|앞으로|미래|될까|될 것|되겠|\d+\s*년\s*(후|뒤)")
+WANTS_PROJECTION = re.compile(
+    r"추계|장래|전망|예상|예측|앞으로|미래|될까|될 것|되겠|\d+\s*년\s*(후|뒤)"
+)
+
+
+FUTURE = "future_choice"
+
+
+def _span(tbl_id: str) -> tuple[int, int] | None:
+    have = catalog.periods(tbl_id)
+    years = have.get("A") or tuple(sorted({p // 100 for p in have.get("M") or ()}))
+    return (min(years), max(years)) if years else None
+
+
+def future_choice(pick: dict, question: str, today: date) -> dict | None:
+    """미래 값을 물었을 때 (12/07 세진): '아무도 알 수 없다' + 볼 수 있는 방법을 보기로.
+    실제 값 표 · 장래추계 표는 고른 표와 다음 후보에서 찾는다 (표 이름 · 수록 기간은 DB 에서)."""
+    ids = [t for t in [pick.get("tbl_id"), *(pick.get("fallback") or [])] if t]
+    proj = next((t for t in ids if is_projection_table(t)), None)
+    obs = next((t for t in ids if not is_projection_table(t)), None)
+    years = sorted(y for y in mentioned_years(question) if y > today.year)
+    target = f"{years[-1]}년" if years else "앞으로"
+    options = []
+    if obs and (span := _span(obs)):
+        name = (tables.meta(obs) or {}).get("name") or obs
+        options.append(f"지금까지의 실제 값 보기 — {name} ({span[0]}~{span[1]}년)")
+    if proj:
+        span = _span(proj)
+        name = (tables.meta(proj) or {}).get("name") or proj
+        until = f", {span[1]}년까지" if span else ""
+        options.append(f"공식 장래추계 값 보기 — {name} (통계청이 가정을 두고 낸 공식 추계{until})")
+    if STATS:
+        options.append("지난 추세로 예상값 계산하기 — 예측일 뿐 공식 자료는 아님")
+    if not options:
+        return None
+    if proj:
+        have = "이 내용은 통계청이 낸 공식 장래추계 자료가 있습니다."
+    elif STATS:
+        have = (
+            "이 내용은 공식 장래추계 자료가 없습니다. 대신 지난 추세로 예상값을 계산할 수 있지만,"
+            " 예측일 뿐 공식 자료는 아닙니다."
+        )
+    else:
+        have = "이 내용은 공식 장래추계 자료가 없습니다."
+    ask = f"{target}의 값은 아직 아무도 알 수 없습니다. {have} 어떻게 볼까요?"
+    return {"ask": ask, "options": options}
 
 
 def is_projection_table(tbl_id: str | None) -> bool:

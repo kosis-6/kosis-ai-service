@@ -2,7 +2,7 @@ import type { Analysis, Applied, Chart, Source } from "../api/types";
 import { svgSrc } from "./Answer";
 import { DOWN, LINE_COLORS, UP, changeRows, changeUnit, chartViews, pairRows, shortRegion } from "./chartFormat";
 import { safeUrl } from "./format";
-import type { Figure, Report, ReportLine, ReportResult } from "./reports";
+import type { Figure, InsightAnalysis, Report, ReportLine, ReportResult } from "./reports";
 import reportCssUrl from "./report.css?url&no-inline";
 
 const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (c) => (
@@ -267,7 +267,7 @@ function conditionList(applied: Applied[]): string {
 function analysisBlock(items: Analysis[] | null | undefined): string {
   return (items ?? []).map((a) => {
     const p = a.p == null ? "" : ` · ${a.p < 0.001 ? "p < 0.001" : `p = ${a.p.toFixed(3)}`}${a.alpha != null ? ` (유의수준 ${a.alpha})` : ""}`;
-    const head = `<p><strong>${escape(a.title ?? "")}</strong>${a.h0 ? escape(` · 귀무가설: ${a.h0}`) : ""}${escape(p)}</p>`;
+    const head = `<p>${a.label ? `<span class="analysis-label">${escape(a.label)}</span> ` : ""}<strong>${escape(a.title ?? "")}</strong>${a.h0 ? escape(` · 귀무가설: ${a.h0}`) : ""}${escape(p)}</p>`;
     const how = a.how ? `<p>${escape(a.how)}</p>` : "";
     const svg = a.svg ? `<img class="analysis-svg" style="width:100%;height:auto" alt="${escape(a.title ?? "분석 그림")}" src="${escape(svgSrc(a.svg))}">` : "";
     const cav = a.caveats?.length ? `<ul class="notes">${a.caveats.map((c) => `<li>${escape(c)}</li>`).join("")}</ul>` : "";
@@ -277,8 +277,28 @@ function analysisBlock(items: Analysis[] | null | undefined): string {
 
 /** 인사이트 보고서 (통합판 답): 주제 → 들어가며 → 인사이트 → 정리 → 근거 자료 → 유의할 점.
  *  인사이트 문장의 숫자는 서버 코드가 계산해 쓴 것 (LLM 은 고르기 · 정리만, 숫자 없음) */
+// 예측 값은 실제 관측값이 아님을 제목 옆에 밝힌다 (12/07 세진 결정)
+const FORECAST_MARK = "실제 값 아님 — 지난 추세로 예측";
+
+/** 인사이트 보고서의 '예측 · 검정 결과' 절: 제목 · 표(항목 | 값 | 뜻) · 그림 · 주의 */
+function insightAnalysis(items: InsightAnalysis[] | undefined): string {
+  return (items ?? []).map((a) => {
+    const mark = a.kind === "forecast" ? ` <span class="forecast-mark">${escape(FORECAST_MARK)}</span>` : "";
+    const label = a.label ? `<span class="analysis-label">${escape(a.label)}</span> ` : "";
+    const head = `<h3>${label}${escape(a.title ?? "")}${mark}</h3>${a.question ? `<p class="meta">${escape(a.question)}</p>` : ""}`;
+    const rows = (a.rows ?? []).map((r) =>
+      // 값 칸에 글(귀무가설 · 예측 방법)도 오므로 왼쪽 정렬
+      `<tr><td>${escape(r[0] ?? "")}</td><td>${escape(r[1] ?? "")}</td><td>${escape(r[2] ?? "")}</td></tr>`).join("");
+    const table = rows ? `<table><thead><tr><th>항목</th><th>값</th><th>뜻</th></tr></thead><tbody>${rows}</tbody></table>` : "";
+    const svg = a.svg ? `<img class="analysis-svg" style="width:100%;height:auto" alt="${escape(a.title ?? "분석 그림")}" src="${escape(svgSrc(a.svg))}">` : "";
+    const cav = a.caveats?.length ? `<ul class="notes">${a.caveats.map((x) => `<li>${escape(x)}</li>`).join("")}</ul>` : "";
+    return `<section class="result analysis">${head}${table}${svg}${cav}</section>`;
+  }).join("");
+}
+
 function insightBody(report: Report, at: Date): string {
   const c = report.content ?? {};
+  const tests = insightAnalysis((c as unknown as { analysis?: InsightAnalysis[] }).analysis);
   const w = c.wrapup ?? {};
   const byId = new Map((c.insights ?? []).map((x, i) => [x.id, i + 1]));
   const cite = (refs: string[] = []) => {
@@ -305,7 +325,7 @@ function insightBody(report: Report, at: Date): string {
   const when = at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "long", timeStyle: "short" });
   const from = c.topic_from === "user" ? "요청한 주제" : "대화를 보고 제안한 주제";
   const asked = (c.questions ?? []).map((q) => `<li>${escape(q)}</li>`).join("");
-  return `${MASTHEAD}<h1>${escape(c.topic || report.title)}</h1><p class="meta">${from} · 질문 ${c.questions?.length ?? 0}개 · ${escape(when)} 작성 (한국 시간)</p>${c.intro ? `<p class="purpose">${escape(c.intro)}</p>` : ""}${asked ? `<h2>대화에서 물은 것</h2><ul class="lines">${asked}</ul>` : ""}<h2>인사이트</h2><ol class="lines insights">${insights}</ol>${wrap ? `<h2>정리</h2>${wrap}` : ""}<h2>근거 자료</h2>${data}${sources ? `<ul class="sources">${sources}</ul>` : ""}${notes ? `<h2>유의할 점</h2><ul class="notes">${notes}</ul>` : ""}<footer>대화에서 고른 답의 조회 결과로 작성했습니다. 인사이트 문장의 숫자는 조회 값으로 계산해 그대로 넣었고, 보고서를 만들며 자료를 다시 조회하거나 의견 · 전망을 덧붙이지 않았습니다.</footer>`;
+  return `${MASTHEAD}<h1>${escape(c.topic || report.title)}</h1><p class="meta">${from} · 질문 ${c.questions?.length ?? 0}개 · ${escape(when)} 작성 (한국 시간)</p>${c.intro ? `<p class="purpose">${escape(c.intro)}</p>` : ""}${asked ? `<h2>대화에서 물은 것</h2><ul class="lines">${asked}</ul>` : ""}<h2>인사이트</h2><ol class="lines insights">${insights}</ol>${wrap ? `<h2>정리</h2>${wrap}` : ""}${tests ? `<h2>예측 · 검정 결과</h2>${tests}` : ""}<h2>근거 자료</h2>${data}${sources ? `<ul class="sources">${sources}</ul>` : ""}${notes ? `<h2>유의할 점</h2><ul class="notes">${notes}</ul>` : ""}<footer>대화에서 고른 답의 조회 결과로 작성했습니다. 인사이트 문장의 숫자는 조회 값으로 계산해 그대로 넣었고, 보고서를 만들며 자료를 다시 조회하거나 의견 · 전망을 덧붙이지 않았습니다.</footer>`;
 }
 
 export function bundleBody(report: Report, at: Date): string {

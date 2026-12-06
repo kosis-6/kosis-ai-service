@@ -181,12 +181,25 @@ def to_screen(got: dict[str, Any]) -> dict[str, Any]:
         if got["status"] == "chart"
         else REQUEST_TYPE.get(got.get("relation") or "new", "new"),
         "applied": _applied(states) if status == "ok" else [],
+        # 검정 · 예측 결과 그림(정규분포 곡선 등). 옛 경로 answer.analysis 와 같은 모양
+        "analysis": _analysis(states) if status == "ok" else None,
         "tables": _tables(status, states, sources, got),
         "clarification": clarification,
         "trace": {"integrated": got.get("trace") or {}},
         # 보고서(인사이트 보고서, services/insight_report)에 담을 조회 결과. 수치로 답했을 때만
         **_report_data(status, got),
     }
+
+
+def _analysis(states: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """조회마다 엔진이 낸 검정 · 예측 결과(facts.shown[].meta)를 그림 묶음으로 모은다.
+    그림(svg)은 엔진 쪽 stat_viz 가 그리고, 여기서는 모으기만 한다"""
+    from app.askflow import stat_viz
+
+    found: list[dict[str, Any]] = []
+    for st in states.values():
+        found += stat_viz.analyses(((st or {}).get("facts") or {}).get("shown") or [])
+    return found or None
 
 
 def _report_data(status: str, got: dict[str, Any]) -> dict[str, Any]:

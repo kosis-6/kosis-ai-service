@@ -207,6 +207,7 @@ function AnalysisCards({ items }: { items: Analysis[] }) {
       {items.map((a, i) => (
         <figure key={i} className="analysis-card">
           <figcaption>
+            {a.label && <span className="analysis-label">{a.label}</span>}
             <strong>{a.title}</strong>
             {a.h0 && <span>{` · 귀무가설: ${a.h0}`}</span>}
             {a.p != null && <span>{` · ${pText(a.p)}${a.alpha != null ? ` (유의수준 ${a.alpha})` : ""}`}</span>}

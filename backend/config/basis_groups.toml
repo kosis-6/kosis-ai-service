@@ -3,6 +3,7 @@
 # 쓰는 곳: app/agent/basis.py
 #   1. 용어 고르기 (Jev): 매 질문 "이 말이 아래 묶음 중 무엇을 묻나"(없으면 none) →
 #      묶음이면 "어느 기준인가"(선택지 = options, 모르겠으면 unclear).
+#      율 묶음의 desc 에는 같은 주제의 건수 · 사람 수는 아니라고 적는다 (12/06: '혼인 건수'가 혼인율로 감)
 #      unclear 이거나 확신이 낮으면 ask 로 사용자에게 되묻는다 (선택지마다 how 를 함께).
 #      고른 기준은 조회 담당(Qwen)에게 '바꾸지 말 것'으로 넘긴다 (다시 쓰며 뜻이 바뀌지 않게).
 #   2. 셈 기준 안내 (코드): 답 끝에 붙인다. 설명만, 다른 기준의 값은 조회하지 않는다.
@@ -69,7 +70,7 @@ options = [
 [[groups]]
 id = "foreigners"
 name = "외국인 수 · 외국인 비율"
-desc = "how many foreigners, or the share of foreigners: '외국인 몇 명', '외국인 비율', '외국인이 들어왔어', '등록된 외국인'"
+desc = "how many foreigners (living here, registered, or entering the country), or the share of foreigners: '외국인 몇 명', '외국인 비율', '외국인 입국자', '외국인이 들어왔어', '등록된 외국인'"
 ask = "외국인은 어떤 사람을 세느냐에 따라 값이 크게 다릅니다. 어느 기준으로 볼까요?"
 options = [
   { id = "foreign_residents", label = "외국인주민(행정안전부)", how = "90일 넘게 머무는 외국인 + 귀화자 + 외국인주민 자녀, 11월 1일 기준", default = true, survey = "지방자치단체외국인주민현황" },
@@ -80,7 +81,7 @@ options = [
 [[groups]]
 id = "divorce_rate"
 name = "이혼율"
-desc = "divorce rate: '이혼율', '이혼률'"
+desc = "divorce rate per 1,000 people: '이혼율', '이혼률'. Not the number of divorces itself ('이혼 건수', '몇 건')"
 ask = "이혼율은 분모에 따라 여러 가지입니다. 어느 것을 볼까요?"
 options = [
   { id = "crude", label = "조이혼율", how = "전체 인구 1,000명당 이혼 건수", default = true },
@@ -91,7 +92,7 @@ options = [
 [[groups]]
 id = "marriage_rate"
 name = "혼인율"
-desc = "marriage rate: '혼인율', '결혼율', '혼인률'"
+desc = "marriage rate per 1,000 people: '혼인율', '결혼율', '혼인률'. Not the number of marriages itself ('혼인 건수', '결혼 몇 건')"
 ask = "혼인율은 분모에 따라 여러 가지입니다. 어느 것을 볼까요?"
 options = [
   { id = "crude", label = "조혼인율", how = "전체 인구 1,000명당 혼인 건수", default = true },
@@ -102,7 +103,7 @@ options = [
 [[groups]]
 id = "birth_rate"
 name = "출산율 · 출생률"
-desc = "birth or fertility rate: '출산율', '출생률', '아이를 얼마나 낳아'"
+desc = "birth or fertility rate: '출산율', '출생률', '아이를 얼마나 낳아'. Not the number of births itself ('출생아 수', '몇 명 태어나')"
 ask = "출산율은 지표가 여럿입니다. 어느 것을 볼까요?"
 options = [
   { id = "tfr", label = "합계출산율", how = "여자 한 명이 15~49세에 낳을 것으로 예상되는 평균 출생아 수", default = true },
@@ -113,7 +114,7 @@ options = [
 [[groups]]
 id = "death_rate"
 name = "사망률"
-desc = "death rate: '사망률', '얼마나 죽어'"
+desc = "death rate per 1,000 people: '사망률', '얼마나 죽어'. Not the number of deaths itself ('사망자 수', '몇 명 죽어')"
 ask = "사망률은 지표가 여럿입니다. 어느 것을 볼까요?"
 options = [
   { id = "crude", label = "조사망률", how = "전체 인구 1,000명당 사망자 수", default = true },

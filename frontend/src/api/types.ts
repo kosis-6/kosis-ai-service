@@ -32,7 +32,8 @@ export type ReflectJob = {
 };
 export type Reflection = { note: string; first_text?: string | null; problems?: string[]; kept_first?: boolean };
 export type Analysis = {
-  title?: string; kind?: string; h0?: string | null; alpha?: number | null; p?: number | null;
+  // label: 계획이 붙인 결과 이름 (예 '남자 연령 분포') — 같은 검정이 여럿일 때 가르는 이름
+  title?: string; label?: string | null; kind?: string; h0?: string | null; alpha?: number | null; p?: number | null;
   how?: string | null; caveats?: string[] | null; svg?: string | null;
 };
 export type Chart = Schemas["Chart"];

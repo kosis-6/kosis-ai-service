@@ -1,6 +1,7 @@
 import type { Applied, AskResponse, Chart, ChartView, Source, Analysis } from "../api/types";
 import { authFetch } from "../auth/client";
 import { postJson } from "./api";
+import { plain } from "./Markdown";
 
 // 보고서 하나에 담을 수 있는 수치 수 (서버 app/services/reports.py MAX_ITEMS와 같다).
 // 지표 여럿을 함께 물은 답은 지표마다 하나로 센다
@@ -26,6 +27,17 @@ export type InsightData = {
   unit?: string | null;
   cells: { where?: string | null; text?: string | null }[];
   more?: number;
+};
+// 인사이트 보고서의 '예측 · 검정 결과' 절 (서버 insight_report content.analysis).
+// 옛 보고서의 content.analysis(문장 목록)와 키 이름이 같아 insightBody 에서만 이 모양으로 읽는다
+export type InsightAnalysis = {
+  title?: string | null;
+  label?: string | null; // 결과 이름 (예 '남자 연령 분포')
+  kind?: string | null;
+  rows?: string[][]; // [항목, 값, 뜻]
+  caveats?: string[];
+  svg?: string | null;
+  question?: string | null;
 };
 export type ReportContent = {
   kind?: "insight";
@@ -73,7 +85,8 @@ export type Report = {
 export type Pick = { turnId: number; question: string; answer: string; size: number };
 
 function lead(answer: string): string {
-  const first = answer.split("\n").find((line) => line.trim()) ?? "";
+  // 미리보기에 ** · | 같은 마크다운 기호가 보이지 않게 (통합판 답은 마크다운)
+  const first = plain(answer).split("\n").find((line) => line.trim()) ?? "";
   return first.length > 90 ? `${first.slice(0, 89)}…` : first;
 }
 

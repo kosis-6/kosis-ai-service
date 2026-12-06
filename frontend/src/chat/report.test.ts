@@ -194,3 +194,52 @@ describe("단위가 값 앞에 오는 꼴 ('100명당 0.49')", () => {
     expect(svg).not.toContain("3.8천명당");
   });
 });
+
+describe("인사이트 보고서의 예측 · 검정 결과", () => {
+  const insight = (analysis: unknown[]) =>
+    bundleBody(
+      report({
+        kind: "insight", topic: "서울 인구", insights: [], data: [],
+        ...({ analysis } as unknown as Partial<NonNullable<Report["content"]>>),
+      }),
+      new Date(),
+    );
+
+  it("근거 자료 앞에 제목 · 표 · 그림 · 주의를 싣는다", () => {
+    const html = insight([{
+      title: "분포 모양 검정", kind: "distribution_fit", question: "서울 인구 정규분포인가",
+      rows: [["p", "< 0.001", "<b>정규분포 아님</b>"]], caveats: ["건수가 커서 p는 참고로만"], svg: "<svg></svg>",
+    }]);
+    expect(html.indexOf("<h2>예측 · 검정 결과</h2>")).toBeLessThan(html.indexOf("<h2>근거 자료</h2>"));
+    expect(html).toContain("분포 모양 검정");
+    expect(html).toContain("&lt;b&gt;정규분포 아님&lt;/b&gt;");
+    expect(html).toContain('class="analysis-svg"');
+    expect(html).toContain("건수가 커서 p는 참고로만");
+    expect(html).not.toContain("실제 값 아님");
+  });
+
+  it("예측은 실제 값이 아님을 제목 옆에 밝힌다", () => {
+    expect(insight([{ title: "2030년 인구 예측", kind: "forecast", rows: [] }])).toContain("실제 값 아님 — 지난 추세로 예측");
+  });
+
+  it("검정 · 예측이 없으면 절을 만들지 않는다", () => {
+    expect(insight([])).not.toContain("예측 · 검정 결과");
+  });
+});
+
+describe("검정 결과 이름", () => {
+  it("같은 검정이 여럿이면 결과 이름(label)으로 가른다", () => {
+    const html = bundleBody(
+      report({
+        kind: "insight", topic: "서울 인구", insights: [], data: [],
+        ...({ analysis: [
+          { title: "분포 모양 검정", label: "남자 연령 분포", kind: "distribution_fit", rows: [] },
+          { title: "분포 모양 검정", label: "여자 연령 분포", kind: "distribution_fit", rows: [] },
+        ] } as unknown as Partial<NonNullable<Report["content"]>>),
+      }),
+      new Date(),
+    );
+    expect(html).toContain('<span class="analysis-label">남자 연령 분포</span>');
+    expect(html).toContain('<span class="analysis-label">여자 연령 분포</span>');
+  });
+});

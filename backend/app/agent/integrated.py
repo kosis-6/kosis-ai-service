@@ -35,7 +35,7 @@ from uuid import uuid4
 
 import httpx
 
-from app.agent import basis, chart_tool, regions, router
+from app.agent import basis, chart_tool, easter, regions, router
 from app.agent import combine as combine_tool
 from app.askflow import engine, follow, llm
 from app.prompts import integrated as prompt
@@ -256,12 +256,14 @@ async def _write(user: str) -> tuple[str, str]:
     if llm._claude_ready():  # noqa: SLF001
         try:
             text = await llm._call_claude(  # noqa: SLF001
-                prompt.WRITER, user, prompt.WRITER_SCHEMA, "low", WRITER_TOKENS
+                prompt.writer_system(), user, prompt.WRITER_SCHEMA, "low", WRITER_TOKENS
             )
             return str(llm.parse_json(text).get("answer") or ""), WRITER_MODEL
         except Exception as e:  # noqa: BLE001 — 연결 · 거절 · JSON 아님 모두 Qwen 으로
             logger.warning("답 쓰기 Sonnet 실패 → Qwen: %s", e)
-    res = await llm.chat_json(prompt.WRITER, user, prompt.WRITER_SCHEMA, max_tokens=WRITER_TOKENS)
+    res = await llm.chat_json(
+        prompt.writer_system(), user, prompt.WRITER_SCHEMA, max_tokens=WRITER_TOKENS
+    )
     return str(res.data.get("answer") or ""), f"{res.model} (Sonnet 못 씀)"
 
 
@@ -314,6 +316,25 @@ def _context(state: dict[str, Any], relation: str) -> dict[str, Any] | None:
             ctx["prev_conditions"] = conds[:2]
         return ctx or None
     return None
+
+
+async def _table_query(question: str, route: router.Route, state: dict[str, Any]) -> str:
+    """표 안내 갈래의 검색 문장. 이어 묻기 · 되묻기 답이면 앞 대화로 혼자 읽히는 문장을 LLM 이 쓴다
+    (12/07: '아니야 표 있어 찾아봐'를 그대로 검색해 반려동물 대신 인구 · 가구 표를 안내함).
+    새 질문이거나 다시 쓰기에 실패하면 사용자 말 그대로"""
+    if route.relation == "new" or not state["history"]:
+        return question
+    try:
+        res = await llm.chat_json(
+            prompt.TABLE_QUERY,
+            router.state_text(state["history"], question),
+            prompt.TABLE_QUERY_SCHEMA,
+            max_tokens=300,
+        )
+    except Exception as e:  # noqa: BLE001 — 다시 쓰기는 보조: 실패하면 사용자 말 그대로
+        logger.warning("표 안내 검색 문장 다시 쓰기 실패: %s", e)
+        return question
+    return str(res.data.get("query") or "").strip() or question
 
 
 async def _tables_for(engine_states: dict[str, Any]) -> list[dict[str, Any]]:
@@ -431,7 +452,11 @@ def _writer_input(
         + (f" · {RELATION_KO.get(route.relation, route.relation)}" if state["history"] else ""),
     ]
     for title, key in (
-        ("정한 기준 (답 끝에 코드가 셈 기준 안내를 붙이므로 답에서 길게 되풀이하지 말 것)", "basis"),
+        (
+            "정한 기준 (답 끝에 코드가 셈 기준 안내를 붙이므로 답에서 길게 되풀이하지 말 것)",
+            "basis",
+        ),
+        ("답할 수 없는 부분이 섞임", "declined"),
         ("엔진에 넘긴 질문 (조회 담당이 정리한 것)", "asked"),
         ("근거: 지역 확인 · 엔진 결과 · combine 결과", "observations"),
         ("지표 정의", "definitions"),
@@ -453,17 +478,30 @@ async def handle(
     start = time.perf_counter()
     sid, state = _session(session_id)
     progress.now("질문 이해")
+    # 장난 질문 (EASTER_EGG=1 일 때만): 정규식에 걸리면 Jev 가 판단, 아니면 아래 흐름 그대로
+    hit, egg = await easter.asks_prettiest(question)
+    if hit:
+        out, turn = easter.reply(sid, question, egg, start, screen)
+        state["history"].append(turn)
+        return out
     # 갈래 고르기와 용어 고르기(기준 묶음)는 서로 기다리지 않고 동시에 (둘 다 Jev)
     route, pick = await asyncio.gather(
         router.choose(question, state["history"]),
         basis.choose(router.state_text(state["history"], question)),
     )
     state["context"] = _context(state, route.relation)
-    if pick.clarify and (state["context"] or {}).get("prev_tables"):
-        # 이어 묻기 · 되묻기 답 턴에 앞 턴이 표로 답했으면 기준을 되묻지 않는다 (세진 12/07:
-        # 앞 턴 표에서 찾을 수 있으면 그대로). 기준은 정하지 않고, 엔진 표 고르기가 앞 턴 표를
-        # 먼저 본다. 확신도가 문턱 근처에서 흔들려 '원주는?'이 되묻던 것 (0.44 · 0.52)
-        pick = basis.Pick(group=pick.group, trace=pick.trace | {"kept_prev_table": True})
+    if pick.clarify:
+        # 기준을 정하지 못했어도(unclear · 확신 낮음) 엔진보다 먼저 되묻지 않는다
+        # (세진 12/07: 자료가 있는지 · 무엇으로 셀지는 표를 찾아보고 정한다).
+        # 기준은 정하지 않고 엔진으로 — 이어 묻기면 표 고르기가 앞 턴 표를 먼저 보고,
+        # 엔진이 부족하다고(needs) 하면 그때 되묻는다. 값이 나온 조사의 셈 기준은
+        # 답 끝 안내(basis.note)가 밝힌다. '원주는?'(0.44) · '개만 기르는 가구'(0.34)가
+        # 표를 찾아보지도 않고 되묻던 것
+        pick = basis.Pick(
+            group=pick.group,
+            trace=pick.trace
+            | {"deferred_clarify": True, "kept_prev_table": bool(state["context"])},
+        )
     out, turn = await _answer(sid, question, route, pick, state, screen, start)
     state["history"].append(turn)
     return out
@@ -501,8 +539,12 @@ async def _answer(
                 "기준": pick.option["label"],
                 "셈": pick.option["how"],
             }
+        fixed = pick.fixed_text()
+        if route.trace.get("declined"):  # 섞인 질문 (결정 A): 답할 수 있는 물음만 조회
+            evidence["declined"] = prompt.DECLINED_WRITER
+            fixed = "\n\n".join(x for x in (fixed, prompt.DECLINED_LOOKUP) if x)
         done, observations, engine_states, steps = await _lookup(
-            question, route.relation, state, hint=hint, fixed=pick.fixed_text()
+            question, route.relation, state, hint=hint, fixed=fixed
         )
         evidence["asked"] = [
             {"id": o["id"], "input": o.get("input"), "restated": o.get("restated")}
@@ -527,7 +569,7 @@ async def _answer(
         ]
     elif route.route == "tables":
         progress.now("통계표 찾기")
-        st = await engine.find_tables(question)
+        st = await engine.find_tables(await _table_query(question, route, state))
         engine_states["T"] = st
         evidence["tables"] = await engine.table_list(st) or ["(맞는 표를 찾지 못함)"]
 
@@ -691,7 +733,9 @@ def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> 
                         **{k: full.get(k) for k in ("value", "period", "region", "label")},
                     }
                 )
-            results.append({k: r.get(k) for k in ("label", "unit", "more")} | {"cells": cells})
+            # method: 검정 · 예측 결과 표시 — 보고서 인사이트가 관측값으로 쓰지 않게 (12/07)
+            keep = ("label", "unit", "more", "method")
+            results.append({k: r[k] for k in keep if k in r} | {"cells": cells})
         out.append(
             {
                 "id": o["id"],
