@@ -574,6 +574,42 @@ async def handle(
     if screen:
         out["engine_states"] = engine_states
         out["ask"] = evidence.get("ask")
+        out["lookups"] = _full_lookups(observations, state)
+    return out
+
+
+def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> list[dict]:
+    """보고서에 담을 조회 결과: 칸마다 값 · 지역 · 시점 · 항목까지
+
+    LLM 에 보여 준 칸은 ref · 글만이라, 값은 state["refs"] 에 남긴 칸에서 채운다.
+    """
+    out = []
+    for o in observations:
+        if o.get("tool") != "query_statistics" or not o.get("results"):
+            continue
+        results = []
+        for r in o["results"]:
+            cells = []
+            for c in r.get("cells") or []:
+                full = state["refs"].get(c.get("ref")) or {}
+                cells.append(
+                    {
+                        "ref": c.get("ref"),
+                        "where": c.get("where"),
+                        "text": c.get("text"),
+                        **{k: full.get(k) for k in ("value", "period", "region", "label")},
+                    }
+                )
+            results.append({k: r.get(k) for k in ("label", "unit", "more")} | {"cells": cells})
+        out.append(
+            {
+                "id": o["id"],
+                "input": o.get("input"),
+                "restated": o.get("restated"),
+                "results": results,
+                "sources": o.get("sources") or [],
+            }
+        )
     return out
 
 

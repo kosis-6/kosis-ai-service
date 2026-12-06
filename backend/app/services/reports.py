@@ -28,6 +28,7 @@ SNAPSHOT_KEYS = (
     "notice",
     "applied",
     "analysis",
+    "report_data",  # 통합판 답: 조회 결과 (인사이트 보고서)
 )
 
 
@@ -125,7 +126,9 @@ async def _turn(conn, user_id: int, turn_id: int) -> dict:
     if turn is None:
         raise ReportError(NOT_FOUND, "그 답을 찾지 못했습니다. 30일이 지났거나 지운 대화입니다.")
     response = turn["response"] or {}
-    if not response.get("reportable") or not figure.figures(response):
+    if not response.get("reportable") or not (
+        figure.figures(response) or response.get("report_data")
+    ):
         raise ReportError(NOT_REPORTABLE, UNREPORTABLE.get(response.get("unreportable"), NO_FIGURE))
     return dict(turn)
 
@@ -434,9 +437,12 @@ async def generate(
     stamp = report["updated_at"]
     try:
         options = {"compact": True} if shorten else {}
-        content = await report_writer.write(
-            report["title"], report["purpose"], report["items"], style, **options
-        )
+        if all((i["snapshot"] or {}).get("report_data") for i in report["items"]):
+            content = await _insight_content(report)  # 통합판 답만 담긴 보고서
+        else:
+            content = await report_writer.write(
+                report["title"], report["purpose"], report["items"], style, **options
+            )
         status = "ready"
     except ValueError as e:
         content, status = {"error": str(e)}, "failed"
@@ -469,3 +475,34 @@ async def generate(
             },
         )
         return await _full(conn, user_id, report_id)
+
+
+async def _insight_content(report: dict) -> dict:
+    """통합판 답들로 인사이트 보고서. 주제는 목적(purpose)에 적은 말, 없으면 LLM 이 제안한다.
+    조회 id(S2 …)는 답마다 다시 붙인다 (서버를 다시 켜면 답끼리 겹칠 수 있다)"""
+    from app.services import insight_report
+
+    lookups, questions = [], []
+    for n, item in enumerate(report["items"], 1):
+        snap = item["snapshot"] or {}
+        if snap.get("question"):
+            questions.append(snap["question"])
+        for lk in (snap.get("report_data") or {}).get("lookups") or []:
+            lid = f"q{n}.{lk.get('id')}"
+            lookups.append(
+                {
+                    **lk,
+                    "id": lid,
+                    "results": [
+                        {
+                            **r,
+                            "cells": [
+                                {**c, "ref": f"q{n}.{c['ref']}" if c.get("ref") else None}
+                                for c in r.get("cells") or []
+                            ],
+                        }
+                        for r in lk.get("results") or []
+                    ],
+                }
+            )
+    return await insight_report.write(lookups, questions, report.get("purpose"))

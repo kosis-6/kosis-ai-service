@@ -750,6 +750,10 @@ button.pill:active { transform: scale(0.97); }
 .report-pick-q { font-size: 14px; font-weight: 600; line-height: 20px; }
 .report-pick-a { color: var(--muted); font-size: 13px; line-height: 20px; }
 .report-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+/* 인사이트 보고서 주제 (선택): 비우면 서버가 대화를 보고 제안 */
+.report-topic { display: flex; flex-direction: column; gap: 6px; }
+.report-topic input { height: 40px; padding: 0 12px; border: 1px solid var(--line, #d0d4dc); border-radius: 10px; background: var(--panel); color: inherit; font: inherit; font-size: 14px; }
+.report-topic input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* 보고서 미리보기: 만든 보고서를 문서 한 장 크기로 먼저 보여 준다 */
 .sheet.doc { width: min(1040px, calc(100vw - 32px)); height: calc(100dvh - 32px); max-height: none; padding: 24px 32px 32px; }
 .sheet.doc[open] { display: flex; flex-direction: column; }
