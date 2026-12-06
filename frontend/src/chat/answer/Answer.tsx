@@ -290,7 +290,9 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
     );
   }
 
-  const { lead, detail } = data.talk_summary ? { lead: data.answer, detail: "" } : splitAnswer(data.answer);
+  const whole = Boolean(data.talk_summary) || Boolean(data.full_answer);
+  const { lead, detail } = whole ? { lead: data.answer, detail: "" } : splitAnswer(data.answer);
+  const drawn = data.charts?.length ? data.charts : data.chart ? [data.chart] : [];
   const cards = tables?.recommendations ?? [];
   const carded = new Set(cards.map((c) => c.tbl_id));
   const sources = data.sources.filter((s) => !s.tbl_id || !carded.has(s.tbl_id));
@@ -303,11 +305,11 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
       <Conditions applied={data.applied ?? []} />
       {reportButton}
       <ReportOffer data={data} busy={busy} onReport={onReport} onSend={onSend} />
-      {data.chart && (
-        <Suspense fallback={<div className="chart-card chart-loading">차트를 그리고 있어요</div>}>
-          <ChartCard chart={data.chart} onViewChange={onChartViewChange} />
+      {drawn.map((chart, i) => (
+        <Suspense key={i} fallback={<div className="chart-card chart-loading">차트를 그리고 있어요</div>}>
+          <ChartCard chart={chart} onViewChange={i === 0 ? onChartViewChange : undefined} />
         </Suspense>
-      )}
+      ))}
       {detail && data.request_type !== "chart" && data.request_type !== "summary" && (
         <details className="answer-detail" open={!data.chart || data.request_type === "detail"}>
           <summary>수치와 계산식 보기</summary>

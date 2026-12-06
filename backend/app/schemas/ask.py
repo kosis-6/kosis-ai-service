@@ -209,6 +209,14 @@ class AskResponse(BaseModel):
     chart: Chart | None = Field(
         default=None, description="그릴 차트. 값 하나짜리 답이나 답변 불가면 null"
     )
+    charts: list[Chart] | None = Field(
+        default=None,
+        description="(대화 계층 실험) 차트가 여럿일 때 전부. 첫 번째는 chart와 같다",
+    )
+    full_answer: bool = Field(
+        default=False,
+        description="(대화 계층 실험) 답을 요지 · 자세히로 나누지 않고 모두 보여 준다",
+    )
     summary: Summary | None = Field(
         default=None,
         description="답의 요약. 수치로 답하지 못했으면 null."

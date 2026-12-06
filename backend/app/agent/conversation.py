@@ -13,9 +13,11 @@ import json
 import logging
 import re
 import time
+from datetime import date
 from typing import Any
 from uuid import uuid4
 
+from app.agent import chart_tool
 from app.prompts import conversation as prompt
 from app.services.llm import llm_calls, llm_json, search_llm
 
@@ -29,6 +31,7 @@ HISTORY_TURNS = 6
 ANSWER_CHARS = 500
 MAX_TOKENS = 1200
 SESSIONS_MAX = 512
+RESULTS_KEPT = 24
 
 _sessions: dict[str, dict[str, Any]] = {}
 
@@ -45,7 +48,7 @@ def _session(session_id: str | None) -> tuple[str, dict[str, Any]]:
     sid = session_id or f"C_{uuid4().hex[:12]}"
     if len(_sessions) >= SESSIONS_MAX:
         _sessions.pop(next(iter(_sessions)))
-    _sessions[sid] = {"history": [], "pipe_sid": None}
+    _sessions[sid] = {"history": [], "pipe_sid": None, "results": {}, "next_id": 0}
     return sid, _sessions[sid]
 
 
@@ -80,7 +83,22 @@ def _compact(sid: str, question: str, res: dict[str, Any]) -> dict[str, Any]:
     names = [s.get("name") for s in sources if isinstance(s, dict) and s.get("name")]
     if names:
         out["source"] = names[:3]
+    out["chartable"] = bool(res.get("chart"))
     return out
+
+
+def _label(res: dict[str, Any]) -> str:
+    result = res.get("result") if isinstance(res.get("result"), dict) else {}
+    parts = [result.get(k) for k in ("region", "indicator")]
+    return " ".join(str(p) for p in parts if isinstance(p, str) and p)
+
+
+def _keep_result(state: dict[str, Any], rid: str, res: dict[str, Any]) -> None:
+    """조회 결과를 대화 상태에 남긴다: 다음 턴에도 make_chart 가 id 로 다시 그린다."""
+    kept = state["results"]
+    kept[rid] = {"chart": res.get("chart"), "result": res.get("result"), "label": _label(res)}
+    while len(kept) > RESULTS_KEPT:
+        kept.pop(next(iter(kept)))
 
 
 async def _query_statistics(question: str, user_id: int | None) -> dict[str, Any]:
@@ -216,7 +234,8 @@ async def handle(
         {"role": "system", "content": prompt.SYSTEM},
         {
             "role": "user",
-            "content": f"## 앞 대화\n{_history_text(state)}\n\n## 지금 사용자 말\n{question}",
+            "content": f"## 오늘\n{date.today():%Y-%m-%d}\n\n"
+            f"## 앞 대화\n{_history_text(state)}\n\n## 지금 사용자 말\n{question}",
         },
     ]
     observations: list[dict[str, Any]] = []
@@ -226,6 +245,7 @@ async def handle(
     decision: dict[str, Any] | None = None
     number_retry = False
     used = 0
+    drawn_charts: list[dict[str, Any]] = []
 
     async def limited(call: dict[str, Any], tool_id: str):
         async with gate:
@@ -243,21 +263,31 @@ async def handle(
         wants_call = decision.get("action") == "call" and decision.get("calls")
         if wants_call and step < MAX_STEPS and used < MAX_CALLS:
             batch = decision["calls"][: MAX_CALLS - used]
+            used += len(batch)
+            lookups = [c for c in batch if c.get("tool") != "make_chart"]
+            drawings = [c for c in batch if c.get("tool") == "make_chart"]
             ids = []
-            for call in batch:
-                used += 1
+            for call in lookups:
+                state["next_id"] += 1
                 prefix = "D" if call.get("tool") == "lookup_definition" else "S"
-                ids.append(f"{prefix}{used}")
+                ids.append(f"{prefix}{state['next_id']}")
             # 도구마다 별도 task: 파이프라인의 llm_calls 기록이 대화 계층 기록과 섞이지 않는다
             outs = await asyncio.gather(
-                *(asyncio.create_task(limited(c, i)) for c, i in zip(batch, ids, strict=True))
+                *(asyncio.create_task(limited(c, i)) for c, i in zip(lookups, ids, strict=True))
             )
             for (obs, res), tool_id in zip(outs, ids, strict=True):
                 observations.append(obs)
                 if res is not None:
                     pipeline[tool_id] = res
+                    _keep_result(state, tool_id, res)
                     if res.get("session_id") and res.get("status") not in (None, "error"):
                         state["pipe_sid"] = res["session_id"]
+            # 차트는 같은 묶음의 조회가 끝난 뒤 그린다 (방금 조회한 id 도 쓸 수 있게)
+            for call in drawings:
+                drawn, obs = chart_tool.make_chart(call, state["results"])
+                if drawn:
+                    drawn_charts[:] = drawn
+                observations.append({"tool": "make_chart", "sources": call.get("sources"), **obs})
             messages.append(
                 {
                     "role": "user",
@@ -294,6 +324,9 @@ async def handle(
         break
 
     res = _with_required(_respond(question, decision or {}, pipeline, observations))
+    # 엔진이 자동으로 붙인 차트는 쓰지 않는다: 그릴지 · 어떻게 그릴지는 make_chart 로 정한다
+    res["chart"] = drawn_charts[0] if drawn_charts else None
+    res["charts"] = drawn_charts if len(drawn_charts) > 1 else None
     state["history"].append(
         {
             "user": question,
@@ -301,7 +334,7 @@ async def handle(
             "evidence": [
                 {k: v for k, v in o.items() if k != "answer"}
                 for o in observations
-                if o.get("tool") != "lookup_definition"
+                if o.get("tool") not in ("lookup_definition", "make_chart")
             ],
         }
     )
@@ -345,8 +378,16 @@ def _respond(
     chosen = pipeline.get((decision.get("use_result") or "").strip())
     stats = [r for r in pipeline.values()]
     if chosen is not None:
+        # LLM 이 쓴 말이 있으면 그것을 요지(첫 문단)로, 엔진 답에서는 요지 뒤의
+        # 계산식 · 주의 문구만 잇는다.
+        # 화면은 첫 문단을 말풍선에, 나머지를 '수치와 계산식'에 보여 준다.
         res = dict(chosen)
-        res["answer"] = "\n\n".join(p for p in (text, chosen.get("answer") or "") if p)
+        engine = chosen.get("answer") or ""
+        if text:
+            detail = engine.split("\n\n", 1)[1] if "\n\n" in engine else ""
+            lead = re.sub(r"\n{2,}", "\n", text)
+            engine = "\n\n".join(p for p in (lead, detail) if p)
+        res["answer"] = engine
         return res
     if not text:
         # LLM 이 답을 못 썼거나 숫자 대조에 두 번 걸림: 파이프라인 답을 이어 붙인다
@@ -361,6 +402,7 @@ def _respond(
         base["results"] = [r.get("result") for r in stats]
         base["sources"] = [s for r in stats for s in (r.get("sources") or [])]
     base.setdefault("request_type", "agent")
+    base["full_answer"] = True  # 대화 계층이 쓴 답: 문단을 나누지 않고 말풍선에 모두 보여 준다
     return base
 
 

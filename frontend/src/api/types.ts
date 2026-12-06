@@ -12,6 +12,9 @@ export type AskResponse = Omit<Schemas["AskResponse"], "tables"> & {
   report_offer?: { topic: string; count: number } | null;
   figures?: { label?: string }[] | null;
   report?: Record<string, unknown> | null;
+  /** 대화 계층 실험: 차트가 여럿일 때 전부, 답을 나누지 않고 모두 보여 줄지 */
+  charts?: Schemas["Chart"][] | null;
+  full_answer?: boolean;
 };
 export type Chart = Schemas["Chart"];
 export type ChartView = NonNullable<Chart["view"]>;
