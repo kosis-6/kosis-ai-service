@@ -57,6 +57,12 @@ def _desc(args: dict, default: bool = True) -> bool:
     return default if order is None else order != "asc"
 
 
+def _kept(a: Frame, cells: dict[Key, float | None]) -> Frame:
+    """고른 칸만 남긴 Frame. 값을 새로 계산하지 않았으니 공표 자릿수 · 글을 이어받는다
+    (12/06: 상위 5곳 합계출산율 1.028 이 1.0 으로 보이던 것)."""
+    return a.derive(cells, digits=a.digits, text={k: t for k, t in a.text.items() if k in cells})
+
+
 def rank(f, args):
     a = f[0]
     over = rank_over(a, args)
@@ -85,7 +91,7 @@ def _top(a: Frame, args: dict, n: int | None, desc: bool, pct: float | None = No
             else items[:m]
         )
         cells.update(dict(chosen))
-    return a.derive(cells)
+    return _kept(a, cells)
 
 
 def top_n(f, args):
@@ -130,7 +136,7 @@ def filter_(f, args):
         for k in a.cells:
             by_place.setdefault(k.without("period"), []).append(k)
         keep = {k for ks in by_place.values() if all(x in keep for x in ks) for k in ks}
-    return a.derive({k: v for k, v in a.cells.items() if k in keep})
+    return _kept(a, {k: v for k, v in a.cells.items() if k in keep})
 
 
 def _names(f: Frame, over: str) -> set:
@@ -141,13 +147,15 @@ def intersect(f, args):
     over = args.get("over") or rank_over(f[0], args)
     common = set.intersection(*(_names(x, over) for x in f))
     a = f[0]
-    return a.derive({k: v for k, v in a.cells.items() if k.get(over) in common})
+    return _kept(a, {k: v for k, v in a.cells.items() if k.get(over) in common})
 
 
 def union(f, args):
     cells = {}
     for x in f:
         cells.update({k: v for k, v in x.cells.items() if k not in cells})
+    if len({x.digits for x in f}) == 1:  # 자릿수가 같은 값끼리 합친 것만 이어받는다
+        return _kept(f[0], cells)
     return f[0].derive(cells)
 
 
@@ -156,7 +164,7 @@ def pick(f, args):
     a, b = f
     over = args.get("over") or next((d for d in DIMS if d in b.varying()), "region")
     names = _names(b, over)
-    return a.derive({k: v for k, v in a.cells.items() if k.get(over) in names})
+    return _kept(a, {k: v for k, v in a.cells.items() if k.get(over) in names})
 
 
 OPS = {

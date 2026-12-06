@@ -200,7 +200,12 @@ async def _run_tool(
             shown = (st.get("facts") or {}).get("shown") or []
             if shown:
                 kept = state["results"]
-                kept[rid] = {"shown": shown, "label": obs.get("restated") or text}
+                kept[rid] = {
+                    "shown": shown,
+                    "label": obs.get("restated") or text,
+                    # 계산 없이 표에서 꺼낸 값 이름 (그래프는 계산한 결과부터 그린다)
+                    "raw": list(((st.get("facts") or {}).get("values") or {}).keys()),
+                }
                 while len(kept) > RESULTS_KEPT:
                     kept.pop(next(iter(kept)))
                 obs["chartable"] = chart_tool._engine_chart(kept[rid]) is not None  # noqa: SLF001
@@ -334,9 +339,10 @@ RELATION_KO = {"new": "새 질문", "followup": "이어 묻기", "clarify_reply"
 
 
 async def _lookup(
-    question: str, rel: str, state: dict[str, Any]
+    question: str, rel: str, state: dict[str, Any], hint: str | None = None
 ) -> tuple[dict[str, Any] | None, list[dict], dict[str, Any], list[dict]]:
     """수치 갈래: 조회 담당(Qwen)이 지역 확인 · 질문 정리 · 엔진 호출. 답은 쓰지 않는다.
+    hint: 자기 점검(integrated_reflect)이 다시 돌릴 때 붙이는 앞 시도의 문제 · 고칠 방향
 
     → (끝낸 결정 {action: done|ask, ask, options}, 관찰, 엔진 상태, 걸음 기록)
     """
@@ -345,7 +351,8 @@ async def _lookup(
         {
             "role": "user",
             "content": f"## 오늘\n{date.today():%Y-%m-%d}\n\n## 앞 대화\n{_history_text(state)}\n\n"
-            f"## 갈래\n{RELATION_KO.get(rel, rel)}\n\n## 지금 사용자 말\n{question}",
+            f"## 갈래\n{RELATION_KO.get(rel, rel)}\n\n## 지금 사용자 말\n{question}"
+            + (f"\n\n{hint}" if hint else ""),
         },
     ]
     observations: list[dict[str, Any]] = []
@@ -437,19 +444,37 @@ async def handle(
     엔진 상태(engine_states)를 함께 돌려준다 — integrated_screen 이 표 카드 · 조건 칩을 만든다"""
     start = time.perf_counter()
     sid, state = _session(session_id)
-    state["drawn"] = []
     progress.now("질문 이해")
     route = await router.choose(question, state["history"])
+    state["context"] = _context(state, route.relation)
+    out, turn = await _answer(sid, question, route, state, screen, start)
+    state["history"].append(turn)
+    return out
+
+
+async def _answer(
+    sid: str,
+    question: str,
+    route: router.Route,
+    state: dict[str, Any],
+    screen: bool,
+    start: float,
+    hint: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """갈래를 고른 뒤 한 턴: 근거 모으기 → 답 쓰기 → 숫자 대조 → (응답, 세션 기록에 넣을 턴).
+    자기 점검이 다시 돌 때(hint)도 이것을 세션 사본으로 부른다 (integrated_reflect)"""
+    state["drawn"] = []
     evidence: dict[str, Any] = {}
     observations: list[dict[str, Any]] = []
     engine_states: dict[str, Any] = {}
     steps: list[dict[str, Any]] = []
     asked = False
     tables_seen: list[dict[str, Any]] = []
-    state["context"] = _context(state, route.relation)
     if route.route == "numeric":
         progress.now("통계 조회·계산")
-        done, observations, engine_states, steps = await _lookup(question, route.relation, state)
+        done, observations, engine_states, steps = await _lookup(
+            question, route.relation, state, hint
+        )
         evidence["asked"] = [
             {"id": o["id"], "input": o.get("input"), "restated": o.get("restated")}
             for o in observations
@@ -479,26 +504,7 @@ async def handle(
 
     progress.now("답변 정리")
     user = _writer_input(question, route, state, evidence)
-    answer, writer_model = await _write(user)
-    allowed = " ".join([user])
-    bad = unsupported_numbers(answer, allowed)
-    checks = []
-    if bad:  # 숫자 대조: 이유를 붙여 한 번만 다시, 그래도면 엔진 결과로 만든 정형 문장
-        checks.append({"unsupported_numbers": bad})
-        answer2, writer_model = await _write(
-            user + prompt.NUMBER_FIX.format(answer=answer, numbers=", ".join(bad))
-        )
-        bad = unsupported_numbers(answer2, allowed)
-        if bad and os.environ.get("ASKFLOW_SHOW_DRAFT", "1") != "0":
-            # 시험 기간(세진 12/05): 정형 문장 대신 LLM 답을 보여 주고 걸린 이유를 주의로 밝힌다
-            checks.append({"unsupported_numbers": bad, "draft": True})
-            answer2 = (
-                answer2.rstrip() + f"\n\n※ 답 검사(시험 표시): 근거에 없는 숫자 {', '.join(bad)}"
-            )
-        elif bad:
-            checks.append({"unsupported_numbers": bad, "fallback": True})
-            answer2 = _fallback(observations)
-        answer = answer2
+    answer, writer_model, checks = await _write_checked(user, user, observations)
 
     sources = list(
         dict.fromkeys(
@@ -508,36 +514,33 @@ async def handle(
             for s in o.get("sources") or []
         )
     )
-    if sources and not asked and not screen:
-        answer = answer.rstrip() + "\n\n" + "\n".join(f"출처: {s}" for s in sources)
+    answer = with_sources(answer, sources, asked, screen)
     lookups = [o for o in observations if o.get("tool") == "query_statistics"]
-    state["history"].append(
-        {
-            "user": question,
-            "answer": answer,
-            "asked": asked,
-            "evidence": [
-                {
-                    "id": o["id"],
-                    "input": o.get("input"),
-                    "status": o.get("status"),
-                    "restated": o.get("restated"),
-                    # 다음 이어 묻기 턴에 엔진으로 넘길 표 · 계획 조건 (_context)
-                    "tables": [t]
-                    if (t := ((engine_states.get(o["id"]) or {}).get("pick") or {}).get("tbl_id"))
-                    else [],
-                    "conditions": follow._conditions(engine_states.get(o["id"])),  # noqa: SLF001
-                    # 갈래 고르기가 다음 턴에 읽을 '보여 준 값' (router.state_text)
-                    "values": [
-                        f"{c['where']} {c['text']}"
-                        for r in (o.get("results") or [])[:2]
-                        for c in (r.get("cells") or [])[:3]
-                    ],
-                }
-                for o in lookups
-            ],
-        }
-    )
+    turn = {
+        "user": question,
+        "answer": answer,
+        "asked": asked,
+        "evidence": [
+            {
+                "id": o["id"],
+                "input": o.get("input"),
+                "status": o.get("status"),
+                "restated": o.get("restated"),
+                # 다음 이어 묻기 턴에 엔진으로 넘길 표 · 계획 조건 (_context)
+                "tables": [t]
+                if (t := ((engine_states.get(o["id"]) or {}).get("pick") or {}).get("tbl_id"))
+                else [],
+                "conditions": follow._conditions(engine_states.get(o["id"])),  # noqa: SLF001
+                # 갈래 고르기가 다음 턴에 읽을 '보여 준 값' (router.state_text)
+                "values": [
+                    f"{c['where']} {c['text']}"
+                    for r in (o.get("results") or [])[:2]
+                    for c in (r.get("cells") or [])[:3]
+                ],
+            }
+            for o in lookups
+        ],
+    }
     out = {
         "session_id": sid,
         "question": question,
@@ -574,7 +577,51 @@ async def handle(
     if screen:
         out["engine_states"] = engine_states
         out["ask"] = evidence.get("ask")
-    return out
+    # 자기 점검(integrated_reflect)이 읽는 재료 — 화면 모양(to_screen)은 쓰지 않는다
+    out["_reflect"] = {
+        "route": route,
+        "writer_input": user,
+        "engine_states": engine_states,
+        "done": {"action": "ask", **evidence["ask"]} if asked else None,
+        "sources": sources,
+        "asked": asked,
+        "screen": screen,
+    }
+    return out, turn
+
+
+async def _write_checked(
+    user: str, allowed: str, observations: list[dict[str, Any]]
+) -> tuple[str, str, list[dict[str, Any]]]:
+    """답 쓰기 + 숫자 대조 → (답, 쓴 모델, 검사 기록).
+    allowed: 답에 나와도 되는 숫자가 든 글 (답 쓰기 입력 — 점검이 붙인 문제 글은 빼고)"""
+    answer, writer_model = await _write(user)
+    bad = unsupported_numbers(answer, allowed)
+    checks: list[dict[str, Any]] = []
+    if bad:  # 숫자 대조: 이유를 붙여 한 번만 다시, 그래도면 엔진 결과로 만든 정형 문장
+        checks.append({"unsupported_numbers": bad})
+        answer2, writer_model = await _write(
+            user + prompt.NUMBER_FIX.format(answer=answer, numbers=", ".join(bad))
+        )
+        bad = unsupported_numbers(answer2, allowed)
+        if bad and os.environ.get("ASKFLOW_SHOW_DRAFT", "1") != "0":
+            # 시험 기간(세진 12/05): 정형 문장 대신 LLM 답을 보여 주고 걸린 이유를 주의로 밝힌다
+            checks.append({"unsupported_numbers": bad, "draft": True})
+            answer2 = (
+                answer2.rstrip() + f"\n\n※ 답 검사(시험 표시): 근거에 없는 숫자 {', '.join(bad)}"
+            )
+        elif bad:
+            checks.append({"unsupported_numbers": bad, "fallback": True})
+            answer2 = _fallback(observations)
+        answer = answer2
+    return answer, writer_model, checks
+
+
+def with_sources(answer: str, sources: list[str], asked: bool, screen: bool) -> str:
+    """화면이 아니면(시험 · 평가) 출처를 답 글 끝에 붙인다. 화면은 출처 목록으로 그림"""
+    if sources and not asked and not screen:
+        return answer.rstrip() + "\n\n" + "\n".join(f"출처: {s}" for s in sources)
+    return answer
 
 
 def _status(route: str, lookups: list[dict[str, Any]]) -> str:

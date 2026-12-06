@@ -19,12 +19,16 @@ MAX_TOGETHER = charts.MAX_LINES
 
 
 def _engine_chart(stored: dict[str, Any]) -> dict[str, Any] | None:
-    """엔진 결과 하나 → 화면 차트. 칸이 많은 결과부터 꺾은선(여러 해) · 막대 순으로."""
+    """엔진 결과 하나 → 화면 차트. 계산한 결과(계획의 steps)를 표에서 꺼낸 값보다 먼저,
+    각각은 계획이 보여 준 순서대로 꺾은선 · 막대 순으로 그린다.
+
+    순위 · 상위 N 처럼 조회값과 계산 결과가 함께 오면 계산 결과(상위 5곳)를 그린다. 계산 결과가
+    값 하나라 못 그리면(증감률 하나 등) 표에서 꺼낸 값으로 넘어간다 (12/06: 칸 많은 순으로 고르다
+    상위 5곳 대신 전체 시도를 그린 문제. 계획의 show 순서는 규칙이 없어 순서로 가리지 않는다).
+    """
     shown = stored.get("shown") or []
-    order = sorted(
-        shown, key=lambda s: -sum(c.get("value") is not None for c in s.get("cells") or [])
-    )
-    for s in order:
+    raw = set(stored.get("raw") or [])
+    for s in sorted(shown, key=lambda x: x["from"] in raw):
         for kind in ("line", "bar"):
             chart = respond._chart(shown, {"type": kind, "from": s["from"]})  # noqa: SLF001
             if chart:

@@ -56,14 +56,25 @@ SCHEMA = {
 
 def evidence(state: AskState) -> str:
     """점검 LLM 에 줄 것: 질문 → 표 → 계획(값 · 단계 · 가정) → 고른 칸 → 결과 → 답"""
+    out = [
+        f"[오늘] {date.today().isoformat()}",
+        f"[질문] {(state.get('route') or {}).get('question_full') or state.get('question')}",
+        *engine_lines(state),
+    ]
+    ans = state.get("answer") or {}
+    out.append(f"\n[답 (상태 {ans.get('status')})]\n{ans.get('text') or ''}")
+    if ans.get("notes"):
+        out.append("[답의 주의] " + " / ".join(ans["notes"]))
+    return "\n".join(out)
+
+
+def engine_lines(state: AskState) -> list[str]:
+    """그래프 상태 하나의 표 · 계획 · 칸 · 결과 (통합판 점검도 엔진 결과마다 쓴다)"""
     pick = state.get("pick") or {}
     plan = state.get("plan") or {}
     tbl = pick.get("tbl_id")
     name = ((tables.meta(tbl) or {}).get("name") if tbl else None) or "-"
-    out = [
-        f"[오늘] {date.today().isoformat()}",
-        f"[질문] {(state.get('route') or {}).get('question_full') or state.get('question')}",
-    ]
+    out: list[str] = []
     out.append(f"[고른 표] {tbl} 「{name}」 — 고른 이유: {pick.get('why') or '-'}")
     vals = [
         {k: v.get(k) for k in ("id", "measure", "unit_kind", "region", "period", "breakdown")}
@@ -85,18 +96,18 @@ def evidence(state: AskState) -> str:
     if state.get("plan_errors"):
         out.append(f"[계획 검사에 끝까지 걸린 것] {state['plan_errors'][:4]}")
     out.append("\n" + facts_text(state))
-    ans = state.get("answer") or {}
-    out.append(f"\n[답 (상태 {ans.get('status')})]\n{ans.get('text') or ''}")
-    if ans.get("notes"):
-        out.append("[답의 주의] " + " / ".join(ans["notes"]))
-    return "\n".join(out)
+    return out
 
 
 async def check(state: AskState) -> dict[str, Any]:
     res = await chat_json(
         prompts.load("reflect"), await asyncio.to_thread(evidence, state), SCHEMA, effort="low"
     )
-    d = res.data
+    return {**tidy(res.data), "model": res.model}
+
+
+def tidy(d: dict[str, Any]) -> dict[str, Any]:
+    """점검 LLM 출력의 모양 검사 (통합판 점검도 같이 쓴다)"""
     # 모양 검사만: 문제가 없다는데 다시 하라거나, 다시 하라는데 힌트가 없으면 다시 하지 않는다
     if d.get("verdict") != "wrong" or not (d.get("hint") or "").strip():
         d["retry"] = "none"
@@ -105,7 +116,7 @@ async def check(state: AskState) -> dict[str, Any]:
     note = d.get("user_note") or ""
     if note and (guard.foreign_problem(note) or guard.DIGIT.search(note)):
         d["user_note_raw"], d["user_note"] = note, DEFAULT_NOTE
-    return {**d, "model": res.model}
+    return d
 
 
 def hint_text(reflection: dict[str, Any]) -> str:
