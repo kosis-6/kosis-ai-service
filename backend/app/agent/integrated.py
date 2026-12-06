@@ -527,6 +527,12 @@ async def handle(
                     if (t := ((engine_states.get(o["id"]) or {}).get("pick") or {}).get("tbl_id"))
                     else [],
                     "conditions": follow._conditions(engine_states.get(o["id"])),  # noqa: SLF001
+                    # 갈래 고르기가 다음 턴에 읽을 '보여 준 값' (router.state_text)
+                    "values": [
+                        f"{c['where']} {c['text']}"
+                        for r in (o.get("results") or [])[:2]
+                        for c in (r.get("cells") or [])[:3]
+                    ],
                 }
                 for o in lookups
             ],

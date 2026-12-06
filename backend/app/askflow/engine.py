@@ -145,6 +145,12 @@ def result(state: AskState) -> dict[str, Any]:
             "cells": _cells(s),
             "more": max(0, len(s.get("cells") or []) - MAX_CELLS_SHOWN),
             **({"missing": s["missing"]} if s.get("missing") else {}),
+            # 증감 · 증감률이 비교한 두 시점 (12/07: 5년 증감을 답 쓰기가 '전년 대비'로 씀)
+            **(
+                {"compared": answer_node._span_text(cmp).strip(" ()")}  # noqa: SLF001
+                if (cmp := (s.get("meta") or {}).get("compare"))
+                else {}
+            ),
         }
         for s in facts.get("shown") or []
     ]

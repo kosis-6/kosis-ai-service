@@ -63,13 +63,27 @@ class Route:
 
 
 def state_text(history: list[dict[str, Any]], question: str) -> str:
+    """앞 대화를 Jev · LLM 이 읽을 글로 (askflow follow.history_text 와 같은 모양, 12/06).
+
+    사용자 말만이 아니라 그 턴에 엔진에 넘긴 질문 · 보여 준 값 · 쓴 표를 함께 준다 — "0~12세는?"
+    처럼 짧은 말이 앞 턴을 잇는지 판단할 재료. 고르거나 지우지 않고 모양만 바꾼다."""
     lines = []
     for k, t in enumerate(history[-follow.MAX_TURNS :], 1):
         lines.append(f"[turn {k}] user said: {t['user']}")
         if t.get("asked"):
             lines.append(f'[the chatbot asked the user]: "{t["answer"][:300]}"')
-        else:
-            lines.append(f"         chatbot answered: {t['answer'][:300]}")
+            continue
+        for ev in t.get("evidence") or []:
+            lines.append(f"         question used: {ev.get('restated') or ev.get('input')}")
+            lines.append(f"         result: {ev.get('status')}")
+            if ev.get("values"):
+                lines.append(
+                    "         values shown (chosen by the system, not said by the user): "
+                    + "; ".join(ev["values"])
+                )
+            if ev.get("tables"):
+                lines.append(f"         tables: {', '.join(ev['tables'])}")
+        lines.append(f"         chatbot answered: {t['answer'][:200]}")
     conv = "\n".join(lines)
     return f"<conversation>\n{conv}\n</conversation>\nnew message: {question}"
 
