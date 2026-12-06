@@ -1,0 +1,183 @@
+"""대화 계층이 부르는 엔진 입구 (통합 실험, exp/integrated-1206).
+
+갈래 나누기(route)와 답 쓰기(answer)는 대화 계층이 맡는다. 엔진은 정리된 한 문장을 받아
+검색 → 표 고르기 → 계획 ⇄ 검사 → 칸 고르기 → 계산만 하고, 사실 목록(facts)이나
+'못 찾음 · 부족한 조건'을 돌려준다 (B). 엔진은 사용자에게 되묻지 않는다.
+
+- lookup(question): 수치 · 계산이 필요한 질문
+- find_tables(question): 표 안내 (검색 · 표 고르기까지만)
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from langgraph.graph import END, START, StateGraph
+
+from app.askflow import respond, tables
+from app.askflow.nodes import answer as answer_node
+from app.askflow.nodes import cells as cells_node
+from app.askflow.nodes import compute as compute_node
+from app.askflow.nodes import pick as pick_node
+from app.askflow.nodes import plan as plan_node
+from app.askflow.nodes import search as search_node
+from app.askflow.state import AskState
+
+MAX_CELLS_SHOWN = 24  # 대화 계층에 보여 줄 칸 수 (결과마다)
+
+
+def _after_pick(state: AskState) -> str:
+    if state["route"]["route"] == "table_guide" or not state["pick"].get("tbl_id"):
+        return "end"
+    return "plan"
+
+
+def _build(tables_only: bool = False):
+    g = StateGraph(AskState)
+    g.add_node("search", search_node.search)
+    g.add_node("pick", pick_node.pick)
+    g.add_edge(START, "search")
+    g.add_edge("search", "pick")
+    if tables_only:
+        g.add_edge("pick", END)
+        return g.compile()
+    g.add_node("plan", plan_node.plan)
+    g.add_node("check", plan_node.check)
+    g.add_node("cells", cells_node.cells)
+    g.add_node("compute", compute_node.compute)
+    g.add_conditional_edges("pick", _after_pick, {"plan": "plan", "end": END})
+    g.add_edge("plan", "check")
+    g.add_conditional_edges(
+        "check",
+        plan_node.next_after_check,
+        {"ok": "cells", "retry": "plan", "fail": END, "end": END},
+    )
+    g.add_edge("cells", "compute")
+    g.add_edge("compute", END)
+    return g.compile()
+
+
+_GRAPH = None
+_TABLES_GRAPH = None
+
+
+def _start(question: str, route: str) -> AskState:
+    return {
+        "question": question,
+        "pending": None,
+        "route": {"route": route, "question_full": question, "reason": "대화 계층", "ask": ""},
+        "notices": [],
+        "trace": [],
+    }
+
+
+async def lookup(question: str) -> AskState:
+    global _GRAPH
+    _GRAPH = _GRAPH or _build()
+    return await _GRAPH.ainvoke(_start(question, "numeric"))
+
+
+async def find_tables(question: str) -> AskState:
+    global _TABLES_GRAPH
+    _TABLES_GRAPH = _TABLES_GRAPH or _build(tables_only=True)
+    return await _TABLES_GRAPH.ainvoke(_start(question, "table_guide"))
+
+
+# ── B: 엔진 → 대화 계층 ────────────────────────────────────────────────
+
+
+def status_of(state: AskState) -> str:
+    """answered · no_table · needs(부족한 조건) · failed — 코드가 정한다"""
+    pick = state.get("pick") or {}
+    if "pick" in state and not pick.get("tbl_id"):
+        return "no_table"
+    plan = state.get("plan") or {}
+    if plan and state.get("plan_errors"):
+        return "failed"
+    if plan.get("status") == "clarify":
+        return "needs"
+    return "answered" if answer_node.status_of(state) == "answered" else "failed"
+
+
+def _cells(shown: dict[str, Any]) -> list[dict[str, Any]]:
+    out = []
+    for c in (shown.get("cells") or [])[:MAX_CELLS_SHOWN]:
+        where = " ".join(str(x) for x in (c.get("region"), c.get("period"), c.get("label")) if x)
+        out.append(
+            {
+                "where": where,
+                "text": c.get("text"),
+                "value": c.get("value"),
+                "period": c.get("period"),
+            }
+        )
+    return out
+
+
+def result(state: AskState) -> dict[str, Any]:
+    """대화 계층에 줄 B. 숫자는 facts(계산 노드가 만든 것)에서만 온다."""
+    status = status_of(state)
+    plan = state.get("plan") or {}
+    facts = state.get("facts") or {}
+    out: dict[str, Any] = {"status": status}
+    if status == "no_table":
+        out["why"] = "이 서비스가 가진 통계표에서 맞는 표를 찾지 못함"
+        return out
+    if status == "needs":
+        clar = plan.get("clarify") or {}
+        out["needs"] = {
+            "kind": clar.get("kind"),
+            "ask": clar.get("ask"),
+            "options": clar.get("options"),
+            "proposal": clar.get("proposal"),
+        }
+        return out
+    out["restated"] = plan.get("restated")
+    out["results"] = [
+        {
+            "from": s["from"],
+            "label": s.get("label") or s["from"],
+            "unit": s.get("unit"),
+            "cells": _cells(s),
+            "more": max(0, len(s.get("cells") or []) - MAX_CELLS_SHOWN),
+            **({"missing": s["missing"]} if s.get("missing") else {}),
+        }
+        for s in facts.get("shown") or []
+    ]
+    for key in ("changed", "missing"):
+        if facts.get(key):
+            out[key] = facts[key]
+    if plan.get("assumptions"):
+        out["assumptions"] = [
+            f"{a.get('what')}: {a.get('chosen')}"
+            for a in plan["assumptions"]
+            if isinstance(a, dict)
+        ]
+    if plan.get("metrics"):
+        out["metrics"] = [
+            f"{m.get('name')} = {m.get('formula')}" for m in plan["metrics"] if isinstance(m, dict)
+        ]
+    steps = answer_node._steps(plan, facts)  # noqa: SLF001 — 같은 엔진의 계산 단계 글
+    if steps:
+        out["steps"] = steps
+    out["sources"] = [s["name"] for s in respond._sources(state)]  # noqa: SLF001
+    if status == "failed" and state.get("plan_errors"):
+        out["why"] = state["plan_errors"][:3]
+    return out
+
+
+async def table_list(state: AskState) -> list[dict[str, Any]]:
+    """표 안내: 고른 표 + 다음 후보 (이름 · 기관)"""
+    pick = state.get("pick") or {}
+    ids = [t for t in [pick.get("tbl_id"), *(pick.get("fallback") or [])] if t][:4]
+    metas = await asyncio.gather(*(asyncio.to_thread(tables.meta, t) for t in ids))
+    return [
+        {
+            "tbl_id": t,
+            "name": (m or {}).get("name"),
+            "org": (m or {}).get("org"),
+            "picked": t == pick.get("tbl_id"),
+        }
+        for t, m in zip(ids, metas, strict=True)
+    ]

@@ -1,0 +1,518 @@
+"""통합 대화 계층 (exp/integrated-1206): 대화 계층 + askflow 엔진(갈래 나누기 없음).
+
+한 턴의 흐름 (12/06 구조 바꿈):
+1. 갈래 고르기(router): Jev 가 인사 · 잡담 / 거절 / 표 안내 / 개념 · 정의 / 통계 수치와,
+   앞 대화가 있으면
+   새 질문 · 이어 묻기 · 되묻기 답을 고른다. Jev 를 못 쓰면 같은 질문을 Qwen 이 고른다.
+2. 통계 수치 갈래만 조회 담당(Qwen)이 지역 확인(resolve_region) · 질문 정리 · 엔진 호출 ·
+   combine 을 한다.
+   조회 담당은 답을 쓰지 않고 done(다 모음) · ask(되물을 것)로 끝낸다.
+   개념 · 정의는 지표 사전(코드), 표 안내는 엔진의 검색 · 표 고르기까지만.
+3. 답 쓰기(Sonnet)가 사용자 말 · 정리한 질문 · 엔진 결과 · combine 결과를 받아
+   모든 갈래의 답을 쓴다.
+   숫자 대조(코드): 근거에 없는 숫자가 있으면 이유를 붙여 한 번 다시,
+   그래도면 엔진 결과로 만든 정형 문장.
+
+숫자는 엔진(계산 노드)과 combine(코드)에서만 나온다. 지역 이름은 resolve_region 이 준 공식 이름만
+엔진에 넘긴다 (지역 대조).
+
+복합 질문은 나눈다 (12/06 결정, 통째로 넘기는 방식과 비교 실험 뒤): 조회 담당이 통계
+하나씩 엔진을 부르고, 결과끼리 계산은 combine(코드)으로,
+앞 결과가 다음 질문을 정하면 단계를 이어 간다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import time
+from datetime import date
+from typing import Any
+from uuid import uuid4
+
+import httpx
+
+from app.agent import chart_tool, regions, router
+from app.agent import combine as combine_tool
+from app.askflow import engine, llm
+from app.prompts import integrated as prompt
+from app.services import llm_json
+
+logger = logging.getLogger(__name__)
+
+WRITER_MODEL = os.environ.get("ASKFLOW_CLAUDE_MODEL") or llm.CLAUDE_MODEL
+WRITER_TOKENS = 4000
+MAX_STEPS = 8
+MAX_CALLS = 12
+TOOL_CONCURRENCY = 3
+HISTORY_TURNS = 6
+ANSWER_CHARS = 600
+MAX_TOKENS = 2000
+SESSIONS_MAX = 256
+RESULTS_KEPT = 24  # make_chart 가 id 로 다시 그릴 수 있게 남기는 조회 결과 수
+RATE_WAITS = (5.0, 15.0, 30.0, 60.0, None)  # 마지막 None: 더 기다리지 않고 실패
+
+_sessions: dict[str, dict[str, Any]] = {}
+
+NUMBER = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?")
+FREE_AFTER = re.compile(r"^\s*(년|세|살|개|가지|번|위|단계|월|일|분기|차|명당|배수|곳|시도|시군구)")
+
+
+def _session(session_id: str | None) -> tuple[str, dict[str, Any]]:
+    if session_id and session_id in _sessions:
+        return session_id, _sessions[session_id]
+    sid = session_id or f"I_{uuid4().hex[:12]}"
+    if len(_sessions) >= SESSIONS_MAX:
+        _sessions.pop(next(iter(_sessions)))
+    _sessions[sid] = {
+        "history": [],
+        "next_id": 0,
+        "regions": set(),
+        "refs": {},
+        "combine_seen": set(),
+        "results": {},  # 조회 결과 id → {shown, label} (make_chart 용)
+        "drawn": [],  # 이번 턴에 그린 차트
+    }
+    return sid, _sessions[sid]
+
+
+def _history_text(state: dict[str, Any]) -> str:
+    lines = []
+    for turn in state["history"][-HISTORY_TURNS:]:
+        lines.append(f"사용자: {turn['user']}")
+        for ev in turn.get("evidence") or []:
+            lines.append(
+                f"  (조회 {ev['id']}: {ev['input']} → {ev.get('restated') or ev['status']})"
+            )
+        lines.append(f"챗봇: {turn['answer'][:ANSWER_CHARS]}")
+    return "\n".join(lines) or "(첫 질문)"
+
+
+# ── 도구 ──────────────────────────────────────────────────────────────
+
+
+def _observe_lookup(rid: str, text: str, b: dict[str, Any], state: dict) -> dict[str, Any]:
+    """B → LLM 에 보여 줄 관찰. 값마다 ref(S1#1)를 붙여 combine 이 쓸 수 있게."""
+    obs = {"id": rid, "tool": "query_statistics", "input": text, **b}
+    n = 0
+    shown = []
+    for r in b.get("results") or []:
+        cells = []
+        for c in r["cells"]:
+            n += 1
+            ref = f"{rid}#{n}"
+            state["refs"][ref] = {**c, "unit": r.get("unit"), "where": f"{r['label']} {c['where']}"}
+            cells.append({"ref": ref, "where": c["where"], "text": c["text"]})
+        shown.append({**r, "cells": cells})
+    if shown:
+        obs["results"] = shown
+    return obs
+
+
+def _definitions(term: str) -> list[dict[str, Any]]:
+    from app.core.stats_db import rows
+    from app.services import indicators
+
+    key = re.sub(r"\s+", "", term)
+
+    def hit(name: str) -> bool:
+        name = re.sub(r"\s+", "", name)
+        return bool(key) and (key in name or name in key)
+
+    found: dict[str, dict[str, Any]] = {}
+    for name, spec in indicators.INDICATORS.items():
+        if hit(name):
+            found[name] = {
+                "name": name,
+                **{
+                    k: spec[k]
+                    for k in ("formula", "unit", "meaning")
+                    if isinstance(spec.get(k), str)
+                },
+            }
+    try:
+        dict_rows = rows("select name, unit, method, aliases, note from mart.indicator_dict")
+    except Exception:  # 사전을 못 읽어도 코드 정의로 답한다
+        logger.exception("지표 사전 읽기 실패")
+        dict_rows = []
+    for row in dict_rows:
+        names = [row["name"], *json.loads(row.get("aliases") or "[]")]
+        if any(hit(n) for n in names):
+            entry = found.setdefault(row["name"], {"name": row["name"]})
+            entry.setdefault("unit", row.get("unit"))
+            if row.get("note"):
+                entry["note"] = row["note"]
+    return list(found.values())[:4]
+
+
+async def _run_tool(
+    call: dict[str, Any], rid: str, state: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """도구 하나. (LLM 에 보여 줄 관찰, 엔진 상태 또는 None)"""
+    tool, text = call.get("tool"), (call.get("input") or "").strip()
+    try:
+        if tool == "make_chart":
+            drawn, got = chart_tool.make_chart(call, state["results"])
+            if drawn:
+                state["drawn"][:] = drawn
+            return {"id": rid, "tool": tool, "sources": call.get("sources"), **got}, None
+        if tool == "combine":
+            out, problem = combine_tool.run(call, state["refs"], state["combine_seen"])
+            if out is None:
+                return {
+                    "id": rid,
+                    "tool": tool,
+                    "inputs": call.get("inputs"),
+                    "error": problem,
+                }, None
+            state["refs"][rid] = {**out, "where": call.get("label") or "", "text": out["text"]}
+            return {
+                "id": rid,
+                "tool": tool,
+                "label": call.get("label"),
+                "op": call.get("op"),
+                "ref": rid,
+                "text": out["text"],
+                "how": out["how"],
+                **({"warning": out["warning"]} if out.get("warning") else {}),
+            }, None
+        if not text:
+            return {"id": rid, "tool": tool, "error": "input 이 비었습니다"}, None
+        if tool == "resolve_region":
+            got = await asyncio.to_thread(regions.resolve, text)
+            state["regions"] |= regions.official_names(got)
+            return {"id": rid, "tool": tool, **got}, None
+        if tool == "query_statistics":
+            problems = await asyncio.to_thread(regions.region_check, text, state["regions"])
+            if problems:
+                return {
+                    "id": rid,
+                    "tool": tool,
+                    "input": text,
+                    "error": "지역 대조",
+                    "problems": problems,
+                }, None
+            st = await engine.lookup(text)
+            obs = _observe_lookup(rid, text, engine.result(st), state)
+            shown = (st.get("facts") or {}).get("shown") or []
+            if shown:
+                kept = state["results"]
+                kept[rid] = {"shown": shown, "label": obs.get("restated") or text}
+                while len(kept) > RESULTS_KEPT:
+                    kept.pop(next(iter(kept)))
+                obs["chartable"] = chart_tool._engine_chart(kept[rid]) is not None  # noqa: SLF001
+            return obs, st
+        if tool == "find_tables":
+            st = await engine.find_tables(text)
+            return {
+                "id": rid,
+                "tool": tool,
+                "input": text,
+                "tables": await engine.table_list(st),
+            }, st
+        if tool == "lookup_definition":
+            defs = await asyncio.to_thread(_definitions, text)
+            return {"id": rid, "tool": tool, "input": text, "found": defs}, None
+    except Exception as e:  # 한 도구가 실패해도 나머지로 답한다
+        logger.exception("도구 실패: %s", tool)
+        return {"id": rid, "tool": tool, "input": text, "error": type(e).__name__}, None
+    return {"id": rid, "tool": tool, "error": "모르는 도구"}, None
+
+
+# ── LLM ───────────────────────────────────────────────────────────────
+
+
+async def _agent_step(messages: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str]:
+    """조회 담당(Qwen) 한 걸음. Qwen 이 안 되면 HCX 로 넘기고 그렇다고 기록한다."""
+    schema = prompt.AGENT_SCHEMA
+    try:
+        text, model = await llm._call_primary(messages, schema, "low", MAX_TOKENS)  # noqa: SLF001
+        return llm_json.loads(text)[0], model
+    except (httpx.TransportError, httpx.HTTPStatusError, llm.LLMTruncated) as e:
+        logger.warning("조회 담당 Qwen 실패 → HCX: %s", e)
+    from app.services.hcx_client import HcxError
+
+    for wait in RATE_WAITS:  # HCX 요청 한도(429): 기다렸다가 다시
+        try:
+            text = await llm._call_hcx(messages, schema, MAX_TOKENS)  # noqa: SLF001
+            return llm_json.loads(text)[0], f"{llm.HCX_MODEL} (Qwen 실패)"
+        except HcxError as e:
+            if ("429" not in str(e) and "Too many" not in str(e)) or wait is None:
+                raise
+            await asyncio.sleep(wait)
+    return None, ""
+
+
+async def _write(user: str) -> tuple[str, str]:
+    """답 쓰기(Sonnet). Sonnet 이 안 되면 Qwen 으로 쓰고 모델 이름에 남긴다."""
+    if llm._claude_ready():  # noqa: SLF001
+        try:
+            text = await llm._call_claude(  # noqa: SLF001
+                prompt.WRITER, user, prompt.WRITER_SCHEMA, "low", WRITER_TOKENS
+            )
+            return str(llm.parse_json(text).get("answer") or ""), WRITER_MODEL
+        except Exception as e:  # noqa: BLE001 — 연결 · 거절 · JSON 아님 모두 Qwen 으로
+            logger.warning("답 쓰기 Sonnet 실패 → Qwen: %s", e)
+    res = await llm.chat_json(prompt.WRITER, user, prompt.WRITER_SCHEMA, max_tokens=WRITER_TOKENS)
+    return str(res.data.get("answer") or ""), f"{res.model} (Sonnet 못 씀)"
+
+
+def _numbers_in(text: str) -> set[str]:
+    return {m.group().replace(",", "") for m in NUMBER.finditer(text or "")}
+
+
+def unsupported_numbers(answer: str, allowed_text: str) -> list[str]:
+    """답에 있는데 근거(도구 결과 · 앞 대화 · 질문)에 없는 숫자. 연도 · 나이 · 개수는 뺀다."""
+    allowed = _numbers_in(allowed_text)
+    bad = []
+    for m in NUMBER.finditer(answer or ""):
+        raw = m.group().replace(",", "")
+        if raw in allowed or FREE_AFTER.match(answer[m.end() :]):
+            continue
+        if raw.isdigit() and int(raw) < 10:
+            continue
+        if "." in raw and raw.rstrip("0").rstrip(".") in allowed:
+            continue
+        bad.append(m.group())
+    return bad
+
+
+# ── 한 턴 ─────────────────────────────────────────────────────────────
+
+ROUTE_KO = {
+    "chat": "인사 · 잡담",
+    "refuse": "거절 (범위 밖 · 원인 · 전망)",
+    "tables": "표 안내",
+    "concept": "개념 · 정의",
+    "numeric": "통계 수치",
+}
+RELATION_KO = {"new": "새 질문", "followup": "이어 묻기", "clarify_reply": "되물은 것에 대한 답"}
+
+
+async def _lookup(
+    question: str, rel: str, state: dict[str, Any]
+) -> tuple[dict[str, Any] | None, list[dict], dict[str, Any], list[dict]]:
+    """수치 갈래: 조회 담당(Qwen)이 지역 확인 · 질문 정리 · 엔진 호출. 답은 쓰지 않는다.
+
+    → (끝낸 결정 {action: done|ask, ask, options}, 관찰, 엔진 상태, 걸음 기록)
+    """
+    messages = [
+        {"role": "system", "content": prompt.agent_system()},
+        {
+            "role": "user",
+            "content": f"## 오늘\n{date.today():%Y-%m-%d}\n\n## 앞 대화\n{_history_text(state)}\n\n"
+            f"## 갈래\n{RELATION_KO.get(rel, rel)}\n\n## 지금 사용자 말\n{question}",
+        },
+    ]
+    observations: list[dict[str, Any]] = []
+    engine_states: dict[str, Any] = {}
+    steps: list[dict[str, Any]] = []
+    gate = asyncio.Semaphore(TOOL_CONCURRENCY)
+    used = 0
+
+    async def limited(call: dict[str, Any], rid: str):
+        async with gate:
+            return await _run_tool(call, rid, state)
+
+    for step in range(MAX_STEPS + 1):
+        if step == MAX_STEPS:
+            messages.append({"role": "user", "content": prompt.AGENT_LAST})
+        decision, model = await _agent_step(messages)
+        if decision is None:
+            steps.append({"step": step, "error": "JSON 아님"})
+            return None, observations, engine_states, steps
+        steps.append(
+            {"step": step, "model": model}
+            | {k: decision.get(k) for k in ("thought", "action", "calls", "ask")}
+        )
+        messages.append({"role": "assistant", "content": json.dumps(decision, ensure_ascii=False)})
+        if decision.get("action") != "call":
+            return decision, observations, engine_states, steps
+        batch = [c for c in decision.get("calls") or [] if isinstance(c, dict)][: MAX_CALLS - used]
+        if not batch or step == MAX_STEPS:
+            messages.append({"role": "user", "content": prompt.AGENT_LAST})
+            continue
+        used += len(batch)
+        # combine 은 같은 묶음의 조회가 끝난 뒤 (방금 받은 ref 를 쓸 수 있게)
+        later = ("combine", "make_chart")
+        first = [c for c in batch if c.get("tool") not in later]
+        after = [c for c in batch if c.get("tool") in later]
+        ids = {}
+        for c in first + after:
+            state["next_id"] += 1
+            prefix = {"combine": "C", "resolve_region": "R", "make_chart": "G"}.get(
+                c.get("tool"), "S"
+            )
+            ids[id(c)] = f"{prefix}{state['next_id']}"
+        outs = await asyncio.gather(*(limited(c, ids[id(c)]) for c in first))
+        outs += [await _run_tool(c, ids[id(c)], state) for c in after]
+        batch_obs = []
+        for c, (obs, st) in zip(first + after, outs, strict=True):
+            batch_obs.append(obs)
+            if st is not None:
+                engine_states[ids[id(c)]] = st
+        observations += batch_obs
+        messages.append(
+            {
+                "role": "user",
+                "content": "## 도구 결과\n"
+                + json.dumps(batch_obs, ensure_ascii=False, default=str),
+            }
+        )
+    return None, observations, engine_states, steps
+
+
+def _writer_input(
+    question: str, route: router.Route, state: dict[str, Any], evidence: dict[str, Any]
+) -> str:
+    parts = [
+        f"## 오늘\n{date.today():%Y-%m-%d}",
+        f"## 앞 대화\n{_history_text(state)}",
+        f"## 사용자 말\n{question}",
+        f"## 갈래\n{ROUTE_KO.get(route.route, route.route)}"
+        + (f" · {RELATION_KO.get(route.relation, route.relation)}" if state["history"] else ""),
+    ]
+    for title, key in (
+        ("엔진에 넘긴 질문 (조회 담당이 정리한 것)", "asked"),
+        ("근거: 지역 확인 · 엔진 결과 · combine 결과", "observations"),
+        ("지표 정의", "definitions"),
+        ("찾은 표", "tables"),
+        ("되물을 것", "ask"),
+    ):
+        if evidence.get(key):
+            parts.append(
+                f"## {title}\n" + json.dumps(evidence[key], ensure_ascii=False, default=str)
+            )
+    return "\n\n".join(parts)
+
+
+async def handle(
+    session_id: str | None, question: str, user_id: int | None = None
+) -> dict[str, Any]:
+    start = time.perf_counter()
+    sid, state = _session(session_id)
+    state["drawn"] = []
+    route = await router.choose(question, state["history"])
+    evidence: dict[str, Any] = {}
+    observations: list[dict[str, Any]] = []
+    engine_states: dict[str, Any] = {}
+    steps: list[dict[str, Any]] = []
+    asked = False
+    if route.route == "numeric":
+        done, observations, engine_states, steps = await _lookup(question, route.relation, state)
+        evidence["asked"] = [
+            {"id": o["id"], "input": o.get("input"), "restated": o.get("restated")}
+            for o in observations
+            if o.get("tool") == "query_statistics"
+        ]
+        evidence["observations"] = observations
+        if done and done.get("action") == "ask":
+            asked = True
+            evidence["ask"] = {"ask": done.get("ask"), "options": done.get("options") or []}
+    elif route.route == "concept":
+        evidence["definitions"] = await asyncio.to_thread(_definitions, question) or [
+            "(이 서비스의 지표 사전에서 찾지 못함)"
+        ]
+    elif route.route == "tables":
+        st = await engine.find_tables(question)
+        engine_states["T"] = st
+        evidence["tables"] = await engine.table_list(st) or ["(맞는 표를 찾지 못함)"]
+
+    user = _writer_input(question, route, state, evidence)
+    answer, writer_model = await _write(user)
+    allowed = " ".join([user])
+    bad = unsupported_numbers(answer, allowed)
+    checks = []
+    if bad:  # 숫자 대조: 이유를 붙여 한 번만 다시, 그래도면 엔진 결과로 만든 정형 문장
+        checks.append({"unsupported_numbers": bad})
+        answer2, writer_model = await _write(
+            user + prompt.NUMBER_FIX.format(answer=answer, numbers=", ".join(bad))
+        )
+        bad = unsupported_numbers(answer2, allowed)
+        if bad:
+            checks.append({"unsupported_numbers": bad, "fallback": True})
+            answer2 = _fallback(observations)
+        answer = answer2
+
+    sources = list(
+        dict.fromkeys(
+            s
+            for o in observations
+            if o.get("tool") == "query_statistics"
+            for s in o.get("sources") or []
+        )
+    )
+    if sources and not asked:
+        answer = answer.rstrip() + "\n\n" + "\n".join(f"출처: {s}" for s in sources)
+    lookups = [o for o in observations if o.get("tool") == "query_statistics"]
+    state["history"].append(
+        {
+            "user": question,
+            "answer": answer,
+            "asked": asked,
+            "evidence": [
+                {
+                    "id": o["id"],
+                    "input": o.get("input"),
+                    "status": o.get("status"),
+                    "restated": o.get("restated"),
+                }
+                for o in lookups
+            ],
+        }
+    )
+    return {
+        "session_id": sid,
+        "question": question,
+        "route": route.route,
+        "status": "clarify"
+        if asked
+        else "chart"
+        if state["drawn"] and not lookups
+        else _status(route.route, lookups),
+        "answer": answer,
+        "full_answer": True,
+        "sources": [{"name": s} for s in sources],
+        "chart": state["drawn"][0] if state["drawn"] else None,
+        "charts": state["drawn"] if len(state["drawn"]) > 1 else None,
+        "trace": {
+            "route": {"route": route.route, "relation": route.relation, "by": route.by}
+            | route.trace,
+            "agent": steps,
+            "agent_tools": observations,
+            "writer": {"model": writer_model, "checks": checks},
+            "engine_calls": len(engine_states),
+            "engine_trace": {
+                k: [
+                    {kk: vv for kk, vv in t.items() if kk in ("node", "model", "errors", "missing")}
+                    for t in (st.get("trace") or [])
+                ]
+                for k, st in engine_states.items()
+            },
+            "agent_ms": round((time.perf_counter() - start) * 1000),
+        },
+    }
+
+
+def _status(route: str, lookups: list[dict[str, Any]]) -> str:
+    if route != "numeric":
+        return route
+    if any(o.get("status") == "answered" for o in lookups):
+        return "ok"
+    return (lookups[-1].get("status") if lookups else None) or "failed"
+
+
+def _fallback(observations: list[dict[str, Any]]) -> str:
+    """LLM 답이 없거나 숫자 대조에 두 번 걸림: 엔진 결과를 정형 문장으로 (지어내지 않음)"""
+    lines = []
+    for o in observations:
+        if o.get("tool") == "query_statistics" and o.get("results"):
+            for r in o["results"]:
+                cells = "; ".join(f"{c['where']} {c['text']}" for c in r["cells"][:8])
+                lines.append(f"{r['label']}: {cells}")
+        if o.get("tool") == "combine" and o.get("text"):
+            lines.append(f"{o.get('label') or '계산'}: {o['text']} ({o.get('how')})")
+    return "\n".join(lines) or "죄송합니다. 이 질문은 지금 답하지 못했습니다."
