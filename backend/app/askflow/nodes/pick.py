@@ -26,6 +26,9 @@ SCHEMA = {
 async def pick(state: AskState) -> dict[str, Any]:
     question = state["route"]["question_full"]
     cands = [c["tbl_id"] for c in state["search"]["candidates"][:TOP_K]]
+    # 이어 묻기 턴: 앞 턴이 쓴 표가 후보에 없으면 덧붙여 LLM 이 볼 수 있게 한다 (고르기는 LLM)
+    prev = [p for p in ((state.get("context") or {}).get("prev_tables") or []) if p.get("tbl_id")]
+    cands += [p["tbl_id"] for p in prev if p["tbl_id"] not in cands]
     if not cands:  # 검색이 아무것도 못 찾음 → LLM을 부르지 않고 '맞는 표 없음'
         out = {"tbl_id": None, "why": "검색 후보 없음", "fallback": [], "raw": None}
         return {"pick": out, "trace": [*state.get("trace", []), {"node": "pick", "out": out}]}
@@ -36,7 +39,9 @@ async def pick(state: AskState) -> dict[str, Any]:
         for i, (t, d) in enumerate(zip(cands, descs, strict=True), 1)
     ]
     res = await chat_json(
-        prompts.load("pick"), f"질문: {question}\n\n" + "\n\n".join(blocks), SCHEMA
+        prompts.load("pick"),
+        f"질문: {question}\n{_prev_text(prev, cands)}{_reflection(state)}\n" + "\n\n".join(blocks),
+        SCHEMA,
     )
     chosen = _chosen(res.data.get("pick"), cands)
     out = {
@@ -50,6 +55,23 @@ async def pick(state: AskState) -> dict[str, Any]:
         "notices": [*state.get("notices", []), *res.notices],
         "trace": [*state.get("trace", []), {"node": "pick", "model": res.model, "out": out}],
     }
+
+
+def _prev_text(prev: list[dict], cands: list[str]) -> str:
+    """앞 대화에서 쓴 표를 후보 번호로 알려 준다 (없으면 빈 문자열)"""
+    lines = [
+        f"앞 대화에서 쓴 표: 후보 {cands.index(p['tbl_id']) + 1} "
+        f"(그때 질문: {p.get('asked') or '-'})"
+        for p in prev
+        if p["tbl_id"] in cands
+    ]
+    return "\n".join(lines) + "\n" if lines else ""
+
+
+def _reflection(state: AskState) -> str:
+    """자기 점검 뒤 다시 고를 때: 앞 시도의 문제 · 고칠 방향 (12/06 실험, 고르기는 LLM)"""
+    r = state.get("reflection") or {}
+    return f"{r['text']}\n" if r.get("text") else ""
 
 
 def _chosen(raw: Any, cands: list[str]) -> str | None:

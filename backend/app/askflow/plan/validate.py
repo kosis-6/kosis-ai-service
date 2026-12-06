@@ -12,7 +12,7 @@ from datetime import date
 from typing import Any
 
 from app.askflow.plan import period as P
-from app.askflow.plan.ops import AXES, CONDITION_OPS, OPS, SCALES, VALUE_KINDS
+from app.askflow.plan.ops import AXES, CONDITION_OPS, OPS, SCALES, STATS, VALUE_KINDS
 
 SHAPES = (
     "value",
@@ -24,9 +24,10 @@ SHAPES = (
     "yes_no",
     "classify",
     "direction",
-)
+) + (("test", "forecast") if STATS else ())  # 통계 검정 · 예측 (12/06 실험)
 STATUSES = ("ready", "clarify")
 CLARIFY_KINDS = ("region", "metric_definition", "pick_cell")
+PICK_OPS = ("top_n", "bottom_n", "top_pct", "argmax", "argmin")
 DEFAULT_LIMITS = {"steps": 16, "values": 12, "digits": 6}  # 값 12: 복합 문항(12/05)
 YEAR4 = re.compile(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)")
 YEAR2 = re.compile(r"(?<!\d)(\d{2})\s*년")
@@ -94,8 +95,17 @@ def validate(
         steps = []
     if len(steps) > lim["steps"]:
         errors.append(f"steps는 {lim['steps']}개까지")
+    made_by: dict[str, str] = {}  # 단계 id → 연산 이름
     for i, s in enumerate(steps):
         errs, kind = _step_errors(s, i, kinds)
+        if isinstance(s, dict) and s.get("op") in PICK_OPS:
+            if any(made_by.get(x) == "rank" for x in s.get("in") or []):
+                errs.append(
+                    f"steps[{i}] {s['op']}: 순위 번호(rank 결과)에 걸면 순서가 거꾸로 나옴 — "
+                    "rank 를 거치지 말고 값에 바로 쓸 것 (12/05 점검)"
+                )
+        if isinstance(s, dict) and isinstance(s.get("id"), str):
+            made_by[s["id"]] = str(s.get("op"))
         errs += _step_year_errors(s, i, asked, today)
         errors += errs
         if isinstance(s, dict) and isinstance(s.get("id"), str):
@@ -232,6 +242,16 @@ def _step_year_errors(s: Any, i: int, asked: set[int], today: date) -> list[str]
         spec = s["args"].get(key)
         if isinstance(spec, dict) and not P.spec_errors(spec):
             errors += _year_errors(spec, f"steps[{i}].args.{key}", asked, today, False)
+    to_year = s["args"].get("to_year")
+    if "to_year" in s["args"] and (not isinstance(to_year, int) or to_year not in asked):
+        errors.append(
+            f"steps[{i}].args.to_year: 사용자가 말한 연도만 ({to_year}) — 'N년 뒤'는 ahead: N"
+        )
+    ahead = s["args"].get("ahead")
+    if "ahead" in s["args"] and (not isinstance(ahead, int) or ahead < 1):
+        errors.append(f"steps[{i}].args.ahead: 1 이상 정수")
+    if s.get("op") == "structural_break" and not isinstance(s["args"].get("at"), int):
+        errors.append(f"steps[{i}].args.at: 기준 연도(정수)")
     return errors
 
 

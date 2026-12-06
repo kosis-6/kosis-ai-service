@@ -121,6 +121,11 @@ function pairSvg(chart: Chart): string {
   return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)}${escape(basis)}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
 }
 
+const REF = "#b4532a";
+const refValues = (chart: Chart) => (chart.refs ?? []).map((r) => r.value).filter(number);
+const refNote = (chart: Chart) => chart.refs?.length
+  ? `<p>${escape(`기준선: ${chart.refs.map((r) => `${r.label} ${value(r.value)}${chart.unit}`).join(" · ")}`)}</p>` : "";
+
 export function chartSvg(chart: Chart): string {
   const rows = chart.rows;
   if (!rows.length || chart.view === "table") return "";
@@ -136,6 +141,7 @@ export function chartSvg(chart: Chart): string {
     const get = (i: number, j: number) => chart.series?.length ? rows[i].values?.[j] : rows[i].value;
     const all = rows.flatMap((_, i) => series.map((_, j) => get(i, j))).filter(number);
     if (!all.length) return "";
+    all.push(...refValues(chart));
     const lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
     const years = rows.map((r) => Number(r.label));
     const numeric = years.every(Number.isFinite) && Math.max(...years) > Math.min(...years);
@@ -169,9 +175,12 @@ export function chartSvg(chart: Chart): string {
     rows.forEach((r, i) => {
       if (i === 0 || i === rows.length - 1 || rows.length <= 10) marks += `<text x="${x(i)}" y="242" text-anchor="middle">${escape(r.label)}</text>`;
     });
+    for (const [i, r] of (chart.refs ?? []).entries()) {
+      marks += `<line x1="${left}" y1="${y(r.value)}" x2="${right}" y2="${y(r.value)}" stroke="${REF}" stroke-dasharray="5 4"/><text x="${right}" y="${y(r.value) + (i % 2 ? 14 : -4)}" text-anchor="end" fill="${REF}">${escape(r.label)}</text>`;
+    }
   } else {
     height = Math.max(140, rows.length * 32 + 65);
-    const all = rows.map((r) => r.value).filter(number);
+    const all = [...rows.map((r) => r.value).filter(number), ...refValues(chart)];
     // 화면과 같이: 부호가 섞인 막대는 늘어남 빨강 · 줄어듦 파랑
     const signed = all.some((n) => n < 0);
     const lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
@@ -182,9 +191,12 @@ export function chartSvg(chart: Chart): string {
       marks += `<text x="140" y="${y + 15}" text-anchor="end">${escape(r.label)}</text>`;
       if (number(n)) marks += `<rect x="${Math.min(x(0), x(n))}" y="${y}" width="${Math.abs(x(n) - x(0))}" height="20" fill="${chart.type === "parts" ? colors[i % colors.length] : signed ? (n < 0 ? DOWN : UP) : SERIES}"/><text x="${Math.max(x(n), x(0)) + 8}" y="${y + 15}">${escape(value(n))}</text>`;
     });
+    for (const [i, r] of (chart.refs ?? []).entries()) {
+      marks += `<line x1="${x(r.value)}" y1="15" x2="${x(r.value)}" y2="${height - 35}" stroke="${REF}" stroke-dasharray="5 4"/><text x="${x(r.value) + (i % 2 ? 4 : -4)}" y="${height - 20}" text-anchor="${i % 2 ? "start" : "end"}" fill="${REF}">${escape(r.label)}</text>`;
+    }
   }
   const shown = chart.type === "parts" ? " · 보고서에서는 항목별 막대로 표시" : chart.view === "map" ? " · 보고서에서는 지도 대신 지역별 막대로 표시" : "";
-  return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)}${shown}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
+  return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)}${shown}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}${refNote(chart)}</figure>`;
 }
 
 function sourceList(sources: Source[]): string {

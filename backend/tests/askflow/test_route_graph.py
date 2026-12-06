@@ -49,6 +49,8 @@ def test_non_numeric_routes_end(monkeypatch, r):
     monkeypatch.setattr(route_node, "chat_json", fn)
     out = asyncio.run(graph.run("q"))
     assert out["route"]["route"] == r and "search" not in out
+    want = "clarify" if r == "clarify" else "refused"
+    assert out["answer"]["status"] == want and out["answer"]["text"]
 
 
 def test_fallback_notice_kept(monkeypatch):
@@ -89,3 +91,53 @@ def test_bad_output_twice_raises(monkeypatch):
     monkeypatch.setattr(llm, "_call_primary", call)
     with pytest.raises(llm.LLMBadOutput):
         asyncio.run(llm.chat_json("s", "u", {}))
+
+
+def test_truncated_output_retried_with_bigger_limit(monkeypatch):
+    seen = []
+
+    async def call(messages, schema, effort, max_tokens, repetition_penalty=None):
+        seen.append(max_tokens)
+        if len(seen) == 1:
+            raise llm.LLMTruncated("cut")
+        return '{"ok": 1}', "m"
+
+    monkeypatch.setattr(llm, "_call_primary", call)
+    assert asyncio.run(llm.chat_json("s", "u", {}, max_tokens=4000)).data == {"ok": 1}
+    assert seen == [4000, 8000]
+
+
+def test_plan_node_uses_claude_and_falls_back_with_notice(monkeypatch):
+    async def primary(messages, schema, effort, max_tokens, repetition_penalty=None):
+        return '{"from": "qwen"}', "qwen"
+
+    async def claude_ok(system, user, schema, effort, max_tokens):
+        return '{"from": "claude"}'
+
+    async def claude_down(system, user, schema, effort, max_tokens):
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(llm, "_call_primary", primary)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(llm, "_claude_ready", lambda: True)  # 시험 이미지에는 패키지가 없을 수 있음
+    monkeypatch.delenv("ASKFLOW_CLAUDE_NODES", raising=False)
+    monkeypatch.setattr(llm, "_call_claude", claude_ok)
+    assert asyncio.run(llm.chat_json("s", "u", {}, node="plan")).data == {"from": "claude"}
+    assert asyncio.run(llm.chat_json("s", "u", {}, node="cells")).data == {"from": "qwen"}
+    monkeypatch.setattr(llm, "_call_claude", claude_down)
+    out = asyncio.run(llm.chat_json("s", "u", {}, node="plan"))
+    assert out.data == {"from": "qwen"} and llm.FALLBACK_NOTICE in out.notices
+    monkeypatch.setenv("ASKFLOW_CLAUDE_NODES", "")  # 빈 값: 모두 Qwen
+    monkeypatch.setattr(llm, "_call_claude", claude_ok)
+    assert asyncio.run(llm.chat_json("s", "u", {}, node="plan")).data == {"from": "qwen"}
+
+
+def test_claude_without_package_goes_to_qwen_silently(monkeypatch):
+    async def primary(messages, schema, effort, max_tokens, repetition_penalty=None):
+        return '{"from": "qwen"}', "qwen"
+
+    monkeypatch.setattr(llm, "_call_primary", primary)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(llm.importlib.util, "find_spec", lambda name: None)
+    out = asyncio.run(llm.chat_json("s", "u", {}, node="plan"))
+    assert out.data == {"from": "qwen"} and out.notices == []

@@ -162,3 +162,24 @@ describe("보고서의 남녀 그래프", () => {
     expect(svg).not.toContain("NaN");
   });
 });
+
+describe("기준선 (chart.refs: 평균 · 중앙값 등)", () => {
+  const bar = {
+    type: "bar" as const, title: "시도별 비율", unit: "%", category: "지역",
+    rows: [{ label: "가", value: 10 }, { label: "나", value: 30 }],
+  };
+  it("가로 막대에 점선과 이름, 아래에 값 줄을 그린다", () => {
+    const svg = chartSvg({ ...bar, refs: [{ label: "평균", value: 20 }, { label: "중앙값", value: 21 }] });
+    expect(svg.match(/stroke-dasharray="5 4"/g)).toHaveLength(2);
+    expect(svg).toContain(">평균</text>");
+    expect(svg).toContain("기준선: 평균 20% · 중앙값 21%");
+  });
+  it("기준선 값이 막대보다 크면 축을 늘린다 (선이 그림 밖으로 나가지 않음)", () => {
+    // 막대 축: x(n) = 150 + n / 최댓값 × 500. 기준선 60이 최댓값이 되어 축 끝(650)에 놓인다
+    const svg = chartSvg({ ...bar, refs: [{ label: "목표", value: 60 }] });
+    expect(svg).toContain('<line x1="650" y1="15" x2="650"');
+  });
+  it("기준선이 없으면 아무것도 덧붙이지 않는다", () => {
+    expect(chartSvg(bar)).not.toContain("기준선");
+  });
+});

@@ -8,6 +8,7 @@ from typing import Any
 
 from app.askflow import prompts
 from app.askflow.llm import chat_json
+from app.askflow.plan.ops import STATS
 from app.askflow.state import AskState
 
 ROUTES = [
@@ -50,7 +51,10 @@ async def route(state: AskState) -> dict[str, Any]:
         res = await chat_json(prompts.load("route_follow"), user, FOLLOW_SCHEMA)
         out = {**res.data, "ask": "", "missing": [], "merged_from": pending["question"]}
     else:
-        res = await chat_json(prompts.load("route"), question, SCHEMA)
+        system = prompts.load("route")
+        if STATS:  # 통계 검정 · 예측 (12/06 실험): 검정 · 예측 질문을 수치 갈래로
+            system += "\n" + prompts.load("route_stats")
+        res = await chat_json(system, question, SCHEMA)
         out = {**res.data, "question_full": question}
     return {
         "route": out,

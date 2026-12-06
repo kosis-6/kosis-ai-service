@@ -189,3 +189,15 @@ def test_table_must_be_picked_or_candidate():
     errors = validate(p, "q", TODAY, tables={"T_PICK"})
     assert any("T_MADE_UP" in e for e in errors)
     assert validate(p, "q", TODAY) == []  # 표 목록을 안 주면 보지 않음
+
+
+def test_top_n_on_rank_numbers_rejected():
+    p = plan(
+        [value("v")],
+        [
+            {"id": "s1", "op": "rank", "in": ["v"]},
+            {"id": "s2", "op": "top_n", "in": ["s1"], "args": {"n": 3}},
+        ],
+        ["s2"],
+    )
+    assert any("순위 번호" in e for e in validate(p, "q", TODAY))

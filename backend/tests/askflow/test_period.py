@@ -112,3 +112,8 @@ def test_month():
 )
 def test_bad_specs(spec):
     assert spec_errors(spec)
+
+
+def test_years_from():
+    r = resolve({"kind": "years_from", "year": 2010, "n": 5}, YEARLY, TODAY)
+    assert r.periods == [2010, 2011, 2012, 2013, 2014, 2015]

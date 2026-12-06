@@ -10,11 +10,14 @@
 from datetime import date
 from typing import Any
 
-from app.askflow.exec import ops_arith, ops_judge, ops_rank, ops_stat, ops_trend
+from app.askflow.exec import ops_arith, ops_infer, ops_judge, ops_rank, ops_stat, ops_trend
 from app.askflow.exec.frame import Frame
 from app.askflow.plan import period as P
+from app.askflow.plan.ops import STATS
 
 IMPL = {**ops_arith.OPS, **ops_stat.OPS, **ops_rank.OPS, **ops_trend.OPS, **ops_judge.OPS}
+if STATS:  # 통계 검정 · 예측 (12/06 실험)
+    IMPL.update(ops_infer.OPS)
 TIME_ARGS = ("from", "to", "base")
 
 

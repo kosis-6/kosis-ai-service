@@ -100,3 +100,9 @@ def test_pick_no_candidates_skips_llm(monkeypatch):
     state = {"route": {"question_full": "q", "route": "numeric"}, "search": {"candidates": []}}
     out = asyncio.run(pick_node.pick(state))["pick"]
     assert out["tbl_id"] is None
+
+
+def test_plan_schema_lets_model_write_every_planned_field():
+    # 출력 틀에 없는 칸은 vLLM이 쓰지 못하게 막는다 — 프롬프트가 쓰라고 한 칸은 모두 틀에 있어야 함
+    props = set(plan_node.SCHEMA["properties"])
+    assert {"clarify", "assumptions", "metrics", "values", "steps", "output"} <= props

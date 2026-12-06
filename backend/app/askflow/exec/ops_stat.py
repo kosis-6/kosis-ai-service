@@ -8,6 +8,7 @@ over: 어느 축을 따라 묶나. 없으면 칸마다 달라지는 축이 하�
 
 import statistics
 
+from app.askflow.exec import units
 from app.askflow.exec.frame import Frame, Key
 
 
@@ -115,7 +116,8 @@ def max_(f, args):
 
 
 def range_(f, args):
-    return _reduce(f[0], args, lambda v: max(v) - min(v))
+    a = f[0]  # 범위 = 차이: 비율의 범위는 %p, 지수는 포인트 (D3)
+    return _reduce(a, args, lambda v: max(v) - min(v), unit=units.diff_unit(a.kind, a.unit))
 
 
 def max_min_ratio(f, args):
@@ -131,11 +133,18 @@ def _var(v, args):
 
 
 def variance(f, args):
-    return _reduce(f[0], args, lambda v: _var(v, args))
+    # 분산의 단위는 원래 단위의 제곱이라 붙이지 않는다 (예: %² 는 화면에서 오해만 낳음)
+    return _reduce(f[0], args, lambda v: _var(v, args), kind="number", unit="")
 
 
 def std(f, args):
-    return _reduce(f[0], args, lambda v: (_var(v, args) or 0) ** 0.5 if v else None)
+    a = f[0]  # 표준편차는 차이의 크기: 비율이면 %p, 지수면 포인트
+    return _reduce(
+        a,
+        args,
+        lambda v: (_var(v, args) or 0) ** 0.5 if v else None,
+        unit=units.diff_unit(a.kind, a.unit),
+    )
 
 
 def cv(f, args):

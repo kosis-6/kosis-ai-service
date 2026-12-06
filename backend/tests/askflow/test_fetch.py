@@ -51,8 +51,10 @@ ROWS = [  # period, value, flag, c1, c2
 @pytest.fixture(autouse=True)
 def fake_db(monkeypatch):
     monkeypatch.setattr(catalog, "axes", lambda t: AXES)
+    monkeypatch.setattr(catalog, "cells_with_values", lambda t, i, d: frozenset())
     monkeypatch.setattr(catalog, "tbl_key", lambda t: 1)
-    monkeypatch.setattr(catalog, "periods", lambda t: {"A": (2024, 2025)})
+    monkeypatch.setattr(catalog, "periods", lambda t, item=None: {"A": (2024, 2025)})
+    monkeypatch.setattr(catalog, "region_names", lambda t: {})
     monkeypatch.setattr(catalog, "units", lambda t: {"인구": "천명"})
 
     def rows(sql, params):
@@ -117,3 +119,26 @@ def test_check_rejects_unset_axis_overlap_and_unknown_code():
     assert any("없는 칸" in e for e in fetch.check(spec([99], [20])))
     with pytest.raises(fetch.FetchError):
         fetch.fetch(fetch.CellSpec("T", 1, {1: [11]}, {"kind": "latest"}), TODAY)
+
+
+def test_partial_sum_and_absent_cell_are_reported(monkeypatch):
+    got = fetch.fetch(
+        spec([11, 13], [20, 21, 22]), TODAY
+    ).frame  # 20(계)는 줄이 없음 · 13은 아예 없음
+    assert got.cells[Key("가도", 2025)] is None
+    assert any("3개 중 2개만" in m for m in got.missing)
+    assert got.cells[Key("다구", 2025)] is None and any("표에 값이 없음" in m for m in got.missing)
+
+
+def test_region_uses_standard_name(monkeypatch):
+    monkeypatch.setattr(catalog, "region_names", lambda t: {11: "표준가도"})
+    got = fetch.fetch(spec([11], [21, 22]), TODAY).frame
+    assert Key("표준가도", 2025) in got.cells
+
+
+def test_check_flags_chosen_cells_without_values(monkeypatch):
+    # 소계 '가도'에는 값이 없고 아래 칸 '나시'에만 있는 표
+    monkeypatch.setattr(catalog, "cells_with_values", lambda t, i, d: frozenset({12, 21, 22}))
+    errs = fetch.check(spec([11], [21]))
+    assert any("값이 없음" in e and "나시" in e for e in errs)
+    assert not fetch.check(spec([12], [21]))

@@ -6,6 +6,9 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Path
 
 from app.api.deps import OptionalUser
+from app.askflow import legacy as askflow_legacy
+from app.askflow.llm import LLMBadOutput, LLMRequestError, LLMUnavailable
+from app.core.config import get_settings
 from app.core.stats_db import StatsNotLoadedError
 from app.schemas.ask import AskProgress, AskRequest, AskResponse, ProgressId
 from app.services import ask_session, progress, qa
@@ -26,17 +29,28 @@ async def ask(body: AskRequest, user: OptionalUser) -> AskResponse:
     except progress.ProgressInUse as e:
         raise HTTPException(status_code=409, detail="이미 진행 중인 요청 ID입니다.") from e
     try:
-        res = await ask_session.handle(
-            body.session_id,
-            question,
-            user.id if user else None,
-            body.selections,
-            chart_view=body.chart_view,
-        )
+        if get_settings().ask_flow == "askflow":
+            # 새 흐름 (재설계 그래프). 선택지 버튼 값은 말로 함께 오므로 selections 는 쓰지 않는다
+            res = await askflow_legacy.handle(body.session_id, question, user.id if user else None)
+        else:
+            res = await ask_session.handle(
+                body.session_id,
+                question,
+                user.id if user else None,
+                body.selections,
+                chart_view=body.chart_view,
+            )
         question = res.get("question") or question
     except StatsNotLoadedError as e:
         error = f"StatsNotLoadedError: {e}"
         raise HTTPException(status_code=503, detail=STATS_UNAVAILABLE) from e
+    except (LLMUnavailable, LLMRequestError, LLMBadOutput) as e:
+        # 새 흐름의 AI 서버 문제 (연결 실패 · 모델 이름 거절 · 읽을 수 없는 출력) → 500 대신 안내
+        error = f"{type(e).__name__}: {e}"
+        raise HTTPException(
+            status_code=502,
+            detail="답을 만드는 AI 서버에 연결하지 못했습니다. 잠시 후 다시 질문해 주세요.",
+        ) from e
     except HcxError as e:
         error = f"HcxError: {e}"
         if e.is_rate_limit:

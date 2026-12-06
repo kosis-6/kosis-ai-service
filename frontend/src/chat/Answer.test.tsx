@@ -160,3 +160,26 @@ describe("답 본문: 핵심 문장 · 들여쓴 목록 · 수치 형광펜", ()
     expect([...rate.matchAll(/<mark class="num">([^<]*)<\/mark>/g)].map((m) => m[1])).toEqual(["0.721명"]);
   });
 });
+
+describe("표 안내는 항상 (새 흐름)", () => {
+  const card = (tbl_id: string, tbl_nm: string) => ({
+    tbl_id, tbl_nm, org_nm: "기관", survey_nm: "조사", period: "2000~2024", url: "https://kosis.kr/x",
+  });
+  it("답하지 못한 답에도 고른 표와 다른 후보 버튼을 보인다", () => {
+    const html = render({
+      status: "failed", answer: "값을 낼 수 없었습니다.", parsed: {}, result: {}, sources: [],
+      tables: { status: "ok", recommendations: [card("T1", "귀화 표"), card("T2", "국적 취득 표")] },
+    });
+    expect(html).toContain("관련 통계표");
+    expect(html).toContain("귀화 표");
+    expect(html).toContain("다른 통계표 1개 더 보기");
+  });
+  it("수치 답은 쓴 표 카드 뒤에 관련 통계표 버튼을 둔다", () => {
+    const html = render({
+      status: "ok", answer: "인구는 10명입니다.", parsed: {}, result: {}, sources: [],
+      tables: { status: "ok", recommendations: [card("T1", "쓴 표")], related: [card("T2", "후보 표")] },
+    });
+    expect(html).toContain("이 수치의 통계표");
+    expect(html).toContain("관련 통계표 1개 보기");
+  });
+});

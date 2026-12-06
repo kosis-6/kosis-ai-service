@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     hcx_max_concurrency: int = 3
     hcx_retry_budget_seconds: float = 15.0
     question_cache: bool = True
+    # /ask 가 쓰는 흐름: legacy(기존 경로) · askflow(재설계 그래프, askflow/legacy.py). 기본 legacy
+    ask_flow: Literal["legacy", "askflow"] = "legacy"
     plan_cache: bool = False
     understand_merged: Literal["off", "gemma"] = "off"
     # 답이 나간 뒤 Gemma 1회가 그 답이 질문에 맞는지 판정하고, 틀렸다고 보면 한 번 다시 계산한다

@@ -19,6 +19,20 @@ def add(ins: list[Frame], args: dict) -> Frame:
     out = ins[0]
     for f in ins[1:]:
         out = binary(out, f, lambda x, y: x + y)
+    if all(len(f.cells) == 1 for f in ins):
+        # 값 하나씩을 더하면 결과 칸 이름이 첫 값의 것(예: '강남구')으로 남아 합이 한 곳의 값처럼
+        # 읽힌다 (12/06 점검: 답 쓰기 · 자기 점검이 '서울 값만 나왔다'로 오해)
+        # → 더한 이름을 모두 적는다
+        keys = [next(iter(f.cells)) for f in ins]
+        merged = Key(
+            *(" + ".join(dict.fromkeys(str(getattr(k, d)) for k in keys if getattr(k, d)))
+              if len({getattr(k, d) for k in keys}) > 1 else getattr(keys[0], d)
+              for d in ("region", "period", "label"))
+        )  # fmt: skip
+        if merged.period and not isinstance(merged.period, int):  # 시점이 다르면 그대로 둔다
+            merged = Key(merged.region, keys[0].period, merged.label)
+        (v,) = out.cells.values()
+        out = out.derive({merged: v}, digits=out.digits, roles=out.roles)
     return out
 
 

@@ -282,6 +282,14 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
           <AnswerText text={data.answer} />
         </div>
         {reportButton}
+        {/* 답하지 못했어도 고른 표 · 후보는 안내한다 (새 흐름, 세진 12/05 "표 안내는 항상") */}
+        {(tables?.recommendations?.length ?? 0) > 0 && <TopCard r={tables!.recommendations[0]} badge="관련 통계표" />}
+        {(tables?.recommendations?.length ?? 0) > 1 && (
+          <button type="button" className="btn secondary card-link" onClick={() => onOthers(tables!.recommendations.slice(1), {})}>
+            {`다른 통계표 ${tables!.recommendations.length - 1}개 더 보기`}
+            <Icon name="chevronDown" />
+          </button>
+        )}
         {clarification && options.length > 0 && (
           <div className="option-list" role="group" aria-label="선택지">
             {options.map((option) => (
@@ -334,6 +342,12 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
       {cards.length > 1 && (
         <button type="button" className="btn secondary card-link" onClick={() => onOthers(cards.slice(1), {})}>
           {`함께 쓴 통계표 ${cards.length - 1}개 더 보기`}
+          <Icon name="chevronDown" />
+        </button>
+      )}
+      {(tables?.related?.length ?? 0) > 0 && (
+        <button type="button" className="btn secondary card-link" onClick={() => onOthers(tables!.related!, {})}>
+          {`관련 통계표 ${tables!.related!.length}개 보기`}
           <Icon name="chevronDown" />
         </button>
       )}

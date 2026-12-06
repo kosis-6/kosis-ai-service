@@ -65,9 +65,11 @@ def axes(tbl_id: str) -> tuple[Axis, ...]:
 
 
 @lru_cache(maxsize=512)
-def periods(tbl_id: str) -> dict[str, tuple[int, ...]]:
+def periods(tbl_id: str, item: int | None = None) -> dict[str, tuple[int, ...]]:
+    """item 을 주면 그 항목의 시점 (항목마다 수록 기간이 다른 표가 있음, 12/05 점검)"""
     key = tbl_key(tbl_id)
-    item = next((a.codes[0].key for a in axes(tbl_id) if a.dim == 0 and a.codes), None)
+    if item is None:
+        item = next((a.codes[0].key for a in axes(tbl_id) if a.dim == 0 and a.codes), None)
     if key is None or item is None:
         return {}
     step = "select period from raw.stat_value where tbl_key = ? and item_key = ? and prd_se = ?"
@@ -85,6 +87,37 @@ def periods(tbl_id: str) -> dict[str, tuple[int, ...]]:
 
 
 @lru_cache(maxsize=512)
+def region_names(tbl_id: str) -> dict[int, str]:
+    """지역 칸 code_key → 표준 지역 이름 (mart.region_code_map → mart.regions).
+
+    표마다 같은 지역을 다르게 적는다 (인구총조사 '세종시' · 주민등록 '세종특별자치시').
+    분자 · 분모를 다른 표에서 읽으면 짝이 안 맞으므로 표준 이름으로 맞춘다 (12/05 점검).
+    표준 이름이 여러 지역에 있으면('중구') 표준 경로('부산광역시 > 중구')."""
+    got = rows(
+        "select m.src_dim, m.src_code,"
+        " case when (select count(distinct r2.region_code) from mart.regions r2"
+        "   where r2.region_name = r.region_name) > 1 then coalesce(r.path, r.region_name)"
+        " else r.region_name end as region_name"
+        " from mart.region_code_map m join mart.regions r using (region_code) where m.tbl_id = ?",
+        (tbl_id,),
+    )
+    key_of = {
+        (r["dim_no"], r["code"]): r["code_key"]
+        for r in rows(
+            "select c.dim_no, c.code, c.code_key from catalog.stat_code c"
+            " join catalog.stat_table t using (tbl_key) where t.tbl_id = ?",
+            (tbl_id,),
+        )
+    }
+    out = {}
+    for g in got:
+        k = key_of.get((g["src_dim"], g["src_code"]))
+        if k is not None and g["region_name"]:
+            out[k] = g["region_name"]
+    return out
+
+
+@lru_cache(maxsize=512)
 def units(tbl_id: str) -> dict[str, str]:
     got = rows("select items from catalog.table_meta where tbl_id = ?", (tbl_id,))
     if not got:
@@ -92,3 +125,18 @@ def units(tbl_id: str) -> dict[str, str]:
     items = got[0]["items"]
     items = items if isinstance(items, list) else json.loads(items or "[]")
     return {i["name"]: i.get("unit") or "" for i in items}
+
+
+@lru_cache(maxsize=1024)
+def cells_with_values(tbl_id: str, item: int, dim: int) -> frozenset[int]:
+    """그 항목의 가장 최근 시점에 실제로 값이 있는 축 칸 (c1~c5). 소계 칸이 비어 있고 아래 칸에만
+    값이 있는 표(예: 국적별 '귀화')를 칸 고르기에 알려 주려고 (12/05). 값을 고치지 않는다"""
+    key = tbl_key(tbl_id)
+    if key is None or not 1 <= dim <= 5:
+        return frozenset()
+    got = rows(
+        f"select distinct c{dim} as k from raw.stat_value where tbl_key = ? and item_key = ? "
+        "and period = (select max(period) from raw.stat_value where tbl_key = ? and item_key = ?)",
+        (key, item, key, item),
+    )
+    return frozenset(r["k"] for r in got if r["k"] is not None)

@@ -112,6 +112,43 @@ def _nest_general_gu(tbl_id: str, codes: list[dict]) -> None:
             child["path"] = f"{parent['path']} > {child['name']}"
 
 
+COMPACT_CELLS = 30  # 중간 설명: 축마다 보여 줄 칸 수
+
+
+@lru_cache(maxsize=1024)
+def compact(tbl_id: str) -> str | None:
+    """중간 설명 (계획에 다음 후보 표의 칸도 보여 주는 실험, 12/05).
+
+    표 이름 · 기관 · 적재된 시점 · 항목(단위) · 축마다 칸 이름 최대 30개
+    (지역 축은 맨 위 단계 + 전체 칸 수). 표 메모 · 주석은 뺀다.
+    """
+    from app.askflow.exec import catalog  # 순환 import 피함
+
+    axes = catalog.axes(tbl_id)
+    meta = rows(
+        "select table_name, organization from catalog.table_meta where tbl_id = ?", (tbl_id,)
+    )
+    if not axes or not meta:
+        return tables.brief(tbl_id)
+    unit = catalog.units(tbl_id)
+    have = catalog.periods(tbl_id)
+    when = "; ".join(f"{se} {ps[0]}~{ps[-1]}" for se, ps in have.items() if ps)
+    lines = [f"{meta[0]['table_name']} · {meta[0]['organization']} · 적재 {when or '없음'}"]
+    for a in axes:
+        if a.dim == 0:
+            names = [f"{c.name}({unit[c.name]})" if unit.get(c.name) else c.name for c in a.codes]
+            lines.append("  항목: " + ", ".join(names[:COMPACT_CELLS]))
+        elif a.is_region:
+            top = ", ".join(c.name for c in a.codes if c.level == 1)
+            lines.append(f"  {a.name}: {top} (아래 단계 포함 {len(a.codes)}칸)")
+        else:
+            n = len(a.codes)
+            more = f" … 외 {n - COMPACT_CELLS}칸" if n > COMPACT_CELLS else ""
+            shown = ", ".join(c.name for c in a.codes[:COMPACT_CELLS])
+            lines.append(f"  {a.name}: {shown}{more}")
+    return "\n".join(lines)
+
+
 def _axis(codes: list[dict], units: dict[str, str] | None = None) -> str:
     """한 축의 칸을 단계째로: 맨 위 단계는 한 줄, 아래 단계는 '상위 > : 하위들' 줄로"""
 

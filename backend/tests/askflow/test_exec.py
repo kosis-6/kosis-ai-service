@@ -209,3 +209,22 @@ def test_units_and_rounding():
     assert units.show(0.799, "ratio", "", source_digits=3) == "0.799"
     assert units.show(1 / 3, "ratio", "%", user=4) == "0.3333%"
     assert units.show(None, "count", "명") == "못 냄"
+
+
+def test_ties_survive_float_noise():
+    a = F({"A": 34.03, "B": 33.92, "C": 33.5})
+    b = F({"A": 31.32, "B": 31.21, "C": 31.0})
+    gap = run1("subtract", [a, b])  # 2.71 · 2.71(부동소수 끝 다름) · 2.5
+    assert set(run1("argmax", [gap]).cells) == {Key("A"), Key("B")}
+
+
+def test_add_single_values_names_every_place():
+    """값 하나씩 더하면 결과 칸 이름에 더한 지역을 모두 적는다 (12/06)"""
+    a = Frame({Key("강남구", 2025, ""): 1.0}, kind="count", unit="명")
+    b = Frame({Key("서초구", 2025, ""): 2.0}, kind="count", unit="명")
+    c = Frame({Key("송파구", 2025, ""): 3.0}, kind="count", unit="명")
+    out = IMPL["add"]([a, b, c], {})
+    assert out.cells == {Key("강남구 + 서초구 + 송파구", 2025, ""): 6.0}
+    d = Frame({Key("강남구", 2024, ""): 1.0}, kind="count", unit="명")
+    mixed = IMPL["add"]([a, d], {})
+    assert list(mixed.cells) == [Key("강남구", 2025, "")]  # 시점이 다르면 시점은 첫 값 그대로

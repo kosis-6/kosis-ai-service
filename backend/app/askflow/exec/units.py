@@ -42,6 +42,8 @@ def digits_for(kind: str, unit: str, source_digits: int | None, user: int | None
         return source_digits
     if unit == "배":
         return 2
+    if unit == "위":
+        return 0  # 순위는 정수 ('1.00위' 아님)
     if kind == "average":
         return 2  # 원 자릿수 + 1 (공표 평균은 보통 1자리)
     return DIGITS.get(kind, 2)
@@ -57,5 +59,9 @@ def show(
     if value is None:
         return "못 냄"
     d = digits_for(kind, unit, source_digits, user)
+    if user is None and unit in BASE and float(value).is_integer():
+        d = 0  # 사람 · 건 · 가구처럼 세는 단위의 정수 값에 '.0'을 붙이지 않는다 (표시만)
     text = f"{value:,.{d}f}"
+    if text.startswith("-") and not any(ch in "123456789" for ch in text):
+        text = text[1:]  # 반올림해 0이 된 음수: '-0.0%' 대신 '0.0%' (표시만)
     return f"{text}{unit}" if unit else text

@@ -5,10 +5,18 @@
 - 기본 서버에 닿지 않으면 HCX-007로 넘기고 주의 문구를 돌려준다 (세진 12/04: 몰래 넘기지 않음).
 - 둘 다 안 되면 LLMUnavailable. 판단을 건너뛰고 기본값으로 가지 않는다.
 - 출력은 JSON 스키마로 받고, JSON이 아니면 실패로 본다 (고쳐 읽지 않음).
+- 계획 노드는 Claude Sonnet 5.5 (세진 12/05: 279문항 맞음+대안 Qwen 75.3% → Sonnet 82.1%).
+  ASKFLOW_CLAUDE_NODES 로 Claude 쓸 노드를 고른다 (없으면 "plan", 빈 값이면 모두 Qwen).
+  ANTHROPIC_API_KEY 나 anthropic 패키지가 없으면 Qwen 으로 간다(설정 문제, 주의 문구 없음).
+  Claude 호출이 실패하면 기본 LLM(Qwen)으로 넘기고 주의 문구를 붙인다 (몰래 넘기지 않음).
+  Claude 구조화 출력은 속이 열린 객체를 못 받아서 스키마를 지시문에 붙이고
+  JSON 하나만 받는다 (고쳐 읽지 않음).
 """
 
 import asyncio
+import importlib.util
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from typing import Any
@@ -18,6 +26,7 @@ import httpx
 from app.core.config import get_settings
 from app.services.hcx_client import HcxClient, HcxError
 
+logger = logging.getLogger(__name__)
 FALLBACK_NOTICE = "모델 연결에 실패해 답변 품질이 보장되지 않습니다."
 # 세진 12/05: 판단 노드는 Qwen4를 쓴다 (Gemma 안 씀). 같은 GCP 서버 · 같은 키, 모델 이름만 다름
 DEFAULT_MODEL = "qwen4-35b-a3b"
@@ -26,6 +35,14 @@ RETRIES = 2
 RETRY_WAIT = 2.0  # 초, 다시 부를 때마다 늘어남
 TIMEOUT = httpx.Timeout(180.0, connect=5.0)
 REPEAT_PENALTY = 1.05  # JSON이 아닌 출력을 한 번 다시 부를 때만
+MAX_TOKENS_CAP = 24000  # 잘린 출력을 다시 부를 때 늘리는 한도 (Qwen 서버 최대 길이 32k)
+
+
+CLAUDE_MODEL = "claude-sonnet-5-5"
+CLAUDE_JSON_RULE = (
+    "\n\n## 출력 형식\n아래 JSON 스키마를 따르는 JSON 객체 하나만 출력한다. "
+    "코드 블록 · 설명 글 없이 JSON만.\n"
+)
 
 
 class LLMUnavailable(RuntimeError):
@@ -34,6 +51,10 @@ class LLMUnavailable(RuntimeError):
 
 class LLMBadOutput(RuntimeError):
     """JSON이 아니거나 스키마 밖 — 고쳐 읽지 않고 실패로 올린다"""
+
+
+class LLMTruncated(RuntimeError):
+    """출력 한도에서 잘림 — 한도를 늘려 한 번 다시 (12/05 점검: 빈 출력 · 잘린 JSON)"""
 
 
 class LLMRequestError(RuntimeError):
@@ -106,7 +127,10 @@ async def _call_primary(
             continue
         if r.is_error:  # 400 등 요청 오류는 우리 쪽 실수 → HCX로 넘겨 가리지 않는다
             raise LLMRequestError(f"{r.status_code}: {r.text[:300]}")
-        return r.json()["choices"][0]["message"]["content"] or "", model
+        choice = r.json()["choices"][0]
+        if choice.get("finish_reason") == "length":  # 생각 · 출력이 한도에서 잘림 (빈 출력 포함)
+            raise LLMTruncated(f"출력 한도 {max_tokens}에서 잘림")
+        return choice["message"]["content"] or "", model
     raise last or RuntimeError("기본 LLM 실패")
 
 
@@ -122,6 +146,42 @@ async def _call_hcx(messages: list[dict[str, str]], schema: dict, max_tokens: in
     return result.content
 
 
+def _claude_nodes() -> set[str]:
+    return {
+        x.strip() for x in os.environ.get("ASKFLOW_CLAUDE_NODES", "plan").split(",") if x.strip()
+    }
+
+
+def _claude_ready() -> bool:
+    """키와 패키지가 모두 있어야 Claude 를 부른다. 없으면 설정 문제라 주의 문구 없이 Qwen (12/05)"""
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return False
+    if importlib.util.find_spec("anthropic") is None:
+        logger.warning("anthropic 패키지가 없음 — Claude 노드를 Qwen 으로")
+        return False
+    return True
+
+
+async def _call_claude(system: str, user: str, schema: dict, effort: str, max_tokens: int) -> str:
+    import anthropic  # 비교 실험에서만 필요
+
+    model = os.environ.get("ASKFLOW_CLAUDE_MODEL") or CLAUDE_MODEL
+    client = anthropic.AsyncAnthropic()  # ANTHROPIC_API_KEY
+    r = await client.messages.create(
+        model=model,
+        max_tokens=max(max_tokens, 16000),
+        system=system + CLAUDE_JSON_RULE + json.dumps(schema, ensure_ascii=False),
+        output_config={"effort": "low" if effort in ("off", "low") else effort},
+        messages=[{"role": "user", "content": user}],
+    )
+    if r.stop_reason in ("max_tokens", "refusal"):
+        raise LLMBadOutput(f"Claude 출력 멈춤: {r.stop_reason}")
+    text = "".join(b.text for b in r.content if b.type == "text").strip()
+    if text.startswith("```"):  # 코드 블록 겉 껍데기만 벗긴다 (속 JSON은 고치지 않음)
+        text = text.split("\n", 1)[-1].rsplit("```", 1)[0]
+    return text
+
+
 def parse_json(text: str) -> dict[str, Any]:
     try:
         data = json.loads(text)
@@ -133,11 +193,32 @@ def parse_json(text: str) -> dict[str, Any]:
 
 
 async def chat_json(
-    system: str, user: str, schema: dict, *, effort: str = "low", max_tokens: int = 4000
+    system: str,
+    user: str,
+    schema: dict,
+    *,
+    effort: str = "low",
+    max_tokens: int = 4000,
+    node: str | None = None,
 ) -> LLMResult:
+    if node and node in _claude_nodes() and _claude_ready():
+        model = os.environ.get("ASKFLOW_CLAUDE_MODEL") or CLAUDE_MODEL
+        try:
+            text = await _call_claude(system, user, schema, effort, max_tokens)
+            return LLMResult(parse_json(text), model)
+        except Exception as e:  # noqa: BLE001 — 연결 · 거절 · 잘림 · JSON 아님 모두 기본 LLM으로
+            fallback = await chat_json(system, user, schema, effort=effort, max_tokens=max_tokens)
+            fallback.notices.append(FALLBACK_NOTICE)
+            fallback.model = f"{fallback.model} (Claude 실패: {type(e).__name__})"
+            return fallback
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     try:
-        text, model = await _call_primary(messages, schema, effort, max_tokens)
+        try:
+            text, model = await _call_primary(messages, schema, effort, max_tokens)
+        except LLMTruncated:
+            text, model = await _call_primary(
+                messages, schema, effort, min(max_tokens * 2, MAX_TOKENS_CAP)
+            )
         try:
             return LLMResult(parse_json(text), model)
         except LLMBadOutput:

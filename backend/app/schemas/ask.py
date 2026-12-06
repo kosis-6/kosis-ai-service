@@ -68,6 +68,11 @@ class ChartMap(BaseModel):
     rows: list[ChartRow] = Field(description="지역별 값 전체 (label은 '경기도' · '경기도 수원시')")
 
 
+class ChartRef(BaseModel):
+    label: str = Field(description="기준선 이름 (평균 · 중앙값 · 전국 값 등)")
+    value: float = Field(description="기준선 값 (차트와 같은 단위)")
+
+
 class Chart(BaseModel):
     type: Literal["line", "bar", "parts", "scatter", "group", "pyramid"] = Field(
         description="line: 연도별 꺾은선 / bar: 가로 막대 (큰 순·순위 순) / parts: 구성비 나뉜 막대"
@@ -99,6 +104,11 @@ class Chart(BaseModel):
     )
     map: ChartMap | None = Field(
         default=None, description="지도 보기용 지역별 값 (시도 · 시군구 막대일 때만)"
+    )
+    refs: list[ChartRef] | None = Field(
+        default=None,
+        description="막대 · 꺾은선 위에 그을 기준선 (평균 · 중앙값 등 통계 값)."
+        " 새 흐름(askflow)에서 답 쓰기가 고른 결과만. 없으면 긋지 않는다",
     )
     crowded: bool = Field(
         default=False,
@@ -166,7 +176,18 @@ class Figure(BaseModel):
 
 
 class QuestionClarification(BaseModel):
-    kind: Literal["local_region", "move_scope", "table_cell", "alternative", "report_choice"]
+    kind: Literal[
+        "local_region",
+        "move_scope",
+        "table_cell",
+        "alternative",
+        "report_choice",
+        # 새 흐름(askflow, ASK_FLOW=askflow)의 되묻기: 지표 정의 제안 · 칸 고르기 · 지역 · 갈래
+        "metric_definition",
+        "pick_cell",
+        "region",
+        "route",
+    ]
     prompt: str
     options: list[str] = Field(default_factory=list)
 

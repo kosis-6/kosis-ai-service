@@ -13,6 +13,7 @@
   labels  지역 · 분류 이름 목록, label 이름 하나, bool 참/거짓, pairs 짝 비교 결과
 """
 
+import os
 from dataclasses import dataclass, field
 
 NUMERIC = frozenset({"count", "amount", "ratio", "index", "average", "number"})
@@ -150,3 +151,73 @@ OPS: dict[str, Op] = {
 }
 
 CONDITION_OPS = ("gt", "ge", "lt", "le", "eq", "ne", "above", "below")
+
+# 통계 검정 · 예측 (12/06 밤 실험, 세진 지시). ASKFLOW_STATS=1 일 때만 계획에 보이고 실행된다.
+# 앱 이미지에 scipy · statsmodels 가 없으면 실행 때 '못 냄'으로 돌아온다 (의존성 추가는 결정 대기)
+STATS = os.environ.get("ASKFLOW_STATS", "0") == "1"
+STATS_OPS: dict[str, Op] = {
+    "trend_test": Op(
+        (1, 1),
+        optional=("alpha",),
+        result="number",
+        shape="series",
+        note="추세 검정: 시점에 따라 유의하게 늘거나 주는가 (선형 t 검정 · 맨-켄달, 시점 5개 이상)",
+    ),
+    "group_test": Op(
+        (2, 6),
+        optional=("paired", "names", "alpha"),
+        result="number",
+        note="묶음 비교 검정: 입력마다 한 묶음(예: 수도권 시도들 vs 나머지 시도들), "
+        "둘이면 웰치 t · 맨-휘트니, 셋 이상이면 분산분석 · 크루스칼. "
+        "paired=true 는 같은 지역 · 시점끼리 짝(두 지역의 연도별 값 등). names=[묶음 이름]",
+    ),
+    "normality": Op(
+        (1, 1),
+        optional=("alpha",),
+        result="number",
+        note="정규성 검정: 지역 · 항목 값들이 정규분포인가 (샤피로-윌크, 왜도 · 첨도)",
+    ),
+    "correlation_test": Op(
+        (2, 2),
+        optional=("names", "alpha"),
+        result="number",
+        note="상관 검정: 두 값(같은 지역 · 시점끼리 짝)의 피어슨 r · 신뢰구간 · p값, "
+        "스피어만 (인과 아님)",
+    ),
+    "chi_square": Op(
+        (1, 6),
+        frozenset({"count"}),
+        optional=("names", "alpha"),
+        result="number",
+        note="독립성 검정(건수만): 입력 하나면 달라지는 두 축의 교차표, 여럿이면 입력마다 한 줄 "
+        "(예: 남자 혼인상태별 수 · 여자 혼인상태별 수). 크라메르 V 함께",
+    ),
+    "structural_break": Op(
+        (1, 1),
+        required=("at",),
+        optional=("alpha",),
+        result="number",
+        shape="series",
+        note="구조 변화 검정: at 연도 앞뒤로 추세가 바뀌었나 (차우 검정, 앞뒤 시점 3개 이상씩). "
+        "at 은 사건 연도(예: 코로나 2020) — assumptions 에 적기",
+    ),
+    "rate_test": Op(
+        (2, 2),
+        optional=("scale", "alpha"),
+        result="number",
+        note="율 비교 검정: [사건 수(출생 · 사망 등 건수), 인구] 를 같은 지역끼리 짝지어 "
+        "율이 같은지 (둘: 정확 검정 · 율비, 셋 이상: 포아송 동질성). "
+        "조출생률 · 조사망률 비교에. scale=1000(천 명당)",
+    ),
+    "forecast": Op(
+        (1, 1),
+        optional=("to_year", "ahead", "alpha"),
+        result="same",
+        shape="series",
+        note="추세 예측(공식 추계 아님): 연 자료를 to_year(사용자가 말한 연도) "
+        "또는 ahead(N년 뒤)까지. 입력 값의 period 는 지난 자료 전체(all) 또는 last_n_years. "
+        "장래추계 표가 있으면 그 표를 씀",
+    ),
+}
+if STATS:
+    OPS.update(STATS_OPS)

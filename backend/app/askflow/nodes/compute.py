@@ -45,9 +45,27 @@ async def read_value(cell: dict, value: dict, today: date) -> tuple[Frame | None
     return _merge(frames), changed
 
 
-def show(frame: Frame, user_digits: int | None) -> list[dict[str, Any]]:
+ORDERED = {
+    "top_n": True,
+    "top_pct": True,
+    "argmax": True,
+    "bottom_n": False,
+    "argmin": False,
+    "rank": False,
+}  # 순위 · 고르기 결과는 값 순서로 보여 준다 (True = 큰 값부터)
+
+
+def show(frame: Frame, user_digits: int | None, desc: bool | None = None) -> list[dict[str, Any]]:
+    items = sorted(frame.cells.items())
+    if desc is None and len({k.period for k, _ in items}) == 1 and len(items) > 1:
+        # 한 시점의 여러 칸(사유별 · 지역별): 가나다순이면 답 쓰기가 첫 칸을 '가장 많다'로
+        # 읽음 (12/05)
+        # → 큰 값부터 보여 준다 (보여 주는 순서만, 값은 그대로)
+        desc = True
+    if desc is not None:  # 순위 결과: 가나다순이 아니라 값 순서 (12/05 점검)
+        items.sort(key=lambda kv: (kv[1] is None, -(kv[1] or 0) if desc else (kv[1] or 0)))
     rows = []
-    for k, v in sorted(frame.cells.items())[:MAX_CELLS]:
+    for k, v in items[:MAX_CELLS]:
         rows.append(
             {
                 "region": k.region,
@@ -59,6 +77,13 @@ def show(frame: Frame, user_digits: int | None) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def _order(step: dict | None) -> bool | None:
+    if not step or step.get("op") not in ORDERED:
+        return None
+    order = (step.get("args") or {}).get("order")
+    return ORDERED[step["op"]] if order is None else order != "asc"
 
 
 def _period_mismatch(values: dict[str, Frame]) -> list[str]:
@@ -90,6 +115,7 @@ async def compute(state: AskState) -> dict[str, Any]:
     changed += _period_mismatch(values)
     env, log = run_steps(values, plan.get("steps") or [], today)
     digits = (plan.get("output") or {}).get("user_digits")
+    step_of = {s.get("id"): s for s in plan.get("steps") or [] if isinstance(s, dict)}
     shown = []
     for item in (plan.get("output") or {}).get("show") or []:
         f = env.get(item.get("from"))
@@ -102,8 +128,9 @@ async def compute(state: AskState) -> dict[str, Any]:
                 "label": item.get("label"),
                 "kind": f.kind,
                 "unit": f.unit,
-                "cells": show(f, digits),
+                "cells": show(f, digits, _order(step_of.get(item.get("from")))),
                 "missing": f.missing[-5:],
+                **({"meta": f.meta} if f.meta else {}),  # 검정 · 예측 결과 (12/06 실험)
             }
         )
     facts = {

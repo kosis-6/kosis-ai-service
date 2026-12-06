@@ -73,5 +73,28 @@ def brief(tbl_id: str) -> str | None:
     )
 
 
+KOSIS_URL = "https://kosis.kr/statHtml/statHtml.do?orgId={org_id}&tblId={tbl_id}"
+
+
+@lru_cache(maxsize=4096)
+def meta(tbl_id: str) -> dict | None:
+    """출처 표시용: 표 이름 · 기관 · 조사 · KOSIS 주소"""
+    got = rows(
+        "select table_name, organization, survey_name, org_id from catalog.table_meta"
+        " where tbl_id = ?",
+        (tbl_id,),
+    )
+    if not got:
+        return None
+    t = got[0]
+    return {
+        "tbl_id": tbl_id,
+        "name": t["table_name"],
+        "org": t["organization"],
+        "survey": t["survey_name"],
+        "url": KOSIS_URL.format(org_id=t["org_id"], tbl_id=tbl_id),
+    }
+
+
 def _json(value):
     return value if isinstance(value, list) else json.loads(value or "[]")

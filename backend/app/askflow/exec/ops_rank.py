@@ -16,11 +16,17 @@ CMP = {
     "ge": lambda x, y: x >= y,
     "lt": lambda x, y: x < y,
     "le": lambda x, y: x <= y,
-    "eq": lambda x, y: x == y,
-    "ne": lambda x, y: x != y,
+    "eq": lambda x, y: _r(x) == _r(y),
+    "ne": lambda x, y: _r(x) != _r(y),
     "above": lambda x, y: x > y,
     "below": lambda x, y: x < y,
 }
+
+
+def _r(v: float) -> float:
+    """비교용 반올림: 빼기로 만든 값의 소수점 끝 오차(2.71 vs 2.7099999…)로
+    공동 순위를 놓치지 않게 (12/05 점검)."""
+    return round(v, 9)
 
 
 def rank_over(f: Frame, args: dict) -> str:
@@ -57,9 +63,9 @@ def rank(f, args):
     desc = _desc(args)
     cells = {}
     for _, items in _candidates(a, args, over).items():
-        vals = sorted((v for _, v in items), reverse=desc)
+        vals = sorted((_r(v) for _, v in items), reverse=desc)
         for k, v in items:
-            cells[k] = float(vals.index(v) + 1)  # 공동 1, 1, 3
+            cells[k] = float(vals.index(_r(v)) + 1)  # 공동 1, 1, 3
     return a.derive(cells, kind="number", unit="위")
 
 
@@ -72,9 +78,11 @@ def _top(a: Frame, args: dict, n: int | None, desc: bool, pct: float | None = No
         m = n if n is not None else max(1, round(len(items) * pct / 100))
         if not items:
             continue
-        cut = items[min(m, len(items)) - 1][1]
+        cut = _r(items[min(m, len(items)) - 1][1])
         chosen = (
-            [kv for kv in items if (kv[1] >= cut if desc else kv[1] <= cut)] if ties else items[:m]
+            [kv for kv in items if (_r(kv[1]) >= cut if desc else _r(kv[1]) <= cut)]
+            if ties
+            else items[:m]
         )
         cells.update(dict(chosen))
     return a.derive(cells)

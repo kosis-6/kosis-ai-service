@@ -33,6 +33,7 @@ VALUE = {"id": "pop", "measure": "인구", "unit_kind": "count", "period": {"kin
 @pytest.fixture
 def fake_catalog(monkeypatch):
     monkeypatch.setattr(catalog, "axes", lambda t: AXES)
+    monkeypatch.setattr(catalog, "cells_with_values", lambda t, i, d: frozenset())
     monkeypatch.setattr(catalog, "periods", lambda t: {"A": (2024, 2025)})
 
 
@@ -102,14 +103,75 @@ def test_graph_has_cells_and_compute():
     assert {"cells", "compute"} <= nodes
 
 
-def test_stale_table_for_latest(monkeypatch):
+def test_level_token_expands_and_item_list(fake_catalog):
+    ans = {"item": ["인구"], "axes": {"행정구역별": ["@시군구"], "성별": ["계"]}}
+    spec, errs = cells_node.to_spec("T", ans, VALUE)
+    assert not errs and spec.axes[1] == [14, 15]  # 시군구 단계 = 경로 깊이 2
+    ans = {"item": "인구", "axes": {"행정구역별": ["@시군구:라도"], "성별": ["계"]}}
+    spec, _ = cells_node.to_spec("T", ans, VALUE)
+    assert spec.axes[1] == [15]
+    _, errs = cells_node.to_spec("T", {"item": ["인구", "x"], "axes": {}}, VALUE)
+    assert any("하나만" in e for e in errs)
+
+
+def test_period_gap_marks_nearest_as_tentative(fake_catalog, monkeypatch):
+    monkeypatch.setattr(catalog, "periods", lambda t, item=None: {"A": (1970, 1980)})
+    spec = fetch.CellSpec("T", 1, {1: [11], 2: [20]}, {"kind": "year", "year": 1965})
+    assert "1970" in cells_node.period_gap(spec)
+    spec = fetch.CellSpec("T", 1, {1: [11], 2: [20]}, {"kind": "year", "year": 1970})
+    assert cells_node.period_gap(spec) is None
+    assert cells_node._rank({"tentative": None}) < cells_node._rank({"tentative": "x"})
+
+
+def test_stale_table_is_tentative_not_dropped(monkeypatch):
     from datetime import date
 
-    monkeypatch.setattr(catalog, "periods", lambda t: {"A": (2009, 2010, 2011)})
+    from app.askflow.exec.fetch import CellSpec
+
+    spec = CellSpec(table="T", item=1, axes={}, period={"kind": "latest"})
+    monkeypatch.setattr(catalog, "periods", lambda t, item=None: {"A": (2010, 2015, 2020)})
     today = date(2026, 12, 5)
-    assert "2011" in cells_node.stale("T", {"kind": "latest"}, today)
-    assert (
-        cells_node.stale("T", {"kind": "year", "year": 2010}, today) is None
-    )  # 연도를 말하면 괜찮음
-    monkeypatch.setattr(catalog, "periods", lambda t: {"M": (202609,)})
-    assert cells_node.stale("T", [{"kind": "latest"}], today) is None
+    assert cells_node.stale_last_year(spec, today) == 2020  # 잠정 후보 (버리지 않음)
+    spec_year = CellSpec(table="T", item=1, axes={}, period={"kind": "year", "year": 2015})
+    assert cells_node.stale_last_year(spec_year, today) is None  # 연도를 말하면 해당 없음
+    monkeypatch.setattr(catalog, "periods", lambda t, item=None: {"M": (202609,)})
+    assert cells_node.stale_last_year(spec, today) is None
+
+
+def test_generic_tokens_leaf_and_children():
+    from app.askflow.exec.catalog import Axis, Code
+
+    ax = Axis(
+        1,
+        "국적(지역)별",
+        False,
+        (
+            Code(1, "총계", "총계", 1),
+            Code(2, "아시아주계", "아시아주계", 1),
+            Code(3, "중국", "아시아주계 > 중국", 2),
+            Code(4, "베트남", "아시아주계 > 베트남", 2),
+            Code(5, "북아메리카주계", "북아메리카주계", 1),
+            Code(6, "미국", "북아메리카주계 > 미국", 2),
+        ),
+    )
+    assert cells_node.expand(ax, "@가장아래") == [
+        1,
+        3,
+        4,
+        6,
+    ]  # 총계는 아래 칸이 없어 포함 (roles 로 거름)
+    assert cells_node.expand(ax, "@아래:아시아주계") == [3, 4]
+
+
+def test_split_needed_and_summed_axes(fake_catalog):
+    plan = {
+        "steps": [
+            {"id": "s1", "op": "top_n", "in": ["v1"]},
+            {"id": "s2", "op": "sum", "in": ["v2"]},
+        ]
+    }
+    assert cells_node.split_needed(plan) == {"v1"}
+    summed = fetch.CellSpec("T", 1, {1: [14], 2: [20, 21]}, {"kind": "latest"})
+    assert cells_node.summed_axes(summed) == ["성별"]  # 성별 두 칸을 더함
+    split = fetch.CellSpec("T", 1, {1: [14], 2: [20, 21]}, {"kind": "latest"}, each={1, 2})
+    assert cells_node.summed_axes(split) == []

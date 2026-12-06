@@ -8,7 +8,8 @@ export type EmailCodeSent = Schemas["EmailCodeSent"];
 export type AskRequest = Schemas["AskRequest"];
 export type AskProgress = Schemas["AskProgress"];
 export type AskResponse = Omit<Schemas["AskResponse"], "tables"> & {
-  tables?: (Partial<SearchResponse> & { recommendations: Recommendation[] }) | null;
+  /** related: 수치 답에 쓰지 않은 관련 후보 표 (새 흐름 askflow, 표 안내는 항상) */
+  tables?: (Partial<SearchResponse> & { recommendations: Recommendation[]; related?: Recommendation[] }) | null;
   /** "보고서 만들까요?" 제안 칩 (같은 지표를 세 번째로 담을 수 있게 답했을 때 대화마다 한 번) */
   report_offer?: { topic: string; count: number } | null;
   /** 여러 지표를 함께 물은 묶음 답의 대표 수치 (지표마다 하나, app/services/figure.py figures_of) */

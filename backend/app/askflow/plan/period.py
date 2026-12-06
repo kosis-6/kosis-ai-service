@@ -28,6 +28,7 @@ KINDS: dict[str, tuple[str, ...]] = {
     "years_ago": ("n",),
     "last_n_years": ("n",),
     "since": ("year",),
+    "years_from": ("year", "n"),
     "all": (),
     # 12/05 추가 (H3): 연도는 사용자가 말한 year, 아니면 years_ago(0 = 올해, 1 = 작년)
     "month_of": ("month",),
@@ -52,6 +53,7 @@ NOTES = {  # 계획 프롬프트에 보여 줄 뜻 (사용자 말 → 꼴)
     "years_ago": "N년 전 · 재작년(n=2) — 달력 기준",
     "last_n_years": "최근 N년 · 몇 년 사이(N을 말하지 않으면 5, assumptions 에 적기)",
     "since": "그 연도부터 지금까지",
+    "years_from": "그 연도부터 N년: '2000년부터 5년' = year 2000 · n 5 (끝 연도는 코드가 계산)",
     "all": "전체 기간",
     "month_of": "달 하나: 작년 12월 = month 12 · years_ago 1, 올해 3월 = month 3",
     "month_range": "달 범위: 작년 1~3월 = from_month 1 · to_month 3 · years_ago 1, 상반기 = 1~6",
@@ -171,6 +173,8 @@ def resolve(spec: dict[str, Any], available: dict[str, list[int]], today: date) 
         return _pick("year", list(range(anchor - spec["n"] + 1, anchor + 1)), years)
     if kind == "range":
         return _pick("year", list(range(spec["from"], spec["to"] + 1)), years)
+    if kind == "years_from":
+        return _pick("year", list(range(spec["year"], spec["year"] + spec["n"] + 1)), years)
     if kind == "since":
         return _pick("year", list(range(spec["year"], anchor + 1)), years)
     return Resolved("year", years)  # all
