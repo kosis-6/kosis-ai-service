@@ -19,6 +19,7 @@ REPLAY_KEYS = (
     "figure",
     "figures",
     "reportable",
+    "report_data",  # 통합판: 인사이트 보고서에 담을 조회 결과
     "unreportable",
     "report_ref",
     "talk_summary",

@@ -7,6 +7,7 @@ check: 코드가 계획을 검사한다 (plan/validate.py). 고쳐 쓰지 않고
 import asyncio
 import json
 import os
+import re
 from datetime import date
 from functools import cache
 from typing import Any
@@ -148,6 +149,8 @@ def check(state: AskState) -> dict[str, Any]:
         errors = same_point_errors(state["plan"], date.today())
     if not errors:
         errors = unread_year_errors(state["plan"], state["route"]["question_full"], date.today())
+    if not errors:
+        errors = projection_errors(state["plan"], state["route"]["question_full"], date.today())
     return {
         "plan_errors": errors,
         "trace": [*state.get("trace", []), {"node": "check", "errors": errors}],
@@ -181,6 +184,37 @@ def same_point_errors(plan: dict, today: date) -> list[str]:
                 f"steps[{i}] {s['op']}: 두 입력 {s['in']}이 표에서 같은 시점 {got[0][0]}으로 풀려"
                 " 증감이 늘 0 — '작년보다 · 전년 대비'처럼 최신과 그 앞 시점을 비교하려면 값 하나를"
                 " last_n_years n=2 로 읽어 입력 하나로 처음 → 끝을 비교할 것"
+            )
+    return errors
+
+
+# 사용자가 추계 · 미래 값을 원한다는 말 (이 말이 없고 미래 연도도 없으면 실제 값 질문)
+# ('2015년 이후'처럼 과거 범위에도 쓰는 '이후'는 넣지 않는다. 'N년 후 · 뒤'만)
+WANTS_PROJECTION = re.compile(r"추계|장래|전망|예상|예측|앞으로|미래|될까|될 것|되겠|\d+\s*년\s*(후|뒤)")
+
+
+def is_projection_table(tbl_id: str | None) -> bool:
+    """장래인구추계 같은 추계 표 (조사 이름 · 표 이름으로 본다)"""
+    m = tables.meta(tbl_id) if tbl_id else None
+    return bool(m) and ("추계" in (m.get("survey") or "") or "장래" in (m.get("name") or ""))
+
+
+def projection_errors(plan: dict, question: str, today: date) -> list[str]:
+    """추계 표는 실제 값 질문에 쓰지 않는다 (12/06 답 흔들림 실험: '우리나라 기대수명'에
+    장래추계 표의 올해 추계값을 실제 값처럼 답함). 고르기는 계획 LLM — 여기서는 이유만 돌려준다.
+    사용자가 추계 · 전망을 말했거나 미래 연도를 말했으면 추계 표를 써도 된다."""
+    if plan.get("status") != "ready":
+        return []
+    if WANTS_PROJECTION.search(question) or any(y > today.year for y in mentioned_years(question)):
+        return []
+    errors = []
+    for i, v in enumerate(plan.get("values") or []):
+        if isinstance(v, dict) and is_projection_table(v.get("table")):
+            errors.append(
+                f"values[{i}].table '{v['table']}'는 장래추계(가정으로 추정한 값) 표 — 사용자는 "
+                "추계 · 미래 값을 묻지 않았으니 실제로 집계 · 조사한 값의 표(주민등록 · 인구총조사 · "
+                "인구동향 · 생명표 등)를 고를 것. 후보에 그런 표가 없으면 다른 표를 지어내지 말고 "
+                "status 를 clarify(kind metric_definition)로 두어 실제 값 표를 찾지 못했다고 알릴 것"
             )
     return errors
 

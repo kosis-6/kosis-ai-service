@@ -529,7 +529,11 @@ async def _generate(ctx: Ctx, report_id: int, style: str | None, *, shorten: boo
     ctx.written = True
     return {
         "status": ctx.report["status"],
-        "summary": [s["text"] for s in content.get("summary") or []][:3],
+        # 인사이트 보고서(통합판)는 정리(wrapup.summary)가 요약
+        "summary": [
+            s["text"]
+            for s in content.get("summary") or (content.get("wrapup") or {}).get("summary") or []
+        ][:3],
         "limits": content.get("limits") or [],
         **({"shortened": True} if shorten else {}),
     }

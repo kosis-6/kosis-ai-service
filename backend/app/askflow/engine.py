@@ -113,6 +113,9 @@ def _cells(shown: dict[str, Any]) -> list[dict[str, Any]]:
                 "text": c.get("text"),
                 "value": c.get("value"),
                 "period": c.get("period"),
+                # 보고서 인사이트(services/insights)가 지역 · 항목별로 묶을 수 있게
+                "region": c.get("region"),
+                "label": c.get("label"),
             }
         )
     return out

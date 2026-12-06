@@ -18,7 +18,26 @@ export type ReportResult = {
   sources?: Source[];
   chart?: Chart | null;
 };
+// 인사이트 보고서 (통합판 답, app/services/insight_report.py): 주제 → 인사이트 → 정리 → 근거 자료
+export type Insight = { id: string; kind: string; statement: string; why?: string };
+export type InsightData = {
+  question?: string | null;
+  label?: string | null;
+  unit?: string | null;
+  cells: { where?: string | null; text?: string | null }[];
+  more?: number;
+};
 export type ReportContent = {
+  kind?: "insight";
+  topic?: string;
+  topic_from?: "user" | "suggested";
+  topic_kind?: "question" | "claim";
+  intro?: string;
+  insights?: Insight[];
+  wrapup?: { summary?: ReportLine[]; supports?: ReportLine[]; against?: ReportLine[]; missing?: string[] };
+  questions?: string[];
+  data?: InsightData[];
+  sources?: string[];
   title?: string;
   purpose?: string | null;
   summary?: ReportLine[];
@@ -70,9 +89,11 @@ export function pickable(answers: AskResponse[]): Pick[] {
 }
 
 /** 고른 답(한 대화의 답만)으로 보고서를 만들고 문장 생성까지 한 번에 */
-export function createReport(sessionId: string | null, turnIds: number[], chartViews: Record<number, ChartView>): Promise<Report> {
+export function createReport(sessionId: string | null, turnIds: number[], chartViews: Record<number, ChartView>, topic?: string): Promise<Report> {
   return postJson<Report>("/reports", {
     session_id: sessionId, turn_ids: turnIds, generate: true, chart_views: chartViews,
+    // 주제: 비우면 서버가 대화를 보고 제안한다 (인사이트 보고서). 기존 보고서에는 목적으로 실린다
+    purpose: topic?.trim() || null,
   });
 }
 

@@ -175,7 +175,14 @@ async def rerun(
     work = _copy(state, n)
     work["context"] = integrated._context(work, route.relation)  # noqa: SLF001
     out, turn = await integrated._answer(  # noqa: SLF001
-        sid, got["question"], route, work, m["screen"], time.perf_counter(), hint=hint
+        sid,
+        got["question"],
+        route,
+        m.get("pick"),
+        work,
+        m["screen"],
+        time.perf_counter(),
+        hint=hint,
     )
     out["trace"]["reflect"] = "lookup"
     return out, turn, work

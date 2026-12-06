@@ -71,7 +71,7 @@ def fake(monkeypatch):
         calls["writes"].append(user)
         return "고친 답 45516", "fake-writer"
 
-    async def answer(sid, question, route, state, screen, start, hint=None):
+    async def answer(sid, question, route, pick, state, screen, start, hint=None):
         calls["hints"].append(hint)
         state["next_id"] += 5
         return {**_got(status=calls.get("rerun_status", "ok"), answer="다시 조회한 답")}, {

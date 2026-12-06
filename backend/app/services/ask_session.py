@@ -3423,9 +3423,30 @@ def other_subject_question(question: str, conditions: dict) -> str | None:
 
 def report_text(content: dict) -> str:
     """보고서 content(report_writer.write)를 답 글로"""
+    if content.get("kind") == "insight":
+        return _insight_report_text(content)
     lines = [content.get("title") or reports.DEFAULT_TITLE]
     for name, key in (("요약", "summary"), ("분석", "analysis")):
         if said := [s["text"] for s in content.get(key) or [] if s.get("text")]:
+            lines += ["", name, *[f"- {t}" for t in said]]
+    if limits := [x for x in content.get("limits") or [] if x]:
+        lines += ["", "한계", *[f"- {x}" for x in limits]]
+    lines += [f"※ {w}" for w in content.get("warnings") or []]
+    return "\n".join(lines)
+
+
+def _insight_report_text(content: dict) -> str:
+    """인사이트 보고서(통합판, services/insight_report)를 답 글로: 주제 · 인사이트 · 정리 · 한계"""
+    lines = [content.get("topic") or reports.DEFAULT_TITLE]
+    if found := [i["statement"] for i in content.get("insights") or [] if i.get("statement")]:
+        lines += ["", "인사이트", *[f"{n}. {t}" for n, t in enumerate(found, 1)]]
+    wrap = content.get("wrapup") or {}
+    for name, key in (
+        ("정리", "summary"),
+        ("뒷받침하는 자료", "supports"),
+        ("반대 방향 자료", "against"),
+    ):
+        if said := [s["text"] for s in wrap.get(key) or [] if s.get("text")]:
             lines += ["", name, *[f"- {t}" for t in said]]
     if limits := [x for x in content.get("limits") or [] if x]:
         lines += ["", "한계", *[f"- {x}" for x in limits]]

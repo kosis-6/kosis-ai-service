@@ -184,8 +184,21 @@ def to_screen(got: dict[str, Any]) -> dict[str, Any]:
         "tables": _tables(status, states, sources, got),
         "clarification": clarification,
         "trace": {"integrated": got.get("trace") or {}},
-        "reportable": False,  # 보고서 담기는 수치 기록(figure)을 붙인 뒤에 연다
+        # 보고서(인사이트 보고서, services/insight_report)에 담을 조회 결과. 수치로 답했을 때만
+        **_report_data(status, got),
+    }
+
+
+def _report_data(status: str, got: dict[str, Any]) -> dict[str, Any]:
+    from app.services import insights
+
+    lookups = got.get("lookups") or []
+    if status != "ok" or not insights.facts_of(lookups):
+        return {"reportable": False, "unreportable": None}
+    return {
+        "reportable": True,
         "unreportable": None,
+        "report_data": {"kind": "integrated", "lookups": lookups},
     }
 
 

@@ -275,7 +275,41 @@ function analysisBlock(items: Analysis[] | null | undefined): string {
   }).join("");
 }
 
+/** 인사이트 보고서 (통합판 답): 주제 → 들어가며 → 인사이트 → 정리 → 근거 자료 → 유의할 점.
+ *  인사이트 문장의 숫자는 서버 코드가 계산해 쓴 것 (LLM 은 고르기 · 정리만, 숫자 없음) */
+function insightBody(report: Report, at: Date): string {
+  const c = report.content ?? {};
+  const w = c.wrapup ?? {};
+  const byId = new Map((c.insights ?? []).map((x, i) => [x.id, i + 1]));
+  const cite = (refs: string[] = []) => {
+    const n = refs.map((r) => byId.get(r)).filter((x): x is number => x != null);
+    return n.length ? ` <span class="cite">(인사이트 ${n.join(", ")})</span>` : "";
+  };
+  const lines = (xs: ReportLine[] = []) => xs.map((l) => `<li>${escape(l.text)}${cite(l.refs)}</li>`).join("");
+  const insights = (c.insights ?? []).map((x) =>
+    `<li><p class="insight">${escape(x.statement)}</p>${x.why ? `<p class="why">${escape(x.why)}</p>` : ""}</li>`).join("");
+  const claim = c.topic_kind === "claim";
+  const wrap = [
+    w.summary?.length ? `<h3>알게 된 것</h3><ul class="lines">${lines(w.summary)}</ul>` : "",
+    claim && w.supports?.length ? `<h3>주제를 뒷받침하는 자료</h3><ul class="lines">${lines(w.supports)}</ul>` : "",
+    claim && w.against?.length ? `<h3>주제와 반대 방향의 자료</h3><ul class="lines">${lines(w.against)}</ul>` : "",
+    w.missing?.length ? `<h3>더 보면 좋을 자료</h3><ul class="lines">${w.missing.map((m) => `<li>${escape(m)}</li>`).join("")}</ul>` : "",
+  ].join("");
+  const data = (c.data ?? []).map((d) => {
+    const rows = d.cells.map((x) => `<tr><td>${escape(x.where ?? "")}</td><td class="num">${escape(x.text ?? "")}</td></tr>`).join("");
+    const more = d.more ? `<p>그 밖에 ${d.more}개 값은 생략했습니다.</p>` : "";
+    return `<section class="result"><h3>${escape(d.label ?? "")}</h3>${d.question ? `<p class="meta">${escape(d.question)}</p>` : ""}<table><thead><tr><th>칸</th><th class="num">값</th></tr></thead><tbody>${rows}</tbody></table>${more}</section>`;
+  }).join("");
+  const sources = (c.sources ?? []).map((s) => `<li>${escape(s)}</li>`).join("");
+  const notes = [...(c.limits ?? []), ...(c.warnings ?? [])].map((n) => `<li>${escape(n)}</li>`).join("");
+  const when = at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "long", timeStyle: "short" });
+  const from = c.topic_from === "user" ? "요청한 주제" : "대화를 보고 제안한 주제";
+  const asked = (c.questions ?? []).map((q) => `<li>${escape(q)}</li>`).join("");
+  return `${MASTHEAD}<h1>${escape(c.topic || report.title)}</h1><p class="meta">${from} · 질문 ${c.questions?.length ?? 0}개 · ${escape(when)} 작성 (한국 시간)</p>${c.intro ? `<p class="purpose">${escape(c.intro)}</p>` : ""}${asked ? `<h2>대화에서 물은 것</h2><ul class="lines">${asked}</ul>` : ""}<h2>인사이트</h2><ol class="lines insights">${insights}</ol>${wrap ? `<h2>정리</h2>${wrap}` : ""}<h2>근거 자료</h2>${data}${sources ? `<ul class="sources">${sources}</ul>` : ""}${notes ? `<h2>유의할 점</h2><ul class="notes">${notes}</ul>` : ""}<footer>대화에서 고른 답의 조회 결과로 작성했습니다. 인사이트 문장의 숫자는 조회 값으로 계산해 그대로 넣었고, 보고서를 만들며 자료를 다시 조회하거나 의견 · 전망을 덧붙이지 않았습니다.</footer>`;
+}
+
 export function bundleBody(report: Report, at: Date): string {
+  if (report.content?.kind === "insight") return insightBody(report, at);
   const c = report.content ?? {};
   const items = c.items ?? [];
   const snaps = new Map(report.items.map((i) => [i.turn_id, i.snapshot ?? {}]));

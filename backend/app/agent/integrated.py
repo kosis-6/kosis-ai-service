@@ -35,7 +35,7 @@ from uuid import uuid4
 
 import httpx
 
-from app.agent import chart_tool, regions, router
+from app.agent import basis, chart_tool, regions, router
 from app.agent import combine as combine_tool
 from app.askflow import engine, follow, llm
 from app.prompts import integrated as prompt
@@ -339,11 +339,16 @@ RELATION_KO = {"new": "새 질문", "followup": "이어 묻기", "clarify_reply"
 
 
 async def _lookup(
-    question: str, rel: str, state: dict[str, Any], hint: str | None = None
+    question: str,
+    rel: str,
+    state: dict[str, Any],
+    hint: str | None = None,
+    fixed: str | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict], dict[str, Any], list[dict]]:
     """수치 갈래: 조회 담당(Qwen)이 지역 확인 · 질문 정리 · 엔진 호출. 답은 쓰지 않는다.
     hint: 자기 점검(integrated_reflect)이 다시 돌릴 때 붙이는 앞 시도의 문제 · 고칠 방향
 
+    fixed: 용어 고르기(basis)가 정한 기준 — 조회 담당이 바꾸지 않게 함께 넘긴다.
     → (끝낸 결정 {action: done|ask, ask, options}, 관찰, 엔진 상태, 걸음 기록)
     """
     messages = [
@@ -351,7 +356,9 @@ async def _lookup(
         {
             "role": "user",
             "content": f"## 오늘\n{date.today():%Y-%m-%d}\n\n## 앞 대화\n{_history_text(state)}\n\n"
-            f"## 갈래\n{RELATION_KO.get(rel, rel)}\n\n## 지금 사용자 말\n{question}"
+            f"## 갈래\n{RELATION_KO.get(rel, rel)}\n\n"
+            + (f"{fixed}\n\n" if fixed else "")
+            + f"## 지금 사용자 말\n{question}"
             + (f"\n\n{hint}" if hint else ""),
         },
     ]
@@ -424,6 +431,7 @@ def _writer_input(
         + (f" · {RELATION_KO.get(route.relation, route.relation)}" if state["history"] else ""),
     ]
     for title, key in (
+        ("정한 기준 (답 끝에 코드가 셈 기준 안내를 붙이므로 답에서 길게 되풀이하지 말 것)", "basis"),
         ("엔진에 넘긴 질문 (조회 담당이 정리한 것)", "asked"),
         ("근거: 지역 확인 · 엔진 결과 · combine 결과", "observations"),
         ("지표 정의", "definitions"),
@@ -445,9 +453,13 @@ async def handle(
     start = time.perf_counter()
     sid, state = _session(session_id)
     progress.now("질문 이해")
-    route = await router.choose(question, state["history"])
+    # 갈래 고르기와 용어 고르기(기준 묶음)는 서로 기다리지 않고 동시에 (둘 다 Jev)
+    route, pick = await asyncio.gather(
+        router.choose(question, state["history"]),
+        basis.choose(router.state_text(state["history"], question)),
+    )
     state["context"] = _context(state, route.relation)
-    out, turn = await _answer(sid, question, route, state, screen, start)
+    out, turn = await _answer(sid, question, route, pick, state, screen, start)
     state["history"].append(turn)
     return out
 
@@ -456,12 +468,13 @@ async def _answer(
     sid: str,
     question: str,
     route: router.Route,
+    pick: Any,
     state: dict[str, Any],
     screen: bool,
     start: float,
     hint: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """갈래를 고른 뒤 한 턴: 근거 모으기 → 답 쓰기 → 숫자 대조 → (응답, 세션 기록에 넣을 턴).
+    """갈래 · 기준을 고른 뒤 한 턴: 근거 모으기 → 답 쓰기 → 숫자 대조 → (응답, 세션 기록에 넣을 턴).
     자기 점검이 다시 돌 때(hint)도 이것을 세션 사본으로 부른다 (integrated_reflect)"""
     state["drawn"] = []
     evidence: dict[str, Any] = {}
@@ -470,10 +483,21 @@ async def _answer(
     steps: list[dict[str, Any]] = []
     asked = False
     tables_seen: list[dict[str, Any]] = []
-    if route.route == "numeric":
+    basis_record: dict[str, Any] = {}
+    if route.route == "numeric" and pick.clarify:
+        # 어느 기준인지 Jev 가 정하지 못함(unclear · 확신 낮음) → 조회하지 않고 되묻는다 (12/06 결정)
+        asked = True
+        evidence["ask"] = pick.ask()
+    elif route.route == "numeric":
         progress.now("통계 조회·계산")
+        if pick.option:
+            evidence["basis"] = {
+                "묶음": pick.group["name"],
+                "기준": pick.option["label"],
+                "셈": pick.option["how"],
+            }
         done, observations, engine_states, steps = await _lookup(
-            question, route.relation, state, hint
+            question, route.relation, state, hint=hint, fixed=pick.fixed_text()
         )
         evidence["asked"] = [
             {"id": o["id"], "input": o.get("input"), "restated": o.get("restated")}
@@ -502,9 +526,22 @@ async def _answer(
         engine_states["T"] = st
         evidence["tables"] = await engine.table_list(st) or ["(맞는 표를 찾지 못함)"]
 
+    card = None
+    if route.route == "numeric" and not asked and engine_states:
+        # 셈 기준 안내 (코드, 답 끝에 붙임): 값이 나온 조사의 셈 기준 + 고른 묶음의 다른 기준 — 설명만
+        card, basis_record = await basis.note(pick, engine_states)
+        if basis_record.get("mismatch") and evidence.get("basis"):
+            evidence["basis"]["주의"] = (
+                f"값이 나온 표는 정한 기준과 다른 조사({', '.join(basis_record['surveys'])})입니다. "
+                "값을 정한 기준 이름으로 부르지 말고, 값이 나온 조사 이름대로 쓸 것"
+            )
+
     progress.now("답변 정리")
     user = _writer_input(question, route, state, evidence)
     answer, writer_model, checks = await _write_checked(user, user, observations)
+
+    if card:
+        answer = answer.rstrip() + "\n\n" + card
 
     sources = list(
         dict.fromkeys(
@@ -560,6 +597,7 @@ async def _answer(
         "trace": {
             "route": {"route": route.route, "relation": route.relation, "by": route.by}
             | route.trace,
+            "basis": pick.trace | basis_record,
             "agent": steps,
             "agent_tools": observations,
             "writer": {"model": writer_model, "checks": checks},
@@ -577,9 +615,11 @@ async def _answer(
     if screen:
         out["engine_states"] = engine_states
         out["ask"] = evidence.get("ask")
+        out["lookups"] = _full_lookups(observations, state)
     # 자기 점검(integrated_reflect)이 읽는 재료 — 화면 모양(to_screen)은 쓰지 않는다
     out["_reflect"] = {
         "route": route,
+        "pick": pick,
         "writer_input": user,
         "engine_states": engine_states,
         "done": {"action": "ask", **evidence["ask"]} if asked else None,
@@ -622,6 +662,41 @@ def with_sources(answer: str, sources: list[str], asked: bool, screen: bool) -> 
     if sources and not asked and not screen:
         return answer.rstrip() + "\n\n" + "\n".join(f"출처: {s}" for s in sources)
     return answer
+
+
+def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> list[dict]:
+    """보고서에 담을 조회 결과: 칸마다 값 · 지역 · 시점 · 항목까지
+
+    LLM 에 보여 준 칸은 ref · 글만이라, 값은 state["refs"] 에 남긴 칸에서 채운다.
+    """
+    out = []
+    for o in observations:
+        if o.get("tool") != "query_statistics" or not o.get("results"):
+            continue
+        results = []
+        for r in o["results"]:
+            cells = []
+            for c in r.get("cells") or []:
+                full = state["refs"].get(c.get("ref")) or {}
+                cells.append(
+                    {
+                        "ref": c.get("ref"),
+                        "where": c.get("where"),
+                        "text": c.get("text"),
+                        **{k: full.get(k) for k in ("value", "period", "region", "label")},
+                    }
+                )
+            results.append({k: r.get(k) for k in ("label", "unit", "more")} | {"cells": cells})
+        out.append(
+            {
+                "id": o["id"],
+                "input": o.get("input"),
+                "restated": o.get("restated"),
+                "results": results,
+                "sources": o.get("sources") or [],
+            }
+        )
+    return out
 
 
 def _status(route: str, lookups: list[dict[str, Any]]) -> str:

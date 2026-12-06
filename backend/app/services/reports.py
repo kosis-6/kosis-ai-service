@@ -28,6 +28,7 @@ SNAPSHOT_KEYS = (
     "notice",
     "applied",
     "analysis",
+    "report_data",  # 통합판 답: 조회 결과 (인사이트 보고서)
 )
 
 
@@ -48,6 +49,7 @@ CHANGED = "changed"
 EMPTY = "empty"
 OTHER_TALK = "other_conversation"
 NOT_SHORTER = "not_shorter"
+INSIGHT_NOT_SHORTER = "인사이트 보고서는 계산된 문장을 그대로 실어서 줄이지 않고 그대로 두었어요."
 ALREADY_SHORT = "핵심 수치를 유지하면서 더 줄이기 어려워 기존 보고서를 그대로 두었어요."
 NO_FIGURE = "검증된 수치로 답한 결과만 보고서에 담을 수 있습니다."
 # 담지 못하는 이유를 사용자에게 그대로 알린다 (figure.why_not). 에이전트도 이 문구로 안내한다
@@ -125,7 +127,9 @@ async def _turn(conn, user_id: int, turn_id: int) -> dict:
     if turn is None:
         raise ReportError(NOT_FOUND, "그 답을 찾지 못했습니다. 30일이 지났거나 지운 대화입니다.")
     response = turn["response"] or {}
-    if not response.get("reportable") or not figure.figures(response):
+    if not response.get("reportable") or not (
+        figure.figures(response) or response.get("report_data")
+    ):
         raise ReportError(NOT_REPORTABLE, UNREPORTABLE.get(response.get("unreportable"), NO_FIGURE))
     return dict(turn)
 
@@ -430,13 +434,25 @@ async def generate(
         raise ReportError(CHANGED, "축약은 생성된 보고서에서 할 수 있습니다.")
     if not report["items"]:
         raise ReportError(EMPTY, "보고서에 담긴 결과가 없습니다.")
+    insight = all((i["snapshot"] or {}).get("report_data") for i in report["items"])
+    if insight and shorten:  # 인사이트 보고서는 코드가 쓴 문장 그대로 싣는다 (줄이기 없음)
+        raise ReportError(NOT_SHORTER, INSIGHT_NOT_SHORTER)
     seen = [(i["turn_id"], i["sort_order"]) for i in report["items"]]
     stamp = report["updated_at"]
     try:
         options = {"compact": True} if shorten else {}
-        content = await report_writer.write(
-            report["title"], report["purpose"], report["items"], style, **options
-        )
+        if insight:
+            content = await _insight_content(report)  # 통합판 답만 담긴 보고서
+        else:
+            content = await report_writer.write(
+                report["title"], report["purpose"], report["items"], style, **options
+            )
+            if mixed := sum(1 for i in report["items"] if (i["snapshot"] or {}).get("report_data")):
+                # 통합판 답은 이 형식(figure)에 담기지 않는다: 말없이 빠지지 않게 알린다
+                content.setdefault("warnings", []).append(
+                    f"새 방식(통합판)으로 답한 결과 {mixed}개는 이 보고서 형식에 담지 못했습니다."
+                    " 그 답들만 골라 따로 만들면 인사이트 보고서로 만들어집니다."
+                )
         status = "ready"
     except ValueError as e:
         content, status = {"error": str(e)}, "failed"
@@ -469,3 +485,34 @@ async def generate(
             },
         )
         return await _full(conn, user_id, report_id)
+
+
+async def _insight_content(report: dict) -> dict:
+    """통합판 답들로 인사이트 보고서. 주제는 목적(purpose)에 적은 말, 없으면 LLM 이 제안한다.
+    조회 id(S2 …)는 답마다 다시 붙인다 (서버를 다시 켜면 답끼리 겹칠 수 있다)"""
+    from app.services import insight_report
+
+    lookups, questions = [], []
+    for n, item in enumerate(report["items"], 1):
+        snap = item["snapshot"] or {}
+        if snap.get("question"):
+            questions.append(snap["question"])
+        for lk in (snap.get("report_data") or {}).get("lookups") or []:
+            lid = f"q{n}.{lk.get('id')}"
+            lookups.append(
+                {
+                    **lk,
+                    "id": lid,
+                    "results": [
+                        {
+                            **r,
+                            "cells": [
+                                {**c, "ref": f"q{n}.{c['ref']}" if c.get("ref") else None}
+                                for c in r.get("cells") or []
+                            ],
+                        }
+                        for r in lk.get("results") or []
+                    ],
+                }
+            )
+    return await insight_report.write(lookups, questions, report.get("purpose"))
