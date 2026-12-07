@@ -420,7 +420,7 @@ def _writer_input(
         + (f" · {RELATION_KO.get(route.relation, route.relation)}" if state["history"] else ""),
     ]
     for title, key in (
-        ("정한 기준 (답 끝에 코드가 셈 기준 안내를 붙이므로 답에서 길게 되풀이하지 말 것)", "basis"),
+        ("정한 기준 (이 기준으로 바로 답할 것 — 기준을 되묻지 말 것. 다른 기준은 답 끝에 코드가 주석으로 붙이므로 답에서 길게 되풀이하지 말 것)", "basis"),
         ("엔진에 넘긴 질문 (조회 담당이 정리한 것)", "asked"),
         ("근거: 지역 확인 · 엔진 결과 · combine 결과", "observations"),
         ("지표 정의", "definitions"),
@@ -456,11 +456,8 @@ async def handle(
     tables_seen: list[dict[str, Any]] = []
     basis_record: dict[str, Any] = {}
     state["context"] = _context(state, route.relation)
-    if route.route == "numeric" and pick.clarify:
-        # 어느 기준인지 Jev 가 정하지 못함(unclear · 확신 낮음) → 조회하지 않고 되묻는다 (12/06 결정)
-        asked = True
-        evidence["ask"] = pick.ask()
-    elif route.route == "numeric":
+    answered = False
+    if route.route == "numeric":
         progress.now("통계 조회·계산")
         if pick.option:
             evidence["basis"] = {
@@ -499,8 +496,8 @@ async def handle(
         evidence["tables"] = await engine.table_list(st) or ["(맞는 표를 찾지 못함)"]
 
     card = None
-    if route.route == "numeric" and not asked and engine_states:
-        # 셈 기준 안내 (코드, 답 끝에 붙임): 값이 나온 조사의 셈 기준 + 고른 묶음의 다른 기준 — 설명만
+    if route.route == "numeric" and not asked and answered:
+        # 셈 기준 안내 (코드, 답 끝 주석) — 값을 낸 답에만. 못 낸 답 · 되물은 답에는 붙이지 않는다: 값이 나온 조사의 셈 기준 + 고른 묶음의 다른 기준 — 설명만
         card, basis_record = await basis.note(pick, engine_states)
         if basis_record.get("mismatch") and evidence.get("basis"):
             evidence["basis"]["주의"] = (
