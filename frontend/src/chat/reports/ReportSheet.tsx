@@ -68,6 +68,7 @@ export function ReportPreview({ report, onBack }: { report: Report; onBack: () =
 export function ReportSheet({ sessionId, answers, onClose }: Props) {
   const picks = pickable(answers);
   const [chosen, setChosen] = useState<number[]>([]);
+  const [topic, setTopic] = useState("");
   const [making, setMaking] = useState(false);
   const [made, setMade] = useState<Report | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -88,7 +89,7 @@ export function ReportSheet({ sessionId, answers, onClose }: Props) {
         ? [[answer.turn_id, answer.chart.view] as const] : [],
     ));
     try {
-      const report = await createReport(sessionId, order, chartViews);
+      const report = await createReport(sessionId, order, chartViews, topic);
       if (report.status !== "ready") {
         setMessage("보고서 문장을 만들지 못했어요. 잠시 후 다시 시도해 주세요.");
         return;
@@ -146,6 +147,17 @@ export function ReportSheet({ sessionId, answers, onClose }: Props) {
           );
         })}
       </ul>
+      <label className="report-topic">
+        <span className="sheet-text">원하는 보고서 (선택) · 주제 · 초점 · 순서 · 길이를 자유롭게 적어 주세요. 비우면 대화를 보고 정리해요. 만든 뒤에도 채팅으로 고칠 수 있어요</span>
+        <input
+          type="text"
+          value={topic}
+          maxLength={300}
+          placeholder="예: 마포구 1인가구 위주로 결론부터 짧게 / 카페 창업 입지 판단의 근거"
+          disabled={making}
+          onChange={(e) => setTopic(e.target.value)}
+        />
+      </label>
       <div className="report-actions">
         <span className="sheet-text">{`${used}/${MAX_ITEMS} 선택`}</span>
         <button type="button" className="btn primary" disabled={!chosen.length || making} onClick={() => void make()}>

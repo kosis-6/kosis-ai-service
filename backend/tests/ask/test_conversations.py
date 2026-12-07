@@ -175,3 +175,11 @@ def test_chart_view_is_saved_on_own_answer(client: TestClient) -> None:
     assert client.put(other, json={"view": "line"}).status_code == 404
     login(9)
     assert client.put(url, json={"view": "table"}).status_code == 404
+
+
+def test_replay_keeps_full_answer_for_markdown() -> None:
+    """통합판 답은 마크다운: 다시 연 대화에서도 ** · 표가 그려지게 표시를 남긴다 (12/07)"""
+    from app.services.ask import conversations
+
+    out = conversations.replay({"status": "ok", "answer": "**약 15,370명**", "full_answer": True})
+    assert out["full_answer"] is True

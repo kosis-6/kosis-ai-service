@@ -24,13 +24,8 @@ def _num(v: float, digits: int) -> str:
     return f"{v:,.{digits}f}"
 
 
-def run(
-    spec: dict[str, Any], refs: dict[str, dict[str, Any]], seen: set | None = None
-) -> tuple[dict | None, str]:
-    """연산 결과 또는 조회 담당 LLM에 돌려줄 오류 사유를 반환한다.
-
-    기존 호출부가 넘기는 seen은 호환을 위해 받는다. 재시도에도 같은 검사를 적용한다.
-    """
+def run(spec: dict[str, Any], refs: dict[str, dict[str, Any]]) -> tuple[dict | None, str]:
+    """연산 결과 또는 조회 담당 LLM에 돌려줄 오류 사유를 반환한다."""
     op = spec.get("op")
     ids = spec.get("inputs")
     if not isinstance(ids, list) or any(not isinstance(ref, str) for ref in ids):

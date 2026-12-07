@@ -244,3 +244,118 @@ describe("보고서의 남녀 그래프", () => {
     expect(svg).not.toContain("NaN");
   });
 });
+
+describe("기준선 (chart.refs: 평균 · 중앙값 등)", () => {
+  const bar = {
+    type: "bar" as const, title: "시도별 비율", unit: "%", category: "지역",
+    rows: [{ label: "가", value: 10 }, { label: "나", value: 30 }],
+  };
+  it("가로 막대에 점선과 이름, 아래에 값 줄을 그린다", () => {
+    const svg = chartSvg({ ...bar, refs: [{ label: "평균", value: 20 }, { label: "중앙값", value: 21 }] });
+    expect(svg.match(/stroke-dasharray="5 4"/g)).toHaveLength(2);
+    expect(svg).toContain(">평균</text>");
+    expect(svg).toContain("기준선: 평균 20% · 중앙값 21%");
+  });
+  it("기준선 값이 막대보다 크면 축을 늘린다 (선이 그림 밖으로 나가지 않음)", () => {
+    // 막대 축: x(n) = 150 + n / 최댓값 × 500. 기준선 60이 최댓값이 되어 축 끝(650)에 놓인다
+    const svg = chartSvg({ ...bar, refs: [{ label: "목표", value: 60 }] });
+    expect(svg).toContain('<line x1="650" y1="15" x2="650"');
+  });
+  it("기준선이 없으면 아무것도 덧붙이지 않는다", () => {
+    expect(chartSvg(bar)).not.toContain("기준선");
+  });
+});
+
+describe("단위가 값 앞에 오는 꼴 ('100명당 0.49')", () => {
+  it("보고서 기준선 줄도 단위를 값 앞에 둔다", () => {
+    const svg = chartSvg({
+      type: "bar", title: "조혼인율", unit: "천명당", category: "지역",
+      rows: [{ label: "가", value: 4.2 }, { label: "나", value: 3.1 }], refs: [{ label: "전국", value: 3.8 }],
+    });
+    expect(svg).toContain("기준선: 전국 천명당 3.8");
+    expect(svg).not.toContain("3.8천명당");
+  });
+});
+
+describe("인사이트 보고서의 예측 · 검정 결과", () => {
+  const insight = (analysis: unknown[]) =>
+    bundleBody(
+      report({
+        kind: "insight", topic: "서울 인구", insights: [], data: [],
+        ...({ analysis } as unknown as Partial<NonNullable<Report["content"]>>),
+      }),
+      new Date(),
+    );
+
+  it("근거 자료 앞에 제목 · 표 · 그림 · 주의를 싣는다", () => {
+    const html = insight([{
+      title: "분포 모양 검정", kind: "distribution_fit", question: "서울 인구 정규분포인가",
+      rows: [["p", "< 0.001", "<b>정규분포 아님</b>"]], caveats: ["건수가 커서 p는 참고로만"], svg: "<svg></svg>",
+    }]);
+    expect(html.indexOf("<h2>예측 · 검정 결과</h2>")).toBeLessThan(html.indexOf("<h2>근거 자료</h2>"));
+    expect(html).toContain("분포 모양 검정");
+    expect(html).toContain("&lt;b&gt;정규분포 아님&lt;/b&gt;");
+    expect(html).toContain('class="analysis-svg"');
+    expect(html).toContain("건수가 커서 p는 참고로만");
+    expect(html).not.toContain("실제 값 아님");
+  });
+
+  it("예측은 실제 값이 아님을 제목 옆에 밝힌다", () => {
+    expect(insight([{ title: "2030년 인구 예측", kind: "forecast", rows: [] }])).toContain("실제 값 아님 — 지난 추세로 예측");
+  });
+
+  it("검정 · 예측이 없으면 절을 만들지 않는다", () => {
+    expect(insight([])).not.toContain("예측 · 검정 결과");
+  });
+});
+
+describe("검정 결과 이름", () => {
+  it("같은 검정이 여럿이면 결과 이름(label)으로 가른다", () => {
+    const html = bundleBody(
+      report({
+        kind: "insight", topic: "서울 인구", insights: [], data: [],
+        ...({ analysis: [
+          { title: "분포 모양 검정", label: "남자 연령 분포", kind: "distribution_fit", rows: [] },
+          { title: "분포 모양 검정", label: "여자 연령 분포", kind: "distribution_fit", rows: [] },
+        ] } as unknown as Partial<NonNullable<Report["content"]>>),
+      }),
+      new Date(),
+    );
+    expect(html).toContain('<span class="analysis-label">남자 연령 분포</span>');
+    expect(html).toContain('<span class="analysis-label">여자 연령 분포</span>');
+  });
+});
+
+describe("인사이트 보고서 블록 (사용자가 원한 모양)", () => {
+  it("뜻을 제목으로, 숫자 근거를 그 아래에 · 질문 문구는 싣지 않는다", () => {
+    const html = bundleBody(
+      report({
+        kind: "insight", title: "마포구 가구와 인구",
+        blocks: [
+          { type: "text", text: "인구와 1인가구가 다르게 움직였습니다.", refs: ["i1"] },
+          { type: "insight", n: 1, id: "i1", headline: "인구가 줄어도 1인가구는 늘었습니다", statement: "1인가구 +17.1%, 총인구 -3.5%" },
+          { type: "heading", text: "결론" },
+          { type: "list", items: [{ text: "두 지표가 반대로 움직였습니다.", refs: ["i1"] }] },
+        ],
+        insights: [], data: [{ label: "마포구 1인가구 수", cells: [{ where: "마포구 2024", text: "82,000가구" }] }],
+        missing: ["주택 수"],
+      }),
+      new Date(),
+    );
+    expect(html).toContain("<h1>마포구 가구와 인구</h1>");
+    expect(html.indexOf("인구가 줄어도 1인가구는 늘었습니다")).toBeLessThan(html.indexOf("근거 · 1인가구 +17.1%"));
+    expect(html).toContain('<h2>결론</h2>');
+    expect(html).toContain('(인사이트 1)');
+    expect(html).toContain("더 보면 좋을 자료");
+    expect(html).not.toContain("대화에서 물은 것");
+  });
+
+  it("12/07 전 보고서(blocks 없음)도 인사이트 문장을 싣는다", () => {
+    const html = bundleBody(
+      report({ kind: "insight", topic: "옛 주제", insights: [{ id: "i1", kind: "change", statement: "A가 늘었습니다." }], data: [] }),
+      new Date(),
+    );
+    expect(html).toContain("<h1>옛 주제</h1>");
+    expect(html).toContain("A가 늘었습니다.");
+  });
+});

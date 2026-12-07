@@ -8,10 +8,31 @@ export type EmailCodeSent = Schemas["EmailCodeSent"];
 export type AskRequest = Schemas["AskRequest"];
 export type AskProgress = Schemas["AskProgress"];
 export type AskResponse = Omit<Schemas["AskResponse"], "tables"> & {
-  tables?: (Partial<SearchResponse> & { recommendations: Recommendation[] }) | null;
+  /** related: 수치 답에 쓰지 않은 관련 후보 표 (새 흐름 askflow, 표 안내는 항상) */
+  tables?: (Partial<SearchResponse> & { recommendations: Recommendation[]; related?: Recommendation[] }) | null;
+  /** "보고서 만들까요?" 제안 칩 (같은 지표를 세 번째로 담을 수 있게 답했을 때 대화마다 한 번) */
   report_offer?: { topic: string; count: number } | null;
   figures?: { label?: string }[] | null;
   report?: Record<string, unknown> | null;
+  /** 통합 실험: 차트가 여럿일 때 전부, 답을 나누지 않고 모두 보여 줄지 */
+  charts?: Schemas["Chart"][] | null;
+  full_answer?: boolean;
+  /** 새 흐름 자기 점검이 답을 고쳤을 때 (askflow ASKFLOW_REFLECT) */
+  reflection?: Reflection | null;
+  /** 새 흐름 자기 점검이 뒤에서 도는 번호 — GET /ask/reflect/{id} 로 결과를 읽는다 */
+  reflect_id?: string | null;
+  /** 새 흐름 검정 · 예측 결과 (askflow ASKFLOW_STATS). svg 는 서버가 만든 그림 글 */
+  analysis?: Analysis[] | null;
+};
+export type ReflectJob = {
+  status: "checking" | "rechecking" | "same" | "kept" | "revised" | "error";
+  note?: string; why?: string; answer?: AskResponse;
+};
+export type Reflection = { note: string; first_text?: string | null; problems?: string[]; kept_first?: boolean };
+export type Analysis = {
+  // label: 계획이 붙인 결과 이름 (예 '남자 연령 분포') — 같은 검정이 여럿일 때 가르는 이름
+  title?: string; label?: string | null; kind?: string; h0?: string | null; alpha?: number | null; p?: number | null;
+  how?: string | null; caveats?: string[] | null; svg?: string | null;
 };
 export type Chart = Schemas["Chart"];
 export type ChartView = NonNullable<Chart["view"]>;

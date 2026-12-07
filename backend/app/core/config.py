@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     hcx_max_concurrency: int = 3
     hcx_retry_budget_seconds: float = 15.0
     question_cache: bool = True
+    # /ask 가 쓰는 흐름: legacy(기존 경로) · askflow(재설계 그래프, askflow/legacy.py). 기본 legacy
+    # integrated: 통합 실험판 (대화 계층 + askflow 엔진, agent/integrated.py)
+    ask_flow: Literal["legacy", "askflow", "integrated"] = "legacy"
     plan_cache: bool = False
     understand_merged: Literal["off", "gemma"] = "off"
     cell_name_llm: bool = False

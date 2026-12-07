@@ -1,7 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import type { Applied, AskResponse, ChartView, Parsed, Recommendation, SearchResponse } from "../../api/types";
+import type { Analysis, Applied, AskResponse, ChartView, Parsed, Recommendation, Reflection, ReflectJob, SearchResponse } from "../../api/types";
+import { askReflect } from "../api";
 import { Icon } from "../../components/Icon";
 import { safeUrl, splitLinks } from "./format";
+import { Inline, Markdown } from "../Markdown";
 import { Reply, TopCard, type Send } from "./Reply";
 import { getReport, type Report } from "../reports/reports";
 
@@ -51,6 +53,7 @@ const HAS_VALUE = new RegExp(VALUE);
 const VALUE_PARTS = new RegExp(`(${VALUE})`, "g");
 const SENTENCE_END = /(?<=[다요)]\.)\s+/;
 const POINT = /^[-•·]\s+(.*)$/;
+const YES_NO = /^(?:네|예|아니요|아니오)(?:[,.!\s]|$)/;
 
 export function answerParts(text: string): { preface: string[]; lead: string; points: string[] } {
   const items: { text: string; point: boolean }[] = [];
@@ -61,7 +64,9 @@ export function answerParts(text: string): { preface: string[]; lead: string; po
     if (point) items.push({ text: point[1], point: true });
     else items.push(...line.split(SENTENCE_END).filter(Boolean).map((s) => ({ text: s, point: false })));
   }
-  let at = items.findIndex((it) => !it.point && HAS_VALUE.test(it.text));
+  // 예/아니요 질문의 결론("아니요, 두 지역 모두 …")은 숫자가 없어도 핵심 문장 — 작은 앞 안내로 두지 않는다
+  let at = items.findIndex((it) => !it.point && YES_NO.test(it.text));
+  if (at < 0) at = items.findIndex((it) => !it.point && HAS_VALUE.test(it.text));
   if (at < 0) at = items.findIndex((it) => !it.point);
   if (at < 0) return { preface: [], lead: "", points: items.map((it) => it.text) };
   return {
@@ -88,12 +93,25 @@ function Marked({ text }: { text: string }) {
   );
 }
 
-function AnswerText({ text, structured = false }: { text: string; structured?: boolean }) {
+/** 본문 아래에 ※ 안내를 구분선 · 작은 글자로 따로 둔다. structured: 답 말풍선의 본문을
+ *  핵심 문장 + 들여쓴 목록 + 수치 강조로 그린다 (답 글 자체는 그대로 · 보고서 · 판정도 같은 글을 쓴다) */
+function AnswerText({
+  text,
+  structured = false,
+  markdown = false,
+}: {
+  text: string;
+  structured?: boolean;
+  /** 통합판: 답 쓰기가 쓴 마크다운(표 · 목록 · 굵게)을 그대로 그린다 */
+  markdown?: boolean;
+}) {
   const { body, notes } = splitNotes(text);
-  const parts = structured && body ? answerParts(body) : null;
+  const parts = structured && body && !markdown ? answerParts(body) : null;
   return (
     <>
-      {parts ? (
+      {markdown ? (
+        body && <Markdown text={body} render={(s) => <Marked text={s} />} />
+      ) : parts ? (
         <>
           {parts.preface.map((p, i) => (
             <p key={i} className="answer-preface">
@@ -122,7 +140,7 @@ function AnswerText({ text, structured = false }: { text: string; structured?: b
         <ul className="answer-notes">
           {notes.map((note, i) => (
             <li key={i}>
-              <Linked text={note} />
+              {markdown ? <Inline text={note} render={(s) => <Linked text={s} />} /> : <Linked text={note} />}
             </li>
           ))}
         </ul>
@@ -145,6 +163,100 @@ function Conditions({ applied }: { applied: Applied[] }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** 자기 점검이 답을 고쳤을 때: 답 위 노란 안내 + 접힌 '처음 답 보기' */
+function ReflectionNote({ r }: { r: Reflection }) {
+  return (
+    <div className="answer-reflect" role="note">
+      <p>{r.kept_first ? `${r.note} 다시 계산했지만 처음 답을 유지합니다.` : r.note}</p>
+      {r.first_text && !r.kept_first && (
+        <details>
+          <summary>처음 답 보기</summary>
+          <p className="answer-reflect-first">{r.first_text}</p>
+        </details>
+      )}
+    </div>
+  );
+}
+
+export function pText(p: number | null | undefined): string {
+  if (p == null) return "";
+  return p < 0.001 ? "p < 0.001" : `p = ${p.toFixed(3)}`;
+}
+
+/** 서버가 만든 SVG 를 그림(img)으로: 그림 안의 글이 무엇이든 스크립트로 돌지 않는다 */
+export function svgSrc(svg: string): string {
+  const fixed = svg.includes("xmlns=") ? svg : svg.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(fixed)}`;
+}
+
+/** 검정 · 예측 결과: 제목 · 귀무가설 · p값 · 방법 한 줄 · 그림 · 주의 */
+function AnalysisCards({ items }: { items: Analysis[] }) {
+  return (
+    <>
+      {items.map((a, i) => (
+        <figure key={i} className="analysis-card">
+          <figcaption>
+            {a.label && <span className="analysis-label">{a.label}</span>}
+            <strong>{a.title}</strong>
+            {a.h0 && <span>{` · 귀무가설: ${a.h0}`}</span>}
+            {a.p != null && <span>{` · ${pText(a.p)}${a.alpha != null ? ` (유의수준 ${a.alpha})` : ""}`}</span>}
+          </figcaption>
+          {a.how && <p className="analysis-how">{a.how}</p>}
+          {a.svg && <img className="analysis-svg" src={svgSrc(a.svg)} alt={a.title ?? "분석 그림"} />}
+          {(a.caveats?.length ?? 0) > 0 && (
+            <ul className="analysis-caveats">
+              {a.caveats!.map((c, j) => <li key={j}>{c}</li>)}
+            </ul>
+          )}
+        </figure>
+      ))}
+    </>
+  );
+}
+
+const REFLECT_POLL_MS = 1500;
+const REFLECT_GIVE_UP_MS = 180_000;
+
+/** 첫 답을 먼저 보여 준 뒤 뒤에서 도는 자기 점검: 점검 중 표시 → 고쳤으면 '앗, …' + 고친 답을 아래에 */
+function ReflectFollow({ id, props }: { id: string; props: Props }) {
+  const [job, setJob] = useState<ReflectJob>({ status: "checking" });
+  const box = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    // 고친 답이 붙으면 그쪽으로 내려 보여 준다
+    if (job.status === "revised") box.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [job.status]);
+  useEffect(() => {
+    let stopped = false;
+    const started = Date.now();
+    const tick = async () => {
+      const got = await askReflect(id).catch(() => null);
+      if (stopped) return;
+      if (!got) { setJob({ status: "error" }); return; }
+      setJob(got);
+      const waiting = got.status === "checking" || got.status === "rechecking";
+      if (waiting && Date.now() - started < REFLECT_GIVE_UP_MS) timer = setTimeout(tick, REFLECT_POLL_MS);
+    };
+    let timer = setTimeout(tick, REFLECT_POLL_MS);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [id]);
+  if (job.status === "checking") return <p className="answer-notice reflect-checking">답을 한 번 더 점검하고 있어요…</p>;
+  // 점검이 돌았다는 것이 보이게: 고칠 것이 없으면 짧은 완료 표시, 점검을 못 했으면 그렇다고
+  if (job.status === "same") return <p className="answer-notice reflect-done">✓ 답을 한 번 더 점검했어요. 고칠 것이 없습니다.</p>;
+  if (job.status === "error") return <p className="answer-notice">답 점검을 마치지 못했어요. 위 답은 첫 계산 그대로입니다.</p>;
+  if (job.status === "kept") {
+    return <div className="answer-reflect" role="note"><p>{`${job.note ?? "다시 확인해 봤지만"} 다시 계산했지만 처음 답을 유지합니다.`}</p></div>;
+  }
+  return (
+    <div className="reflect-follow" ref={box}>
+      <div className="answer-reflect" role="note">
+        <p>{job.note}</p>
+        {job.status === "rechecking" && <p className="reflect-checking">다시 계산하고 있어요…</p>}
+      </div>
+      {job.status === "revised" && job.answer && <Answer {...props} data={{ ...job.answer, reflect_id: null }} />}
+    </div>
   );
 }
 
@@ -222,7 +334,9 @@ function ReportLink({ report, id, onShow }: { report?: Report; id?: number; onSh
   );
 }
 
-export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, onSend, onOthers, onAskAgain }: Props) {
+export function Answer(allProps: Props) {
+  const { data, busy, onReport, onShowReport, onChartViewChange, onSend, onOthers, onAskAgain } = allProps;
+  const follow = data.reflect_id ? <ReflectFollow key={data.reflect_id} id={data.reflect_id} props={allProps} /> : null;
   const notice = data.notice && <p className="answer-notice">{data.notice}</p>;
   const tables = data.tables;
   const clarification = data.clarification;
@@ -249,7 +363,7 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
         {notice}
         <Reply
           data={search}
-          fullAnswer={Boolean(data.talk_summary && search.clarify)}
+          fullAnswer={Boolean(data.talk_summary && search.clarify) || Boolean(data.full_answer)}
           busy={busy}
           onSend={onSend}
           onOthers={onOthers}
@@ -260,14 +374,24 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
     );
   }
 
+  const reflected = data.reflection && <ReflectionNote r={data.reflection} />;
   if (data.status !== "ok") {
     return (
       <>
         {notice}
+        {reflected}
         <div className="bubble">
-          <AnswerText text={data.answer} />
+          <AnswerText text={data.answer} markdown={Boolean(data.full_answer)} />
         </div>
         {reportButton}
+        {/* 답하지 못했어도 고른 표 · 후보는 안내한다 (새 흐름, 세진 12/05 "표 안내는 항상") */}
+        {(tables?.recommendations?.length ?? 0) > 0 && <TopCard r={tables!.recommendations[0]} badge="관련 통계표" />}
+        {(tables?.recommendations?.length ?? 0) > 1 && (
+          <button type="button" className="btn secondary card-link" onClick={() => onOthers(tables!.recommendations.slice(1), {})}>
+            {`다른 통계표 ${tables!.recommendations.length - 1}개 더 보기`}
+            <Icon name="chevronDown" />
+          </button>
+        )}
         {clarification && options.length > 0 && (
           <div className="option-list" role="group" aria-label="선택지">
             {options.map((option) => (
@@ -286,28 +410,33 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
             ))}
           </div>
         )}
+        {follow}
       </>
     );
   }
 
-  const { lead, detail } = data.talk_summary ? { lead: data.answer, detail: "" } : splitAnswer(data.answer);
+  const whole = Boolean(data.talk_summary) || Boolean(data.full_answer);
+  const { lead, detail } = whole ? { lead: data.answer, detail: "" } : splitAnswer(data.answer);
+  const drawn = data.charts?.length ? data.charts : data.chart ? [data.chart] : [];
   const cards = tables?.recommendations ?? [];
   const carded = new Set(cards.map((c) => c.tbl_id));
   const sources = data.sources.filter((s) => !s.tbl_id || !carded.has(s.tbl_id));
   return (
     <>
       {notice}
+      {reflected}
       <div className="bubble">
-        <AnswerText text={lead} structured />
+        <AnswerText text={lead} structured markdown={Boolean(data.full_answer)} />
       </div>
       <Conditions applied={data.applied ?? []} />
       {reportButton}
       <ReportOffer data={data} busy={busy} onReport={onReport} onSend={onSend} />
-      {data.chart && (
-        <Suspense fallback={<div className="chart-card chart-loading">차트를 그리고 있어요</div>}>
-          <ChartCard chart={data.chart} onViewChange={onChartViewChange} />
+      {drawn.map((chart, i) => (
+        <Suspense key={i} fallback={<div className="chart-card chart-loading">차트를 그리고 있어요</div>}>
+          <ChartCard chart={chart} onViewChange={i === 0 ? onChartViewChange : undefined} />
         </Suspense>
-      )}
+      ))}
+      {(data.analysis?.length ?? 0) > 0 && <AnalysisCards items={data.analysis!} />}
       {detail && data.request_type !== "chart" && data.request_type !== "summary" && (
         <details className="answer-detail" open={!data.chart || data.request_type === "detail"}>
           <summary>수치와 계산식 보기</summary>
@@ -320,6 +449,12 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
       {cards.length > 1 && (
         <button type="button" className="btn secondary card-link" onClick={() => onOthers(cards.slice(1), {})}>
           {`함께 쓴 통계표 ${cards.length - 1}개 더 보기`}
+          <Icon name="chevronDown" />
+        </button>
+      )}
+      {(tables?.related?.length ?? 0) > 0 && (
+        <button type="button" className="btn secondary card-link" onClick={() => onOthers(tables!.related!, {})}>
+          {`관련 통계표 ${tables!.related!.length}개 보기`}
           <Icon name="chevronDown" />
         </button>
       )}
@@ -343,6 +478,7 @@ export function Answer({ data, busy, onReport, onShowReport, onChartViewChange, 
           ))}
         </ul>
       )}
+      {follow}
     </>
   );
 }

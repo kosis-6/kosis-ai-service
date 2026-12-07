@@ -4,6 +4,7 @@ import re
 from datetime import date
 from typing import Any
 
+from app.services import search_rules
 from app.services.language import agegroup
 from app.services.retrieval import search
 from app.services.retrieval import slots as slot_parser
@@ -20,6 +21,8 @@ CLASS_SAID = {
 
 def ground_conditions(slots: dict[str, Any]) -> dict[str, Any]:
     c = slots.get("conditions") or {}
+    if not search_rules.on("ground_conditions"):
+        return slots
     if not (c.get("classes") or c.get("items")):
         return slots
     question = slots.get("question") or ""
@@ -120,7 +123,7 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
             out["period"] = t["start_year"] <= c["year"] <= t["end_year"]
     if c["region_level"]:
         levels = set(t["region_levels"])
-        if search.MIGRATION.search(slots["topic"]):
+        if search_rules.on("check_special") and search.MIGRATION.search(slots["topic"]):
             levels |= set(t["prev_region_levels"])
         out["region_level"] = c["region_level"] in levels
         if not out["region_level"] and c.get("region"):
@@ -136,7 +139,11 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
         out["sex"] = (
             t["sex_coverage"] in ("both", own)
             or t["sex"] == sex
-            or (sex == "여" and bool(search.FEMALE_ONLY_TABLE.search(t["name_n"])))
+            or (
+                search_rules.on("check_special")
+                and sex == "여"
+                and bool(search.FEMALE_ONLY_TABLE.search(t["name_n"]))
+            )
             or search_terms.has_value(t, "남자" if sex == "남" else "여자")
             or bool(t.get("male_value" if sex == "남" else "female_value"))
         )
@@ -156,7 +163,7 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
                 or key in t["name_n"]
                 or search_terms.has_value(t, key)
             )
-            if key == "미성년자녀유무" and not ok:
+            if key == "미성년자녀유무" and not ok and search_rules.on("check_special"):
                 ok = search_terms.has_value(t, "미성년자녀없음") or (
                     any("미성년자녀수" in n for n in [t["name_n"], *t["class_n"]])
                     and (0, 0) in search_terms._child_count_values(t)
@@ -195,7 +202,7 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
             ok = search_terms.stem(key) in t.get("words", ())
         if not ok and (y := search.YEAR_ITEM.match(key)):
             ok = search_catalog.has_year_value(t, y[1])
-        if not ok and (axes := band.defined_axes([item])):
+        if not ok and search_rules.on("defined_axes") and (axes := band.defined_axes([item])):
             ok = any(search_terms.norm(a) in n for a in axes for n in (t["name_n"], *t["class_n"]))
         if not ok and (a := agegroup.span(item)) and t["age_cov"] is not None:
             lo, hi = t["age_cov"]
@@ -239,6 +246,7 @@ def check(t: dict[str, Any], slots: dict[str, Any]) -> dict[str, bool]:
             not ok
             and k not in checked_child_items
             and kind in ("item", "class")
+            and search_rules.on("dictionary")
             and search_ranking.by_dictionary(t, word)
         ):
             out[k] = True

@@ -4,6 +4,7 @@ import math
 import re
 from typing import Any
 
+from app.services import search_rules
 from app.services.language import agegroup, timeref
 from app.services.retrieval import search, synonyms
 from app.services.table_binding import band
@@ -108,7 +109,8 @@ def keyword_query(slots: dict[str, Any]) -> str:
     question = timeref.RECENT_N_YEARS.sub(" ", question)
     defined = [w.word for w in band.asked_words([question])]
     text = synonyms.keyword_text(question, exclude=slots.get("exclude") or None, whole=defined)
-    return " ".join([text, *band.defined_axes([question])])
+    axes = band.defined_axes([question]) if search_rules.on("defined_axes") else []
+    return " ".join([text, *axes])
 
 
 def query_tokens(slots: dict[str, Any], text: str | None = None) -> list[dict[str, Any]]:

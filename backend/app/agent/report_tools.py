@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import logging
 import math
 import re
 from importlib import import_module
 
 from app.agent.report import report_tool_context, report_tool_edits
+from app.askflow.llm import LLMBadOutput, LLMRequestError, LLMUnavailable
 from app.services.llm.hcx_client import HcxError
+
+logger = logging.getLogger(__name__)
+
+logger = logging.getLogger(__name__)
 
 MAX_ASK_STAT = 3
 
@@ -49,6 +55,8 @@ ASKS_REVISE = re.compile(
     r"짧게|간단|간결|간략|축약|길게|자세|요약|문체|말투|어투|표현|다듬|줄여|늘려"
     r"|다시\s*(?:써|쓰|정리|작성)"
     r"|(?:결론|요점|핵심)(?:을|이|만)?\s*(?:부터|먼저|앞)"
+    # 인사이트 보고서 고치기 (12/07): 초점 · 인사이트 빼기 · 제목 · 다시 만들기 · 형식
+    r"|인사이트|위주|중심으로|초점|강조|다시\s*만들|목록으로|표처럼"
 )
 
 
@@ -146,10 +154,25 @@ async def ask_stat(ctx: report_tool_context.Ctx, question: str = "") -> dict:
     if not question.strip():
         return {"error": "question 이 비었습니다"}
     ctx.ask_stat_calls += 1
+    from app.core.config import get_settings
     from app.services.ask import ask_session
 
     try:
-        res = await ask_session.handle(None, question, ctx.user_id, listed=False)
+        if get_settings().ask_flow == "integrated":
+            # 통합판 화면이면 따로 조회도 통합판으로
+            # (답 모양이 같아야 인사이트 보고서에 함께 담긴다)
+            from app.agent import integrated_screen
+
+            res = await integrated_screen.handle(None, question, ctx.user_id, listed=False)
+        else:
+            res = await ask_session.handle(None, question, ctx.user_id, listed=False)
+    except (LLMUnavailable, LLMRequestError, LLMBadOutput) as e:
+        logger.warning("보고서 에이전트 따로 조회 실패 (통합판 AI 서버): %s", e)
+        return {
+            "error": "AI 서버에 연결하지 못해 통계를 가져오지 못했습니다."
+            " 지금까지 결과로 ask_user 하세요",
+            "ask_stat_left": MAX_ASK_STAT - ctx.ask_stat_calls,
+        }
     except HcxError as e:
         if not e.is_rate_limit:
             raise

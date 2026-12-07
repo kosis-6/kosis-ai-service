@@ -120,6 +120,8 @@ async def remove_item(ctx: report_tool_context.Ctx, turn_ids: list[int] | None =
     report = await report_tool_context.current_report(ctx)
     if not report:
         return {"error": "보고서가 없습니다"}
+    if "인사이트" in ctx.question and (report.get("content") or {}).get("kind") == "insight":
+        return {"error": "인사이트를 빼거나 바꾸는 것은 revise_text 로 하세요 (담은 답은 그대로)"}
     if keep := kept_words(ctx.question):
         labels = {
             i["turn_id"]: report_tool_context._label(i["snapshot"]) or ""
@@ -210,7 +212,10 @@ async def _generate(
     ctx.written = True
     return {
         "status": ctx.report["status"],
-        "summary": [s["text"] for s in content.get("summary") or []][:3],
+        "summary": [
+            s["text"]
+            for s in content.get("summary") or (content.get("wrapup") or {}).get("summary") or []
+        ][:3],
         "limits": content.get("limits") or [],
         **({"shortened": True} if shorten else {}),
     }

@@ -158,6 +158,19 @@ function figure(chart: Chart, marks: string, { width = 780, height, unit, before
   return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(unit ?? chart.unit)}</p>${body}${chart.note && !showsAll(chart, chart.view) ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
 }
 
+const REF = "#b4532a";
+const chartRefs = (chart: Chart) => (chart.refs ?? []).filter((r) => number(r.value));
+export const unitFirst = (unit = "") => /^\d/.test(unit) || unit.endsWith("당");
+
+function refNote(chart: Chart, refs: ReturnType<typeof chartRefs>): string {
+  if (!refs.length) return "";
+  const names = refs.map((r) => {
+    const shown = unitFirst(chart.unit) ? `${chart.unit} ${value(r.value)}` : `${value(r.value)}${chart.unit}`;
+    return `${r.label} ${shown}`;
+  });
+  return `<p>${escape(`기준선: ${names.join(" · ")}`)}</p>`;
+}
+
 function trendSvg(chart: Chart): string {
   const rows = chart.rows;
   const named = Boolean(chart.series?.length);
@@ -165,6 +178,8 @@ function trendSvg(chart: Chart): string {
   const get = (i: number, j: number) => named ? rows[i].values?.[j] : rows[i].value;
   const all = rows.flatMap((_, i) => series.map((_, j) => get(i, j))).filter(number);
   if (!all.length) return "";
+  const refs = chartRefs(chart);
+  all.push(...refs.map((r) => r.value));
   const bar = chart.view === "bar";
   const left = 66, right = 756, top = 26, bottom = 226;
   const ticks = axisTicks(all, bar);
@@ -210,8 +225,11 @@ function trendSvg(chart: Chart): string {
     const end = i === rows.length - 1;
     if (end || (i % every === 0 && rows.length - 1 - i >= every)) marks += `<text x="${x(i)}" y="${bottom + 20}" text-anchor="middle">${escape(r.label)}</text>`;
   });
+  for (const [i, r] of refs.entries()) {
+    marks += `<line x1="${left}" y1="${y(r.value)}" x2="${right}" y2="${y(r.value)}" stroke="${REF}" stroke-dasharray="5 4"/><text x="${right}" y="${y(r.value) + (i % 2 ? 14 : -4)}" text-anchor="end" fill="${REF}">${escape(r.label)}</text>`;
+  }
   const before = named ? legend(series.map((name, j) => ({ color: tone(j), name }))) : "";
-  return figure(chart, marks, { height: bottom + 30, before });
+  return figure(chart, marks, { height: bottom + 30, before }) + refNote(chart, refs);
 }
 
 function partsSvg(chart: Chart): string {
@@ -282,9 +300,11 @@ function barSvg(chart: Chart): string {
   const rows = chart.rows;
   const all = rows.map((r) => r.value).filter(number);
   if (!all.length) return "";
+  const refs = chartRefs(chart);
+  all.push(...refs.map((r) => r.value));
   const short = (label: string) => label.length > 20 ? `${label.slice(0, 19)}…` : label;
   const left = Math.min(260, Math.max(90, ...rows.map((r) => short(r.label).length * 12 + 18))), right = 730;
-  const height = rows.length * 32 + 24;
+  const height = rows.length * 32 + (refs.length ? 65 : 24);
   const signed = all.some((n) => n < 0);
   const lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
   const x = (n: number) => left + (n - lo) / span * (right - left - 80);
@@ -295,7 +315,10 @@ function barSvg(chart: Chart): string {
     if (number(n)) marks += `<rect x="${Math.min(x(0), x(n))}" y="${y}" width="${Math.abs(x(n) - x(0))}" height="20" fill="${signed ? (n < 0 ? DOWN : UP) : SERIES}"/>`;
     marks += `<text x="${Math.max(x(number(n) ? n : 0), x(0)) + 8}" y="${y + 15}" fill="#173b2e">${escape(value(n))}</text>`;
   });
-  return figure(chart, marks, { height });
+  for (const [i, r] of refs.entries()) {
+    marks += `<line x1="${x(r.value)}" y1="15" x2="${x(r.value)}" y2="${height - 35}" stroke="${REF}" stroke-dasharray="5 4"/><text x="${x(r.value) + (i % 2 ? 4 : -4)}" y="${height - 20}" text-anchor="${i % 2 ? "start" : "end"}" fill="${REF}">${escape(r.label)}</text>`;
+  }
+  return figure(chart, marks, { height }) + refNote(chart, refs);
 }
 
 export function chartSvg(chart: Chart, maps: Maps = {}): string {
