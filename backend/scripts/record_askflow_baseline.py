@@ -26,12 +26,15 @@ RESPONSE_FIELDS = (
 )
 
 
-async def capture(revision: str) -> dict:
+async def capture(revision: str, expected_flow: str | None = None) -> dict:
     from app.core.config import get_settings
     from app.main import app
     from app.services.observability import request_log
 
     settings = get_settings()
+    ask_flow = getattr(settings, "ask_flow", "legacy")
+    if expected_flow is not None and ask_flow != expected_flow:
+        raise ValueError(f"요청한 /ask 경로는 {expected_flow}, 실제 설정은 {ask_flow}입니다.")
     settings.question_cache = False
     settings.plan_cache = False
     _memory_sessions()
@@ -72,6 +75,7 @@ async def capture(revision: str) -> dict:
     return {
         "revision": revision,
         "settings": {
+            "ask_flow": ask_flow,
             "search_llm": settings.search_llm,
             "follow_llm": settings.follow_llm,
             "answer_llm": settings.answer_llm,
@@ -84,9 +88,17 @@ async def capture(revision: str) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--revision", required=True, help="기록하는 코드의 커밋 또는 브랜치")
+    parser.add_argument(
+        "--expect-flow",
+        choices=("legacy", "askflow", "integrated"),
+        help="실제 /ask 경로가 이 설정과 일치할 때만 기록",
+    )
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    result = asyncio.run(capture(args.revision))
+    try:
+        result = asyncio.run(capture(args.revision, args.expect_flow))
+    except ValueError as exc:
+        parser.error(str(exc))
     args.output.write_text(
         json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
