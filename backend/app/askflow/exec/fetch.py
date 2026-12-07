@@ -119,6 +119,17 @@ def fetch(spec: CellSpec, today: date | None = None) -> Fetched:
             )
             older.resolved.missing = [first]
             return older
+    # 월 값이 몇 달째 비어 있으면(예: 주민등록 '전라남도'는 2026년 7월 광주와 통합돼 6월에 끝남)
+    # 연간 최신 값으로 한 번 더 (12/07 세진). 바꾼 것은 changed 에 밝힌다
+    if got.resolved.grain == "month":
+        annual = _fetch_once(replace(spec, period={"kind": "latest", "grain": "year"}), today)
+        if annual.resolved.grain == "year" and _has_value(annual):
+            year = annual.resolved.periods[0] if annual.resolved.periods else None
+            annual.resolved.changed = (
+                f"최신 달 {first} 값이 없어(해당 없음 · 비공개 · 미공표) 연간 최신 {year}년 값"
+            )
+            annual.resolved.missing = [first]
+            return annual
     return got
 
 
