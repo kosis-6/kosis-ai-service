@@ -208,6 +208,8 @@ async def _run_tool(
                     "label": obs.get("restated") or text,
                     # 계산 없이 표에서 꺼낸 값 이름 (그래프는 계산한 결과부터 그린다)
                     "raw": list(((st.get("facts") or {}).get("values") or {}).keys()),
+                    # 순위 결과 → 그 입력 (그래프는 순위 숫자 대신 입력 값을 순위 순서로 그린다)
+                    "ranks": chart_tool.rank_inputs((st.get("plan") or {}).get("steps")),
                     # 다음 턴에 차트 · 계산으로 다시 쓸 때 답 쓰기 · 출처에 넣을 것 (_reused)
                     "obs": {
                         k: obs[k]
