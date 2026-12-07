@@ -2,7 +2,7 @@
 
 무엇을 · 어떤 모양으로 그릴지는 조회 담당 LLM 이 정하고, 값은 엔진 결과(facts.shown)에서만 가져온다.
 엔진 결과 → 화면 차트 모양은 askflow respond._chart, 모양 바꾸기 · 보기 목록은 기존 차트 코드
-(charts.views, ask_session.reshape)를 그대로 쓴다.
+(charts.views, chart_views.reshape)를 그대로 쓴다.
 여러 조회 결과는 연도별 꺾은선끼리, 단위가 같을 때만 한 그래프로 합친다. 못 그리면 이유를 돌려준다.
 """
 
@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from app.askflow import respond
+from app.services.ask.chart_views import reshape
 from app.services.presentation import charts
 
 YEAR = re.compile(r"^\s*(\d{4})")
@@ -97,8 +98,6 @@ def _shaped(chart: dict[str, Any], view: str | None) -> tuple[dict[str, Any], st
     chart = {**chart, "views": charts.views(chart)}
     if not view:
         return {**chart, "view": charts.default_view(chart)}, ""
-    from app.services.ask.ask_session import reshape
-
     shown, cannot = reshape(chart, view)
     return shown, cannot or ""
 
