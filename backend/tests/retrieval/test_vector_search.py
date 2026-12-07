@@ -1,6 +1,8 @@
 import asyncio
+import json
 from types import SimpleNamespace
 
+import httpx
 import numpy as np
 
 from app.services.llm import embedding
@@ -76,3 +78,56 @@ def test_adapter_fills_tables_added_after_the_file(tmp_path, monkeypatch) -> Non
     assert vs.load_adapter(["B", "NEW", "A"], base[[1, 2, 0]]) is True
     assert np.allclose(vs._adapter["hyper"], hyper[[1, 2, 0]], atol=1e-5)
     assert np.allclose(vs._adapter["base"], base[[1, 2, 0]])
+
+
+def _remote(monkeypatch, url="http://gpu:8001/v1/", key="", gemma_key="k") -> None:
+    settings = SimpleNamespace(
+        embedding_backend="remote",
+        embedding_remote_url=url,
+        embedding_remote_key=key,
+        gemma_api_key=gemma_key,
+    )
+    monkeypatch.setattr(vs, "get_settings", lambda: settings)
+    monkeypatch.setattr(vs, "_cache", vs.OrderedDict())
+
+
+def test_remote_backend_calls_gpu_server(monkeypatch) -> None:
+    _remote(monkeypatch)
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"data": [{"embedding": [3.0, 4.0]}]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        vs.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    v = asyncio.run(vs.embed_query("서울 인구"))
+    assert np.allclose(v, [0.6, 0.8])
+    assert seen["url"] == "http://gpu:8001/v1/embeddings"
+    assert seen["auth"] == "Bearer k"  # 키가 비면 GEMMA_API_KEY
+    assert seen["body"]["input"] == ["서울 인구"]
+    assert list(vs._cache) == [("remote", "서울 인구")]
+
+
+def test_remote_backend_failure_falls_back_to_keywords(monkeypatch) -> None:
+    _remote(monkeypatch, key="own")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("authorization") == "Bearer own"
+        return httpx.Response(503)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        vs.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    assert asyncio.run(vs.embed_query("q")) is None
+    assert not vs._cache
+
+
+def test_remote_backend_without_url_falls_back(monkeypatch) -> None:
+    _remote(monkeypatch, url="")
+    assert asyncio.run(vs.embed_query("q")) is None
