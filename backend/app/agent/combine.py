@@ -39,13 +39,14 @@ def run(
         return None, f"모르는 op '{op}' — {', '.join(OPS)} 중 하나"
     missing = [i for i in ids if i not in refs]
     if missing:
-        return None, f"없는 ref {missing} — 도구 결과의 cells 에 붙은 ref 만"
+        return None, f"없는 ref {missing} — 조회 또는 계산 결과의 ref를 지정할 것"
     items = [refs[i] for i in ids]
     if op in TWO and len(items) != 2:
         return None, f"{op} 는 inputs 가 정확히 2개"
     if op == "sum" and len(items) < 2:
         return None, "sum 은 inputs 가 2개 이상"
-    periods = {str(item.get("period") or "").strip() for item in items}
+    input_periods = [str(item.get("period") or "").strip() for item in items]
+    periods = set(input_periods)
     if "" in periods:
         return None, "시점을 확인할 수 없는 값이 있음"
     if op != "pct_change" and len(periods) > 1:
@@ -89,5 +90,14 @@ def run(
         return None, "계산 결과가 범위를 벗어남"
     text = _num(value, digits) + unit
     how = f" {OPS[op]} ← " + " , ".join(f"{x.get('where')} {x.get('text')}" for x in items)
-    out = {"value": value, "text": text, "unit": unit, "how": how.strip()}
+    out = {
+        "value": value,
+        "text": text,
+        "unit": unit,
+        "how": how.strip(),
+        "period": input_periods[0] if len(periods) == 1 else None,
+        "inputs": ids.copy(),
+    }
+    if op == "pct_change":
+        out["compared_periods"] = input_periods
     return out, ""

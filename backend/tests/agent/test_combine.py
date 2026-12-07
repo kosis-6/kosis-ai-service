@@ -48,3 +48,42 @@ def test_rates_per_thousand_can_use_different_units():
     assert reason == ""
     assert result is not None
     assert result["value"] == 200
+
+
+def test_sum_keeps_the_period_and_references_for_a_following_ratio():
+    refs = {
+        **COMBINE["refs"],
+        "S5#1": {"value": 20, "unit": "명", "period": "2024"},
+        "S6#1": {"value": 150, "unit": "명", "period": "2024"},
+    }
+    total, reason = run({"op": "sum", "inputs": ["S1#1", "S5#1"]}, refs)
+    assert reason == ""
+    assert total is not None
+    assert total["period"] == "2024"
+    assert total["inputs"] == ["S1#1", "S5#1"]
+    refs["C1"] = total
+
+    result, reason = run({"op": "percent", "inputs": ["C1", "S6#1"]}, refs)
+    assert reason == ""
+    assert result is not None
+    assert result["value"] == 80
+    assert result["period"] == "2024"
+    assert result["inputs"] == ["C1", "S6#1"]
+
+    result, reason = run({"op": "percent", "inputs": ["C1", "S3#1"]}, refs)
+    assert result is None
+    assert "시점이 다름" in reason
+
+
+def test_change_between_two_periods_keeps_comparison_order():
+    refs = {**COMBINE["refs"]}
+    result, reason = run({"op": "pct_change", "inputs": ["S3#1", "S1#1"]}, refs)
+    assert reason == ""
+    assert result is not None
+    assert result["compared_periods"] == ["2023", "2024"]
+    assert result["period"] is None
+
+    refs["C1"] = result
+    next_result, reason = run({"op": "ratio", "inputs": ["C1", "S1#1"]}, refs)
+    assert next_result is None
+    assert "시점" in reason
