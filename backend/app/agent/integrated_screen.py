@@ -155,10 +155,11 @@ def to_screen(got: dict[str, Any]) -> dict[str, Any]:
     states: dict[str, Any] = got.get("engine_states") or {}
     status = STATUS.get(got["status"], "failed")
     sources: list[dict[str, Any]] = []
-    for st in states.values():
-        for s in respond._sources(st):  # noqa: SLF001
-            if all(s["tbl_id"] != x["tbl_id"] for x in sources):
-                sources.append(s)
+    # 이번 턴 조회의 표 + 이번 턴에 차트 · 계산으로 다시 쓴 앞 턴 결과의 표 (12/07)
+    found = [s for st in states.values() for s in respond._sources(st)]  # noqa: SLF001
+    for s in [*found, *(got.get("reused_sources") or [])]:
+        if all(s["tbl_id"] != x["tbl_id"] for x in sources):
+            sources.append(s)
     ask = got.get("ask") or {}
     clarification = (
         {
