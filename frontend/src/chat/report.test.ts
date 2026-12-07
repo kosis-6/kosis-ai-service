@@ -243,3 +243,37 @@ describe("검정 결과 이름", () => {
     expect(html).toContain('<span class="analysis-label">여자 연령 분포</span>');
   });
 });
+
+describe("인사이트 보고서 블록 (사용자가 원한 모양)", () => {
+  it("뜻을 제목으로, 숫자 근거를 그 아래에 · 질문 문구는 싣지 않는다", () => {
+    const html = bundleBody(
+      report({
+        kind: "insight", title: "마포구 가구와 인구",
+        blocks: [
+          { type: "text", text: "인구와 1인가구가 다르게 움직였습니다.", refs: ["i1"] },
+          { type: "insight", n: 1, id: "i1", headline: "인구가 줄어도 1인가구는 늘었습니다", statement: "1인가구 +17.1%, 총인구 -3.5%" },
+          { type: "heading", text: "결론" },
+          { type: "list", items: [{ text: "두 지표가 반대로 움직였습니다.", refs: ["i1"] }] },
+        ],
+        insights: [], data: [{ label: "마포구 1인가구 수", cells: [{ where: "마포구 2024", text: "82,000가구" }] }],
+        missing: ["주택 수"],
+      }),
+      new Date(),
+    );
+    expect(html).toContain("<h1>마포구 가구와 인구</h1>");
+    expect(html.indexOf("인구가 줄어도 1인가구는 늘었습니다")).toBeLessThan(html.indexOf("근거 · 1인가구 +17.1%"));
+    expect(html).toContain('<h2>결론</h2>');
+    expect(html).toContain('(인사이트 1)');
+    expect(html).toContain("더 보면 좋을 자료");
+    expect(html).not.toContain("대화에서 물은 것");
+  });
+
+  it("12/07 전 보고서(blocks 없음)도 인사이트 문장을 싣는다", () => {
+    const html = bundleBody(
+      report({ kind: "insight", topic: "옛 주제", insights: [{ id: "i1", kind: "change", statement: "A가 늘었습니다." }], data: [] }),
+      new Date(),
+    );
+    expect(html).toContain("<h1>옛 주제</h1>");
+    expect(html).toContain("A가 늘었습니다.");
+  });
+});

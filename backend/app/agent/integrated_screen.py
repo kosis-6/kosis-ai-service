@@ -41,7 +41,11 @@ REQUEST_TYPE = {"new": "new", "followup": "change", "clarify_reply": "reply"}
 OPTION_MARK = re.compile(r"^\s*(?:[-*•·]|\d+[.)])\s+")
 
 
-async def handle(session_id: str | None, question: str, user_id: int | None) -> dict[str, Any]:
+async def handle(
+    session_id: str | None, question: str, user_id: int | None, *, listed: bool = True
+) -> dict[str, Any]:
+    """listed=False: 보고서 에이전트가 따로 조회할 때 (ask_stat). 보고서 말로 넘기지 않고,
+    지난 대화 목록에 남기지 않으며, 자기 점검을 돌리지 않는다"""
     from app.agent import integrated, integrated_reflect, report_offer, report_router
     from app.services import ask_session, flow, indicators, llm_calls
 
@@ -54,7 +58,7 @@ async def handle(session_id: str | None, question: str, user_id: int | None) -> 
         if moved:
             sid, legacy, expired = askflow_session.new_id(), None, False
         # 보고서 말은 기존 보고서 에이전트로 (askflow/legacy.py 와 같은 판단)
-        if report_router.wants(question, legacy):
+        if listed and report_router.wants(question, legacy):
             standalone_stat = bool(
                 report_router.STAT_REQUEST.search(question)
                 and await asyncio.to_thread(indicators.find_in_text, question)
@@ -88,7 +92,9 @@ async def handle(session_id: str | None, question: str, user_id: int | None) -> 
         report_offer.update(legacy, res, after, user_id)
         res["trace"]["flow"] = list(steps)
         res["trace"]["llm_calls"] = list(calls)
-        await ask_session._save(sid, after, res, legacy, question, user_id)  # noqa: SLF001
+        await ask_session._save(sid, after, res, legacy, question, user_id, listed)  # noqa: SLF001
+        if not listed:
+            return res
         # 자기 점검은 저장 뒤에, 뒤에서 (INTEGRATED_REFLECT).
         # 저장된 응답에는 reflect_id 를 넣지 않는다
         res["reflect_id"] = integrated_reflect.start(

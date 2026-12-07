@@ -3436,21 +3436,29 @@ def report_text(content: dict) -> str:
 
 
 def _insight_report_text(content: dict) -> str:
-    """인사이트 보고서(통합판, services/insight_report)를 답 글로: 주제 · 인사이트 · 정리 · 한계"""
-    lines = [content.get("topic") or reports.DEFAULT_TITLE]
-    if found := [i["statement"] for i in content.get("insights") or [] if i.get("statement")]:
+    """인사이트 보고서(통합판, services/insight_report)를 답 글로: 블록 순서 그대로 · 한계.
+    인사이트는 뜻(headline) 아래 숫자 근거(statement)"""
+    lines = [content.get("title") or content.get("topic") or reports.DEFAULT_TITLE]
+    for b in content.get("blocks") or []:
+        kind = b.get("type")
+        if kind == "heading":
+            lines += ["", b.get("text") or ""]
+        elif kind == "text":
+            lines += ["", b.get("text") or ""]
+        elif kind == "list":
+            lines += [f"- {x.get('text')}" for x in b.get("items") or []]
+        elif kind == "insight":
+            head = b.get("headline") or b.get("statement") or ""
+            lines += ["", f"{b.get('n')}. {head}"]
+            if b.get("headline") and b.get("statement"):
+                lines.append(f"   근거: {b['statement']}")
+    if not content.get("blocks"):  # v1 (12/07 이전) 인사이트 보고서
+        found = [i["statement"] for i in content.get("insights") or [] if i.get("statement")]
         lines += ["", "인사이트", *[f"{n}. {t}" for n, t in enumerate(found, 1)]]
-    wrap = content.get("wrapup") or {}
-    for name, key in (
-        ("정리", "summary"),
-        ("뒷받침하는 자료", "supports"),
-        ("반대 방향 자료", "against"),
-    ):
-        if said := [s["text"] for s in wrap.get(key) or [] if s.get("text")]:
-            lines += ["", name, *[f"- {t}" for t in said]]
     if limits := [x for x in content.get("limits") or [] if x]:
         lines += ["", "한계", *[f"- {x}" for x in limits]]
-    lines += [f"※ {w}" for w in content.get("warnings") or []]
+    notes = [content.get("notice"), *(content.get("warnings") or [])]
+    lines += [f"※ {w}" for w in notes if w]
     return "\n".join(lines)
 
 

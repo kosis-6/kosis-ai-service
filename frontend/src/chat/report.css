@@ -220,9 +220,10 @@ footer {
 }
 
 /* 인사이트 보고서: 인사이트 문장 · 왜 볼 만한지 · 근거 번호 */
-.insights li { margin-bottom: 10px; }
-.insights .insight { margin: 0; font-weight: 600; }
-.insights .why { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+.insight-card { margin: 14px 0; padding: 10px 14px; border-left: 3px solid var(--accent); background: rgba(25, 46, 39, 0.04); }
+.insight-card h3 { margin: 0; font-size: 15px; }
+.insight-card .insight-no { display: block; color: var(--muted); font-size: 12px; font-weight: 500; margin-bottom: 2px; }
+.insight-card .evidence { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
 .cite { color: var(--muted); font-size: 12px; }
 .forecast-mark { margin-left: 6px; padding: 1px 6px; border-radius: 4px; font-size: 12px; font-weight: 600; color: #8a4b00; background: #fff1dc; white-space: nowrap; }
 .analysis-label { display: inline-block; margin-right: 4px; padding: 0 6px; border-radius: 4px; font-size: 0.8em; font-weight: 600; color: #2f5d3a; background: #e6f0e3; vertical-align: 2px; }

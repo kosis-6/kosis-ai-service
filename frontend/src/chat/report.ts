@@ -2,7 +2,7 @@ import type { Analysis, Applied, Chart, Source } from "../api/types";
 import { svgSrc } from "./Answer";
 import { DOWN, LINE_COLORS, UP, changeRows, changeUnit, chartViews, pairRows, shortRegion } from "./chartFormat";
 import { safeUrl } from "./format";
-import type { Figure, InsightAnalysis, Report, ReportLine, ReportResult } from "./reports";
+import type { Figure, InsightAnalysis, InsightBlock, Report, ReportLine, ReportResult } from "./reports";
 import reportCssUrl from "./report.css?url&no-inline";
 
 const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (c) => (
@@ -275,8 +275,8 @@ function analysisBlock(items: Analysis[] | null | undefined): string {
   }).join("");
 }
 
-/** 인사이트 보고서 (통합판 답): 주제 → 들어가며 → 인사이트 → 정리 → 근거 자료 → 유의할 점.
- *  인사이트 문장의 숫자는 서버 코드가 계산해 쓴 것 (LLM 은 고르기 · 정리만, 숫자 없음) */
+/** 인사이트 보고서 (통합판 답): 사용자가 원한 모양의 블록(문단 · 목록 · 인사이트) → 근거 자료 → 유의할 점.
+ *  인사이트는 뜻(LLM, 숫자 없음) 아래 숫자 근거(서버 코드가 계산한 문장) */
 // 예측 값은 실제 관측값이 아님을 제목 옆에 밝힌다 (12/07 세진 결정)
 const FORECAST_MARK = "실제 값 아님 — 지난 추세로 예측";
 
@@ -299,33 +299,32 @@ function insightAnalysis(items: InsightAnalysis[] | undefined): string {
 function insightBody(report: Report, at: Date): string {
   const c = report.content ?? {};
   const tests = insightAnalysis((c as unknown as { analysis?: InsightAnalysis[] }).analysis);
-  const w = c.wrapup ?? {};
-  const byId = new Map((c.insights ?? []).map((x, i) => [x.id, i + 1]));
+  // 12/07 전 보고서(blocks 없음)는 인사이트 문장만 차례로
+  const blocks: InsightBlock[] = c.blocks ?? (c.insights ?? []).map((x, i) => ({ type: "insight", n: i + 1, id: x.id, statement: x.statement }));
+  const byId = new Map(blocks.filter((b) => b.type === "insight").map((b) => [b.id, b.n]));
   const cite = (refs: string[] = []) => {
     const n = refs.map((r) => byId.get(r)).filter((x): x is number => x != null);
     return n.length ? ` <span class="cite">(인사이트 ${n.join(", ")})</span>` : "";
   };
-  const lines = (xs: ReportLine[] = []) => xs.map((l) => `<li>${escape(l.text)}${cite(l.refs)}</li>`).join("");
-  const insights = (c.insights ?? []).map((x) =>
-    `<li><p class="insight">${escape(x.statement)}</p>${x.why ? `<p class="why">${escape(x.why)}</p>` : ""}</li>`).join("");
-  const claim = c.topic_kind === "claim";
-  const wrap = [
-    w.summary?.length ? `<h3>알게 된 것</h3><ul class="lines">${lines(w.summary)}</ul>` : "",
-    claim && w.supports?.length ? `<h3>주제를 뒷받침하는 자료</h3><ul class="lines">${lines(w.supports)}</ul>` : "",
-    claim && w.against?.length ? `<h3>주제와 반대 방향의 자료</h3><ul class="lines">${lines(w.against)}</ul>` : "",
-    w.missing?.length ? `<h3>더 보면 좋을 자료</h3><ul class="lines">${w.missing.map((m) => `<li>${escape(m)}</li>`).join("")}</ul>` : "",
-  ].join("");
+  const body = blocks.map((b) => {
+    if (b.type === "heading") return `<h2>${escape(b.text ?? "")}</h2>`;
+    if (b.type === "text") return `<p class="lead">${escape(b.text ?? "")}${cite(b.refs)}</p>`;
+    if (b.type === "list") return `<ul class="lines">${(b.items ?? []).map((x) => `<li>${escape(x.text)}${cite(x.refs)}</li>`).join("")}</ul>`;
+    // 인사이트: 뜻(LLM, 숫자 없음)이 제목, 그 아래 숫자 근거(코드가 계산한 문장)
+    const head = b.headline || b.statement || "";
+    const proof = b.headline && b.statement ? `<p class="evidence">근거 · ${escape(b.statement)}</p>` : "";
+    return `<section class="insight-card"><h3><span class="insight-no">인사이트 ${b.n ?? ""}</span> ${escape(head)}</h3>${proof}</section>`;
+  }).join("");
+  const missing = (c.missing ?? []).length ? `<h2>더 보면 좋을 자료</h2><ul class="lines">${(c.missing ?? []).map((m) => `<li>${escape(m)}</li>`).join("")}</ul>` : "";
   const data = (c.data ?? []).map((d) => {
     const rows = d.cells.map((x) => `<tr><td>${escape(x.where ?? "")}</td><td class="num">${escape(x.text ?? "")}</td></tr>`).join("");
     const more = d.more ? `<p>그 밖에 ${d.more}개 값은 생략했습니다.</p>` : "";
-    return `<section class="result"><h3>${escape(d.label ?? "")}</h3>${d.question ? `<p class="meta">${escape(d.question)}</p>` : ""}<table><thead><tr><th>칸</th><th class="num">값</th></tr></thead><tbody>${rows}</tbody></table>${more}</section>`;
+    return `<section class="result"><h3>${escape(d.label ?? "")}</h3><table><thead><tr><th>칸</th><th class="num">값</th></tr></thead><tbody>${rows}</tbody></table>${more}</section>`;
   }).join("");
   const sources = (c.sources ?? []).map((s) => `<li>${escape(s)}</li>`).join("");
-  const notes = [...(c.limits ?? []), ...(c.warnings ?? [])].map((n) => `<li>${escape(n)}</li>`).join("");
+  const notes = [c.notice, ...(c.limits ?? []), ...(c.warnings ?? [])].filter((n): n is string => !!n).map((n) => `<li>${escape(n)}</li>`).join("");
   const when = at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "long", timeStyle: "short" });
-  const from = c.topic_from === "user" ? "요청한 주제" : "대화를 보고 제안한 주제";
-  const asked = (c.questions ?? []).map((q) => `<li>${escape(q)}</li>`).join("");
-  return `${MASTHEAD}<h1>${escape(c.topic || report.title)}</h1><p class="meta">${from} · 질문 ${c.questions?.length ?? 0}개 · ${escape(when)} 작성 (한국 시간)</p>${c.intro ? `<p class="purpose">${escape(c.intro)}</p>` : ""}${asked ? `<h2>대화에서 물은 것</h2><ul class="lines">${asked}</ul>` : ""}<h2>인사이트</h2><ol class="lines insights">${insights}</ol>${wrap ? `<h2>정리</h2>${wrap}` : ""}${tests ? `<h2>예측 · 검정 결과</h2>${tests}` : ""}<h2>근거 자료</h2>${data}${sources ? `<ul class="sources">${sources}</ul>` : ""}${notes ? `<h2>유의할 점</h2><ul class="notes">${notes}</ul>` : ""}<footer>대화에서 고른 답의 조회 결과로 작성했습니다. 인사이트 문장의 숫자는 조회 값으로 계산해 그대로 넣었고, 보고서를 만들며 자료를 다시 조회하거나 의견 · 전망을 덧붙이지 않았습니다.</footer>`;
+  return `${MASTHEAD}<h1>${escape(c.title || c.topic || report.title)}</h1><p class="meta">${escape(when)} 작성 (한국 시간)</p>${body}${missing}${tests ? `<h2>예측 · 검정 결과</h2>${tests}` : ""}<h2>근거 자료</h2>${data}${sources ? `<ul class="sources">${sources}</ul>` : ""}${notes ? `<h2>유의할 점</h2><ul class="notes">${notes}</ul>` : ""}<footer>대화에서 고른 답의 조회 결과로 작성했습니다. 인사이트의 숫자 근거는 조회 값으로 코드가 계산해 그대로 넣었고, 보고서를 만들며 자료를 다시 조회하거나 의견 · 원인 · 전망을 덧붙이지 않았습니다.</footer>`;
 }
 
 export function bundleBody(report: Report, at: Date): string {

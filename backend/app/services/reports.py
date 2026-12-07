@@ -49,7 +49,6 @@ CHANGED = "changed"
 EMPTY = "empty"
 OTHER_TALK = "other_conversation"
 NOT_SHORTER = "not_shorter"
-INSIGHT_NOT_SHORTER = "인사이트 보고서는 계산된 문장을 그대로 실어서 줄이지 않고 그대로 두었어요."
 ALREADY_SHORT = "핵심 수치를 유지하면서 더 줄이기 어려워 기존 보고서를 그대로 두었어요."
 NO_FIGURE = "검증된 수치로 답한 결과만 보고서에 담을 수 있습니다."
 # 담지 못하는 이유를 사용자에게 그대로 알린다 (figure.why_not). 에이전트도 이 문구로 안내한다
@@ -426,7 +425,7 @@ async def generate(
 ) -> dict:
     """담긴 결과로 보고서 문장을 만들어 content에 저장한다. 생성 중 항목이 바뀌면 저장하지 않는다"""
     from app.core.db import engine
-    from app.services import report_writer
+    from app.services import insight_report, report_writer
 
     async with engine.begin() as conn:
         report = await _full(conn, user_id, report_id)
@@ -435,14 +434,12 @@ async def generate(
     if not report["items"]:
         raise ReportError(EMPTY, "보고서에 담긴 결과가 없습니다.")
     insight = all((i["snapshot"] or {}).get("report_data") for i in report["items"])
-    if insight and shorten:  # 인사이트 보고서는 코드가 쓴 문장 그대로 싣는다 (줄이기 없음)
-        raise ReportError(NOT_SHORTER, INSIGHT_NOT_SHORTER)
     seen = [(i["turn_id"], i["sort_order"]) for i in report["items"]]
     stamp = report["updated_at"]
     try:
         options = {"compact": True} if shorten else {}
-        if insight:
-            content = await _insight_content(report)  # 통합판 답만 담긴 보고서
+        if insight:  # 통합판 답만 담긴 보고서: 사용자가 원하는 모양으로 (고쳐 달라는 말도 여기로)
+            content = await _insight_content(report, style, shorten=shorten)
         else:
             content = await report_writer.write(
                 report["title"], report["purpose"], report["items"], style, **options
@@ -469,9 +466,8 @@ async def generate(
         if shorten:
             if status != "ready":
                 raise ReportError(NOT_REPORTABLE, content["error"])
-            if report_writer.body_length(content) >= report_writer.body_length(
-                report["content"] or {}
-            ):
+            measure = insight_report.body_length if insight else report_writer.body_length
+            if measure(content) >= measure(report["content"] or {}):
                 raise ReportError(NOT_SHORTER, ALREADY_SHORT)
         await conn.execute(
             text(
@@ -487,8 +483,13 @@ async def generate(
         return await _full(conn, user_id, report_id)
 
 
-async def _insight_content(report: dict) -> dict:
-    """통합판 답들로 인사이트 보고서. 주제는 목적(purpose)에 적은 말, 없으면 LLM 이 제안한다.
+async def _insight_content(
+    report: dict, style: str | None = None, *, shorten: bool = False
+) -> dict:
+    """통합판 답들로 인사이트 보고서. 사용자가 원하는 모양(요청)대로 LLM 이 구성한다.
+
+    요청 = 목적(purpose, 보고서 창에 적은 말) + 이번에 고쳐 달라는 말(style).
+    이미 만든 보고서를 고치는 것이면 앞 보고서를 함께 넘겨 그것을 고치게 한다.
     조회 id(S2 …)는 답마다 다시 붙인다 (서버를 다시 켜면 답끼리 겹칠 수 있다)"""
     from app.services import insight_report
 
@@ -515,7 +516,10 @@ async def _insight_content(report: dict) -> dict:
                     ],
                 }
             )
-    content = await insight_report.write(lookups, questions, report.get("purpose"))
+    ask = style or ("더 짧게 줄여 주세요" if shorten else None)
+    request = " / ".join(x for x in (report.get("purpose"), ask) if x)
+    previous = report.get("content") if report.get("status") == "ready" and ask else None
+    content = await insight_report.write(lookups, questions, request or None, previous)
     # 예측 · 검정 결과 절 (12/07 세진): 인사이트 문장에는 섞지 않고 따로 — 표(항목 · 값 · 뜻) ·
     # 그림 · 주의. 답마다 화면에 낸 analysis(엔진 stat_viz.analyses)를 그대로 옮긴다
     # (보고서를 만들며 다시 계산하지 않음)

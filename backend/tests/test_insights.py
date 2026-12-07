@@ -241,3 +241,10 @@ def test_forecast_and_test_results_are_not_facts():
     forecast = {**observed, "label": "혼인 건수 예측", "method": method, "cells": [later]}
     facts = insights.facts_of([{"id": "S1", "results": [observed, forecast]}])
     assert [f["period"] for f in facts] == ["2025"]
+
+
+def test_town_kinds_are_not_regions_in_rank():
+    """읍부 · 면부 · 동부는 지역이 아니다: 시도 비교 · 기준 대비에 섞지 않는다 (12/07)"""
+    rows = [("전국", 35.5), ("서울", 39.3), ("면부", 39.4), ("부산", 36.0)]
+    _, cands = _kinds([_lk("S1", "1인가구 비율", "%", [(r, "2023", "계", v) for r, v in rows])])
+    assert cands and not [c for c in cands if "면부" in c["statement"]]

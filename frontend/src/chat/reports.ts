@@ -20,9 +20,19 @@ export type ReportResult = {
   chart?: Chart | null;
 };
 // 인사이트 보고서 (통합판 답, app/services/insight_report.py): 주제 → 인사이트 → 정리 → 근거 자료
-export type Insight = { id: string; kind: string; statement: string; why?: string };
+export type Insight = { id: string; kind: string; statement: string; headline?: string; n?: number };
+// 사용자가 원한 모양대로 짠 블록 (12/07). insight 는 뜻(headline) + 숫자 근거(statement)
+export type InsightBlock = {
+  type: "heading" | "text" | "list" | "insight";
+  text?: string;
+  refs?: string[];
+  items?: ReportLine[];
+  id?: string;
+  n?: number;
+  headline?: string;
+  statement?: string;
+};
 export type InsightData = {
-  question?: string | null;
   label?: string | null;
   unit?: string | null;
   cells: { where?: string | null; text?: string | null }[];
@@ -41,13 +51,12 @@ export type InsightAnalysis = {
 };
 export type ReportContent = {
   kind?: "insight";
-  topic?: string;
-  topic_from?: "user" | "suggested";
-  topic_kind?: "question" | "claim";
-  intro?: string;
+  topic?: string; // 12/07 전 인사이트 보고서의 제목
+  request?: string | null;
+  blocks?: InsightBlock[];
   insights?: Insight[];
-  wrapup?: { summary?: ReportLine[]; supports?: ReportLine[]; against?: ReportLine[]; missing?: string[] };
-  questions?: string[];
+  missing?: string[];
+  notice?: string | null;
   data?: InsightData[];
   sources?: string[];
   title?: string;

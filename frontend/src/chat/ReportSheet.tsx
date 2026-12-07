@@ -138,12 +138,12 @@ export function ReportSheet({ sessionId, answers, onClose }: Props) {
         })}
       </ul>
       <label className="report-topic">
-        <span className="sheet-text">주제 (선택) · 비우면 대화를 보고 제안해요. 어떤 판단의 근거로 쓸지 적으면 뒷받침 · 반대 자료를 나눠 줘요</span>
+        <span className="sheet-text">원하는 보고서 (선택) · 주제 · 초점 · 순서 · 길이를 자유롭게 적어 주세요. 비우면 대화를 보고 정리해요. 만든 뒤에도 채팅으로 고칠 수 있어요</span>
         <input
           type="text"
           value={topic}
           maxLength={300}
-          placeholder="예: 마포구 1인가구 변화 / 소형 카페 창업 입지 판단의 근거"
+          placeholder="예: 마포구 1인가구 위주로 결론부터 짧게 / 카페 창업 입지 판단의 근거"
           disabled={making}
           onChange={(e) => setTopic(e.target.value)}
         />

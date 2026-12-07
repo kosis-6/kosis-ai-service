@@ -29,6 +29,8 @@ results to you; you call again until you output an ending action.
 - turns: answers in this conversation, oldest first. Each: turn_id, question, label, value, reportable.
 - last_answer_turn_id: the newest turn.
 - report: null, or the current report: id, title, status ("draft" | "ready"), items (in report order).
+  kind = "insight" (optional): an insight report. insights = [{n, headline}] are the insights now shown.
+  "N번 인사이트" means insights[n=N], NOT report.items[N-1].
 
 ## Tools (args)
 - find_turns {"text": "..."}: search turns of this conversation only.
@@ -69,7 +71,11 @@ results to you; you call again until you output an ending action.
    - (removing): "빼", "지워"
    - (keeping only some): "~만 남겨"
    - (reordering): "맨 앞으로", "순서", "N번째를 ~로"
-   - (rewording): "짧게", "간단히", "결론부터", "~처럼 써줘" without number changes
+   - (rewording): "짧게", "간단히", "결론부터", "~처럼 써줘" without number changes.
+     When report.kind is "insight", every change to how the report reads is (rewording):
+     focus ("1인가구 위주로"), dropping or moving an insight ("2번 인사이트 빼줘", "인사이트 3번을 맨 앞으로"),
+     a new title or topic ("제목을 ~로", "주제를 ~로 바꿔서"), format ("목록으로"), "다시 만들어줘".
+     Use revise_text for these, never remove_item / reorder / set_title (those change the stored answers).
    - (writing): report_requested = true
    - (offer reply): offer is not null and user_message accepts or declines it
 3. Resolve which turns are meant:

@@ -7,6 +7,7 @@
   - ask_stat 은 한 요청에 MAX_ASK_STAT 번까지
 """
 
+import logging
 import math
 import re
 from typing import Any
@@ -14,9 +15,12 @@ from typing import Any
 from sqlalchemy import text
 
 from app.agent import report_router
+from app.askflow.llm import LLMBadOutput, LLMRequestError, LLMUnavailable
 from app.services import figure, report_compare, reports
 from app.services.hcx_client import HcxError
 from app.services.reports import ReportError
+
+logger = logging.getLogger(__name__)
 
 MAX_ASK_STAT = 3
 # 사용자 말에 이런 요청이 있어야 그 도구가 움직인다
@@ -48,6 +52,8 @@ ASKS_REVISE = re.compile(
     r"|다시\s*(?:써|쓰|정리|작성)"
     # "결론부터 나오게 해줘"는 담은 결과의 순서가 아니라 문장 고치기
     r"|(?:결론|요점|핵심)(?:을|이|만)?\s*(?:부터|먼저|앞)"
+    # 인사이트 보고서 고치기 (12/07): 초점 · 인사이트 빼기 · 제목 · 다시 만들기 · 형식
+    r"|인사이트|위주|중심으로|초점|강조|다시\s*만들|목록으로|표처럼"
 )
 ASKS_SHORTER = re.compile(
     r"(?:짧게|간단히|간단하게|간결하게|간략히|축약|줄여)(?!\s*(?:말고|하지\s*마))"
@@ -162,9 +168,27 @@ class Ctx:
         self.previous_items = list(saved.get("last_added") or []) if self.corrects_add else []
 
 
+def _lookup_results(response: dict) -> list[dict]:
+    """통합판 답(report_data.lookups)의 결과들. figure 가 없는 답이라 이것으로 이름 · 값을 보인다"""
+    data = response.get("report_data") or {}
+    return [r for lk in data.get("lookups") or [] for r in lk.get("results") or []]
+
+
+def _cells_text(response: dict) -> list[str]:
+    """통합판 답의 칸 글 ("서울 2023 · 9,386,034명"). 엔진이 쓴 글 그대로 (코드가 계산하지 않음)"""
+    return [
+        f"{c.get('where')} {c.get('text')}".strip()
+        for r in _lookup_results(response)
+        for c in r.get("cells") or []
+        if c.get("text")
+    ]
+
+
 def _label(response: dict) -> str | None:
     """지표 여럿을 함께 물은 답은 지표 이름을 ' · '로 잇는다"""
     names = [f.get("label") for f in figure.figures(response) if f.get("label")]
+    if not names:
+        names = list(dict.fromkeys(r["label"] for r in _lookup_results(response) if r.get("label")))
     return " · ".join(names) or None
 
 
@@ -174,6 +198,8 @@ def _value(response: dict) -> str | None:
         for f in figure.figures(response)
         if f.get("value") is not None
     ]
+    if not shown and (cells := _cells_text(response)):
+        shown = [cells[-1]]  # 대표 값 하나: 마지막 칸 (추이면 마지막 해). 전부는 values
     return " · ".join(shown) or None
 
 
@@ -192,6 +218,8 @@ def _values(response: dict) -> str | None:
             continue
         unit = "%" if fig.get("kind") == "parts" else str(fig.get("unit") or "")
         shown += [f"{r.get('label')} {report_compare._fmt(r['value'], unit)}" for r in rows]
+    if not shown and len(cells := _cells_text(response)) > 1:
+        shown = cells
     if not shown:
         return None
     if len(shown) > MAX_VALUE_ROWS:
@@ -260,10 +288,22 @@ def report_view(report: dict | None) -> dict | None:
     """에이전트에게 보여 줄 보고서 요약 (snapshot 전체는 주지 않는다)"""
     if not report:
         return None
+    content = report.get("content") or {}
+    extra = {}
+    if content.get("kind") == "insight":
+        # 인사이트 보고서: 지금 실린 인사이트 (사용자가 'N번 인사이트'라고 가리킬 때)
+        extra = {
+            "kind": "insight",
+            "insights": [
+                {"n": i.get("n") or n, "headline": i.get("headline") or i.get("statement")}
+                for n, i in enumerate(content.get("insights") or [], 1)
+            ],
+        }
     return {
         "id": report["id"],
         "title": report["title"],
         "status": report["status"],
+        **extra,
         "items": [
             {
                 "turn_id": i["turn_id"],
@@ -307,10 +347,25 @@ async def ask_stat(ctx: Ctx, question: str = "") -> dict:
     if not question.strip():
         return {"error": "question 이 비었습니다"}
     ctx.ask_stat_calls += 1
+    from app.core.config import get_settings
     from app.services import ask_session
 
     try:
-        res = await ask_session.handle(None, question, ctx.user_id, listed=False)
+        if get_settings().ask_flow == "integrated":
+            # 통합판 화면이면 따로 조회도 통합판으로
+            # (답 모양이 같아야 인사이트 보고서에 함께 담긴다)
+            from app.agent import integrated_screen
+
+            res = await integrated_screen.handle(None, question, ctx.user_id, listed=False)
+        else:
+            res = await ask_session.handle(None, question, ctx.user_id, listed=False)
+    except (LLMUnavailable, LLMRequestError, LLMBadOutput) as e:
+        logger.warning("보고서 에이전트 따로 조회 실패 (통합판 AI 서버): %s", e)
+        return {
+            "error": "AI 서버에 연결하지 못해 통계를 가져오지 못했습니다."
+            " 지금까지 결과로 ask_user 하세요",
+            "ask_stat_left": MAX_ASK_STAT - ctx.ask_stat_calls,
+        }
     except HcxError as e:
         if not e.is_rate_limit:
             raise
@@ -447,6 +502,9 @@ async def remove_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
     report = await current_report(ctx)
     if not report:
         return {"error": "보고서가 없습니다"}
+    if "인사이트" in ctx.question and (report.get("content") or {}).get("kind") == "insight":
+        # '2번 인사이트 빼줘'는 담은 답을 지우는 게 아니라 보고서 글 고치기
+        return {"error": "인사이트를 빼거나 바꾸는 것은 revise_text 로 하세요 (담은 답은 그대로)"}
     if keep := kept_words(ctx.question):
         # 남기라고 한 대상이 든 결과는 지우지 않는다. 결과 하나에 여러 지역이 함께 들어 있으면
         # 일부만 남길 수 없다 (결과를 통째로 지우면 남기라던 것까지 사라진다)
