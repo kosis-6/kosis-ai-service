@@ -54,3 +54,23 @@ def test_single_computed_value_falls_back_to_lookup() -> None:
     assert chart is not None
     assert chart["type"] == "line"
     assert len(chart["rows"]) == 3
+
+
+@pytest.mark.parametrize("view", ["bar", "table"])
+def test_asked_view_is_applied(view: str) -> None:
+    trend = [
+        {"region": "양천구", "period": y, "value": v}
+        for y, v in [(2021, 447302), (2022, 440000), (2023, 435000), (2024, 430976)]
+    ]
+    results = {
+        "r1": {
+            "label": "양천구 인구",
+            "shown": [
+                {"from": "v1", "label": "추이", "kind": "value", "unit": "명", "cells": trend}
+            ],
+            "raw": ["v1"],
+        }
+    }
+    shown, observation = chart_tool.make_chart({"sources": ["r1"], "view": view}, results)
+    assert observation["problems"] == []
+    assert [c["view"] for c in shown] == [view]
