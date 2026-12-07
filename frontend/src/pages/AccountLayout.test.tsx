@@ -22,7 +22,7 @@ describe("로그인 · 회원가입 한 장", () => {
     expect(html).toContain('<div class="entry">');
     expect(html).toContain('<section class="side in" role="main">');
     expect(html).toContain('<section class="side up" inert="">');
-    expect(html).toContain('<div class="cover-panel to-up">'); // 보이는 덮개 장
+    expect(html).toContain('<div class="cover-panel to-up">');
     expect(html).toContain('<div class="cover-panel to-in" inert="">');
   });
 

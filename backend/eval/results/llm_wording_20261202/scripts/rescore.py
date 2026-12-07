@@ -1,11 +1,9 @@
-"""벤치 결과를 LLM 을 다시 부르지 않고 지금 검증 코드로 다시 채점한다"""
-
 import collections
 import json
 import re
 import sys
 
-from app.services import llm_json
+from app.services.llm import llm_json
 from app.services.qa import llm_wording as lw
 
 REGION = re.compile(r"[가-힣]+(?:특별시|광역시|특별자치시|특별자치도|도|시|군|구)(?![가-힣])")

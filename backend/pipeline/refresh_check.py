@@ -253,7 +253,7 @@ def already_tried(tried: dict | None, kosis: dict[str, int], done_at: datetime |
 
 
 async def _check_revised(client, limiter, org_id, tbl_id, tbl_key, lasts) -> dict[str, int]:
-    from app.services.kosis_client import mask_key
+    from app.services.statistics.kosis_client import mask_key
 
     when = await asyncio.to_thread(_with_pg, loaded_at, tbl_key)
     if when is None or not lasts:
@@ -275,7 +275,7 @@ async def check_all(
     state_path: Path = STATE_PATH,
     tried_path: Path = TRIED_PATH,
 ) -> dict:
-    from app.services.kosis_client import KosisClient, mask_key
+    from app.services.statistics.kosis_client import KosisClient, mask_key
     from scripts.collect_all import RateLimiter
 
     tables = await asyncio.to_thread(_with_pg, loaded_tables, only)
@@ -290,7 +290,7 @@ async def check_all(
         try:
             periods = await _kosis_periods(client, org_id, tbl_id)
             lasts = await asyncio.to_thread(_with_pg, db_lasts, tbl_key)
-        except Exception as e:  # noqa: BLE001 - 표 하나가 실패해도 나머지는 확인한다
+        except Exception as e:  # noqa: BLE001
             failed.append({"tbl_id": tbl_id, "error": mask_key(f"{type(e).__name__}: {e}")[:200]})
             continue
         newer = needs_update(periods, lasts)
@@ -374,11 +374,11 @@ async def _safe_check() -> None:
 
     try:
         await catalog_sync.sync()
-    except Exception:  # noqa: BLE001 - 새 표 찾기가 실패해도 적재된 표는 확인한다
+    except Exception:  # noqa: BLE001
         logger.exception("새 표 찾기 실패")
     try:
         await check_all()
-    except Exception:  # noqa: BLE001 - 확인이 실패해도 적재 프로세스는 계속 돈다
+    except Exception:  # noqa: BLE001
         logger.exception("갱신 확인 실패")
 
 

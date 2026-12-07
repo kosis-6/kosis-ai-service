@@ -27,7 +27,7 @@ from app.schemas.auth import (
     UserCreate,
     UserRead,
 )
-from app.services import auth_sessions, email_verify, mailer, users
+from app.services.accounts import auth_sessions, email_verify, mailer, users
 
 logger = logging.getLogger(__name__)
 

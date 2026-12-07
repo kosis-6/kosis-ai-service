@@ -9,7 +9,7 @@ from app.schemas.conversations import (
     ConversationList,
     ConversationRename,
 )
-from app.services import conversations
+from app.services.ask import conversations
 
 
 def no_store(response: Response) -> None:
@@ -56,7 +56,7 @@ async def set_chart_view(
     body: ChartViewUpdate,
     user: CurrentUser,
 ) -> Response:
-    """화면에서 꺾은선 · 막대 · 표를 바꾸면 그 답에 남긴다 (보고서 · 다시 연 대화가 쓴다)"""
+    """화면에서 꺾은선 · 막대 · 표를 바꾸면 그 답에 남긴다 (보고서 · 다시 연 대화가 쓴다)."""
     done = await conversations.set_chart_view(user.id, session_id, turn_id, body.view)
     if done == "missing":
         raise HTTPException(status_code=404, detail="차트가 있는 답이 없습니다.")

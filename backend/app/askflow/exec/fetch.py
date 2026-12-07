@@ -105,7 +105,8 @@ LATEST_FALLBACK_STEPS = 3  # 최신 시점 값이 비었을 때 거슬러 올라
 def fetch(spec: CellSpec, today: date | None = None) -> Fetched:
     """칸 값을 읽는다. '최신'(latest)을 물었는데 최신 시점 값이 모두 비어 있으면
     (아직 공표 전 '-' · 비공개 · 줄 없음) 직전 시점으로 내려가 다시 읽고 changed 에 밝힌다 (12/06).
-    사용자가 말한 시점(year · last_year 등)은 내려가지 않는다 — 그 시점이 없다는 것을 그대로 알린다."""
+    사용자가 지정한 시점의 자료가 없으면 그 사실을 알린다.
+    """
     got = _fetch_once(spec, today)
     if spec.period.get("kind") != "latest" or not got.resolved.periods or _has_value(got):
         return got

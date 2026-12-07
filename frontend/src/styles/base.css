@@ -27,7 +27,6 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-/* 화면에는 안 보이고 화면 읽기 프로그램만 읽는 글자 */
 .sr-only {
   position: absolute;
   width: 1px;

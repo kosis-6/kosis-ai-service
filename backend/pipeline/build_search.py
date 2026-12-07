@@ -1,20 +1,19 @@
-"""검색 데이터 한 번에 다시 만들기: 카탈로그 → table_meta → table_families → table_embeddings
+"""검색 데이터를 카탈로그부터 임베딩까지 한 번에 다시 만든다.
 
-실전 2 통계표 검색이 쓰는 PostgreSQL 테이블을 순서대로 다시 만든다.
-메타데이터·패밀리 규칙·검색 문서 구성이 바뀌었을 때 이것 하나만 실행하면 된다.
+메타데이터, 패밀리 규칙, 검색 문서 구성이 바뀌었을 때 실행한다.
 
-  1. pipeline.load_catalog       카탈로그 파일 → table_meta (tbl_id 기준 갱신, 파일에 없는 표는 둠)
-  2. pipeline.build_families     table_meta → table_families (새로 만듦)
-  3. pipeline.build_embeddings   table_meta → table_embeddings (캐시가 있으면 재사용)
+1. pipeline.load_catalog: 카탈로그 파일로 table_meta를 갱신한다.
+2. pipeline.build_families: table_meta로 table_families를 새로 만든다.
+3. pipeline.build_embeddings: table_meta로 table_embeddings를 새로 만든다.
 
-서버는 표 정보를 처음 한 번 읽어 두므로 끝나면 서버를 재시작해야 한다.
-3단계에서 캐시에 없는 표가 있으면 서버 컨테이너에서는 bge-m3를 계산할 수 없어 멈춘다.
-그때는 내 PC에서 캐시를 만든 뒤 --skip-catalog로 다시 실행한다.
+서버는 표 정보를 처음 한 번 읽어 두므로 끝나면 서버를 재시작해야 한다. 캐시에 없는 표가 있으면 서버
+컨테이너에서는 bge-m3를 계산할 수 없어 3단계에서 멈춘다. 그때는 내 PC에서 캐시를 만든 뒤
+--skip-catalog로 다시 실행한다.
 
-실행
-  docker compose exec api python -m pipeline.build_search
-  docker compose exec api python -m pipeline.build_search --skip-catalog   # 카탈로그는 그대로
-  docker compose restart api
+Examples:
+    docker compose exec api python -m pipeline.build_search
+    docker compose exec api python -m pipeline.build_search --skip-catalog
+    docker compose restart api
 """
 
 import argparse

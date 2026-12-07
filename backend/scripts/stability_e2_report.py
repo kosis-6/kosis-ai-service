@@ -2,6 +2,7 @@
 
 python scripts/stability_e2_report.py <e1.jsonl> <e2.jsonl>
 """
+
 import json
 import sys
 from collections import Counter, defaultdict

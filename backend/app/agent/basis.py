@@ -223,20 +223,21 @@ async def note(pick: Pick, engine_states: dict[str, Any]) -> tuple[str | None, d
         )
     elif chosen:
         lines.append(
-            f"{_eun(pick.group['name'])} {_ro(pick.option['label'])} 보았습니다 — {pick.option['how']}."
+            f"{_eun(pick.group['name'])} {_ro(pick.option['label'])} 보았습니다 — "
+            f"{pick.option['how']}."
         )
     for s in seen:  # 고른 기준의 설명과 겹치는 조사 설명은 빼고
         if s in surveys and s != want:
             lines.append(f"{surveys[s]['label']}: {surveys[s]['how']}.")
-    # 장래추계 표의 값이면 실제 값이 아님을 늘 밝히고, 실제 값 보는 길을 주석으로 (12/07 지연: 미래 값은
-    # 되묻지 않고 추계로 먼저 답한다)
+    # 장래추계는 실제 집계 값이 아님을 밝히고, 과거 집계 값을 볼 방법을 안내한다.
     proj = [x for x in seen if "추계" in x]
     if proj:
         for x in proj:
             if x not in surveys:
                 lines.append(f"{x}: 가정을 두고 추정한 값입니다. 실제로 센 값이 아닙니다.")
         lines.append(
-            "지금까지의 실제 값은 지난 연도로 물어보시면 실제로 집계 · 조사한 통계표로 볼 수 있습니다."
+            "지금까지의 실제 값은 지난 연도로 물어보시면 "
+            "실제로 집계 · 조사한 통계표로 볼 수 있습니다."
         )
     if chosen:
         others = [o for o in pick.group["options"] if o is not pick.option]

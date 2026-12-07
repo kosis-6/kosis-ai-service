@@ -47,13 +47,17 @@ async def handle(
     """listed=False: 보고서 에이전트가 따로 조회할 때 (ask_stat). 보고서 말로 넘기지 않고,
     지난 대화 목록에 남기지 않으며, 자기 점검을 돌리지 않는다"""
     from app.agent import integrated, integrated_reflect, report_offer, report_router
-    from app.services import ask_session, flow, indicators, llm_calls
+    from app.services.ask import ask_session
+    from app.services.ask.turns import turn_state
+    from app.services.llm import llm_calls
+    from app.services.observability import flow
+    from app.services.statistics import indicators
 
     sid = session_id or askflow_session.new_id()
     steps = flow.start()
     calls = llm_calls.start()
     async with ask_session._lock(sid):  # noqa: SLF001
-        legacy, expired = await ask_session._load(sid) if session_id else (None, False)  # noqa: SLF001
+        legacy, expired = await turn_state._load(sid) if session_id else (None, False)  # noqa: SLF001
         moved = legacy is not None and not ask_session.same_owner(legacy, user_id)
         if moved:
             sid, legacy, expired = askflow_session.new_id(), None, False
@@ -115,8 +119,8 @@ def _saver(turn_id: int | None, sid: str, user_id: int | None):
         from sqlalchemy import text
 
         from app.core.db import engine
-        from app.services import ask_session, conversations
-        from app.services.log_redaction import mask, redact
+        from app.services.ask import ask_session, conversations
+        from app.services.observability.log_redaction import mask, redact
 
         step = [
             {

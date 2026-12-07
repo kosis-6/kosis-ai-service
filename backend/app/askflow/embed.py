@@ -13,7 +13,7 @@ import httpx
 import numpy as np
 
 from app.askflow.llm import _primary
-from app.services import vector_search
+from app.services.retrieval import vector_search
 
 TIMEOUT = httpx.Timeout(10.0, connect=3.0)
 

@@ -185,7 +185,7 @@ CROSS_CHECKS = [
 
 def check_indicator_names(con):
     sys.path.insert(0, str(ROOT))
-    from app.services.indicators import INDICATORS
+    from app.services.statistics.indicators import INDICATORS
 
     in_catalog = {
         r[0]

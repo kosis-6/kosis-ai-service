@@ -8,7 +8,7 @@ import pytest
 
 from app.askflow import legacy, respond, tables
 from app.schemas.ask import AskResponse
-from app.services import figure
+from app.services.presentation import figure
 
 META = {
     "T1": {
@@ -187,7 +187,8 @@ def test_report_from_askflow_answers_uses_saved_snapshot(monkeypatch):
     LLM 없이 코드 문장으로도 끝까지 만들어진다"""
     import asyncio
 
-    from app.services import conversations, report_writer, reports
+    from app.services.ask import conversations
+    from app.services.reporting import report_writer, reports
 
     async def no_llm(messages):
         raise RuntimeError("LLM 없음")
@@ -414,7 +415,7 @@ def test_progress_steps_follow_graph_nodes(monkeypatch):
     import asyncio
 
     from app.askflow import graph
-    from app.services import progress
+    from app.services.observability import progress
 
     class FakeGraph:
         async def astream(self, init, stream_mode):

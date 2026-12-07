@@ -40,7 +40,8 @@ from app.agent import combine as combine_tool
 from app.askflow import engine, follow, llm
 from app.askflow.nodes import plan as askflow_plan
 from app.prompts import integrated as prompt
-from app.services import llm_json, progress
+from app.services.llm import llm_json
+from app.services.observability import progress
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +116,7 @@ def _observe_lookup(rid: str, text: str, b: dict[str, Any], state: dict) -> dict
 
 def _definitions(term: str) -> list[dict[str, Any]]:
     from app.core.stats_db import rows
-    from app.services import indicators
+    from app.services.statistics import indicators
 
     key = re.sub(r"\s+", "", term)
 
@@ -256,7 +257,7 @@ async def _agent_step(messages: list[dict[str, Any]]) -> tuple[dict[str, Any] | 
         return llm_json.loads(text)[0], model
     except (httpx.TransportError, httpx.HTTPStatusError, llm.LLMTruncated) as e:
         logger.warning("조회 담당 Qwen 실패 → HCX: %s", e)
-    from app.services.hcx_client import HcxError
+    from app.services.llm.hcx_client import HcxError
 
     for wait in RATE_WAITS:  # HCX 요청 한도(429): 기다렸다가 다시
         try:
@@ -611,11 +612,12 @@ async def _answer(
 
     card = None
     if route.route == "numeric" and not asked and answered:
-        # 셈 기준 안내 (코드, 답 끝 주석) — 값을 낸 답에만. 못 낸 답 · 되물은 답에는 붙이지 않는다: 값이 나온 조사의 셈 기준 + 고른 묶음의 다른 기준 — 설명만
+        # 값을 낸 답에는 사용한 조사 기준과 다른 집계 기준을 안내한다.
         card, basis_record = await basis.note(pick, engine_states)
         if basis_record.get("mismatch") and evidence.get("basis"):
+            surveys = ", ".join(basis_record["surveys"])
             evidence["basis"]["주의"] = (
-                f"값이 나온 표는 정한 기준과 다른 조사({', '.join(basis_record['surveys'])})입니다. "
+                f"값이 나온 표는 정한 기준과 다른 조사({surveys})입니다. "
                 "값을 정한 기준 이름으로 부르지 말고, 값이 나온 조사 이름대로 쓸 것"
             )
 

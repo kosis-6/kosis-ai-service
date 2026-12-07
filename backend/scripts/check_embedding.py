@@ -1,17 +1,16 @@
-"""CLOVA Studio 임베딩 사용 가능 여부·모델 비교 점검 (실전 2 연구계획서 3.2, E2 사전 점검)
+"""CLOVA Studio 임베딩을 쓸 수 있는지 점검하고 모델을 비교한다.
 
-  1. 사용 가능 여부  모델마다 호출 성공, 차원, 응답 시간(p50·p95, 10회)
-  2. 입력 길이       100자~2만 자 입력이 받아지는지, 토큰 수 (넘으면 40003)
-  3. 동시 호출       20건을 한꺼번에 보내 호출 제한에 걸리는지
-  4. 의미 매칭 예비 점검
-     일상어 질문 10개로 전체 표 2,364개의 '표명'을 검색해, 규칙으로 정한 관련 표
-     (표명에 규칙 단어가 있는 표)가 Top-10에 몇 개 드는지, 첫 관련 표 순위를 본다.
-     같은 질문을 현재 키워드 검색(search.keyword_scores, 질문 원문)에도 넣어 비교한다.
-     골든셋이 아니므로 정확도 주장에는 쓰지 않는다. 정식 비교는 골든셋으로 하는 E2.
+1. 사용 가능 여부: 모델마다 호출 성공, 차원, 응답 시간(p50, p95)을 본다.
+2. 입력 길이: 100자에서 2만 자까지 받아지는지와 토큰 수를 본다.
+3. 동시 호출: 20건을 한꺼번에 보내 호출 제한에 걸리는지 본다.
+4. 의미 매칭: 일상어 질문 10개로 표명을 검색해 관련 표가 Top-10에 드는지 보고,
+   같은 질문을 키워드 검색과 비교한다. 정확도의 근거로는 쓰지 않는다.
 
-결과: eval/results/embedding_check_YYYYMMDD.md (요약) / .csv (질문 × 방식별 결과)
-실행: python -m scripts.check_embedding           (1~3, 모델당 약 36회 호출)
-      python -m scripts.check_embedding --tables  (4 포함. 분당 60건 제한이라 모델당 약 40분)
+결과는 eval/results/embedding_check_YYYYMMDD.md와 .csv에 쓴다.
+
+Examples:
+    python -m scripts.check_embedding            # 1~3
+    python -m scripts.check_embedding --tables   # 4 포함, 모델당 약 40분
 """
 
 import argparse
@@ -25,9 +24,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.services import embedding, search
-from app.services import slots as slot_parser
-from app.services.hcx_client import HcxError
+from app.services.llm import embedding
+from app.services.llm.hcx_client import HcxError
+from app.services.retrieval import search
+from app.services.retrieval import slots as slot_parser
 from pipeline import search_docs
 
 RESULTS = Path(__file__).resolve().parent.parent / "eval" / "results"

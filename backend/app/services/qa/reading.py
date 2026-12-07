@@ -1,17 +1,11 @@
-"""질문 문장만으로 계산 방식(순위·추이·비교 등)을 읽는 단계."""
-
 import re
 
-from app.services import (
-    agegroup,
-    ask_followup,
-    indicators,
-    lookup,
-    timeref,
-)
-from app.services.qa import grounding, measures, parsing, patterns
+from app.services.ask import ask_followup
+from app.services.language import agegroup, timeref
+from app.services.qa import grounding, measures, parsing, patterns, which_year
 from app.services.qa.patterns import (
     BOTH_ENDS,
+    BY_REGION,
     CAUSAL,
     CHANGE_ASK,
     CHANGE_RANK,
@@ -24,7 +18,6 @@ from app.services.qa.patterns import (
     LATEST_KINDS,
     LEVEL_CITY,
     NATIVE_TOP_N,
-    PCT_ASK,
     PER_YEAR,
     PREDICT,
     PREDICT_GUESS,
@@ -44,27 +37,67 @@ from app.services.qa.patterns import (
     YEAR,
     YEAR_EXTREME,
 )
+from app.services.statistics import indicators
 
 
 def _said_years(question, parsed):
-    """질문의 말이 가리키는 연도: 숫자 연도와 낱말 시점('내년' · '3년 뒤')을 푼 해"""
+    """질문의 말이 가리키는 연도: 숫자 연도와 낱말 시점('내년' · '3년 뒤')을 푼 해."""
     years = [int(y) for y in YEAR.findall(question)]
     for ref in parsed.get("time_refs") or []:
         years += [ref[k] for k in ("year", "start", "end") if isinstance(ref.get(k), int)]
     return years
 
 
+def _says_period(question, parsed):
+    """어느 기간에서 찾을지 질문이 말했는가 ('전년보다'는 견줄 기준이라 기간이 아니다)."""
+    text = PREV_YEAR.sub(" ", question)
+    return bool(
+        parsed.get("time_refs")
+        or any(p.search(text) for p in (SPAN, SINCE, UNTIL, RECENT, THESE_DAYS))
+        or patterns._says_year(text)
+    )
+
+
+YEARLY_WORDS = re.compile(r"추이|흐름|추세|변화|변했|변해|바뀌|바뀐|연도별|년도별|해마다|매년")
+
+
+def _as_one_region(question, group):
+    """묶음의 추이를 한 덩어리로 보는가.
+
+    도시 목록 · '각각' · '시도별'은 한 곳씩.
+    """
+    return not (
+        grounding._city_list(group)
+        or grounding.EACH_MEMBER.search(question)
+        or BY_REGION.search(question)
+    )
+
+
 def _read_question(question, parsed, fix):
     kind = parsed.get("type")
-    if group := grounding.region_group(question):
+    if kind in ("value", "compare", "trend") and (groups := grounding.side_by_side(question)):
+        regions = list(dict.fromkeys(m for g in groups for m in g["members"]))
+        word = " · ".join(g["label"] for g in groups)
+        fix("regions", regions, f"'{word}'")
+        parsed["group"] = word
+        if kind != "value" or not SUM_WORDS.search(question):
+            parsed["groups"] = groups
+            if kind == "value":
+                fix("type", "compare", "묶음끼리 함께 물음")
+                kind = "compare"
+    elif group := grounding.region_group(question):
         word, regions = grounding._with_named_regions(question, *group)
         fix("regions", regions, f"'{word}'")
         parsed["group"] = word
         kind = grounding._group_against_others(
             parsed, group[1], regions, group[0], kind, fix, question
         )
+        if kind == "trend" and not parsed.get("groups") and _as_one_region(question, group[0]):
+            parsed["groups"] = [{"label": word, "members": regions}]
     if SUM_WORDS.search(question) or (parsed.get("group") and kind == "value"):
         parsed["aggregate"] = "sum"
+    if parsed.get("groups") and kind == "trend" and YEARLY_WORDS.search(question):
+        parsed.pop("aggregate", None)
     if parsed.get("group") and kind == "compare":
         parsed.pop("aggregate", None)
 
@@ -79,8 +112,6 @@ def _read_question(question, parsed, fix):
     predicts = PREDICT.search(question) or PREDICT_GUESS.search(question)
     if predicts and kind not in ("other", "parse_error"):
         lo, hi = indicators._data_years()
-        # 미래 연도는 질문 이해의 연도가 아니라 질문의 말에서 센다: 이 단계는 '내년' 같은 낱말
-        # 시점을 연도로 고치기 전이라, 질문 이해가 적은 연도에 기대면 판단이 흔들린다
         if JUDGE_CHANGE.search(question) or not any(y > hi for y in _said_years(question, parsed)):
             parsed["prediction"] = True
     if (
@@ -103,6 +134,8 @@ def _read_question(question, parsed, fix):
     for mode, pattern in YEAR_EXTREME.items():
         if pattern.search(question):
             asked["extreme"] = mode
+    if parsing.asks_meaning(question):
+        asked["meaning"] = True
     if STREAK.search(question):
         asked["streak"] = "negative" if re.search(r"유출|빠져|감소|줄", question) else "positive"
         if not fixed_end and not SPAN.search(question) and not SINCE.search(question):
@@ -113,7 +146,15 @@ def _read_question(question, parsed, fix):
         asked["rebound"] = True
     if PER_YEAR.search(question):
         asked["per_year"] = True
-    by_year = {"extreme", "streak", "rebound", "per_year"} & set(asked)
+    if (parsed.get("indicator") or parsed.get("term")) and (want := which_year.read(question)):
+        asked["year_of"] = want
+        asked.pop("extreme", None)
+    by_year = {"extreme", "streak", "rebound", "per_year", "year_of"} & set(asked)
+    if {"extreme", "year_of"} & by_year and not _says_period(question, parsed):
+        asked["from_start"] = True
+        for key in ("start_year", "end_year", "year"):
+            if parsed.get(key):
+                fix(key, None, "어느 해인지는 수록 기간 전체에서 찾음")
     if (
         kind == "value"
         and not by_year
@@ -122,8 +163,6 @@ def _read_question(question, parsed, fix):
         and not CHANGE_RANK.search(question)
         and len(parsed.get("regions") or []) <= 1
     ):
-        # '작년에 몇 명이나 늘었어?' · '요새 많아졌어?': 한 시점의 값이 아니라 그동안 바뀐 정도다.
-        # 기간은 아래 시점 보정이 정한다 (낱말 시점 하나면 그해의 전년 대비, 없으면 최근 추이)
         fix("type", "trend", "바뀐 정도를 물음")
         kind = "trend"
     if not fixed_end and (m := RECENT.search(question)):
@@ -187,7 +226,6 @@ def _read_question(question, parsed, fix):
         and not SPAN.search(question)
         and parsed.get("end_year") != int(m[1])
     ):
-        # '2025년까지 서울 인구' 추이: 끝 연도를 비우면 자료 마지막 달(최신 월)까지 간다
         fix("end_year", int(m[1]), "질문의 끝 연도 ('까지')")
         fix("year", int(m[1]), "질문의 끝 연도")
     fixed_span = any(r.get("kind") == "span_from" for r in parsed.get("time_refs") or [])
@@ -199,17 +237,33 @@ def _read_question(question, parsed, fix):
             fix("end_year", None, "'이후'는 최신 연도까지")
     if (by_year or (asked.get("recent") and parsed.get("aggregate"))) and kind != "trend":
         fix("type", "trend", "연도별 변화를 물음")
-    if PREV_YEAR.search(question) and parsed.get("type") in ("value", "trend", "compare"):
+    if (
+        PREV_YEAR.search(question)
+        and not {"extreme", "year_of"} & by_year
+        and parsed.get("type") in ("value", "trend", "compare")
+    ):
+        text = PREV_YEAR.sub(" ", question)
+        said = YEAR.search(text) or patterns._says_year(text) or timeref.resolve(text)
         year = parsed.get("year") or parsed.get("end_year")
-        if year:
-            if parsed.get("type") != "trend":
-                fix("type", "trend", "전년 대비를 물음")
+        years = {int(y) for y in YEAR.findall(text)}
+        if len(years) == 1:
+            year = years.pop()
+        if parsed.get("type") != "trend" and (year or not said):
+            fix("type", "trend", "전년 대비를 물음")
+        if not said:
+            asked["recent"] = 2
+            for key in ("year", "start_year", "end_year"):
+                if parsed.get(key):
+                    fix(key, None, "전년 대비는 자료 마지막 해와 그 앞 해")
+        elif year:
             fix("start_year", year - 1, "전년 대비")
             fix("end_year", year, "전년 대비")
     if RATIO_ASK.search(question):
         asked["ratio"] = True
     if WHICH_LARGER.search(question):
         asked["which_larger"] = True
+    if parsing.stage_asked(question):
+        asked["stage"] = True
     parsing._add_survey_conditions(question, parsed, asked)
     focus = [label for word, label in FOCUS_WORDS.items() if word in question]
     if focus:
@@ -217,7 +271,6 @@ def _read_question(question, parsed, fix):
     if asked:
         parsed["asked"] = asked
 
-    # 변화를 묻지 않는데 추이로 읽은 것도 순위다 ('작년에 … 제일 많이 남는 시도 3곳')
     readable = ("value", "compare") + (() if CHANGE_ASK.search(question) else ("trend",))
     if (
         parsed.get("type") in readable
@@ -247,8 +300,6 @@ def _read_question(question, parsed, fix):
             and not re.search(r"몇\s*(?:위|등)|등수", question)
             and indicators.resolve_region(rank_regions[0]).get("kind") == "시도"
         ):
-            # 시군구 순위인데 시도 하나가 범위(sido)가 아닌 지역(regions)에만 들어온 모양
-            # ('경기도 내 시군구 인구 순위'): 그 시도를 범위로 (전국 229곳이 되지 않게)
             fix("sido", rank_regions[0], "시도 안의 순위 범위")
             fix("regions", [], "시도 안의 지역 순위")
         order = patterns.said_order(question)
@@ -284,18 +335,3 @@ def _read_question(question, parsed, fix):
         regions = parsed.get("regions") or []
         if "전국" not in regions:
             fix("regions", [*regions, "전국"], "전국 평균과 비교")
-    sp = indicators.spec(parsed.get("indicator"))
-    if (
-        sp is not None
-        and lookup.kind_of(sp) == "count"
-        and "전국" in question
-        and PCT_ASK.search(question)
-        and parsed.get("type") in ("value", "compare")
-    ):
-        regions = [r for r in parsed.get("regions") or [] if r != "전국"]
-        regions = regions or [r for r in indicators.find_regions(question) if r != "전국"]
-        if regions and (parsed["type"] == "value" or len(regions) == 1):
-            if parsed["type"] == "compare":
-                fix("type", "value", "전국 중 한 지역의 비중을 물음")
-            fix("regions", regions[:1], "전국 대비 비중")
-            parsed["share_of"] = "전국"

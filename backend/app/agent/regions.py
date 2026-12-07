@@ -13,7 +13,7 @@ import re
 from functools import lru_cache
 from typing import Any
 
-from app.services.slots import SIDO
+from app.services.retrieval.slots import SIDO
 
 CURRENT_FROM = 2025  # 이 해 이후까지 쓰이는 지역을 지금 지역으로 본다
 OLD_NAMES = {"강원도": ("강원특별자치도", 2023), "전라북도": ("전북특별자치도", 2024)}

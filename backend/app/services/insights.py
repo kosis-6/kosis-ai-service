@@ -27,7 +27,7 @@ import re
 from itertools import combinations
 from typing import Any
 
-from app.services.josa import josa, ro
+from app.services.language.josa import josa, ro
 
 # 개수 단위: 합 · 비중을 말할 수 있다. 돈(원)은 평균일 수 있어 넣지 않는다
 COUNT_UNITS = (

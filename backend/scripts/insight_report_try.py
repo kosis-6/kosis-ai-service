@@ -7,7 +7,8 @@ import asyncio
 import json
 import sys
 
-from app.services import ask_session, insight_report
+from app.services import insight_report
+from app.services.ask import ask_session
 
 
 async def main() -> None:

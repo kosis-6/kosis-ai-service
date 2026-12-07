@@ -1,17 +1,18 @@
-"""동적 지표 계산 방법 캐시의 효과 측정 (동적 지표 4단계, 산출물 "성능 측정 결과")
+"""동적 지표의 계산 방법 캐시가 줄이는 시간을 잰다.
 
-질문 해석(HCX)은 공용 키의 한도에 따라 시간이 크게 흔들리므로 빼고, 해석 결과를 고정해 잰다.
+질문 해석(HCX)은 공용 키의 한도에 따라 시간이 크게 흔들리므로 빼고 해석 결과를 고정해 잰다.
 
-  캐시 없음   통계표 찾기(HCX 3회) + 표의 칸 고르기·계산
-              (table_guide.find_tables + dynamic_indicator.answer)
-  DB 캐시     저장한 표로 칸 고르기·계산 (dynamic_indicator.cached_answer, 메모리 비움)
-  메모리 캐시  같은 것, 계획을 서버 메모리에서 읽음
-  계획 읽기    plan_cache.find 한 번 (DB / 메모리), 반복 평균
+- 캐시 없음: 통계표 찾기(HCX 3회)와 표의 칸 고르기, 계산
+- DB 캐시: 저장한 표로 칸 고르기와 계산(서버 메모리를 비움)
+- 메모리 캐시: DB 캐시와 같고 계획을 서버 메모리에서 읽음
+- 계획 읽기: plan_cache.find 한 번을 되풀이한 평균
 
-실행 (API 컨테이너, 적재된 DB와 HCX 키 필요. 캐시 없음 단계는 HCX를 질문마다 3번 부른다):
-  python -m scripts.measure_plan_cache
-  python -m scripts.measure_plan_cache --rounds 3 --skip-search   캐시 없음 단계 빼기
-결과는 표로 출력하고 data/measure/plan_cache.json에 남긴다.
+API 컨테이너, 적재된 DB, HCX 키가 필요하다. 결과는 표로 출력하고 data/measure/plan_cache.json에
+남긴다.
+
+Examples:
+    python -m scripts.measure_plan_cache
+    python -m scripts.measure_plan_cache --rounds 3 --skip-search   # 캐시 없음 단계 빼기
 """
 
 import argparse
@@ -22,7 +23,9 @@ import statistics
 import time
 from pathlib import Path
 
-from app.services import dynamic_indicator, plan_cache, table_guide
+from app.services.calculation import plan_cache
+from app.services.retrieval import table_guide
+from app.services.table_binding import dynamic_indicator
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data" / "measure" / "plan_cache.json"

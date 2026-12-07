@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 from app.core.stats_db import rows as db_rows
-from app.services import indicators, lookup
+from app.services.statistics import indicators, lookup
 
 RAW_DIR = Path("data/processed")
 OUT_DIR = Path("data/eval")

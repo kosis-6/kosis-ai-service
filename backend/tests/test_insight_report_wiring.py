@@ -3,7 +3,8 @@
 import asyncio
 
 from app.agent import integrated_screen
-from app.services import insight_report, reports
+from app.services import insight_report
+from app.services.reporting import reports
 
 
 def _lookup(lid, rows):
@@ -238,7 +239,7 @@ def test_write_falls_back_to_previous_report_when_revision_fails(monkeypatch):
 
 
 def test_report_text_for_insight_content():
-    from app.services import ask_session
+    from app.services.ask import ask_session
 
     text = ask_session.report_text(
         {
@@ -256,11 +257,11 @@ def test_report_text_for_insight_content():
 
 
 def test_agent_sees_values_of_integrated_answers():
-    from app.agent import report_tools
+    from app.agent.report import report_tool_context
 
     lk = _lookup("S2", [("2020", 70000), ("2024", 82000)])
     resp = {"question": "q", "reportable": True, "report_data": {"lookups": [lk]}}
-    row = report_tools._turn_row({"id": 7, "question": "q", "response": resp})
+    row = report_tool_context._turn_row({"id": 7, "question": "q", "response": resp})
     assert row["label"] == "마포구 1인가구 수"
     assert row["value"] == "마포구 2024 82,000가구"
     assert row["values"] == "마포구 2020 70,000가구 · 마포구 2024 82,000가구"

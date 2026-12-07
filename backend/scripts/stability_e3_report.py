@@ -3,6 +3,7 @@
 python scripts/stability_e3_report.py <e3.jsonl> <stability_paraphrase_1206.csv> <e1.jsonl>
 기준선: E1 에서 같은 질문 1번째 · 2번째 실행이 갈린 비율 (반복만으로 생기는 차이).
 """
+
 import csv
 import json
 import sys
@@ -69,8 +70,10 @@ def main() -> None:
     print("| 단계 | 원문 vs 변형 갈림 | 처음 갈린 곳 | 기준선(반복만) |")
     print("|---|---|---|---|")
     for s in STAGES:
-        print(f"| {sr.KO[s]} | {cnt[s]}/{n} ({cnt[s] / max(n, 1):.0%}) | {first[s]} | "
-              f"{base[s]}/{nb} ({base[s] / max(nb, 1):.0%}) |")
+        print(
+            f"| {sr.KO[s]} | {cnt[s]}/{n} ({cnt[s] / max(n, 1):.0%}) | {first[s]} | "
+            f"{base[s]}/{nb} ({base[s] / max(nb, 1):.0%}) |"
+        )
     print(f"| (모두 같음) | | {first['-']} | |\n")
     print("## 쌍별 (≠ 갈림, · 같음 / 정답: 원문·변형)")
     print("| 쌍 | 종류 | 정답 | " + " | ".join(sr.KO[s] for s in STAGES) + " | 처음 갈린 곳 |")

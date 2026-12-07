@@ -1,0 +1,68 @@
+import asyncio
+import copy
+import re
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from typing import Any
+
+SLOTS = "slots"
+PLAN = "plan"
+
+_tasks: ContextVar[dict[tuple[str, str], asyncio.Task] | None] = ContextVar(
+    "prefetch_tasks", default=None
+)
+
+
+def _key(question: str) -> str:
+    return re.sub(r"\s+", " ", question or "").strip()
+
+
+@asynccontextmanager
+async def request():
+    tasks: dict[tuple[str, str], asyncio.Task] = {}
+    token = _tasks.set(tasks)
+    try:
+        yield
+    finally:
+        pending = [task for task in tasks.values() if not task.done()]
+        for task in pending:
+            task.cancel()
+        _tasks.reset(token)
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+
+def usable() -> bool:
+    from app.services.llm import search_llm
+
+    return search_llm.is_gemma() and not search_llm.falling_back()
+
+
+def begin(kind: str, question: str, make: Callable[[], Awaitable[Any]]) -> None:
+    """질문 이해와 함께 쓸 호출을 미리 시작한다.
+
+    요청 범위 밖이거나 같은 종류(kind)를 이미 시작했으면 아무것도 하지 않는다.
+    """
+    tasks = _tasks.get()
+    if tasks is None or (kind, _key(question)) in tasks:
+        return
+
+    async def run() -> Any:
+        try:
+            return await make()
+        except Exception:
+            return None
+
+    tasks[(kind, _key(question))] = asyncio.create_task(run())
+
+
+async def take(kind: str, question: str) -> Any:
+    """미리 시작한 kind 호출의 결과 (없거나 실패했으면 None).
+
+    받는 곳마다 따로 고칠 수 있게 복사.
+    """
+    task = (_tasks.get() or {}).get((kind, _key(question)))
+    if task is None or task.cancelled():
+        return None
+    return copy.deepcopy(await asyncio.shield(task))

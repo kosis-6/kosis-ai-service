@@ -3,8 +3,8 @@
 python scripts/stability_report.py <e1.jsonl> [질문셋.csv] > 보고.md
 
 실행마다 단계별 지문을 만들고(순서는 무시), 문항 안에서 몇 가지로 갈렸는지 센다.
-단계: 갈래 → 나누기(엔진 호출 수 · combine) → 지역 → 표 → 계획 → 칸 → facts 숫자 → 답 숫자 → 행동
-'처음 갈린 단계' = 갈린 단계 중 가장 앞. 정답 대조는 integ_grade 와 같은 방식(정답 수치가 답에 있는가).
+단계: 갈래 → 나누기 → 지역 → 표 → 계획 → 칸 → facts 숫자 → 답 숫자 → 행동
+'처음 갈린 단계'는 차이가 난 첫 단계다. 정답 검사는 integ_grade 방식과 같다.
 """
 
 import csv
@@ -96,17 +96,40 @@ def fingerprint(r: dict) -> dict:
     q = [t for t in tools if t.get("tool") == "query_statistics"]
     return {
         "route": (route.get("route"), route.get("relation")),
-        "split": (len(q), tuple(sorted(t.get("op") or "" for t in tools if t.get("tool") == "combine"))),
-        "region": tuple(sorted(canon(t.get("official") or t.get("candidates") or t.get("status"))
-                               for t in tools if t.get("tool") == "resolve_region")),
+        "split": (
+            len(q),
+            tuple(sorted(t.get("op") or "" for t in tools if t.get("tool") == "combine")),
+        ),
+        "region": tuple(
+            sorted(
+                canon(t.get("official") or t.get("candidates") or t.get("status"))
+                for t in tools
+                if t.get("tool") == "resolve_region"
+            )
+        ),
         "table": tuple(sorted(str(e["pick"].get("tbl_id")) for e in eng)),
         "plan": canon(sorted(canon(plan_sig(e.get("plan") or {})) for e in eng)),
-        "cells": canon(sorted(canon(sorted((v.get("table"), UNIT.sub("", str(v.get("spec"))))
-                                           for v in (e.get("cells") or {}).values())) for e in eng)),
-        "facts": canon(sorted(
-            sorted(str(c.get("value")) for s in ((e.get("facts") or {}).get("shown") or [])
-                   for c in s.get("cells") or [])
-            for e in eng)),
+        "cells": canon(
+            sorted(
+                canon(
+                    sorted(
+                        (v.get("table"), UNIT.sub("", str(v.get("spec"))))
+                        for v in (e.get("cells") or {}).values()
+                    )
+                )
+                for e in eng
+            )
+        ),
+        "facts": canon(
+            sorted(
+                sorted(
+                    str(c.get("value"))
+                    for s in ((e.get("facts") or {}).get("shown") or [])
+                    for c in s.get("cells") or []
+                )
+                for e in eng
+            )
+        ),
         "answer_nums": canon(answer_nums(r)),
         "behavior": r.get("status"),
     }
@@ -123,7 +146,9 @@ def correct(r: dict, row: dict | None) -> bool | None:
     exp = row.get("expect") or row.get("기대 행동")
     gold = row.get("gold") or row.get("정답 수치")
     tools = r.get("tools") or []
-    answered = any(t.get("tool") == "query_statistics" and t.get("status") == "answered" for t in tools)
+    answered = any(
+        t.get("tool") == "query_statistics" and t.get("status") == "answered" for t in tools
+    )
     ans = body(r.get("answer") or "")
     if exp in ("답변", "대안 답변"):
         g = gold_nums(gold)
@@ -177,11 +202,15 @@ def main() -> None:
         mark = "".join("O" if o else ("X" if o is not None else "?") for o in oks)
         cells = " | ".join(str(distinct[s]) if distinct[s] > 1 else "·" for s in STAGES)
         group = (rows.get(qid) or {}).get("group", "")
-        lines.append(f"| {qid} | {group} | {len(runs)} | {mark} | {cells} | {KO.get(first, first)} |")
+        lines.append(
+            f"| {qid} | {group} | {len(runs)} | {mark} | {cells} | {KO.get(first, first)} |"
+        )
 
     n = len(by_q)
-    print(f"# 답 흔들림 실험 E1 — {n}문항, 실행 {sum(len(v) for v in by_q.values())}번"
-          + (f", 오류 {sum(errors.values())}번" if errors else ""))
+    print(
+        f"# 답 흔들림 실험 E1 — {n}문항, 실행 {sum(len(v) for v in by_q.values())}번"
+        + (f", 오류 {sum(errors.values())}번" if errors else "")
+    )
     print()
     print("## 문항 묶음")
     for k, v in kinds.most_common():

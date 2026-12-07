@@ -5,8 +5,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.services import search
-from app.services import slots as slot_parser
+from app.services.retrieval import search
+from app.services.retrieval import slots as slot_parser
 from scripts.check_embedding import PROBES
 
 RESULTS = Path(__file__).resolve().parent.parent / "eval" / "results"

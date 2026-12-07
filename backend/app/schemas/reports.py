@@ -4,7 +4,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.schemas.ask import ChartViewName
-from app.services.reports import MAX_ITEMS, PURPOSE_MAX, TITLE_MAX
+from app.services.reporting.reports import MAX_ITEMS, PURPOSE_MAX, TITLE_MAX
 
 
 class ReportItemRead(BaseModel):

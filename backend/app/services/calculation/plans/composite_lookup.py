@@ -1,0 +1,250 @@
+from __future__ import annotations
+
+from typing import Any
+
+from app.services.calculation import composite
+from app.services.calculation.plan_exec import PlanError, Table
+
+
+class Getter:
+    def __init__(self, question: str, parsed: dict, found: dict, targets: list[dict], trace: dict):
+        self.question, self.parsed, self.found, self.targets = question, parsed, found, targets
+        self.trace = trace
+        self.latest: dict[int, int] = {}
+        self.sources: list[dict] = []
+        self.calls = 0
+        self.need_nation = False
+        self.pinned: list[str] = []
+        self.districts = False
+        self.time_notes: list[str] = []
+
+    def _name(self, ind: int) -> str:
+        """표 · 답에 쓰는 지표 이름.
+
+        꾸러미에 지표 이름(span)이 없으면 질문 전체가 이름이 되므로 (지표 하나짜리 꾸러미) 질문
+        이해의 지표 이름을 쓴다.
+        """
+        t = self.targets[ind]
+        if t.get("span"):
+            return str(t["span"])
+        if len(self.targets) == 1 and self.parsed.get("indicator"):
+            return str(self.parsed["indicator"])
+        return _span(t)
+
+    def _level(self, regions: Any = None) -> str:
+        """가져올 지역 단위를 정한다.
+
+        질문 전체가 시군구를 말해도, 앞 단계가 남긴 지역이 모두 시도면 시도 단위로 가져온다.
+        """
+        if isinstance(regions, list) and regions and all(composite._is_sido(r) for r in regions):
+            return "시도"
+        if self.districts and regions == "all":
+            return "시군구"
+        if self.parsed.get("level"):
+            return self.parsed["level"]
+        if "시군구" in self.question or self.parsed.get("sido"):
+            return "시군구"
+        return "시도"
+
+    async def _rank(
+        self, ind: int, year: int | None, sex: str | None = None, level: str | None = None
+    ) -> dict:
+        from app.services.calculation import multi_indicator
+
+        target = self.targets[ind]
+        p = {
+            **self.parsed,
+            "regions": [],
+            "top": None,
+            "target": None,
+            "year": year,
+            "start_year": None,
+            "end_year": None,
+            "level": level or self._level(),
+            "ascending": False,
+            "rank_by": None,
+            "change_from": None,
+            "region_mean": False,
+            "asked": {**(self.parsed.get("asked") or {}), "latest": year is None},
+        }
+        if sex:
+            p["sex"], p["split_sex"] = sex, False
+        base = composite.YEARS_IN_TEXT.sub("", target.get("question") or self.question).strip()
+        span = _span(target)
+        if composite.RATIO_WORD.search(span) and not composite.RATIO_WORD.search(base):
+            base = f"{base} 비율"
+        asked = base or self.question
+        if year is not None:
+            asked = f"{year}년 {base}"
+        target = {
+            **target,
+            "question": asked,
+            "conditions": {
+                **{k: v for k, v in (target.get("conditions") or {}).items() if k != "year_end"},
+                "year": year,
+                **({"sex": sex} if sex else {}),
+            },
+            "unsaid_age": not multi_indicator.says_age(span),
+        }
+        self.calls += 1
+        res, sub = await multi_indicator._one(asked, p, self.found, target, "rank")
+        self.trace.setdefault("dynamic", []).extend(sub.get("dynamic") or [])
+        if not multi_indicator._ok(res) or not (res["result"].get("ranking")):
+            why = (res or {}).get("reason") or ((res or {}).get("result") or {}).get("reason") or ""
+            raise PlanError(
+                (res or {}).get("status") or "missing_data", None, f"{_span(target)}: {why}"
+            )
+        r = res["result"]
+        self.sources.append({k: r.get(k) for k in ("source", "basis", "tbl_id", "url") if r.get(k)})
+        self._keep_time_notes(r)
+        return r
+
+    def _keep_time_notes(self, r: dict) -> None:
+        """실제로 쓴 자료의 시점 안내를 복합 답에 옮긴다."""
+        from app.services.presentation import result_description
+
+        for n in r.get("notes") or []:
+            n = str(n)
+            if any(k in n for k in result_description.DATA_TIME_NOTE) and n not in self.time_notes:
+                self.time_notes.append(n)
+
+    async def _values(self, ind: int, years: list[str], sex: str | None, name: str) -> Table:
+        """질문이 정한 지역만 값으로 가져온다 (시군구 하나를 시도 순위에서 찾지 않게)."""
+        from app.services.calculation import multi_indicator
+
+        target = self.targets[ind]
+        rows: dict[str, dict[str, float | None]] = {}
+        unit = None
+        cells: dict[str, str] | None = None
+        for expr in years:
+            year = await self._year(ind, expr) if expr != "latest" else None
+            for region in self.pinned:
+                p = {
+                    **self.parsed,
+                    "regions": [region],
+                    "top": None,
+                    "target": None,
+                    "year": year,
+                    "start_year": None,
+                    "end_year": None,
+                    "rank_by": None,
+                    "change_from": None,
+                    "region_mean": False,
+                    "asked": {**(self.parsed.get("asked") or {}), "latest": year is None},
+                    **({"sex": sex, "split_sex": False} if sex else {}),
+                }
+                self.calls += 1
+                res, sub = await multi_indicator._one(_span(target), p, self.found, target, "value")
+                self.trace.setdefault("dynamic", []).extend(sub.get("dynamic") or [])
+                r = (res or {}).get("result") or {}
+                if not multi_indicator._ok(res) or not isinstance(r.get("value"), (int, float)):
+                    why = (res or {}).get("reason") or r.get("reason") or ""
+                    raise PlanError("missing_data", None, f"{_span(target)} {region}: {why}")
+                src = {k: r.get(k) for k in ("source", "basis", "tbl_id", "url") if r.get(k)}
+                self.sources.append(src)
+                self._keep_time_notes(r)
+                unit = unit or r.get("unit")
+                period = str(r.get("year") or expr)
+                rows.setdefault(str(r.get("region") or region), {})[period] = r["value"]
+                cells = cells or _cells_used(sub)
+        table = Table(rows, indicator=name, unit=unit, label=name)
+        if cells:
+            table.meta["cells"] = cells
+        return table
+
+    async def _nation(self, ind: int, year: Any, sex: str | None = None) -> float | None:
+        """'전국보다 높은 시도' 걸러내기의 기준값 (같은 지표 · 연도의 전국 값).
+
+        사전 순위 답에는 전국 값이 없어 따로 가져온다.
+        """
+        from app.services.calculation import multi_indicator
+
+        target = self.targets[ind]
+        p = {
+            **self.parsed,
+            "regions": ["전국"],
+            "year": int(year) if str(year).isdigit() else None,
+            "start_year": None,
+            "end_year": None,
+            "top": None,
+            "target": None,
+            "rank_by": None,
+            "change_from": None,
+            "region_mean": False,
+            "asked": {**(self.parsed.get("asked") or {}), "latest": not str(year).isdigit()},
+            **({"sex": sex, "split_sex": False} if sex else {}),
+        }
+        asked = f"{year}년 전국 {_span(target)}" if str(year).isdigit() else f"전국 {_span(target)}"
+        target = {**target, "question": asked, "conditions": {"year": p["year"]}}
+        self.calls += 1
+        res, _ = await multi_indicator._one(asked, p, self.found, target, "value")
+        r = ((res or {}).get("result") or {}) if multi_indicator._ok(res) else {}
+        if r.get("changed_condition") or (
+            p["year"] is not None and r.get("year") not in (None, p["year"])
+        ):
+            return None
+        value = r.get("value")
+        return value if isinstance(value, (int, float)) else None
+
+    async def _year(self, ind: int, expr: str) -> int | None:
+        if expr == "latest":
+            return None
+        if expr.startswith("latest-"):
+            if ind not in self.latest:
+                r = await self._rank(ind, None)
+                self.latest[ind] = int(r["year"])
+            return self.latest[ind] - int(expr.split("-", 1)[1])
+        return int(expr)
+
+    async def __call__(
+        self, ind: int, regions: Any, years: list[str], sex: str | None = None
+    ) -> Table:
+        rows: dict[str, dict[str, float | None]] = {}
+        no_data: list[str] = []
+        unit, name = None, self._name(ind)
+        if sex in ("남", "여"):
+            name = f"{name} ({sex})"
+        if self.pinned and regions == self.pinned:
+            return await self._values(ind, years, sex, name)
+        level = self._level(regions)
+        for expr in years:
+            year = await self._year(ind, expr)
+            r = await self._rank(ind, year, sex, level)
+            period = str(r.get("year") or expr)
+            if year is None and str(r.get("year", "")).isdigit():
+                self.latest[ind] = int(r["year"])
+            unit = unit or r.get("unit")
+            for x in r.get("ranking") or []:
+                rows.setdefault(x["region"], {})[period] = x.get("value")
+            no_data += [x for x in r.get("missing_regions") or [] if x not in no_data]
+            nation = r.get("national")
+            if nation is None and self.need_nation:
+                nation = await self._nation(ind, r.get("year"), sex)
+            if nation is not None:
+                rows.setdefault(composite.NATION, {})[period] = nation
+        if isinstance(regions, list):
+            rows = {k: v for k, v in rows.items() if k in regions}
+        t = Table(rows, indicator=name, unit=unit, label=name)
+        if absent := [x for x in no_data if x not in rows]:
+            t.meta["no_data"] = absent
+        return t
+
+
+def _span(target: dict) -> str:
+    return target.get("span") or target.get("question") or "그 지표"
+
+
+def _cells_used(sub: dict) -> dict[str, str] | None:
+    """표 칸으로 값을 낸 계산 단계의 표 · 칸 ('성별 계').
+
+    사전 지표로 답했으면 None.
+    """
+    step = next(
+        (
+            s
+            for s in reversed(sub.get("dynamic") or [])
+            if s.get("status") == "ok" and s.get("cells") and s.get("tbl_id")
+        ),
+        None,
+    )
+    return {"tbl_id": step["tbl_id"], "cells": step["cells"]} if step else None

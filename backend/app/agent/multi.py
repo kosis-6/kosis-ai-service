@@ -10,9 +10,10 @@ from langgraph.types import Send
 
 from app.agent import graph as base
 from app.agent import plan as planner
-from app.services import asked, search
-from app.services import slots as slot_parser
-from app.services.hcx_client import HcxError
+from app.services.llm.hcx_client import HcxError
+from app.services.qa import asked
+from app.services.retrieval import search
+from app.services.retrieval import slots as slot_parser
 
 logger = logging.getLogger(__name__)
 
@@ -52,12 +53,13 @@ def empty_plan(error: str) -> dict[str, Any]:
 
 async def plan(s: State) -> dict[str, Any]:
     """계획: 질문을 지표로 나누고 공통 조건·지표별 조건·결합 방식을 정한다 (HCX-007 1회).
-    계획이 미리 들어와 있으면(재계획, agent/replan.py) LLM 을 부르지 않고 그대로 쓴다"""
+
+    계획이 미리 들어와 있으면 LLM 호출 없이 사용한다.
+    """
     if s.get("plan"):
         return {"plan": {**s["plan"], "_given": True}}
     start = time.perf_counter()
     try:
-        # 질문 분해(services/asked.py)가 질문 이해와 함께 미리 시작한 계획이 있으면 그것을 쓴다
         p = await asked.raw_plan(s["question"]) or await planner.call(s["question"])
     except HcxError as e:
         p = empty_plan(f"{type(e).__name__}: {e}")
@@ -101,7 +103,7 @@ async def indicator_search(s: dict[str, Any]) -> dict[str, Any]:
         tables = await search.load_tables()
         slots = slot_parser.correct(question, slot_parser.empty_slots(question))
         dense = await search.dense_scores(question)
-        search.ground_conditions(slots)
+        search.ground_target(search.ground_conditions(slots), tables)
         out["candidates"] = brief(search.fold(search.rank(tables, slots, dense)))
     except Exception as e:
         logger.exception("지표별 검색 실패: %s", question)
@@ -120,18 +122,24 @@ def _years(ind: dict[str, Any]) -> tuple[Any, Any]:
     return cond.get("year_from"), cond.get("year_to")
 
 
-# 1위 표가 같은 지표를 하나로 합쳐 한 표에서 계산하는 결합
 MERGE_OPS = ("ratio", "diff", "sum")
 
 
 def merge_same(
     inds: list[dict[str, Any]], combine: dict[str, Any] | None = None
 ) -> tuple[list[dict[str, Any]], list[list[str]]]:
-    """1위 표 묶음이 같은 지표는 하나로 합친다 (같은 통계를 두 번 찾지 않게).
-    combine 의 num · den 두 지표(비율 · 차이의 두 쪽)는 합치지 않는다: 한 표의 칸 둘일 수는 있어도
-    같은 값은 아니다. 합치면 지표가 하나가 되어 질문 전체 검토만 남고, 검토가 '비율을 바로 주는
-    표가 없음'으로 거르면 계산이 시작되지 않는다 ('외국인 아내와 결혼한 사람 중 이혼한 사람의 비율',
-    11/30 세진). 한 표 비율은 multi_indicator.answer 의 joint_candidates 가 따로 본다"""
+    """1위 표 묶음이 같은 지표를 하나로 합친다.
+
+    비율이나 차이의 두 쪽(num, den)은 같은 표의 다른 칸일 수 있어 합치지 않는다. 합치면 지표가
+    하나만 남아 계산이 시작되지 않는다.
+
+    Args:
+        inds: 계획이 나눈 지표 목록.
+        combine: 지표를 결합하는 방법. 결합하지 않으면 None.
+
+    Returns:
+        합친 지표 목록과, 합쳐진 지표 이름의 묶음 목록.
+    """
     combine = combine or {}
     sides = {combine.get("num"), combine.get("den")} - {None, ""}
     kept: list[dict[str, Any]] = []
@@ -160,17 +168,8 @@ async def handoff(s: State, config: RunnableConfig) -> dict[str, Any]:
     inds = sorted(s.get("ind_results") or [], key=lambda x: x.get("order", 0))
     merged: list[list[str]] = []
     if (p.get("combine") or {}).get("op") in MERGE_OPS:
-        # 두 값으로 한 값을 계산하는 질문(비율 · 차이 · 합)만 1위 표가 같은 지표를 합친다 (한 표에서
-        # 함께 계산). 나란히 놓거나 견주는 질문은 지표마다 값이 있어야 한다: 합치면 질문 전체로
-        # 그 표에서 값 하나만 낸다 ('강아지 키우는 집과 고양이 키우는 집 비교' → 개 보유 가구만).
-        # 비율 · 차이의 분자 · 분모 두 쪽은 merge_same 이 합치지 않는다
         inds, merged = merge_same(inds, p.get("combine"))
     is_multi = len(inds) >= 2
-    whole: list[dict[str, Any]] = []
-    if s.get("slots"):
-        tables = await search.load_tables()
-        ranked = search.rank(tables, copy.deepcopy(s["slots"]), s.get("dense"))
-        whole = brief(search.fold(ranked))
     multi = {
         "mode": "multi" if is_multi else "single",
         "n_planned": n_planned,
@@ -187,14 +186,13 @@ async def handoff(s: State, config: RunnableConfig) -> dict[str, Any]:
             "error": p.get("_error"),
             "ms": p.get("_ms"),
             "given": bool(p.get("_given")),
-            # 지표 목록까지 남긴다: 재계획(agent/replan.py)이 처음 계획으로 쓴다
             "indicators": [
                 {k: i.get(k) for k in planner.IND_KEYS if i.get(k) is not None}
                 for i in p.get("indicators") or []
             ],
         },
         "indicators": inds if is_multi else [],
-        "whole": whole,
+        "whole": brief(s.get("ranked_families", [])),
     }
     base.trace_of(config)["multi"] = {
         "mode": multi["mode"],
@@ -248,8 +246,19 @@ async def handle(
     user_id: int | None = None,
     plan: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """dialog.handle과 같은 인자. 새 질문이면 반환값에 multi가 덧붙는다.
-    plan: 미리 세운 계획(재계획). 있으면 계획 LLM 을 건너뛰고 이 계획으로 지표를 찾는다"""
+    """통계표 검색 한 턴을 처리하고, 새 질문이면 결과에 multi를 덧붙인다.
+
+    Args:
+        question: 사용자 질문.
+        session_id: 검색 세션 ID.
+        selections: 되묻기에서 고른 값.
+        trace: 처리 기록을 담을 dict.
+        user_id: 로그인한 사용자 ID.
+        plan: 미리 세운 계획. 있으면 계획 LLM을 부르지 않는다.
+
+    Returns:
+        검색 결과.
+    """
     state: dict[str, Any] = {
         "question": question,
         "session_id": session_id,

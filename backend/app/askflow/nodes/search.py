@@ -25,9 +25,10 @@ from typing import Any
 from app.askflow import embed, prompts
 from app.askflow.llm import chat_json
 from app.askflow.state import AskState
-from app.services import search as core
-from app.services import search_rules, synonyms, vector_search
-from app.services import slots as slot_parser
+from app.services import search_rules
+from app.services.retrieval import search as core
+from app.services.retrieval import slots as slot_parser
+from app.services.retrieval import vector_search
 
 TOP_K = 10
 # S1 (12/05 실험): 기존 순위 상위 10개 뒤에, 임베딩만의 상위 N개 중 빠진 표를 더한다.
@@ -205,17 +206,8 @@ async def search(state: AskState) -> dict[str, Any]:
         dense = [sum(col) / len(scored) for col in zip(*scored, strict=True)]
     degraded = dense is None
 
-    original_load = synonyms.load
-    synonyms.load = lambda *a, **k: {}  # 사전 펼치기 끔 (이 호출 동안만, 같은 루프에서 끝남)
-    core._dict_terms.clear()
-    core._dict_index.clear()
-    try:
-        with search_rules.disabled(RULES_OFF):
-            found = core.find(tables, copy.deepcopy(slots), False, dense, scope_by_llm=True)
-    finally:
-        synonyms.load = original_load
-        core._dict_terms.clear()
-        core._dict_index.clear()
+    with search_rules.disabled((*RULES_OFF, "dictionary", "synonym_expansion")):
+        found = core.find(tables, copy.deepcopy(slots), False, dense, scope_by_llm=True)
 
     candidates = [
         {k: c[k] for k in ("tbl_id", "table_name", "score", "keyword", "dense")}

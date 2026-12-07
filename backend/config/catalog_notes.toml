@@ -1,19 +1,4 @@
-# 통계표 설명서 (카탈로그 보강)
-#
-# 사람이 읽고 고치는 파일. pipeline/catalog.py가 읽어서 PostgreSQL에 넣는다.
-#
-#   [groups.*]      비교 그룹: 같은 그룹끼리만 값을 직접 비교할 수 있다 (답변 불가 사례 3)
-#   [tables.*]      표마다 원래 조사 이름, 기준 시점, 대상, 비교 그룹
-#   [[indicators]]  지표 사전: 질문 속 지표 이름 → 어느 표의 어느 항목인지
-#
-# verified = true  : KOSIS 통계표 주석·통계설명자료로 확인함
-# verified = false : 초안(일반 지식 기반). 확인 후 true로 바꾼다
-# check            : 아직 확인이 필요한 내용
-# series_breaks    : 통계 기준이 바뀐 해. 그 해를 포함하는 추이에 주의사항을 붙인다
-# region_notes     : 특정 지역(코드)에만 해당하는 주의사항. year가 있으면 그 해에만
-
 [bootstrap]
-# 공유 ZIP 바깥의 표다. 카탈로그에서 항목을 검증한 뒤 기존 적재 대기열에 넣는다.
 deferred_tables = [
   "DT_110025_A045_A",
   "DT_1B040A9C",
@@ -23,12 +8,6 @@ deferred_tables = [
   "DT_1JC1502",
   "TX_11025_A001_A",
 ]
-
-# ---------------------------------------------------------------------------
-# 비교 그룹
-#   measure = "stock" : 특정 시점의 인구 수 (저량)
-#   measure = "flow"  : 1년 동안 발생한 건수 (유량)
-# ---------------------------------------------------------------------------
 
 [groups.resident_registration]
 name = "주민등록인구"
@@ -65,14 +44,9 @@ name = "국내인구이동통계"
 measure = "flow"
 description = "1년간 전입신고 기준 이동. 연간 통계는 연말 기준 행정구역으로 집계"
 
-# 그룹이 달라도 직접 비교해도 되는 조합 (같은 신고 자료에서 나온 경우)
 [[compatible_groups]]
 groups = ["vital_statistics", "vital_statistics_multicultural"]
 reason = "다문화 인구동태는 인구동향조사 신고 자료의 일부"
-
-# ---------------------------------------------------------------------------
-# 통계표
-# ---------------------------------------------------------------------------
 
 [tables.DT_1B04006]
 survey = "주민등록인구현황"
@@ -280,36 +254,10 @@ scope = "외국인주민 자녀 (유형·성별)"
 note = "5인 미만은 *로 비공개. 같은 조사(TX_11025_A000_A)의 주석 기준"
 verified = true
 
-# ---------------------------------------------------------------------------
-# 지표 사전
-#   method = "computed" : app/services/indicators.py 함수로 계산 (population 표 사용)
-#   method = "lookup"   : facts 표에서 값을 그대로 꺼낸다 (app/services/lookup.py)
-#   kind   : count(건수·인원) / ratio(%) / value(연령·율 등) / composition(구성비). 없으면 단위로 정함
-#   desc   : 질문 이해 프롬프트에 지표 목록과 함께 보여줄 짧은 설명
-#   national = false : 지역이 없을 때 전국으로 답하지 않고 지역을 묻는다 (예: 순이동은 전국 합이 0)
-#   not_in : 이 표현 안에 든 별칭은 이 지표가 아니다. 질문에 있으면 이 지표로 답하지 않고 표 안내로
-#            (예: 외국인주민 수의 별칭 "외국인 수"는 "등록외국인 수" 안에서는 세지 않는다)
-#
-# sources: 지역 수준마다 쓸 표. 앞에 적은 표부터, 지역 수준·연도가 맞는 표를 고른다
-#   level         : 전국 / 시도 / 시군구 (그 표로 답할 수 있는 가장 작은 지역 수준)
-#   national_only : 지역 분류가 없는 전국 표 (INH_1B8000F_01)
-#   item_id       : 항목 코드. 목록이면 더한다
-#   filters       : 고정할 분류 코드. 값이 목록이면 더한다
-#   den_item_id, den_filters : 있으면 (값 ÷ 분모) × 100 (분모 filters는 없으면 filters와 같음)
-#   by_sex        : 성별마다 바꿀 칸 { "계" = {...}, "남" = {...}, "여" = {...} }. 계가 없으면 남녀를 따로 보여준다
-#   age_dim       : 연령 분류 칸(c2/c3). age_total = 연령 합계 코드, age_min = 표의 최소 연령
-#   parts_dim     : 구성비를 나눌 분류 칸. parts = { 이름 = [코드...] } (없으면 칸의 모든 값),
-#                   parts_total = 분모(합계) 코드, leaf_only = 하위 분류가 있는 묶음 코드는 뺌
-# definition: 그 지표가 무엇인지 한 문장. 이 지표로 답하면 늘 답에 붙인다 (qa._add_definition_note)
-# ---------------------------------------------------------------------------
-
-# ---- 계산 지표 (주민등록인구) -------------------------------------------------
-
 [[indicators]]
 name = "총인구"
 definition = "총인구는 주민등록에 올라 있는 내국인 수입니다"
 aliases = ["인구", "인구수", "전체 인구", "주민등록인구"]
-# 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
 basis_terms = ["인구", "인구수", "전체 인구"]
 basis_note = "인구는 기준이 여럿입니다. 주민등록인구(내국인)로 답했습니다. 외국인을 포함하는 인구총조사 인구(11월 1일 기준)나 장래추계인구(7월 1일 기준)와는 값이 다릅니다"
 unit = "명"
@@ -317,8 +265,6 @@ method = "computed"
 desc = "주민등록인구. 연령 구간(예: 6~11세, 20대) 인구 수도 이 지표"
 sources = [{ table = "DT_1B04006", level = "시군구" }]
 projection = { table = "DT_1BPB002", c3_id = "10" }
-# 같은 이름의 공표값이 다른 조사에 있다: 질문이 그 조사를 말하면 ("인구총조사 기준") 그 표로 답한다
-# 인구총조사는 연령(1세 · 5세) · 성별로 나뉘어 있어 "인구총조사 기준 서울 20대 여자"도 이 표로 답한다
 alt_sources = [
   { survey = "인구총조사", table = "DT_1IN1503", level = "시군구", age_dim = "c2", age_total = "000", by_sex = { "계" = { item_id = "T00" }, "남" = { item_id = "T01" }, "여" = { item_id = "T02" } } },
   { survey = "인구총조사", table = "DT_1IN7001", level = "시군구", years = [1970, 1970], by_sex = { "계" = { item_id = "T200" }, "남" = { item_id = "T210" }, "여" = { item_id = "T220" } } },
@@ -329,8 +275,10 @@ alt_sources = [
 [[indicators]]
 name = "고령인구 비율"
 definition = "고령인구 비율은 전체 인구 중 65세 이상 인구가 차지하는 비율입니다"
-aliases = ["고령화율", "고령 비율", "노인 비율", "노인인구 비율", "65세 이상 비율", "65세 이상 인구 비율", "고령층", "노인층", "고령자 비율"]
-# 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
+aliases = ["고령화율", "고령 비율", "노인 비율", "노인인구 비율", "65세 이상 비율", "65세 이상 인구 비율", "고령층", "노인층", "고령자 비율", "고령화 단계", "고령화 사회", "고령 사회", "초고령 사회"]
+stage_terms = ["고령화 단계", "고령화 사회", "고령 사회", "초고령 사회"]
+stages = [{ at = 7, name = "고령화 사회" }, { at = 14, name = "고령 사회" }, { at = 20, name = "초고령 사회" }]
+stages_rule = "65세 이상 인구 비율이 7% 이상이면 고령화 사회, 14% 이상이면 고령 사회, 20% 이상이면 초고령 사회로 구분합니다"
 basis_terms = ["노인 비율", "고령화율", "고령 비율", "노인인구 비율", "고령자 비율"]
 basis_note = "노인 비율은 65세 이상 인구 ÷ 전체 인구(주민등록인구)로 답했습니다. 0~14세 인구 100명당 65세 이상 인구를 보는 노령화지수와는 다른 지표입니다"
 unit = "%"
@@ -338,7 +286,6 @@ method = "computed"
 note = "주민등록인구로 계산한 값입니다. 인구총조사(외국인 포함) · 장래인구추계(7월 1일)의 고령인구 비율과 다를 수 있습니다"
 sources = [{ table = "DT_1B04006", level = "시군구" }]
 projection = { table = "DT_1BPB002", c3_id = "33" }
-# 같은 이름의 공표값이 다른 조사에 있다: 질문이 그 조사를 말하면 ("인구총조사 기준") 그 표로 답한다
 alt_sources = [
   { survey = "인구총조사", table = "DT_1IN1503", item_id = "T00", den_item_id = "T00", level = "시군구", filters = { c2_id = "104" }, den_filters = { c2_id = "000" }, by_sex = { "계" = { item_id = "T00", den_item_id = "T00" }, "남" = { item_id = "T01", den_item_id = "T01" }, "여" = { item_id = "T02", den_item_id = "T02" } } },
   { survey = "장래인구추계", table = "DT_1BPB002", item_id = "T10", level = "시도", filters = { c1_id = "1", c3_id = "33" } },
@@ -349,20 +296,26 @@ alt_sources = [
 name = "유소년인구 비율"
 definition = "유소년인구 비율은 전체 인구 중 0~14세 인구가 차지하는 비율입니다"
 aliases = ["유소년 비율", "어린이 비율", "0~14세 비율", "0-14세 비율", "유소년층", "어린이 인구 비율", "아이 비율", "아이들 비율", "애들 비율", "아이 비중", "아이들 비중", "어린이 비중"]
-# "노인 대 아이 비율"은 노령화지수 (별칭 '노인 대 아이'와 겹치기만 해서 둘 다 잡히던 것을 막음),
-# "첫째 아이 비율"은 출산순위별 출생 구성 (커버리지 검증 변형셋 P-089에서 찾음)
 not_in = ["노인 대 아이 비율", "노인 대 어린이 비율", "노인 대 아이 비중", "노인 대 어린이 비중", "첫째 아이 비율", "둘째 아이 비율", "셋째 아이 비율", "첫째 아이 비중", "둘째 아이 비중", "셋째 아이 비중"]
 unit = "%"
 method = "computed"
 note = "주민등록인구로 계산한 값입니다. 인구총조사(외국인 포함) · 장래인구추계(7월 1일)의 유소년인구 비율과 다를 수 있습니다"
 sources = [{ table = "DT_1B04006", level = "시군구" }]
 projection = { table = "DT_1BPB002", c3_id = "31" }
-# 같은 이름의 공표값이 다른 조사에 있다: 질문이 그 조사를 말하면 ("인구총조사 기준") 그 표로 답한다
 alt_sources = [
   { survey = "인구총조사", table = "DT_1IN1503", item_id = "T00", den_item_id = "T00", level = "시군구", filters = { c2_id = "102" }, den_filters = { c2_id = "000" }, by_sex = { "계" = { item_id = "T00", den_item_id = "T00" }, "남" = { item_id = "T01", den_item_id = "T01" }, "여" = { item_id = "T02", den_item_id = "T02" } } },
   { survey = "장래인구추계", table = "DT_1BPB002", item_id = "T10", level = "시도", filters = { c1_id = "1", c3_id = "31" } },
   { survey = "장래인구추계", table = "DT_1BPA002", item_id = "T10", level = "전국", national_only = true, filters = { c1_id = "1", c2_id = "31" } },
 ]
+
+[[indicators]]
+name = "연령대 인구 비율"
+definition = "연령대 인구 비율은 전체 인구 중 그 연령대 인구가 차지하는 비율입니다"
+aliases = []
+unit = "%"
+method = "computed"
+note = "주민등록인구로 계산한 값입니다. 인구총조사(외국인 포함)로 계산한 비율과 다를 수 있습니다"
+sources = [{ table = "DT_1B04006", level = "시군구" }]
 
 [[indicators]]
 name = "노령화지수"
@@ -373,7 +326,6 @@ method = "computed"
 note = "주민등록인구로 계산한 값입니다. 인구총조사 노령화지수(외국인 포함)와 다를 수 있습니다"
 sources = [{ table = "DT_1B04006", level = "시군구" }]
 projection = { table = "DT_1BPB002", c3_id = "50" }
-# 같은 이름의 공표값이 다른 조사에 있다: 질문이 그 조사를 말하면 ("인구총조사 기준") 그 표로 답한다
 alt_sources = [
   { survey = "인구총조사", table = "DT_1IN2030", item_id = "T4", level = "시군구", filters = { c1_id = "01" } },
   { survey = "장래인구추계", table = "DT_1BPB002", item_id = "T10", level = "시도", filters = { c1_id = "1", c3_id = "50" } },
@@ -389,7 +341,6 @@ method = "computed"
 note = "주민등록인구로 계산한 값입니다. 인구총조사(외국인 포함) · 장래인구추계(7월 1일)의 생산연령인구 비율과 다를 수 있습니다"
 desc = "15~64세 인구 ÷ 총인구 × 100"
 sources = [{ table = "DT_1B04006", level = "시군구" }]
-# 같은 이름의 공표값이 다른 조사에 있다: 질문이 그 조사를 말하면 ("인구총조사 기준") 그 표로 답한다
 alt_sources = [
   { survey = "인구총조사", table = "DT_1IN1503", item_id = "T00", den_item_id = "T00", level = "시군구", filters = { c2_id = "103" }, den_filters = { c2_id = "000" }, by_sex = { "계" = { item_id = "T00", den_item_id = "T00" }, "남" = { item_id = "T01", den_item_id = "T01" }, "여" = { item_id = "T02", den_item_id = "T02" } } },
   { survey = "장래인구추계", table = "DT_1BPB002", item_id = "T10", level = "시도", filters = { c1_id = "1", c3_id = "32" } },
@@ -405,7 +356,6 @@ method = "computed"
 note = "주민등록인구로 계산한 값입니다. 인구총조사 노년부양비(외국인 포함)와 다를 수 있습니다"
 desc = "65세 이상 ÷ 15~64세 × 100. 일하는 나이 100명이 부양하는 노인 수"
 sources = [{ table = "DT_1B04006", level = "시군구" }]
-# 같은 이름의 공표값이 다른 조사에 있다: 질문이 그 조사를 말하면 ("인구총조사 기준") 그 표로 답한다
 alt_sources = [
   { survey = "인구총조사", table = "DT_1IN2030", item_id = "T3", level = "시군구", filters = { c1_id = "01" } },
   { survey = "장래인구추계", table = "DT_1BPB002", item_id = "T10", level = "시도", filters = { c1_id = "1", c3_id = "42" } },
@@ -431,7 +381,6 @@ method = "computed"
 note = "주민등록인구로 계산한 값입니다. 인구총조사 유소년부양비(외국인 포함)와 다를 수 있습니다"
 desc = "0~14세 ÷ 15~64세 × 100"
 sources = [{ table = "DT_1B04006", level = "시군구" }]
-# 같은 이름의 공표값이 다른 조사에 있다: 질문이 그 조사를 말하면 ("인구총조사 기준") 그 표로 답한다
 alt_sources = [
   { survey = "인구총조사", table = "DT_1IN2030", item_id = "T2", level = "시군구", filters = { c1_id = "01" } },
   { survey = "장래인구추계", table = "DT_1BPB002", item_id = "T10", level = "시도", filters = { c1_id = "1", c3_id = "41" } },
@@ -442,7 +391,6 @@ alt_sources = [
 name = "총부양비"
 definition = "총부양비는 일할 나이(15~64세) 인구 100명당 0~14세와 65세 이상 인구를 합한 수입니다"
 aliases = ["부양비", "총 부양비", "전체 부양비"]
-# 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
 basis_terms = ["부양비"]
 basis_note = "부양비는 총부양비(15~64세 인구 100명당 0~14세와 65세 이상 인구)로 답했습니다. 노인만 보면 노년부양비, 아이만 보면 유소년부양비입니다"
 unit = "생산연령인구 100명당 명"
@@ -450,7 +398,6 @@ method = "computed"
 note = "주민등록인구로 계산한 값입니다. 인구총조사 총부양비(외국인 포함)와 다를 수 있습니다"
 desc = "(0~14세 + 65세 이상) ÷ 15~64세 × 100. 그냥 '부양비'라고 물으면 이것"
 sources = [{ table = "DT_1B04006", level = "시군구" }]
-# 같은 이름의 공표값이 다른 조사에 있다: 질문이 그 조사를 말하면 ("인구총조사 기준") 그 표로 답한다
 alt_sources = [
   { survey = "인구총조사", table = "DT_1IN2030", item_id = "T1", level = "시군구", filters = { c1_id = "01" } },
   { survey = "장래인구추계", table = "DT_1BPB002", item_id = "T10", level = "시도", filters = { c1_id = "1", c3_id = "40" } },
@@ -461,22 +408,37 @@ alt_sources = [
 name = "성비"
 definition = "성비는 여자 100명당 남자 수입니다. 100보다 크면 남자가 더 많습니다"
 aliases = ["남녀 성비", "여자 100명당 남자", "남녀 비율", "남녀비"]
-# 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
 basis_terms = ["성비", "남녀 성비", "남녀 비율", "남녀비"]
 basis_note = "성비는 여자 100명당 남자 수(주민등록인구)로 답했습니다. 태어난 아기의 성비(출생성비)는 따로 공표됩니다"
-# 구성비, 여성 비율 안의 성비는 성비가 아니다 (띄어쓰기를 지우면 여성비율에 성비가 들어 있음). '남녀 비교'도 남녀비가 아니다
 not_in = ["구성비", "여성 비율", "남성 비율", "여성비율", "남성비율", "남녀 비교"]
 unit = "여자 100명당 남자 수"
 method = "computed"
 note = "주민등록인구로 계산한 값입니다. 인구총조사 성비(외국인 포함)와 다를 수 있습니다"
 desc = "남자 ÷ 여자 × 100. 100보다 크면 남자가 더 많음"
 sources = [{ table = "DT_1B04006", level = "시군구" }]
-# 같은 이름의 공표값이 다른 조사에 있다: 질문이 그 조사를 말하면 ("인구총조사 기준") 그 표로 답한다
 alt_sources = [
   { survey = "인구총조사", table = "DT_1IN1503", item_id = "T03", level = "시군구", filters = { c2_id = "000" } },
   { survey = "장래인구추계", table = "DT_1BPB002", item_id = "T10", level = "시도", filters = { c1_id = "1", c3_id = "13" } },
   { survey = "장래인구추계", table = "DT_1BPA002", item_id = "T10", level = "전국", national_only = true, filters = { c1_id = "1", c2_id = "13" } },
 ]
+
+[[indicators]]
+name = "여자 인구 비율"
+definition = "여자 인구 비율은 전체 인구 중 여자가 차지하는 비율입니다"
+unit = "%"
+method = "computed"
+note = "주민등록인구로 계산한 값입니다. 인구총조사(외국인 포함)와 다를 수 있습니다"
+desc = "여자 인구 ÷ 총인구 × 100"
+sources = [{ table = "DT_1B04006", level = "시군구" }]
+
+[[indicators]]
+name = "남자 인구 비율"
+definition = "남자 인구 비율은 전체 인구 중 남자가 차지하는 비율입니다"
+unit = "%"
+method = "computed"
+note = "주민등록인구로 계산한 값입니다. 인구총조사(외국인 포함)와 다를 수 있습니다"
+desc = "남자 인구 ÷ 총인구 × 100"
+sources = [{ table = "DT_1B04006", level = "시군구" }]
 
 [[indicators]]
 name = "중위연령"
@@ -487,7 +449,6 @@ method = "computed"
 desc = "인구를 나이순으로 세웠을 때 가운데 사람의 나이 (주민등록 1세별 인구로 계산)"
 note = "주민등록 1세별 인구로 계산한 값입니다. 인구총조사 중위연령(외국인 포함)과 다를 수 있습니다"
 sources = [{ table = "DT_1B04006", level = "시군구" }]
-# 같은 이름의 공표값이 다른 조사에 있다: 질문이 그 조사를 말하면 ("인구총조사 기준") 그 표로 답한다
 alt_sources = [
   { survey = "인구총조사", table = "DT_1IN2030", item_id = "T5", level = "시군구", filters = { c1_id = "01" } },
   { survey = "장래인구추계", table = "DT_1BPB002", item_id = "T10", level = "시도", filters = { c1_id = "1", c3_id = "60" } },
@@ -503,13 +464,10 @@ method = "computed"
 note = "주민등록 세대 기준입니다. 인구총조사의 평균 가구원 수와는 기준이 다릅니다"
 desc = "주민등록 총인구 ÷ 주민등록 세대수 (한 세대에 평균 몇 명)"
 sources = [{ table = "DT_1B04006", level = "시군구" }, { table = "DT_1B040B3", level = "시군구" }]
-# 같은 이름의 공표값이 다른 조사에 있다: 질문이 그 조사를 말하면 ("인구총조사 기준") 그 표로 답한다
 alt_sources = [
   { survey = "인구총조사", table = "DT_1JC1511", item_id = "T300", level = "시군구", label = "평균 가구원 수", filters = { c2_id = "000" } },
 ]
 
-# 면적은 pipeline/load_area.py가 지적통계(DT_MLTM_2300)를 mart.area에 넣는다 (KOSIS 공식 인구밀도
-# DT_1B08024는 인구총조사 기준·시도만이라, 주민등록인구로 시군구까지 같은 기준으로 계산한다)
 [[indicators]]
 name = "인구밀도"
 definition = "인구밀도는 1㎢(가로세로 1km 넓이)마다 평균 몇 명이 사는지를 나타냅니다"
@@ -521,7 +479,6 @@ method = "computed"
 note = "주민등록인구 ÷ 지적통계 면적으로 계산한 값입니다. 인구총조사 인구밀도(외국인 포함, 시도만 공표)와 다를 수 있습니다"
 desc = "주민등록인구 ÷ 행정구역 면적(㎢). 1㎢에 사는 사람 수. '빽빽한', '밀집한' 지역 질문도 이 지표"
 sources = [{ table = "DT_1B04006", level = "시군구" }]
-# 같은 이름의 공표값이 다른 조사에 있다: 질문이 그 조사를 말하면 ("인구총조사 기준") 그 표로 답한다
 alt_sources = [
   { survey = "인구총조사", table = "DT_1B08024", item_id = "T7", level = "시도" },
 ]
@@ -547,7 +504,6 @@ kind = "count"
 method = "lookup"
 desc = "인구총조사(등록센서스)의 1인 가구 수 (일반가구 중 가구원이 1명인 가구)"
 note = "인구총조사(등록센서스) 일반가구 기준(각 연도 11월 1일)입니다. 집단가구 · 외국인가구는 들어가지 않습니다"
-# 가구원수별 가구 표 (전국 · 시도 · 시군구 · 읍면동, 2015~). 항목 T0 일반가구 계, T1 1인 가구
 sources = [
   { table = "DT_1JC1502", item_id = "T1", level = "시군구" },
   { table = "DT_1PR2002", item_id = "T10", level = "시군구", age_dim = "c3", age_total = "000", by_sex = { "계" = { filters = { c2_id = "0" } }, "남" = { filters = { c2_id = "1" } }, "여" = { filters = { c2_id = "2" } } } },
@@ -562,10 +518,7 @@ unit = "%"
 method = "lookup"
 desc = "1인 가구 ÷ 일반가구 × 100 (인구총조사 등록센서스)"
 note = "1인 가구 수 ÷ 일반가구 수 × 100 입니다. 인구총조사(등록센서스) 일반가구 기준(각 연도 11월 1일)"
-# num_label · den_label · operand_unit: 답에 보여 줄 "계산: 1인 가구 N가구 ÷ 일반가구 M가구 × 100" 줄
 sources = [{ table = "DT_1JC1502", item_id = "T1", den_item_id = "T0", level = "시군구", num_label = "1인 가구", den_label = "일반가구", operand_unit = "가구" }]
-
-# ---- 출생·사망 ----------------------------------------------------------------
 
 [[indicators]]
 name = "출생아 수"
@@ -578,11 +531,9 @@ sources = [
   { table = "DT_1B81A23", item_id = "T1", level = "시군구" },
   { table = "INH_1B8000F_01", item_id = "T1", level = "전국", national_only = true, filters = { c1_id = "11" } },
   { table = "DT_1B81A03", level = "시군구", filters = { c2_id = "00" }, by_sex = { "계" = { item_id = "T1" }, "남" = { item_id = "T2" }, "여" = { item_id = "T3" } } },
-  # 1997~1999년 시군구: 같은 인구동향조사의 시군구 출생 표 (A23 · A03은 2000년부터)
   { table = "DT_1B81A01", level = "시군구", years = [1997, 1999], by_sex = { "계" = { item_id = "T1" }, "남" = { item_id = "T2" }, "여" = { item_id = "T3" } } },
 ]
 monthly_sources = [{ table = "DT_1B8000G", item_id = "T1", level = "시도", filters = { c2_id = "10" } }]
-# 실적이 없는 미래 해에만 쓰는 장래추계 (qa._period_tail). 출생아수 칸(천명 단위), 중위 추계
 projection_sources = [
   { table = "DT_1BPA004", item_id = "T10", level = "전국", national_only = true, filters = { c1_id = "1", c2_id = "20" }, scale = 1000, rounded = "천 명", scenario = "중위 추계", basis = "장래인구추계 (2022년 기준)" },
   { table = "DT_1BPB004", item_id = "T10", level = "시도", filters = { c1_id = "1", c3_id = "20" }, scale = 1000, rounded = "천 명", scenario = "중위 추계", basis = "장래인구추계 시도편 (2022년 기준)" },
@@ -644,13 +595,9 @@ sources = [{ table = "DT_1B81A16", item_id = "T3", level = "시도" }]
 [[indicators]]
 name = "합계출산율"
 definition = "합계출산율은 여자 한 명이 가임기간(15~49세) 동안 낳을 것으로 예상되는 평균 아이 수입니다"
-# 합계출산율: 1인당 · 평생 뜻이 있을 때만 별칭으로 ("서울에서 아기 몇 명 낳았어?"는 출생아 수).
-# 별칭에 없는 표현("애 몇 명씩 낳아?", "여자 1명이 평생 낳는 아이 수")은 qa.BIRTHS_PER_WOMAN 규칙이 받는다
 aliases = ["출산율", "TFR", "합계출생율", "합계출생률", "합계 출산율", "평생 애 몇 명", "평생 아이 몇 명", "평생 아기 몇 명", "한 명이 애 몇 명", "한 명이 아이 몇 명", "한 명당 애 몇 명", "한 명당 아이 몇 명", "한 명이 애 몇 명 낳았", "한 명이 아이 몇 명 낳았", "평생 애 몇 명 낳았", "평생 아이 몇 명 낳았"]
-# 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
 basis_terms = ["출산율"]
 basis_note = "출산율은 합계출산율(여자 한 명이 15~49세에 낳을 것으로 예상되는 평균 출생아 수)로 답했습니다. 인구 1,000명당 출생아 수는 조출생률입니다"
-# 혼인 상태로 고른 여성의 평균 출생아 수(인구총조사)는 모든 여성 기준의 합계출산율이 아니다
 not_in = ["기혼 여성", "기혼여성", "결혼한 여성", "결혼한 여자", "유배우 여성", "유배우 부인"]
 unit = "가임여성 1명당 명"
 kind = "value"
@@ -673,9 +620,7 @@ method = "lookup"
 note = "연간 출생아 수 ÷ 연앙인구 × 1000"
 sources = [
   { table = "DT_1B8000H", item_id = "T11", level = "시도" },
-  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
   { table = "DT_1B8000I", item_id = "T11", level = "시군구" },
-  # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "21" } },
 ]
 
@@ -687,14 +632,10 @@ unit = "명"
 method = "lookup"
 sources = [
   { table = "DT_1B8000H", item_id = "T20", level = "시도" },
-  # 시군구: 같은 인구동향조사의 시군구 표 (항목 T20 사망건수). 11/27 PR 리뷰 '경기도 시군별 출생아 수와
-  # 사망자 수'에서 사망자 수만 시도까지라 빠졌다
   { table = "DT_1B8000I", item_id = "T20", level = "시군구" },
-  # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "12" } },
 ]
 annual_age_table = "DT_1B80A18"
-# 달 묶음 합("1~3월 사망자")에 쓰는 월별 표 (prd_se = M 행, lookup.month_sum). 연간 답에는 쓰지 않는다
 monthly_sources = [
   { table = "DT_1B8000G", item_id = "T1", level = "시도", filters = { c2_id = "15" } },
   { table = "DT_1B82A01", item_id = "T1", level = "시군구", by_sex = { "계" = { filters = { c2_id = "0" } }, "남" = { filters = { c2_id = "1" } }, "여" = { filters = { c2_id = "2" } } } },
@@ -704,7 +645,7 @@ monthly_sources = [
 name = "조사망률"
 definition = "조사망률은 인구 1,000명당 그해 사망자 수입니다"
 aliases = ["사망률"]
-# 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
+not_in = ["영아 사망률", "영유아 사망률", "신생아 사망률", "모성 사망률", "연령표준화 사망률", "표준화 사망률"]
 basis_terms = ["사망률"]
 basis_note = "사망률은 조사망률(인구 1,000명당 사망자 수)로 답했습니다. 연령 구조 차이를 없앤 연령표준화 사망률이나 영아사망률과는 다릅니다"
 unit = "인구 1000명당 명"
@@ -714,9 +655,7 @@ method = "lookup"
 note = "연간 사망자 수 ÷ 연앙인구 × 1000"
 sources = [
   { table = "DT_1B8000H", item_id = "T22", level = "시도" },
-  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
   { table = "DT_1B8000I", item_id = "T22", level = "시군구" },
-  # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "22" } },
 ]
 
@@ -729,7 +668,6 @@ kind = "value"
 diff_unit = "명"
 method = "lookup"
 note = "그 연령대 여자의 출생아 수 ÷ 그 연령대 여자 연앙인구 × 1,000. 연령 구간(5세)마다 값이 있다"
-# 연령이 항목 칸('모의 연령별출산율:15-19세' · '20-24세' …)이다: 물은 연령 구간의 칸 하나로 답한다
 sources = [
   { table = "DT_1B81A21", item_id = ["T2", "T3", "T4", "T5", "T6", "T7", "T8"], level = "시도", age_dim = "item", age_min = 15, age_single = true },
 ]
@@ -757,13 +695,9 @@ method = "lookup"
 desc = "출생아 수 − 사망자 수 (음수면 사망자가 더 많음)"
 sources = [
   { table = "DT_1B8000H", item_id = "T30", level = "시도" },
-  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
   { table = "DT_1B8000I", item_id = "T30", level = "시군구" },
-  # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "14" } },
 ]
-
-# ---- 혼인·이혼 ----------------------------------------------------------------
 
 [[indicators]]
 name = "혼인 건수"
@@ -773,9 +707,7 @@ unit = "건"
 method = "lookup"
 sources = [
   { table = "DT_1B8000H", item_id = "T40", level = "시도" },
-  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
   { table = "DT_1B8000I", item_id = "T40", level = "시군구" },
-  # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "41" } },
 ]
 monthly_sources = [{ table = "DT_1B8000G", item_id = "T1", level = "시도", filters = { c2_id = "20" } }]
@@ -784,7 +716,6 @@ monthly_sources = [{ table = "DT_1B8000G", item_id = "T1", level = "시도", fil
 name = "조혼인율"
 definition = "조혼인율은 인구 1,000명당 그해 혼인 건수입니다"
 aliases = ["혼인율", "결혼율", "조혼인률", "혼인률"]
-# 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
 basis_terms = ["혼인율", "결혼율", "혼인률"]
 basis_note = "혼인율은 조혼인율(인구 1,000명당 혼인 건수)로 답했습니다. 15세 이상 남자·여자 인구 1,000명당으로 따로 보는 일반혼인율도 있습니다"
 unit = "인구 1000명당 건"
@@ -794,9 +725,7 @@ method = "lookup"
 note = "연간 혼인 건수 ÷ 연앙인구 × 1000"
 sources = [
   { table = "DT_1B8000H", item_id = "T41", level = "시도" },
-  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
   { table = "DT_1B8000I", item_id = "T41", level = "시군구" },
-  # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "42" } },
 ]
 
@@ -819,9 +748,7 @@ unit = "건"
 method = "lookup"
 sources = [
   { table = "DT_1B8000H", item_id = "T50", level = "시도" },
-  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
   { table = "DT_1B8000I", item_id = "T50", level = "시군구" },
-  # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "51" } },
 ]
 monthly_sources = [{ table = "DT_1B8000G", item_id = "T1", level = "시도", filters = { c2_id = "30" } }]
@@ -830,7 +757,6 @@ monthly_sources = [{ table = "DT_1B8000G", item_id = "T1", level = "시도", fil
 name = "조이혼율"
 definition = "조이혼율은 인구 1,000명당 그해 이혼 건수입니다"
 aliases = ["이혼율", "조이혼률"]
-# 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
 basis_terms = ["이혼율"]
 basis_note = "이혼율은 조이혼율(인구 1,000명당 이혼 건수)로 답했습니다. 배우자가 있는 인구 1,000명당으로 보는 유배우 이혼율이나 같은 해 혼인 건수 대비 이혼 건수와는 다릅니다"
 unit = "인구 1000명당 건"
@@ -840,9 +766,7 @@ method = "lookup"
 note = "연간 이혼 건수 ÷ 연앙인구 × 1000"
 sources = [
   { table = "DT_1B8000H", item_id = "T51", level = "시도" },
-  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
   { table = "DT_1B8000I", item_id = "T51", level = "시군구" },
-  # 1970~1989년: 전국 장기 표 (같은 인구동향조사, 1990년 이후 값은 시도 표의 전국과 같다)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "52" } },
 ]
 
@@ -858,9 +782,7 @@ desc = "같은 해 이혼 건수 ÷ 혼인 건수 × 100. '결혼한 부부 중 
 note = "같은 해의 이혼 건수를 혼인 건수로 나눈 값입니다. 이혼한 부부는 대부분 그 전 해들에 결혼했으므로 '결혼한 부부 중 이혼한 비율'(이혼율)이 아닙니다. 인구 대비 이혼은 조이혼율을 봅니다"
 sources = [
   { table = "DT_1B8000H", item_id = "T50", den_item_id = "T40", level = "시도" },
-  # 시군구: 같은 인구동향조사의 시군구 표 (항목 코드가 시도 표와 같다)
   { table = "DT_1B8000I", item_id = "T50", den_item_id = "T40", level = "시군구" },
-  # 1970~1989년: 전국 장기 표 (이혼 51 ÷ 혼인 41)
   { table = "DT_1B8000F", item_id = "T1", level = "전국", national_only = true, years = [1970, 1989], filters = { c1_id = "51" }, den_item_id = "T1", den_filters = { c1_id = "41" } },
 ]
 
@@ -886,9 +808,6 @@ desc = "내국인 18세 이상 인구 중 미혼 비율. 성별·연령(5세 단
 note = "18세 이상 내국인 기준 (표에 18세 미만이 없음)"
 sources = [
   { table = "DT_1MR2060", level = "시군구", age_dim = "c2", age_total = "000", age_min = 18, by_sex = { "계" = { item_id = "T2", den_item_id = "T1" }, "남" = { item_id = "T6", den_item_id = "T5" }, "여" = { item_id = "T10", den_item_id = "T9" } } },
-  # 과거 연도: 인구총조사 표가 조사 연도(5년마다)마다 따로 있다. 질문이 그 연도를 물을 때만 받는다 (years)
-  # 15세 이상 표라 지표 정의(18세 이상)에 맞춰 18·19세 + 20세 이상 5세 묶음만 더한다 (연령미상 제외)
-  # 표마다 코드가 다르다: 1970~1995 항목=성별·c3=혼인상태 / 2000 c2=성별·c4=혼인상태 / 2005~2020 항목=성별×혼인상태
   { table = "DT_1IN7003", level = "전국", national_only = true, years = [1970, 1970], age_dim = "c2", age_total = "000", age_min = 15, age_default = ["1004", "1005", "120", "130", "150", "160", "180", "190", "210", "230", "260", "280", "310", "330", "360", "370"], filters = { c1_id = "00", c3_id = "1" }, den_filters = { c1_id = "00", c3_id = "0" }, note = "인구총조사(전수, 전국) 기준. 2022년부터의 등록센서스와 조사 방법이 달라 비교에 주의", by_sex = { "계" = { item_id = "T1", den_item_id = "T1" }, "남" = { item_id = "T2", den_item_id = "T2" }, "여" = { item_id = "T3", den_item_id = "T3" } } },
   { table = "DT_1IN7503", level = "전국", national_only = true, years = [1975, 1975], age_dim = "c2", age_total = "000", age_min = 15, age_default = ["1004", "1005", "120", "130", "150", "160", "180", "190", "210", "230", "260", "280", "310", "330", "360", "370"], filters = { c1_id = "00", c3_id = "1" }, den_filters = { c1_id = "00", c3_id = "0" }, note = "인구총조사(전수, 전국) 기준. 2022년부터의 등록센서스와 조사 방법이 달라 비교에 주의", by_sex = { "계" = { item_id = "T1", den_item_id = "T1" }, "남" = { item_id = "T2", den_item_id = "T2" }, "여" = { item_id = "T3", den_item_id = "T3" } } },
   { table = "DT_1IN8003", level = "전국", national_only = true, years = [1980, 1980], age_dim = "c2", age_total = "000", age_min = 15, age_default = ["1004", "1005", "120", "130", "150", "160", "180", "190", "210", "230", "260", "280", "310", "330", "360", "370"], filters = { c1_id = "00", c3_id = "1" }, den_filters = { c1_id = "00", c3_id = "0" }, note = "인구총조사(전수, 전국) 기준. 2022년부터의 등록센서스와 조사 방법이 달라 비교에 주의", by_sex = { "계" = { item_id = "T1", den_item_id = "T1" }, "남" = { item_id = "T2", den_item_id = "T2" }, "여" = { item_id = "T3", den_item_id = "T3" } } },
@@ -913,9 +832,6 @@ desc = "내국인 18세 이상 인구 중 배우자가 있는 사람의 비율. 
 note = "18세 이상 내국인 기준 (표에 18세 미만이 없음)"
 sources = [
   { table = "DT_1MR2060", level = "시군구", age_dim = "c2", age_total = "000", age_min = 18, by_sex = { "계" = { item_id = "T3", den_item_id = "T1" }, "남" = { item_id = "T7", den_item_id = "T5" }, "여" = { item_id = "T11", den_item_id = "T9" } } },
-  # 과거 연도: 인구총조사 표가 조사 연도(5년마다)마다 따로 있다. 질문이 그 연도를 물을 때만 받는다 (years)
-  # 15세 이상 표라 지표 정의(18세 이상)에 맞춰 18·19세 + 20세 이상 5세 묶음만 더한다 (연령미상 제외)
-  # 표마다 코드가 다르다: 1970~1995 항목=성별·c3=혼인상태 / 2000 c2=성별·c4=혼인상태 / 2005~2020 항목=성별×혼인상태
   { table = "DT_1IN7003", level = "전국", national_only = true, years = [1970, 1970], age_dim = "c2", age_total = "000", age_min = 15, age_default = ["1004", "1005", "120", "130", "150", "160", "180", "190", "210", "230", "260", "280", "310", "330", "360", "370"], filters = { c1_id = "00", c3_id = "3" }, den_filters = { c1_id = "00", c3_id = "0" }, note = "인구총조사(전수, 전국) 기준. 2022년부터의 등록센서스와 조사 방법이 달라 비교에 주의", by_sex = { "계" = { item_id = "T1", den_item_id = "T1" }, "남" = { item_id = "T2", den_item_id = "T2" }, "여" = { item_id = "T3", den_item_id = "T3" } } },
   { table = "DT_1IN7503", level = "전국", national_only = true, years = [1975, 1975], age_dim = "c2", age_total = "000", age_min = 15, age_default = ["1004", "1005", "120", "130", "150", "160", "180", "190", "210", "230", "260", "280", "310", "330", "360", "370"], filters = { c1_id = "00", c3_id = "3" }, den_filters = { c1_id = "00", c3_id = "0" }, note = "인구총조사(전수, 전국) 기준. 2022년부터의 등록센서스와 조사 방법이 달라 비교에 주의", by_sex = { "계" = { item_id = "T1", den_item_id = "T1" }, "남" = { item_id = "T2", den_item_id = "T2" }, "여" = { item_id = "T3", den_item_id = "T3" } } },
   { table = "DT_1IN8003", level = "전국", national_only = true, years = [1980, 1980], age_dim = "c2", age_total = "000", age_min = 15, age_default = ["1004", "1005", "120", "130", "150", "160", "180", "190", "210", "230", "260", "280", "310", "330", "360", "370"], filters = { c1_id = "00", c3_id = "3" }, den_filters = { c1_id = "00", c3_id = "0" }, note = "인구총조사(전수, 전국) 기준. 2022년부터의 등록센서스와 조사 방법이 달라 비교에 주의", by_sex = { "계" = { item_id = "T1", den_item_id = "T1" }, "남" = { item_id = "T2", den_item_id = "T2" }, "여" = { item_id = "T3", den_item_id = "T3" } } },
@@ -939,9 +855,6 @@ method = "lookup"
 note = "18세 이상 내국인 기준"
 sources = [
   { table = "DT_1MR2060", level = "시군구", age_dim = "c2", age_total = "000", age_min = 18, by_sex = { "계" = { item_id = "T2" }, "남" = { item_id = "T6" }, "여" = { item_id = "T10" } } },
-  # 과거 연도: 인구총조사 표가 조사 연도(5년마다)마다 따로 있다. 질문이 그 연도를 물을 때만 받는다 (years)
-  # 15세 이상 표라 지표 정의(18세 이상)에 맞춰 18·19세 + 20세 이상 5세 묶음만 더한다 (연령미상 제외)
-  # 표마다 코드가 다르다: 1970~1995 항목=성별·c3=혼인상태 / 2000 c2=성별·c4=혼인상태 / 2005~2020 항목=성별×혼인상태
   { table = "DT_1IN7003", level = "전국", national_only = true, years = [1970, 1970], age_dim = "c2", age_total = "000", age_min = 15, age_default = ["1004", "1005", "120", "130", "150", "160", "180", "190", "210", "230", "260", "280", "310", "330", "360", "370"], filters = { c1_id = "00", c3_id = "1" }, note = "인구총조사(전수, 전국) 기준. 2022년부터의 등록센서스와 조사 방법이 달라 비교에 주의", by_sex = { "계" = { item_id = "T1" }, "남" = { item_id = "T2" }, "여" = { item_id = "T3" } } },
   { table = "DT_1IN7503", level = "전국", national_only = true, years = [1975, 1975], age_dim = "c2", age_total = "000", age_min = 15, age_default = ["1004", "1005", "120", "130", "150", "160", "180", "190", "210", "230", "260", "280", "310", "330", "360", "370"], filters = { c1_id = "00", c3_id = "1" }, note = "인구총조사(전수, 전국) 기준. 2022년부터의 등록센서스와 조사 방법이 달라 비교에 주의", by_sex = { "계" = { item_id = "T1" }, "남" = { item_id = "T2" }, "여" = { item_id = "T3" } } },
   { table = "DT_1IN8003", level = "전국", national_only = true, years = [1980, 1980], age_dim = "c2", age_total = "000", age_min = 15, age_default = ["1004", "1005", "120", "130", "150", "160", "180", "190", "210", "230", "260", "280", "310", "330", "360", "370"], filters = { c1_id = "00", c3_id = "1" }, note = "인구총조사(전수, 전국) 기준. 2022년부터의 등록센서스와 조사 방법이 달라 비교에 주의", by_sex = { "계" = { item_id = "T1" }, "남" = { item_id = "T2" }, "여" = { item_id = "T3" } } },
@@ -955,13 +868,10 @@ sources = [
   { table = "DT_1PM2002", level = "전국", national_only = true, years = [2020, 2020], age_dim = "c2", age_total = "000", age_min = 15, age_default = ["020004", "020005", "025", "030", "035", "040", "045", "050", "055", "060", "065", "070", "075", "080", "085", "086"], filters = { c1_id = "00" }, note = "인구총조사(전국, 내국인) 기준. 2022년부터의 등록센서스와 조사 방법이 달라 비교에 주의", by_sex = { "계" = { item_id = "T11" }, "남" = { item_id = "T21" }, "여" = { item_id = "T31" } } },
 ]
 
-# ---- 출산 연령·출산순위 --------------------------------------------------------
-
 [[indicators]]
 name = "모의 평균 출산연령"
 definition = "모의 평균 출산연령은 그해 아이를 낳은 어머니의 평균 나이입니다"
 aliases = ["평균 출산연령", "엄마 평균 나이", "출산 연령", "평균 출산 연령", "몇 살에 아이 낳", "몇 살에 애 낳", "몇 살에 아기 낳", "아이 낳는 나이", "애 낳는 나이", "아기 낳는 나이", "출산 나이", "낳는 엄마 나이"]
-# 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
 basis_terms = ["평균 출산연령", "출산 연령", "평균 출산 연령"]
 basis_note = "평균 출산연령은 그해 태어난 모든 아이의 어머니 평균 나이로 답했습니다. 첫째를 낳는 나이는 첫째아 평균 출산연령으로 따로 공표됩니다"
 unit = "세"
@@ -984,7 +894,6 @@ name = "셋째 이상 출생아 수"
 family = "셋째 이상 출생"
 definition = "셋째 이상 출생아 수는 그해 태어난 아이 중 어머니의 셋째 이상 자녀인 아이 수입니다"
 aliases = ["셋째 이상", "셋째 이상으로 태어난", "셋째 이상 아이", "셋째 이상 출생", "셋째나 그 이후", "셋째 이후", "셋째부터", "셋째 아이 이상", "다자녀 출생", "다자녀 출산", "다자녀로 태어난"]
-# 이 지표에서 다자녀 출생은 출산순위 셋째 이상이다. 다자녀 가구 수와는 구분한다.
 unit = "명"
 method = "lookup"
 sources = [{ table = "DT_1B81A12", item_id = "T1", level = "시도", filters = { c2_id = "00", c3_id = ["03", "04", "05", "06", "07", "08"] } }]
@@ -1021,8 +930,6 @@ method = "lookup"
 desc = "출생아를 첫째·둘째·셋째 이상으로 나눈 비중"
 sources = [{ table = "DT_1B81A12", item_id = "T1", level = "시도", filters = { c2_id = "00" }, parts_dim = "c3", parts_total = "00", parts = { "첫째" = ["01"], "둘째" = ["02"], "셋째 이상" = ["03", "04", "05", "06", "07", "08"] } }]
 
-# ---- 인구이동 ------------------------------------------------------------------
-
 [[indicators]]
 name = "순이동"
 definition = "순이동은 전입자 수에서 전출자 수를 뺀 값입니다. 양수면 들어온 사람이, 음수면 나간 사람이 더 많습니다"
@@ -1033,12 +940,6 @@ method = "lookup"
 national = false
 desc = "전입 − 전출 (양수면 순유입, 음수면 순유출). 가장 많이 빠져나간 곳은 낮은 순"
 sources = [{ table = "DT_1B26002", item_id = "T60", level = "시군구", filters = { c2_id = "0", c3_id = "000" } }]
-
-# 이동자 수 (DT_1B26001 시군구별 이동자수). "지역 밖"이 지역 단위마다 달라 수준별로 항목을 고른다.
-#   시도: 밖 = 시도간 (T50 전출, T40 전입)
-#   시군구: 밖 = 시도내 다른 시군구 (T32 전출, T31 전입) + 다른 시도 (T50, T40)
-#   전국: 전국 안의 모든 이동 (T20 총전출 = T10 총전입)
-#   지역 안 이사까지 = 총전출 (T20 = 지역 안 이동 + 밖으로 나간 이동)
 
 [[indicators]]
 name = "전출자 수"
@@ -1090,8 +991,6 @@ method = "lookup"
 desc = "시도로 전입한 사람의 이동 사유(직업·가족·주택·교육 등) 비중. 연령대 지정 가능"
 note = "시도 간·시도 내 이동을 모두 포함한 1인 이동 건수 기준. '일자리'는 직업 사유로 봄"
 sources = [{ table = "DT_1B26B24", item_id = "T10", level = "시도", age_dim = "c2", age_total = "000", parts_dim = "c3", parts_total = "00" }]
-
-# ---- 다문화·외국인 ---------------------------------------------------------------
 
 [[indicators]]
 name = "다문화가구 국내출생 자녀 수"
@@ -1164,7 +1063,6 @@ definition = "외국인과의 혼인 건수는 한국인과 외국인이 한 혼
 aliases = ["외국인과의 혼인", "외국인과 혼인", "국제결혼 건수", "국제결혼 몇 건", "국제결혼 몇 쌍"]
 unit = "건"
 method = "lookup"
-# 한국인 남편 + 외국인 아내(T02), 한국인 아내 + 외국인 남편(T04)을 더한다
 sources = [{ table = "DT_1B83A24", item_id = ["T02", "T04"], level = "시군구" }]
 
 [[indicators]]
@@ -1183,14 +1081,12 @@ family = "외국인주민"
 population_survey = "지방자치단체외국인주민현황"
 definition = "외국인주민 수는 국내에 90일 넘게 머문 외국인, 귀화자, 외국인주민 자녀(미성년)를 합한 수입니다"
 aliases = ["외국인 주민 수", "외국인주민", "외국인 수", "외국인 주민", "외국인 몇 명"]
-# 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
 basis_terms = ["외국인 수", "외국인 몇 명"]
 basis_note = "외국인 수는 기준이 여럿입니다. 행정안전부 외국인주민(한국 국적이 없는 외국인 + 귀화자 + 외국인주민 자녀, 11월 1일 기준)으로 답했습니다. 한국 국적이 없는 사람만 보려면 법무부 등록외국인 수를 물어보세요"
-not_in = ["등록외국인", "등록된 외국인", "등록 외국인", "체류외국인"]  # 법무부 통계 (귀화자·외국인주민 자녀 없음)
+not_in = ["등록외국인", "등록된 외국인", "등록 외국인", "체류외국인"]
 unit = "명"
 method = "lookup"
 note = "귀화자·외국인주민 자녀 포함 (행정안전부, 11월 1일 기준)"
-# 시도 · 전국은 시도 표, 시군구는 시군구 표 (칸 코드는 같고 성별 코드만 다름. 11/18 세션 B)
 sources = [
   { table = "TX_11025_A000_A", item_id = "16110AAA0", level = "시도", filters = { c2_id = "15110AA000" }, by_sex = { "계" = { filters = { c3_id = "A001A" } }, "남" = { filters = { c3_id = "A001B" } }, "여" = { filters = { c3_id = "A001C" } } } },
   { table = "TX_11025_A001_A", item_id = "16110AAA0", level = "시군구", filters = { c2_id = "15110AA000" }, by_sex = { "계" = { filters = { c3_id = "C001" } }, "남" = { filters = { c3_id = "C002" } }, "여" = { filters = { c3_id = "C003" } } } },
@@ -1208,8 +1104,6 @@ desc = "법무부 등록외국인 (90일 넘게 머물러 외국인등록을 한
 note = "법무부 출입국·외국인정책 통계의 등록외국인입니다. 행정안전부 외국인주민 수(귀화자·자녀 포함)와 기준이 다릅니다"
 sources = [{ table = "DT_1B040A9C", item_id = "H001", level = "시군구", filters = { c3_id = "B001" }, by_sex = { "계" = { filters = { c2_id = "0" } }, "남" = { filters = { c2_id = "1" } }, "여" = { filters = { c2_id = "2" } } } }]
 
-# 두 표를 나누는 계산 지표 (app/services/indicators.py, 세대당 인구와 같은 방식. 11/18 세션 B)
-# "등록된 외국인 비율"이 별칭 "외국인 비율"로 외국인주민 비율(행정안전부)에 잡히던 것을 막는다
 [[indicators]]
 name = "등록외국인 비율"
 family = "등록외국인"
@@ -1239,9 +1133,6 @@ unit = "명"
 method = "lookup"
 desc = "법무부 결혼이민자 (국민의 배우자 체류자격 등록외국인, 한국 국적 미취득)"
 note = "법무부 출입국·외국인정책 통계의 결혼이민자입니다. 법무부 표가 없는 해는 행정안전부 외국인주민 현황(11월 1일 기준)으로 답합니다"
-# 법무부를 먼저 쓴다: 등록외국인 수(법무부)와 기준이 같아 결혼이민자 비율의 분자 · 분모가 맞는다.
-# 시군구별 표의 '총계' 행은 기준 지역에 연결되지 않아 전국은 시도 합으로 낸다(national_sum, 총계와 같다).
-# 국적별 표는 시군구별 표가 없는 해(2009년)에만 쓴다 (체류자격 합계라 시도 합보다 조금 많다)
 sources = [
   { table = "DT_1B040A17", item_id = "13103870964T1", level = "시군구", national_sum = true, by_sex = { "계" = { filters = { c2_id = "BBNG000" } }, "남" = { filters = { c2_id = "BBNG001" } }, "여" = { filters = { c2_id = "BBNG002" } } } },
   { table = "DT_1B040A16", item_id = "13103870964T1", level = "전국", national_only = true, filters = { c1_id = "AAV000", c3_id = "AAB000" }, by_sex = { "계" = { filters = { c2_id = "13102870964B.0" } }, "남" = { filters = { c2_id = "13102870964B.M" } }, "여" = { filters = { c2_id = "13102870964B.F" } } } },
@@ -1256,7 +1147,6 @@ unit = "명"
 method = "lookup"
 desc = "법무부 유학생 (유학 · 어학연수 체류자격 외국인)"
 note = "전국은 법무부 출입국·외국인정책 통계의 유학생입니다. 시도 · 시군구는 행정안전부 외국인주민 현황(11월 1일 기준)으로 답합니다"
-# 전국은 법무부 표(지역 구분 없음), 시도는 행정안전부 표
 sources = [
   { table = "DT_1B040A14", item_id = "13103870964T1", level = "전국", national_only = true, filters = { c1_id = "AAC000", c3_id = "AAB000" }, by_sex = { "계" = { filters = { c2_id = "13102870964B.0" } }, "남" = { filters = { c2_id = "13102870964B.M" } }, "여" = { filters = { c2_id = "13102870964B.F" } } } },
   { table = "TX_11025_A000_A", item_id = "16110AAA0", level = "시도", filters = { c2_id = "15110AA0ADAC" }, by_sex = { "계" = { filters = { c3_id = "A001A" } }, "남" = { filters = { c3_id = "A001B" } }, "여" = { filters = { c3_id = "A001C" } } } },
@@ -1288,14 +1178,12 @@ family = "외국인주민"
 definition = "외국인주민 비율은 인구주택총조사 총인구(외국인 포함, 11월 1일 기준) 중 외국인주민이 차지하는 비율입니다"
 formula = "외국인주민 수 ÷ 총인구 × 100"
 aliases = ["외국인 주민 비율", "외국인 비율", "외국인주민 비중", "외국인 주민 비중"]
-# 기준이 여럿인 말(basis_terms)로 물으면 답에 기본값과 다른 기준을 안내한다
 basis_terms = ["외국인 비율"]
 basis_note = "외국인 비율은 행정안전부 외국인주민(귀화자·외국인주민 자녀 포함) 기준으로 답했습니다. 법무부 등록외국인 기준 비율은 '등록외국인 비율'로 물어보세요"
-not_in = ["등록외국인", "등록된 외국인", "등록 외국인", "체류외국인"]  # 법무부 통계 (귀화자·외국인주민 자녀 없음)
+not_in = ["등록외국인", "등록된 외국인", "등록 외국인", "체류외국인"]
 unit = "%"
 method = "lookup"
 desc = "외국인주민 수 ÷ 총인구 × 100 (같은 표의 총인구, 11월 1일 기준)"
-# 시도 · 전국은 시도 표, 시군구는 시군구 표 (같은 표 안의 외국인주민 합계 ÷ 총인구. 11/18 세션 B)
 sources = [
   { table = "TX_11025_A000_A", item_id = "16110AAA0", level = "시도", filters = { c2_id = "15110AA000", c3_id = "A001A" }, den_item_id = "16110AAA0", den_filters = { c2_id = "15110AA0AA", c3_id = "A001A" } },
   { table = "TX_11025_A001_A", item_id = "16110AAA0", level = "시군구", filters = { c2_id = "15110AA000", c3_id = "C001" }, den_item_id = "16110AAA0", den_filters = { c2_id = "15110AA0AA", c3_id = "C001" } },
@@ -1304,7 +1192,7 @@ sources = [
 [[indicators]]
 name = "외국인주민 유형 구성"
 definition = "외국인주민 유형 구성은 외국인주민을 근로자 · 결혼이민자 · 유학생 · 귀화자 · 자녀 등으로 나눈 비중입니다"
-aliases = ["외국인 주민 유형", "외국인주민 유형", "유형별", "외국인 주민을 유형별"]
+aliases = ["외국인 주민 유형", "외국인주민 유형", "외국인 유형별", "외국인을 유형별", "외국인 주민을 유형별"]
 unit = "%"
 kind = "composition"
 formula = "항목별 값 ÷ 합계 × 100"
@@ -1340,11 +1228,7 @@ kind = "composition"
 formula = "항목별 값 ÷ 합계 × 100"
 method = "lookup"
 desc = "한국 국적을 취득한 사람의 이전 국적별 인원·비중"
-sources = [{ table = "TX_11025_A017_A", item_id = "16110AAA5", level = "시군구", parts_dim = "c2", parts_total = "15110AA200", leaf_only = true, exclude_labels = ["기타", "미상"] }]# ---------------------------------------------------------------------------
-# 정의어 → 숫자 구간 (app/services/band.py, 11/26)
-#   통계 표준 정의가 있는 말을 표의 구간 칸(여러 개의 합)으로 잇는다. dim 은 분류 이름에 들어 있어야
-#   하는 말 (표마다 이름이 다르면 '|'로 여럿), range 는 숫자 범위. 연령 구간(세)은 그 분류가 연령 축일 때만 (사람 연령은 지표 사전 몫)
-# ---------------------------------------------------------------------------
+sources = [{ table = "TX_11025_A017_A", item_id = "16110AAA5", level = "시군구", parts_dim = "c2", parts_total = "15110AA200", leaf_only = true, exclude_labels = ["기타", "미상"] }]
 [[band_words]]
 word = "고령산모"
 dim = "모의 연령"

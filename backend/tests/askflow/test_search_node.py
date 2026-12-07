@@ -3,6 +3,7 @@ import asyncio
 from app.askflow import llm
 from app.askflow.nodes import search as node
 from app.services import search_rules
+from app.services.retrieval import synonyms
 
 SLOTS_OUT = {
     "topic": "외국인 주민 수",
@@ -32,7 +33,7 @@ def setup(monkeypatch, embed_ok=True):
             allow_clarify=allow_clarify,
             dense=dense,
             rules_on=[r for r in search_rules.RULES if search_rules.on(r)],
-            dictionary=node.synonyms.load(),
+            keyword=synonyms.keyword_text("외국인 주민"),
         )
         slots["conditions"]["classes"].append("바뀜")  # find 가 제자리에서 고쳐도
         return {
@@ -42,6 +43,7 @@ def setup(monkeypatch, embed_ok=True):
             ],
         }
 
+    monkeypatch.setattr(synonyms, "load", lambda: {"외국인 주민": "회귀검증어"})
     monkeypatch.setattr(node, "chat_json", chat_json)
     monkeypatch.setattr(node.vector_search, "embed_query", embed)
     monkeypatch.setattr(node.embed, "bge", no_bge)  # bge-m3 서버 없음 → HCX 경로를 시험
@@ -66,8 +68,9 @@ def test_search_node_wiring(monkeypatch):
     s = out["search"]
     assert seen["exclude"] == ["유학생"]  # llm_exclude → exclude
     assert seen["allow_clarify"] is False
-    assert seen["rules_on"] == list(search_rules.RULES)  # 글자 규칙은 그대로 켬
-    assert seen["dictionary"] == {}  # 사전 펼치기 꺼짐
+    assert seen["rules_on"] == [rule for rule in search_rules.RULES if rule != "dictionary"]
+    assert "회귀검증어" not in seen["keyword"]
+    assert "회귀검증어" in synonyms.keyword_text("외국인 주민")
     assert seen["dense"] == [0.2, 0.8]
     assert s["candidates"][0]["tbl_id"] == "B" and not s["degraded"]
     assert s["slots"]["conditions"]["classes"] == []  # 복사본을 넘겨 원본은 그대로

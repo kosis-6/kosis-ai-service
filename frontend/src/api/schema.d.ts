@@ -660,7 +660,7 @@ export interface components {
             session_id?: string | null;
             /**
              * Selections
-             * @description 통계표 선택지 버튼으로 고른 값 (family_id / target / sex). /search와 같다
+             * @description 통계표 선택지 버튼으로 고른 값 (family_id / target / sex / edition). /search와 같다
              */
             selections?: {
                 [key: string]: string;
@@ -881,6 +881,11 @@ export interface components {
             units?: string[] | null;
             /** @description 지도 보기용 지역별 값 (시도 · 시군구 막대일 때만) */
             map?: components["schemas"]["ChartMap"] | null;
+            /**
+             * Pie
+             * @description 원그래프 보기용 조각 (항목이 많은 구성비 막대일 때만. 작은 항목은 '그 밖'으로 묶음)
+             */
+            pie?: components["schemas"]["ChartRow"][] | null;
             /**
              * Crowded
              * @description 꺾은선이 많아(6개 넘음) 겹쳐 그리지 않는다: 지역별 작은 꺾은선으로 그리고 막대 보기는 두지 않는다. 서버가 정하고 화면은 이 값을 따른다
@@ -1343,7 +1348,7 @@ export interface components {
             session_id?: string | null;
             /**
              * Selections
-             * @description 화면 버튼으로 고른 값 (family_id / target / sex / edition=tbl_id). 있으면 답 문자열 매칭 대신 쓴다
+             * @description 화면 버튼으로 고른 값 (family_id / target / sex / edition=선택지의 연도 또는 tbl_id). 있으면 답 문자열 매칭 대신 쓴다
              * @example {
              *       "sex": "여",
              *       "target": "혼인 귀화자"
@@ -1388,7 +1393,7 @@ export interface components {
             };
             /**
              * Clarify
-             * @description clarify면 멤버·판 선택지 (level=member, axes), ambiguous면 패밀리 선택지 (level=family, families)
+             * @description clarify면 멤버·판 선택지 (level=member, axes, combos=표가 있는 조합), ambiguous면 패밀리 선택지 (level=family, families)
              */
             clarify: {
                 [key: string]: unknown;

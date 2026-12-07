@@ -87,7 +87,7 @@ async def run_with_progress(
 ) -> dict:
     """graph.run 과 같은 일을 하되, 노드가 끝날 때마다 다음 처리 단계를 화면에 알린다
     (/ask/progress). 그래프 · 노드는 건드리지 않고 단계 흐름(astream)만 지켜본다"""
-    from app.services import progress
+    from app.services.observability import progress
 
     init = {
         "question": question,
@@ -359,13 +359,18 @@ def _card(tbl_id: str) -> dict | None:
 async def handle(session_id: str | None, question: str, user_id: int | None) -> dict[str, Any]:
     """기존 /ask 자리의 새 흐름. 응답은 AskResponse 모양"""
     from app.agent import report_offer, report_router
-    from app.services import ask_session, figure, flow, indicators, llm_calls, progress
+    from app.services.ask import ask_session
+    from app.services.ask.turns import turn_state
+    from app.services.llm import llm_calls
+    from app.services.observability import flow, progress
+    from app.services.presentation import figure
+    from app.services.statistics import indicators
 
     sid = session_id or session.new_id()
     steps = flow.start()
     calls = llm_calls.start()
     async with ask_session._lock(sid):
-        legacy, expired = await ask_session._load(sid) if session_id else (None, False)
+        legacy, expired = await turn_state._load(sid) if session_id else (None, False)
         moved = legacy is not None and not ask_session.same_owner(legacy, user_id)
         if moved:
             sid, legacy, expired = session.new_id(), None, False
@@ -387,7 +392,7 @@ async def handle(session_id: str | None, question: str, user_id: int | None) -> 
         # (되묻기 대답도 follow 가 합치므로 pending 은 넘기지 않음)
         fol = None
         if (stored or {}).get("turns"):
-            from app.services import progress
+            from app.services.observability import progress
 
             progress.now("이어 묻기 확인")
             fol = await follow.decide(question, stored)

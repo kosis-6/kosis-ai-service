@@ -111,7 +111,10 @@ class Report(Base):
 
 
 class ReportItem(Base):
-    """담은 답 하나. snapshot은 담을 때 복사한 화면 내용이라 chat_turns가 지워져도 남는다"""
+    """담은 답 하나.
+
+    snapshot은 담을 때 복사한 화면 내용이라 chat_turns가 지워져도 남는다.
+    """
 
     __tablename__ = "report_items"
     __table_args__ = ({"schema": "app"},)

@@ -12,7 +12,7 @@
 
 import re
 
-from app.services.josa import has_final, ro
+from app.services.language.josa import has_final, ro
 
 UNITS = (
     "명/㎢", "%p", "%", "‰", "포인트", "가구", "세대", "시간", "천명", "만명", "명", "건", "세",

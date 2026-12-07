@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { safeUrl } from "./format";
+import { safeUrl } from "./answer/format";
 
 /** 답 쓰기(통합판 Sonnet)가 쓴 짧은 마크다운: 표 · 제목 · 목록(들여쓴 하위 목록) · 문단,
  *  글 안의 **굵게** · *기울임* · `코드` · [글](주소).

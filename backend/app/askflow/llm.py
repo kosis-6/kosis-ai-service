@@ -24,7 +24,7 @@ from typing import Any
 import httpx
 
 from app.core.config import get_settings
-from app.services.hcx_client import HcxClient, HcxError
+from app.services.llm.hcx_client import HcxClient, HcxError
 
 logger = logging.getLogger(__name__)
 FALLBACK_NOTICE = "모델 연결에 실패해 답변 품질이 보장되지 않습니다."

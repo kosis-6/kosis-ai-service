@@ -1,6 +1,4 @@
-# ruff: noqa  (실험 기록 스크립트: 돌린 그대로 둔다)
-"""템플릿(전제) → 다시 쓴 문장(가설) 함의 점수. 문장 전체 · 문장별 최소 두 가지"""
-
+# ruff: noqa
 import json
 import re
 import sys
@@ -41,7 +39,7 @@ for name in MODELS:
                 max_length=512,
             )
             if getattr(model.config, "type_vocab_size", 2) <= 1:
-                enc.pop("token_type_ids", None)  # klue-roberta: 문장 구분 ID 를 받지 않음
+                enc.pop("token_type_ids", None)
             pr = model(**enc).logits.softmax(-1)
             res += [(float(x[ent]), float(x[con]) if con is not None else None) for x in pr]
         return res
@@ -65,4 +63,4 @@ for name in MODELS:
         for i, w in enumerate(whole)
     ]
     print(f"  {len(rows)} pairs + {len(flat)} sentences in {time.time() - t0:.1f}s", flush=True)
-    json.dump(out, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False)  # 모델마다 저장
+    json.dump(out, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False)

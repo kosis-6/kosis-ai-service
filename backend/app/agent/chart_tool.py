@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 from app.askflow import respond
-from app.services import charts
+from app.services.presentation import charts
 
 YEAR = re.compile(r"^\s*(\d{4})")
 MAX_TOGETHER = charts.MAX_LINES
@@ -97,7 +97,7 @@ def _shaped(chart: dict[str, Any], view: str | None) -> tuple[dict[str, Any], st
     chart = {**chart, "views": charts.views(chart)}
     if not view:
         return {**chart, "view": charts.default_view(chart)}, ""
-    from app.services.ask_session import reshape  # 무거운 모듈이라 그릴 때만
+    from app.services.ask.ask_session import reshape
 
     shown, cannot = reshape(chart, view)
     return shown, cannot or ""

@@ -1,11 +1,8 @@
-"""combine 도구 (경로 1 · 나누기 실험, exp/integrated-1206).
-
-대화 계층이 질문을 나눠 엔진을 여러 번 부른 뒤, 결과 값끼리 엮는 계산을 코드가 한다.
-LLM 은 어떤 값(ref)을 어떤 연산으로 엮을지만 고르고, 숫자는 여기서만 만든다.
-"""
+"""검증된 조회 결과를 참조해 합계·차이·비율을 계산한다."""
 
 from __future__ import annotations
 
+from math import isfinite
 from typing import Any
 
 OPS = {
@@ -18,6 +15,7 @@ OPS = {
     "multiple": "배수",
 }
 TWO = {"diff", "ratio", "percent", "per_1000", "pct_change", "multiple"}
+SAME_UNIT = {"sum", "diff", "percent", "pct_change", "multiple"}
 
 
 def _num(v: float, digits: int) -> str:
@@ -29,49 +27,53 @@ def _num(v: float, digits: int) -> str:
 def run(
     spec: dict[str, Any], refs: dict[str, dict[str, Any]], seen: set | None = None
 ) -> tuple[dict | None, str]:
-    """(결과 {value, text, unit, where}, 문제) — 문제가 있으면 결과 None.
+    """연산 결과 또는 조회 담당 LLM에 돌려줄 오류 사유를 반환한다.
 
-    seen: 이미 한 번 시점이 다르다고 알린 입력 묶음. 같은 묶음을 다시 보내면 계산하고 주의를 단다.
+    기존 호출부가 넘기는 seen은 호환을 위해 받는다. 재시도에도 같은 검사를 적용한다.
     """
     op = spec.get("op")
-    ids = [i for i in spec.get("inputs") or [] if isinstance(i, str)]
-    if op not in OPS:
+    ids = spec.get("inputs")
+    if not isinstance(ids, list) or any(not isinstance(ref, str) for ref in ids):
+        return None, "inputs에 조회 결과 ref 목록을 지정할 것"
+    if not isinstance(op, str) or op not in OPS:
         return None, f"모르는 op '{op}' — {', '.join(OPS)} 중 하나"
     missing = [i for i in ids if i not in refs]
     if missing:
-        return None, f"없는 ref {missing} — 도구 결과의 cells 에 붙은 ref 만"
+        return None, f"없는 ref {missing} — 조회 또는 계산 결과의 ref를 지정할 것"
     items = [refs[i] for i in ids]
-    if any(not isinstance(x.get("value"), (int, float)) for x in items):
-        return None, "값이 숫자가 아닌 ref 가 있음"
     if op in TWO and len(items) != 2:
         return None, f"{op} 는 inputs 가 정확히 2개"
     if op == "sum" and len(items) < 2:
         return None, "sum 은 inputs 가 2개 이상"
-    periods = {str(x.get("period")) for x in items if x.get("period")}
-    warn = ""
+    input_periods = [str(item.get("period") or "").strip() for item in items]
+    periods = set(input_periods)
+    if "" in periods:
+        return None, "시점을 확인할 수 없는 값이 있음"
     if op != "pct_change" and len(periods) > 1:
-        key = (op, tuple(ids))
-        if seen is None or key not in seen:
-            if seen is not None:
-                seen.add(key)
-            return None, (
-                f"값의 시점이 다름 {sorted(periods)} — 같은 시점(예: 두 자료가 모두 있는 해)으로 "
-                "다시 조회해 "
-                "맞출 것. 맞출 수 없으면 같은 inputs 로 다시 보내면 계산하고 시점 차이를 알린다"
-            )
-        warn = f"시점이 다른 값끼리 계산함: {sorted(periods)}"
-    vals = [float(x["value"]) for x in items]
-    units = {x.get("unit") or "" for x in items}
+        return None, f"값의 시점이 다름 {sorted(periods)} — 같은 시점으로 다시 조회할 것"
+    units = {str(item.get("unit") or "").strip() for item in items}
+    if op in SAME_UNIT and len(units) > 1:
+        return None, f"값의 단위가 다름 {sorted(units)} — 같은 단위로 다시 조회할 것"
+
+    raw_values = [item.get("value") for item in items]
+    if any(type(value) not in (int, float) for value in raw_values):
+        return None, "실수 또는 정수가 아닌 값이 있음"
+    try:
+        vals = [float(value) for value in raw_values]
+    except OverflowError:
+        return None, "계산 범위를 벗어난 값이 있음"
+    if any(not isfinite(value) for value in vals):
+        return None, "유한하지 않은 값이 있음"
     a, b = vals[0], vals[-1]
     if op in ("ratio", "percent", "per_1000", "pct_change", "multiple") and (
         b == 0 if op != "pct_change" else a == 0
     ):
         return None, "0으로 나눔"
     if op == "sum":
-        value, unit = sum(vals), (units.pop() if len(units) == 1 else "")
+        value, unit = sum(vals), next(iter(units))
         digits = 0 if all(v.is_integer() for v in vals) else 2
     elif op == "diff":
-        value, unit = a - b, (units.pop() if len(units) == 1 else "")
+        value, unit = a - b, next(iter(units))
         unit = "%p" if unit == "%" else unit
         digits = 0 if a.is_integer() and b.is_integer() else 2
     elif op == "ratio":
@@ -84,9 +86,18 @@ def run(
         value, unit, digits = a / b * 1000, "", 2
     else:  # pct_change
         value, unit, digits = (b - a) / a * 100, "%", 2
+    if not isfinite(value):
+        return None, "계산 결과가 범위를 벗어남"
     text = _num(value, digits) + unit
     how = f" {OPS[op]} ← " + " , ".join(f"{x.get('where')} {x.get('text')}" for x in items)
-    out = {"value": value, "text": text, "unit": unit, "how": how.strip()}
-    if warn:
-        out["warning"] = warn
+    out = {
+        "value": value,
+        "text": text,
+        "unit": unit,
+        "how": how.strip(),
+        "period": input_periods[0] if len(periods) == 1 else None,
+        "inputs": ids.copy(),
+    }
+    if op == "pct_change":
+        out["compared_periods"] = input_periods
     return out, ""

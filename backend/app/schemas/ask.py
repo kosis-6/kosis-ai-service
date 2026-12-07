@@ -5,8 +5,6 @@ from pydantic import BaseModel, Field, StringConstraints
 Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 SessionId = Annotated[str, StringConstraints(max_length=64)]
 ProgressId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{8,64}$")]
-# 차트 보기: 꺾은선 · 막대 · 표 · 원그래프 · 증감 막대 · 산점도 · 지도 · 누적 막대 · 인구 피라미드
-# (services/charts.VIEWS)
 ChartViewName = Literal[
     "line", "bar", "table", "pie", "change", "scatter", "map", "stack", "pyramid"
 ]
@@ -24,7 +22,8 @@ class AskRequest(BaseModel):
     )
     selections: dict[str, str] | None = Field(
         default=None,
-        description="통계표 선택지 버튼으로 고른 값 (family_id / target / sex). /search와 같다",
+        description="통계표 선택지 버튼으로 고른 값 (family_id / target / sex / edition)."
+        " /search와 같다",
     )
     chart_view: ChartViewName | None = Field(
         default=None,
@@ -109,6 +108,10 @@ class Chart(BaseModel):
         default=None,
         description="막대 · 꺾은선 위에 그을 기준선 (평균 · 중앙값 등 통계 값)."
         " 새 흐름(askflow)에서 답 쓰기가 고른 결과만. 없으면 긋지 않는다",
+    )
+    pie: list[ChartRow] | None = Field(
+        default=None,
+        description="원그래프 보기용 조각 (항목이 많은 구성비 막대일 때는 '그 밖'으로 묶음)",
     )
     crowded: bool = Field(
         default=False,

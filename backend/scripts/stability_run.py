@@ -1,11 +1,12 @@
-"""답 흔들림 실험 (exp/integrated-1206, 12/06): 같은 질문을 여러 번 돌려 단계별로 무엇이 갈리는지 남긴다.
+"""답 흔들림 실험 (exp/integrated-1206, 12/06): 같은 질문을 반복해 단계별 차이를 기록한다.
 
 python scripts/stability_run.py e1 <질문셋.csv> <out.jsonl> [반복 수] [동시 실행 수] [id,id,...]
 python scripts/stability_run.py e2 <e1결과.jsonl> <out.jsonl> [반복 수] [동시 실행 수]
 
-- e1: 통합판 전체(integrated.handle)를 문항마다 반복. 엔진 호출마다 상태(검색 · 표 · 계획 · 칸 · facts)를 함께 저장.
-- e2: e1 첫 번째 실행에서 조회 담당이 엔진에 넘긴 문장을 그대로 엔진에만 반복 (대화 계층을 뺀 흔들림).
-질문셋 csv 는 id · question 열 (integrated_compound_1206.csv 형식) 또는 문항 ID · 질문 열 (변형셋 형식).
+- e1: 통합판 전체(integrated.handle)를 문항마다 반복.
+  엔진 호출마다 검색 · 표 · 계획 · 칸 · facts를 함께 저장.
+- e2: e1 첫 실행에서 조회 담당이 넘긴 문장을 엔진에서만 반복.
+질문셋 CSV는 id · question 열 또는 문항 ID · 질문 열을 사용한다.
 이미 있는 (id, run) 은 건너뛴다 (이어 돌리기). 제품 코드는 고치지 않고 engine.lookup 만 감싼다.
 """
 
@@ -115,11 +116,16 @@ async def e1_one(item: dict, run: int, out: Path, gate, lock) -> None:
                 "tools": [
                     {k: v for k, v in o.items() if k not in ("results",)}
                     | (
-                        {"results": [
-                            {"label": r.get("label"), "unit": r.get("unit"),
-                             "cells": [c.get("text") for c in r.get("cells") or []]}
-                            for r in o.get("results") or []
-                        ]}
+                        {
+                            "results": [
+                                {
+                                    "label": r.get("label"),
+                                    "unit": r.get("unit"),
+                                    "cells": [c.get("text") for c in r.get("cells") or []],
+                                }
+                                for r in o.get("results") or []
+                            ]
+                        }
                         if o.get("results")
                         else {}
                     )
@@ -169,8 +175,11 @@ async def main() -> None:
         for line in src.open(encoding="utf-8"):
             r = json.loads(line)
             if r.get("run") == 1 and r.get("engine"):
-                first[r["id"]] = {"id": r["id"], "question": r["question"],
-                                  "inputs": [e["input"] for e in r["engine"]]}
+                first[r["id"]] = {
+                    "id": r["id"],
+                    "question": r["question"],
+                    "inputs": [e["input"] for e in r["engine"]],
+                }
         items = [first[k] for k in sorted(first)]
         fn = e2_one
     jobs = [(it, k) for k in range(1, reps + 1) for it in items if (it["id"], k) not in done]

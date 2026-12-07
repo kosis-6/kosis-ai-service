@@ -7,7 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.db import get_session
-from app.services import search, search_llm
+from app.services.llm import search_llm
+from app.services.retrieval import search
 
 router = APIRouter(tags=["서버 상태"])
 

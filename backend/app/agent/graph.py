@@ -1,4 +1,3 @@
-import asyncio
 import time
 from typing import Any, TypedDict
 
@@ -6,8 +5,10 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from app.core.config import get_settings
-from app.services import dialog, llm_pick, search
-from app.services import slots as slot_parser
+from app.services.ask import dialog
+from app.services.retrieval import llm_pick, search
+
+HANDOFF_FAMILIES = 5
 
 
 class State(TypedDict, total=False):
@@ -19,6 +20,7 @@ class State(TypedDict, total=False):
     search_question: str
     slots: dict[str, Any]
     dense: list[float] | None
+    ranked_families: list[dict[str, Any]]
     result: dict[str, Any] | None
     first_result: dict[str, Any] | None
     retried: bool
@@ -59,40 +61,25 @@ async def route(s: State, config: RunnableConfig) -> dict[str, Any]:
 
 
 async def understand(s: State, config: RunnableConfig) -> dict[str, Any]:
-    trace, question = trace_of(config), s["search_question"]
-    start = time.perf_counter()
-
-    async def timed(coro: Any) -> tuple[Any, float]:
-        value = await coro
-        return value, time.perf_counter()
-
-    (slots, parsed_at), (dense, embedded_at) = await asyncio.gather(
-        timed(slot_parser.extract(question, trace)), timed(search.dense_scores(question))
-    )
-    rewrite = (slots.get("search_query") or "").strip()
-    trace["embedding"] = {"question": dense is not None, "rewrite": None}
-    if dense is not None and rewrite and rewrite != question.strip():
-        dense2, embedded_at = await timed(search.dense_scores(rewrite))
-        trace["embedding"]["rewrite"] = dense2 is not None
-        if dense2 is not None:
-            dense = search.mean_scores(dense, dense2)
-    search.ground_conditions(slots)
-    trace["timings"] = {
-        "slots_ms": round((parsed_at - start) * 1000),
-        "embed_ms": round((embedded_at - start) * 1000),
-    }
+    slots, dense = await search.prepare_query(s["search_question"], trace_of(config))
     return {"slots": slots, "dense": dense}
 
 
 async def retrieve(s: State, config: RunnableConfig) -> dict[str, Any]:
     start = time.perf_counter()
     tables = await search.load_tables()
+    slots = search.ground_target(s["slots"], tables)
     result = search.find(
-        tables, s["slots"], True, s.get("dense"), scope_by_llm=get_settings().llm_pick
+        tables,
+        slots,
+        dense=s.get("dense"),
+        scope_by_llm=get_settings().llm_pick,
+        ranked_family_limit=HANDOFF_FAMILIES,
     )
+    ranked_families = result.pop("ranked_families", [])
     timings = trace_of(config).setdefault("timings", {})
     timings["search_ms"] = round((time.perf_counter() - start) * 1000)
-    return {"result": result}
+    return {"result": result, "slots": slots, "ranked_families": ranked_families}
 
 
 async def review(s: State, config: RunnableConfig) -> dict[str, Any]:

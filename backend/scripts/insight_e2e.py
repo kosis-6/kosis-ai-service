@@ -9,7 +9,8 @@ import asyncio
 import sys
 
 from app.agent import integrated_screen
-from app.services import ask_session, reports
+from app.services.ask import ask_session
+from app.services.reporting import reports
 
 
 def _pop(args: list[str], flag: str) -> tuple[list[str], list[str]]:

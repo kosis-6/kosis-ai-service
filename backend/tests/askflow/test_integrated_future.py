@@ -1,4 +1,4 @@
-"""미래 값은 되묻지 않고 장래추계로 먼저 답한다 (원칙 8, 12/07 지연 — 그 전 세진: 먼저 볼 방법을 물음).
+"""미래 값은 되묻지 않고 장래추계로 먼저 답한다.
 
 조회 담당 지시문 · 표 찾기 도구의 수록 기간."""
 
@@ -14,7 +14,7 @@ def test_agent_prompt_has_future_rule_only_with_stats(monkeypatch):
     assert "8. 미래 값" in on
     assert "find_tables" in on
     assert "되묻지 않고 바로" in on
-    # 방법을 말하지 않은 미래 질문은 '장래추계'로 넘긴다 — '어떻게 될 거 같아'가 '예측해 줘'로 바뀌어
+    # 방법을 말하지 않은 미래 질문은 '장래추계'로 넘긴다. '예측해 줘'로 바꾸면
     # 공식 추계 대신 지난 추세 예측이 되던 것 (12/07 세진)
     assert "[지역] [해]년 [대상] 장래추계" in on
     monkeypatch.setattr(prompt, "STATS", False)

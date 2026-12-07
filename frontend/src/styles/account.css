@@ -1,13 +1,8 @@
-/* 로그인 · 회원가입: 가운데 카드 한 장에 두 폼이 같은 자리에 겹쳐 있고, 초록 덮개가 옆으로 밀리며 바꾼다.
-   폼 · 덮개 반반이라 덮개는 왼쪽으로, 폼은 오른쪽으로 자기 폭만큼 움직인다.
-   (.account는 대화 화면 사이드바의 계정 줄이 쓰고 CSS가 한 파일로 묶여 겹쳐서 .entry로 둔다) */
 body[data-page="account"] {
   height: auto;
   min-height: 100dvh;
   padding: 32px 20px;
 }
-/* 위쪽 자리는 로그인 카드가 화면 가운데 오게 고정한다: 회원가입으로 카드가 늘어날 때 위 줄 · 카드 윗변은
-   그대로 두고 아래로만 늘어난다 (가운데 맞춤이면 화면 전체가 위로 밀려 움직임이 하나 더 생겼다) */
 .entry-page {
   display: flex;
   flex-direction: column;
@@ -26,12 +21,9 @@ body[data-page="account"] {
   overflow: hidden;
   border-radius: 24px;
   background: var(--workspace);
-  /* 높이 애니메이션은 카드 하나가 한 번(0.64초)만 다시 배치돼 감수한다. 없으면 회원가입 높이로 툭 커진다 */
   transition: height var(--slide);
 }
 
-/* 두 폼은 카드 왼쪽 반에 겹쳐 있다. 카드 높이는 보이는 쪽 폼에 맞춘다 (AccountLayout이 --entry-h로 준다).
-   늘어나는 동안 폼이 카드보다 길면 위에서부터 보이게 한다 (safe center) */
 .side {
   position: absolute;
   top: 0;
@@ -49,7 +41,6 @@ body[data-page="account"] {
 .side.up { z-index: 1; opacity: 0; }
 .is-up .side.in { transform: translateX(100%); }
 .is-up .side.up { z-index: 5; opacity: 1; transform: translateX(100%); animation: swap var(--slide); }
-/* 회원가입 폼은 덮개가 반쯤 지나갈 때 앞으로 나온다 (그 전에는 로그인 폼 뒤) */
 @keyframes swap {
   0%, 49.99% { z-index: 1; opacity: 0; }
   50%, 100% { z-index: 5; opacity: 1; }
@@ -63,7 +54,6 @@ body[data-page="account"] {
   transition: transform var(--slide);
 }
 .is-up .cover { transform: translateX(-100%); }
-/* 덮개 안쪽은 두 장(로그인 권유 · 가입 권유)을 이어 붙인 띠: 덮개와 반대로 밀려 보이는 장이 바뀐다 */
 .cover-track {
   position: relative;
   left: -100%;
@@ -92,7 +82,6 @@ body[data-page="account"] {
 .is-up .cover-panel.to-in { transform: none; }
 .cover-panel.to-up { right: 0; }
 .is-up .cover-panel.to-up { transform: translateX(20%); }
-/* LIKE SNAKE 캐릭터: 진한 초록 위에 바로 세운다 */
 .cover-art {
   display: block;
   width: auto;
@@ -113,10 +102,8 @@ body[data-page="account"] {
 }
 .btn.ghost:hover { border-color: var(--panel); background: rgb(255 255 255 / .08); }
 .btn.ghost:focus-visible { outline: 2px solid var(--accent-mid); outline-offset: 3px; }
-/* 넓은 화면에서는 덮개 버튼이 오가기를 맡는다. 폼 아래 글자 링크는 휴대폰에서만 */
 .side .switch { display: none; }
 
-/* 카드 안 폼은 참고 시안처럼 작게: 칸 44px, 간격을 좁힌다 (휴대폰은 아래 규칙대로) */
 @media (min-width: 861px) {
   .entry .view { gap: 14px; max-width: none; }
   .entry .form-head { gap: 4px; }
@@ -257,8 +244,6 @@ body[data-page="account"] {
 .later { color: var(--muted); font-size: 13px; line-height: 20px; text-decoration: none; }
 .later:hover { color: var(--ink); }
 
-/* 깊이: 빛은 위에서. 채우는 칸 · 빈 체크칸은 파인 것(음각), 누르는 버튼 · 칩은 솟은 것(양각).
-   이 화면에만 둔다 (대화 화면 버튼 · 칸은 그대로) */
 body[data-page="account"] {
   --carve: #f2f5ef;
   --carve-edge: #dbe3d8;
@@ -269,7 +254,6 @@ body[data-page="account"] {
 }
 .entry { box-shadow: inset 0 1px 0 rgb(255 255 255 / .9), 0 1px 2px rgb(23 59 46 / .06), 0 10px 24px rgb(23 59 46 / .06), 0 30px 70px rgb(23 59 46 / .12); }
 
-/* 칸: 카드보다 살짝 어둡게 파고, 아래 테두리에 빛이 걸린다. 누르면 하얗게 떠오르며 초록 테두리 */
 body[data-page="account"] .field-box {
   border-color: var(--carve-edge);
   background: var(--carve);
@@ -283,7 +267,6 @@ body[data-page="account"] .field-box:focus-within {
 }
 body[data-page="account"] .field.invalid .field-box { border-color: var(--bad); box-shadow: var(--carved); }
 
-/* 파인 칸 안에 솟은 작은 칩 */
 body[data-page="account"] .field-btn {
   padding: 4px 10px;
   border-radius: 8px;
@@ -295,7 +278,6 @@ body[data-page="account"] .field-btn:hover:not(:disabled) { text-decoration: non
 body[data-page="account"] .field-btn:active:not(:disabled) { transform: translateY(1px); box-shadow: inset 0 1px 3px rgb(23 59 46 / .18); }
 body[data-page="account"] .field-btn:disabled { background: none; box-shadow: none; }
 
-/* 버튼: 위 테두리는 밝고 아래는 어둡게 솟는다. 누르면 안으로 들어간다 */
 body[data-page="account"] .btn.primary {
   background: linear-gradient(180deg, #24443a 0%, var(--accent) 100%);
   box-shadow: var(--raised-dark);
@@ -305,11 +287,9 @@ body[data-page="account"] .btn.primary:hover { background: linear-gradient(180de
 body[data-page="account"] .btn.primary:active:not(:disabled) { transform: translateY(1px); box-shadow: var(--pressed-dark); }
 body[data-page="account"] .btn.primary:disabled { background: var(--accent-mid); box-shadow: none; }
 
-/* 체크칸: 비었을 때는 파이고, 고르면 솟는다 */
 body[data-page="account"] .agree input { border-color: var(--carve-edge); background-color: var(--carve); box-shadow: inset 0 1px 2px rgb(23 59 46 / .14); }
 body[data-page="account"] .agree input:checked { border-color: var(--accent); background-color: var(--accent); box-shadow: inset 0 1px 0 rgb(255 255 255 / .18), 0 1px 2px rgb(25 46 39 / .3); }
 
-/* 덮개: 캐릭터 뒤로 빛이 모이고, 밀릴 때 폼 위에 그림자를 드리운다 */
 .cover { box-shadow: 0 0 40px rgb(0 0 0 / .28); }
 .cover-panel { background: radial-gradient(circle at 50% 36%, rgb(95 137 112 / .32) 0%, rgb(95 137 112 / 0) 52%); }
 .cover-title { text-shadow: 0 1px 0 rgb(0 0 0 / .3); }
@@ -319,7 +299,6 @@ body[data-page="account"] .agree input:checked { border-color: var(--accent); ba
 }
 .btn.ghost:active { transform: translateY(1px); box-shadow: inset 0 2px 5px rgb(0 0 0 / .4); }
 
-/* 가입 완료 표시: 솟은 배지 */
 body[data-page="account"] .done-mark { box-shadow: inset 0 1px 0 #fff, 0 1px 2px rgb(23 59 46 / .12), 0 10px 20px -8px rgb(23 59 46 / .25); }
 
 @media (max-width: 860px) {
@@ -327,7 +306,6 @@ body[data-page="account"] .done-mark { box-shadow: inset 0 1px 0 #fff, 0 1px 2px
   .entry-page { display: block; min-height: 100dvh; padding-top: 0; }
   .entry-top, .cover, .panel-foot { display: none; }
   .entry { width: 100%; height: auto; min-height: 0; overflow: visible; border-radius: 0; box-shadow: none; }
-  /* 덮개 없이 보이는 쪽 하나만: 밀기 · 겹치기를 모두 끈다 */
   .entry .side.in, .entry .side.up {
     position: static;
     width: 100%;

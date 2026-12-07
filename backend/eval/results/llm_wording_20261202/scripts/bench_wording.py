@@ -1,10 +1,3 @@
-"""같은 템플릿 문장을 여러 LLM 으로 다시 쓰게 해 같은 검증으로 견준다 (오프라인 벤치).
-
-입력: 파이프라인 시험(try_wording / retry_wording)이 남긴 JSON 의 질문 · 템플릿 문장
-모델: gemma | sonnet | dash
-이름 검사는 결과(result) 없이 하므로 지역 이름만 템플릿에서 어림해 본다 (지표 이름은 사람이 본다).
-"""
-
 import asyncio
 import json
 import os
@@ -13,13 +6,12 @@ import sys
 import time
 
 from app.prompts.answer_wording import SYSTEM
-
-from app.services import llm_json, search_llm
-from app.services.hcx_client import HcxClient
+from app.services.llm import llm_json, search_llm
+from app.services.llm.hcx_client import HcxClient
 from app.services.qa import llm_wording as lw
 
 model, ids_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
-items = json.load(open(ids_path, encoding="utf-8"))  # [{id, q, template}]
+items = json.load(open(ids_path, encoding="utf-8"))
 
 REGION = re.compile(r"[가-힣]+(?:특별시|광역시|특별자치시|특별자치도|도|시|군|구)(?![가-힣])")
 NOT_REGION = {"시도", "시군구", "인구", "가구", "지구", "연구", "추계가구", "전국"}
@@ -30,7 +22,6 @@ def regions(text: str) -> set[str]:
 
 
 def region_lost(template: str, filled: str) -> list[str]:
-    # 시군구 이름(마지막 낱말)만 남아 있어도 통과: '경상북도 포항시' → '포항시'
     return sorted(r for r in regions(template) if r not in filled)
 
 
@@ -72,7 +63,6 @@ async def ask_dash(user: str) -> tuple[str | None, str]:
     out = llm_json.loads(r.content)[0]
     if out and out.get("text"):
         return out["text"], r.content
-    # DASH 는 JSON 을 자주 어긴다: 공정하게 보려고 날글도 문장으로 받는다 (머리말만 뗌)
     raw = re.sub(r"^\s*(답 문장|고쳐 쓴 답 문장)\s*:\s*", "", r.content.strip())
     return raw, r.content
 

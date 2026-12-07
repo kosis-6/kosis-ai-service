@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
-import { clampWidth, readSidebar, saveSidebar, SIDEBAR, type SidebarState } from "../chat/sidebar";
+import { clampWidth, readSidebar, saveSidebar, SIDEBAR, type SidebarState } from "../chat/history/sidebar";
 import { Icon } from "./Icon";
 
-/** 넓은 화면 왼쪽 사이드바의 너비 · 열림 (채팅 · 관리자 화면이 같은 값을 쓴다) */
 export type Sidebar = {
   side: SidebarState;
   setSide: (update: (s: SidebarState) => SidebarState) => void;
@@ -18,7 +17,6 @@ export function useSidebar(): Sidebar {
   const toggled = useRef(false);
 
   useEffect(() => saveSidebar(side), [side]);
-  // 닫기 · 열기 버튼은 누르면 사라지므로 반대쪽 버튼으로 초점을 옮긴다
   useEffect(() => {
     if (!toggled.current) return;
     toggled.current = false;
@@ -32,7 +30,6 @@ export function useSidebar(): Sidebar {
   return { side, setSide, toggle, closeRef, openRef };
 }
 
-/** 사이드바 안(팀명 오른쪽)의 닫기 버튼 */
 export function SidebarClose({ sidebar }: { sidebar: Sidebar }) {
   return (
     <button
@@ -50,7 +47,6 @@ export function SidebarClose({ sidebar }: { sidebar: Sidebar }) {
   );
 }
 
-/** 사이드바를 닫았을 때 헤더 왼쪽에 생기는 열기 버튼 (좁은 화면에는 사이드바가 없어 안 보인다) */
 export function SidebarOpen({ sidebar }: { sidebar: Sidebar }) {
   if (sidebar.side.open) return null;
   return (
@@ -69,7 +65,6 @@ export function SidebarOpen({ sidebar }: { sidebar: Sidebar }) {
   );
 }
 
-/** 사이드바와 본문 사이의 너비 조절 손잡이: 끌기 · 좌우 화살표(Shift는 3배) · Home/End · 두 번 누르면 처음 너비 */
 export function SidebarResize({ sidebar }: { sidebar: Sidebar }) {
   const { side, setSide } = sidebar;
 

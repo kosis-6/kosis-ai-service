@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import re
+from importlib import import_module
+
+from app.core.stats_db import StatsTableMissing as StatsTableMissing
+from app.core.stats_db import rows as _rows  # noqa: F401
+from app.services import qa as qa
+from app.services.calculation import plan_cache as plan_cache
+from app.services.qa import measures as qa_measures  # noqa: F401
+from app.services.retrieval import search as search
+from app.services.retrieval import search_answer as search_answer
+from app.services.statistics import indicators as indicators
+from app.services.statistics import lookup as lookup
+from app.services.table_binding import cell_pick as cell_pick
+
+COUNT_CLASS = re.compile(r"^\d+\s*(?:자녀|명|인|세대)")
+
+
+COUNTED_UNITS = ("가구", "인구", "세대")
+
+
+DIVORCE_COUNT = re.compile(r"이혼\s*(?:의\s*)?건")
+
+
+AXIS_LABELS = {"연령": "연령대", "나이": "연령대", "각세": "나이"}
+
+_MOVED = {
+    "ADD_WORDS": ".dynamic.columns.dynamic_selection",
+    "AGE_NOTICE": ".dynamic.candidates.dynamic_handoff",
+    "AVERAGE_ASK": ".dynamic.calculations.dynamic_ratio_values",
+    "AXIS_UNMATCHED": ".dynamic.columns.dynamic_selection",
+    "Ask": ".dynamic.columns.dynamic_selection",
+    "BandMiss": ".dynamic.columns.dynamic_bands",
+    "CHECKS": ".dynamic.calculations.dynamic_ratio_values",
+    "COUPLE_NOTE": ".dynamic.columns.dynamic_count_axes",
+    "COUPLE_NOTE_NATIONAL": ".dynamic.columns.dynamic_count_axes",
+    "Dim": ".dynamic.dynamic_schema",
+    "EXACT_SKIP": ".dynamic.candidates.dynamic_handoff",
+    "GENERIC_WORDS": ".dynamic.columns.dynamic_labels",
+    "ITEM_CHECK": ".dynamic.candidates.dynamic_handoff",
+    "JOSA_TAIL": ".dynamic.columns.dynamic_labels",
+    "MAX_ASK_OPTIONS": ".dynamic.columns.dynamic_selection",
+    "MAX_WORD_CELLS": ".dynamic.columns.dynamic_labels",
+    "MOVE_CONTEXT": ".dynamic.dynamic_schema",
+    "NOW_ASKED": ".dynamic.dynamic_periods",
+    "OLD_SKIP": ".dynamic.dynamic_periods",
+    "OTHER_TABLE_NOTE": ".dynamic.dynamic_schema",
+    "PAIRS_ASKED": ".dynamic.dynamic_periods",
+    "PCT_ASK": ".dynamic.dynamic_schema",
+    "PER_AVERAGE": ".dynamic.calculations.dynamic_ratio_values",
+    "PROJECTION_ANSWER": ".dynamic.dynamic_schema",
+    "PROJECTION_NOTE": ".dynamic.dynamic_schema",
+    "Plan": ".dynamic.dynamic_schema",
+    "SAME_WORDS": ".dynamic.dynamic_schema",
+    "SCHOOL_GOING": ".dynamic.dynamic_schema",
+    "SEX_NAMES": ".dynamic.dynamic_schema",
+    "TOGETHER_BY": ".dynamic.calculations.dynamic_answer",
+    "TOP_N": ".dynamic.calculations.dynamic_answer",
+    "TOTAL_NAMES": ".dynamic.dynamic_schema",
+    "_age_bands": ".dynamic.candidates.dynamic_alternatives",
+    "_age_check": ".dynamic.calculations.dynamic_answer",
+    "_asked_in_items": ".dynamic.candidates.dynamic_handoff",
+    "_band_mismatch_swap": ".dynamic.candidates.dynamic_alternatives",
+    "_band_miss": ".dynamic.columns.dynamic_bands",
+    "_band_on_table": ".dynamic.candidates.dynamic_handoff",
+    "_build": ".dynamic.candidates.dynamic_attempt",
+    "_category_sum": ".dynamic.columns.dynamic_labels",
+    "_category_words": ".dynamic.columns.dynamic_labels",
+    "_cell_child_counts": ".dynamic.columns.dynamic_count_axes",
+    "_compute_target": ".dynamic.candidates.dynamic_target",
+    "_count_tiles": ".dynamic.columns.dynamic_count_axes",
+    "_couple_code": ".dynamic.columns.dynamic_count_axes",
+    "_decimals": ".dynamic.calculations.dynamic_answer",
+    "_filled_span": ".dynamic.dynamic_periods",
+    "_filled_years": ".dynamic.dynamic_periods",
+    "_filled_years_db": ".dynamic.dynamic_periods",
+    "_group_name": ".dynamic.columns.dynamic_places",
+    "_group_total": ".dynamic.dynamic_schema",
+    "_is_place_cell": ".dynamic.columns.dynamic_places",
+    "_item_unit": ".dynamic.dynamic_schema",
+    "_item_age_band": ".dynamic.columns.dynamic_bands",
+    "_item_whole": ".dynamic.calculations.dynamic_ratio_values",
+    "_label_name": ".dynamic.columns.dynamic_selection",
+    "_leaf_codes": ".dynamic.columns.dynamic_selection",
+    "_multi_op": ".dynamic.columns.dynamic_selection",
+    "_name": ".dynamic.dynamic_names",
+    "_name_joined": ".dynamic.dynamic_names",
+    "_name_unit": ".dynamic.dynamic_schema",
+    "_named_subtotal": ".dynamic.dynamic_schema",
+    "_nested_totals": ".dynamic.dynamic_schema",
+    "_norm": ".dynamic.dynamic_schema",
+    "_one_of_joined": ".dynamic.columns.dynamic_spec",
+    "_or_joined": ".dynamic.columns.dynamic_labels",
+    "_or_links": ".dynamic.columns.dynamic_labels",
+    "_other_places": ".dynamic.columns.dynamic_places",
+    "_part_rows": ".dynamic.calculations.dynamic_ratio_values",
+    "_per_average": ".dynamic.calculations.dynamic_ratio_values",
+    "_period_probes": ".dynamic.dynamic_periods",
+    "_plain_name": ".dynamic.dynamic_names",
+    "_points_fewer": ".dynamic.columns.dynamic_labels",
+    "_population_swap": ".dynamic.candidates.dynamic_alternatives",
+    "_province_only": ".dynamic.candidates.dynamic_alternatives",
+    "_rank_dim": ".dynamic.columns.dynamic_selection",
+    "_ratio": ".dynamic.calculations.dynamic_ratios",
+    "_ratio_name": ".dynamic.calculations.dynamic_ratios",
+    "_recent_floor": ".dynamic.dynamic_periods",
+    "_remember": ".dynamic.candidates.dynamic_cache",
+    "_set_code": ".dynamic.calculations.dynamic_answer",
+    "_settle": ".dynamic.columns.dynamic_labels",
+    "_sex_group_total": ".dynamic.dynamic_schema",
+    "_sex_split": ".dynamic.columns.dynamic_sexes",
+    "_share_answered_as_count": ".dynamic.candidates.dynamic_handoff",
+    "_spouse_side": ".dynamic.calculations.dynamic_parts",
+    "_stem_aliases": ".dynamic.columns.dynamic_selection",
+    "_subject_part": ".dynamic.columns.dynamic_labels",
+    "_substituted": ".dynamic.candidates.dynamic_alternatives",
+    "_suppressed_from": ".dynamic.candidates.dynamic_alternatives",
+    "_swapped_before_suppressed": ".dynamic.candidates.dynamic_alternatives",
+    "_target_understanding": ".dynamic.candidates.dynamic_handoff",
+    "_text_hits": ".dynamic.columns.dynamic_labels",
+    "_try": ".dynamic.candidates.dynamic_attempt",
+    "_try_once": ".dynamic.candidates.dynamic_attempt",
+    "_unasked_area": ".dynamic.columns.dynamic_places",
+    "_unasked_subset": ".dynamic.columns.dynamic_spec",
+    "_unit": ".dynamic.dynamic_schema",
+    "_unit_cells": ".dynamic.dynamic_schema",
+    "_whole_name": ".dynamic.calculations.dynamic_ratios",
+    "_wider_code": ".dynamic.candidates.dynamic_alternatives",
+    "_with_bands": ".dynamic.dynamic_names",
+    "_with_spec": ".dynamic.calculations.dynamic_parts",
+    "_without_age_words": ".dynamic.dynamic_names",
+    "_word_hits": ".dynamic.columns.dynamic_labels",
+    "_words_in_cells": ".dynamic.columns.dynamic_count_axes",
+    "age_limit": ".dynamic.candidates.dynamic_alternatives",
+    "answer": ".dynamic.calculations.dynamic_answer",
+    "answer_choice": ".dynamic.candidates.dynamic_attempt",
+    "answered_scope": ".dynamic.candidates.dynamic_handoff",
+    "ask_answer": ".dynamic.candidates.dynamic_choices",
+    "band_fit": ".dynamic.columns.dynamic_bands",
+    "build": ".dynamic.columns.dynamic_binding",
+    "cached_answer": ".dynamic.candidates.dynamic_cache",
+    "choose": ".dynamic.columns.dynamic_selection",
+    "compute_from_handoff": ".dynamic.candidates.dynamic_handoff",
+    "condition_asks": ".dynamic.columns.dynamic_bands",
+    "counts_below_age": ".dynamic.candidates.dynamic_alternatives",
+    "couple_counted": ".dynamic.columns.dynamic_count_axes",
+    "drop_guessed_year": ".dynamic.candidates.dynamic_handoff",
+    "drop_unasked_picks": ".dynamic.columns.dynamic_labels",
+    "finish_plan_cache": ".dynamic.candidates.dynamic_cache",
+    "handoff_notice": ".dynamic.candidates.dynamic_handoff",
+    "has_values": ".dynamic.candidates.dynamic_attempt",
+    "is_projection": ".dynamic.dynamic_schema",
+    "is_subtotal": ".dynamic.columns.dynamic_selection",
+    "multi_answer": ".dynamic.candidates.dynamic_handoff",
+    "one_of_joined": ".dynamic.columns.dynamic_spec",
+    "only_counted_unit": ".dynamic.dynamic_schema",
+    "only_region": ".dynamic.columns.dynamic_places",
+    "other_population": ".dynamic.columns.dynamic_spec",
+    "part_within_whole": ".dynamic.calculations.dynamic_ratio_values",
+    "parts_answer": ".dynamic.calculations.dynamic_parts",
+    "pick_option": ".dynamic.candidates.dynamic_choices",
+    "reusable_forced": ".dynamic.candidates.dynamic_cache",
+    "schema": ".dynamic.dynamic_schema",
+    "skip_reason": ".dynamic.candidates.dynamic_handoff",
+    "spouse_not_sex": ".dynamic.candidates.dynamic_handoff",
+    "suppressed_answer": ".dynamic.candidates.dynamic_alternatives",
+    "survey_by_sex": ".dynamic.calculations.dynamic_parts",
+    "table_notice": ".dynamic.columns.dynamic_count_axes",
+    "table_scope": ".dynamic.dynamic_schema",
+    "table_words": ".dynamic.columns.dynamic_places",
+    "term_in_title": ".dynamic.columns.dynamic_labels",
+    "to_parsed": ".dynamic.candidates.dynamic_handoff",
+    "uncovered": ".dynamic.columns.dynamic_bands",
+    "wider_text": ".dynamic.candidates.dynamic_alternatives",
+    "with_sex_tables": ".dynamic.calculations.dynamic_parts",
+}
+
+
+def __getattr__(name):
+    if path := _MOVED.get(name):
+        return getattr(import_module(path, __package__), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

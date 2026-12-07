@@ -40,7 +40,7 @@ async def load(session_id: str | None) -> dict | None:
     if not session_id:
         return None
     from app.core.db import engine
-    from app.services import dialog
+    from app.services.ask import dialog
 
     async with engine.begin() as conn:
         await dialog._ensure(conn)
@@ -59,7 +59,7 @@ async def load(session_id: str | None) -> dict | None:
 
 async def save(session_id: str, data: dict[str, Any]) -> None:
     from app.core.db import engine
-    from app.services import dialog
+    from app.services.ask import dialog
 
     async with engine.begin() as conn:
         await dialog._ensure(conn)

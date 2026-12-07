@@ -1,27 +1,20 @@
-"""헷갈리는 표 분석: 서로 다른 패밀리인데 검색 문서가 아주 비슷한 표 쌍과, 그 쌍을 가르는 단어
+"""검색 문서가 아주 비슷한 다른 패밀리의 표 쌍과 그 구분 단어를 찾는다.
 
-목적
-  남은 검색 오답의 대부분은 '초혼/재혼'처럼 한 단어만 다른 형제 표를 못 가르는 문제다
-  (팀원 검색 실험 10/31). 어떤 표들이 서로 헷갈리고 무엇으로 갈리는지를 카탈로그에서 미리 찾아
-  - search.py SUBSET_MODIFIERS 같은 구분 규칙의 근거
-  - 리랭커 학습용 하드 네거티브 목록
-  - 골든셋에 넣을 형제 표 문항 후보
-  로 쓴다.
+'초혼'과 '재혼'처럼 한 단어만 다른 표는 검색에서 헷갈린다. 결과는 search.py의 구분
+규칙(SUBSET_MODIFIERS), 리랭커 학습용 하드 네거티브, 골든셋 문항 후보의 근거로 쓴다.
 
-방법
-  1. 표마다 검색 문서(pipeline/search_docs.py, 기본 full)를 만든다
-  2. 유사도: --vectors를 주면 그 임베딩(build_embeddings 캐시 .npy/.ids), 없으면 글자 n-gram TF-IDF
-  3. 패밀리가 다르고 유사도가 기준 이상인 쌍을 뽑는다 (같은 패밀리는 판·멤버라 F-18이 처리)
-  4. 두 표명을 단어로 나눠 한쪽에만 있는 단어(구분 단어)를 뽑고 유형으로 나눈다
+1. 표마다 검색 문서(pipeline/search_docs.py)를 만든다.
+2. --vectors로 준 임베딩으로, 없으면 글자 n-gram TF-IDF로 유사도를 구한다.
+3. 패밀리가 다르고 유사도가 기준 이상인 쌍을 뽑는다.
+4. 두 표명에서 한쪽에만 있는 단어를 뽑고 유형으로 나눈다.
 
-입력: data/catalog/population_table_catalog_with_meta.jsonl (DB 불필요)
-출력: eval/results/confusable_pairs_YYYYMMDD.csv  (쌍 목록)
-      eval/results/confusable_report_YYYYMMDD.md  (요약)
+입력은 data/catalog/population_table_catalog_with_meta.jsonl이고 DB는 필요 없다. 결과는
+eval/results/confusable_pairs_YYYYMMDD.csv와 confusable_report_YYYYMMDD.md에 쓴다.
 
-실행
-  python -m scripts.confusable_tables                       # TF-IDF
-  python -m scripts.confusable_tables --vectors data/embeddings/bge-m3__full.npy
-  python -m scripts.confusable_tables --threshold 0.9 --preset full
+Examples:
+    python -m scripts.confusable_tables
+    python -m scripts.confusable_tables --vectors data/embeddings/bge-m3__full.npy
+    python -m scripts.confusable_tables --threshold 0.9 --preset full
 """
 
 import argparse

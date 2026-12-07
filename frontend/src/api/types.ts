@@ -12,9 +12,7 @@ export type AskResponse = Omit<Schemas["AskResponse"], "tables"> & {
   tables?: (Partial<SearchResponse> & { recommendations: Recommendation[]; related?: Recommendation[] }) | null;
   /** "보고서 만들까요?" 제안 칩 (같은 지표를 세 번째로 담을 수 있게 답했을 때 대화마다 한 번) */
   report_offer?: { topic: string; count: number } | null;
-  /** 여러 지표를 함께 물은 묶음 답의 대표 수치 (지표마다 하나, app/services/figure.py figures_of) */
   figures?: { label?: string }[] | null;
-  /** 보고서 에이전트(request_type report)가 바꾼 뒤의 보고서 (/reports/{id} 응답과 같은 모양) */
   report?: Record<string, unknown> | null;
   /** 통합 실험: 차트가 여럿일 때 전부, 답을 나누지 않고 모두 보여 줄지 */
   charts?: Schemas["Chart"][] | null;
@@ -91,9 +89,10 @@ export type Parsed = {
 };
 
 export type Axis = { axis: string; options: string[] };
+export type Picked = Record<string, string>;
 export type FamilyChoice = { family_id: string; tbl_nm: string; survey_nm: string; period: string; diff?: string | null };
 export type Clarify =
-  | { level: "member"; axes: Axis[] }
+  | { level: "member"; axes: Axis[]; combos?: Picked[] }
   | { level: "family"; families: FamilyChoice[] };
 
 export type SearchResponse = {

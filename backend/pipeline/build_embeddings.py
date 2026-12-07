@@ -1,26 +1,26 @@
-"""통계표 임베딩 적재: table_meta → table_embeddings (실전 2 F-02)
+"""통계표 임베딩을 만들어 적재한다(table_meta에서 table_embeddings).
 
 표마다 검색 문서(pipeline/search_docs.py)를 만들어 임베딩하고 pgvector에 넣는다.
-검색(app/services/search.py)은 이 벡터와 질문 벡터의 코사인 유사도를 키워드 점수와 함께 쓴다.
+검색(app/services/retrieval/search.py)은 이 벡터와 질문 벡터의 코사인 유사도를 키워드 점수와 함께
+쓴다.
 
-모델
-  bge-m3    로컬에서 sentence-transformers로 계산 (Apple GPU 약 1분). 기본값.
-            서버 이미지에는 sentence-transformers가 없으므로 내 PC에서 계산해 캐시를 만든다
-  clova-v2  CLOVA Studio v2 (bge-m3와 같은 모델). 분당 60건 제한이라 약 40분
+모델:
 
-캐시: data/embeddings/{모델}__{문서구성}.npy / .ids
-      (노트북 notebooks/embedding_compare.ipynb와 같은 파일)
-      표 ID가 모두 들어 있으면 다시 계산하지 않는다. 표 순서는 달라도 된다.
-      캐시에 없는 표가 있으면 DB에서 검색 문서가 같은 벡터를 먼저 쓰고 나머지만 계산한다.
+- bge-m3: 로컬에서 sentence-transformers로 계산한다. 기본값이다. 서버 이미지에는
+  sentence-transformers가 없으므로 내 PC에서 계산해 캐시를 만든다.
+- clova-v2: CLOVA Studio v2. bge-m3와 같은 모델이고 분당 60건으로 제한된다.
 
-출력: table_embeddings (tbl_id, model, preset, document, embedding vector(1024))
-      table_meta에서 다시 만들 수 있으므로 실행할 때마다 새로 만든다.
+캐시는 data/embeddings/{모델}__{문서구성}.npy와 .ids다. 표 ID가 모두 들어 있으면 다시 계산하지
+않는다. 캐시에 없는 표는 DB에서 검색 문서가 같은 벡터를 먼저 쓰고 나머지만 계산한다.
 
-실행
-  # 1. 내 PC에서 임베딩 계산 → 캐시 (카탈로그 파일로 계산하므로 DB 불필요)
-  uv run --with sentence-transformers python -m pipeline.build_embeddings --dry-run
-  # 2. 서버 컨테이너에서 캐시를 DB에 적재
-  docker compose exec api python -m pipeline.build_embeddings
+table_embeddings는 table_meta에서 다시 만들 수 있으므로 실행할 때마다 새로 만든다.
+
+Examples:
+    # 내 PC에서 임베딩을 계산해 캐시를 만든다(DB 불필요).
+    uv run --with sentence-transformers python -m pipeline.build_embeddings --dry-run
+
+    # 서버 컨테이너에서 캐시를 DB에 적재한다.
+    docker compose exec api python -m pipeline.build_embeddings
 """
 
 import argparse
@@ -91,14 +91,17 @@ def embed(model: str, docs: list[str]) -> np.ndarray:
         )
     import asyncio
 
-    from app.services import embedding
+    from app.services.llm import embedding
 
     raw = np.array(asyncio.run(embedding.embed(docs, MODELS[model])), dtype=np.float32)
     return raw / np.linalg.norm(raw, axis=1, keepdims=True)
 
 
 def stored_vectors(url: str, model: str, preset: str) -> dict[str, tuple[str, np.ndarray]]:
-    """지금 DB에 있는 검색 문서와 벡터. KOSIS 목록에서 찾아 넣은 표는 캐시 파일에 없다"""
+    """지금 DB에 있는 검색 문서와 벡터.
+
+    KOSIS 목록에서 찾아 넣은 표는 캐시 파일에 없다.
+    """
     import psycopg
 
     with psycopg.connect(url) as conn:
