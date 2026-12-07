@@ -1,4 +1,5 @@
 import asyncio
+import threading
 
 from app.askflow import llm
 from app.askflow.nodes import search as node
@@ -32,7 +33,8 @@ def setup(monkeypatch, embed_ok=True):
             allow_clarify=allow_clarify,
             dense=dense,
             rules_on=[r for r in search_rules.RULES if search_rules.on(r)],
-            dictionary=node.synonyms.load(),
+            dictionary=search_rules.on("dictionary") or search_rules.on("synonym_expansion"),
+            thread=threading.current_thread() is not threading.main_thread(),
         )
         slots["conditions"]["classes"].append("바뀜")  # find 가 제자리에서 고쳐도
         return {
@@ -66,8 +68,12 @@ def test_search_node_wiring(monkeypatch):
     s = out["search"]
     assert seen["exclude"] == ["유학생"]  # llm_exclude → exclude
     assert seen["allow_clarify"] is False
-    assert seen["rules_on"] == list(search_rules.RULES)  # 글자 규칙은 그대로 켬
-    assert seen["dictionary"] == {}  # 사전 펼치기 꺼짐
+    # 사전(동의어 펼치기 · 사전 통과)만 끄고 다른 글자 규칙은 그대로 켬 — 요청마다 끄는 규칙으로
+    # (12/07: 예전에는 synonyms.load 를 프로세스 전체에서 바꿔치기)
+    off = ("dictionary", "synonym_expansion")
+    assert seen["rules_on"] == [r for r in search_rules.RULES if r not in off]
+    assert seen["dictionary"] is False
+    assert seen["thread"]  # 검색 점수 계산은 이벤트 루프가 아닌 스레드에서
     assert seen["dense"] == [0.2, 0.8]
     assert s["candidates"][0]["tbl_id"] == "B" and not s["degraded"]
     assert s["slots"]["conditions"]["classes"] == []  # 복사본을 넘겨 원본은 그대로

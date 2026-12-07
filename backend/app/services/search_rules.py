@@ -16,6 +16,7 @@ RULES = (
     "ground_conditions",  # LLM이 준 분류 · 항목을 정규식으로 지움
     "check_special",  # 검사 특례: 이동 표 지역 단위 · 여성 전용 표 · 미성년자녀
     "dictionary",  # 검사 실패를 사전 동의어로 통과시킴
+    "synonym_expansion",  # 검색어에 일상어 사전 동의어를 펼쳐 붙임 (synonyms.keyword_text)
     "defined_axes",  # 사전 파일(band_words) 정의어의 축 이름을 덧붙임
     "duration_words",  # 결혼 기간 · 혼인 지속 기간 문장이면 검색어를 덧붙임
     "our_place",  # '우리 지역' 말이면 시도 표 되묻기 강제

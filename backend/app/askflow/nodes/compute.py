@@ -107,8 +107,9 @@ async def compute(state: AskState) -> dict[str, Any]:
     values: dict[str, Frame] = {}
     changed: list[str] = []
     missing = [f"{vid}: 맞는 표 · 칸을 찾지 못함" for vid in state["cells"]["missing"]]
-    for vid, cell in found.items():
-        frame, ch = await read_value(cell, by_id[vid], today)
+    # 값마다 DB 읽기는 서로 기다릴 필요가 없어 동시에 (12/07). 합치는 것은 값 순서대로
+    reads = await asyncio.gather(*(read_value(c, by_id[v], today) for v, c in found.items()))
+    for (vid, cell), (frame, ch) in zip(found.items(), reads, strict=True):
         if cell.get("changed"):
             changed.append(f"{vid}: {cell['changed']}")
         changed += ch if frame is not None else []

@@ -114,7 +114,10 @@ def keyword_text(
 ) -> str:
     """검색어. whole 의 말('고령산모' 같은 정의어)은 한 낱말이라 안의 말('고령')을 펼치지 않는다"""
     question = agegroup.native_to_digits(question)
-    table = load() if table is None else table
+    if (
+        table is None
+    ):  # 사전 펼치기 규칙이 꺼진 요청(askflow 검색)은 빈 사전 (요청마다, 다른 요청엔 영향 없음)
+        table = load() if search_rules.on("synonym_expansion") else {}
     if agegroup.said(question):
         table = {k: "연령별 출산율" if FERTILITY.fullmatch(k) else v for k, v in table.items()}
     source = question

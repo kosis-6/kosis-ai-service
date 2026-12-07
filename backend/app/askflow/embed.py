@@ -12,7 +12,7 @@ import os
 import httpx
 import numpy as np
 
-from app.askflow.llm import _primary
+from app.askflow.llm import _primary, http_client
 from app.services import vector_search
 
 TIMEOUT = httpx.Timeout(10.0, connect=3.0)
@@ -31,12 +31,12 @@ async def bge(text: str) -> np.ndarray | None:
     if not url:
         return None
     try:
-        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-            r = await client.post(
-                url,
-                json={"input": text, "model": "bge-m3"},
-                headers={"Authorization": f"Bearer {key}"} if key else {},
-            )
+        r = await http_client().post(
+            url,
+            json={"input": text, "model": "bge-m3"},
+            headers={"Authorization": f"Bearer {key}"} if key else {},
+            timeout=TIMEOUT,
+        )
         r.raise_for_status()
         v = np.asarray(r.json()["data"][0]["embedding"], dtype=np.float32)
     except (httpx.HTTPError, KeyError, IndexError, ValueError):

@@ -52,6 +52,7 @@ REWRITE_SCHEMA = {
     "required": ["query"],
 }
 RETRIES = 1  # 칸 이름 · 검사 오류로 다시 고르기
+RESEARCH_CONCURRENCY = 3  # c 단계(값마다 다시 검색)를 동시에 돌리는 값 수 (LLM 서버 부담 한도)
 
 
 def value_text(v: dict) -> str:
@@ -176,12 +177,26 @@ def to_spec(tbl_id: str, ans: dict, value: dict) -> tuple[CellSpec | None, list[
 
     items = axes.get(0)
     item = None
+    item_keys: list[int] = []
     raw_item = ans.get("item")
-    if isinstance(raw_item, list):  # 항목은 하나 — 목록이면 하나일 때만 받음
-        raw_item = raw_item[0] if len(raw_item) == 1 else None
-        if raw_item is None:
-            errors.append("항목(item)은 하나만")
-    if items:
+    if isinstance(raw_item, list) and len(raw_item) == 1:
+        raw_item = raw_item[0]
+    if isinstance(raw_item, list):
+        # 항목 축의 칸 여럿 (종교별 · 이혼 사유별처럼 분류가 항목 축에 있는 표) — 항목마다 따로
+        # 읽는다 (12/07 세진: '항목은 하나만'으로 거절해 순위가 '1위' 하나로 나오던 것)
+        if not raw_item:
+            errors.append("항목(item)을 고르지 않음")
+        for x in raw_item if items else []:
+            if isinstance(x, str) and x.startswith("@"):
+                got = expand(items, x)
+                if not got:
+                    errors.append(f"항목 '{x}': 그 단계의 칸이 없음")
+                item_keys += got
+            elif (k := code(items, x)) is not None:
+                item_keys.append(k)
+        item_keys = list(dict.fromkeys(item_keys))
+        item = item_keys[0] if item_keys else None
+    elif items:
         item = (
             code(items, raw_item or "") if raw_item or len(items.codes) != 1 else items.codes[0].key
         )
@@ -226,6 +241,7 @@ def to_spec(tbl_id: str, ans: dict, value: dict) -> tuple[CellSpec | None, list[
         unit=ans.get("unit")
         if isinstance(ans.get("unit"), str) and ans.get("unit").strip()
         else None,
+        items=tuple(item_keys) if len(item_keys) > 1 else (),
     )
     errs = check(spec)
     return (None, errs) if errs else (spec, [])
@@ -555,31 +571,46 @@ async def cells(state: AskState) -> dict[str, Any]:
             seen.setdefault(t, {}).update(g)
             log.append({"round": "b", "table": t, "found": sorted(g), "notes": notes})
 
-    # c 남은 값 · 아직 임시인 값마다 다시 검색
-    for v in [v for v in values if unsettled(v)]:
-        rw = await chat_json(
-            prompts.load("values_rewrite"), value_text(v), REWRITE_SCHEMA, effort="off"
-        )
-        query = (rw.data.get("query") or v.get("measure") or "").strip()
-        sub: dict = {
-            "route": {"question_full": query, "route": "numeric"},
-            "notices": [],
-            "trace": [],
-        }
-        sub.update(await search_node.search(sub))
-        # 실제 값 질문이면 다시 검색의 후보에서 추계 표를 빼고 고른다 (12/07: 다시 검색 1위가
-        # 또 추계 표라 건너뛰고 끝나던 것 — 아래 실제 값 표를 고를 기회가 없었음)
-        cands = (sub.get("search") or {}).get("candidates") or []
-        sub["search"] = {**sub["search"], "candidates": [c for c in cands if not skip(c["tbl_id"])]}
-        sub["route"]["question_full"] = f"{value_text(v)} (원래 질문: {question})"
-        sub.update(await pick_node.pick(sub))
-        t = sub["pick"]["tbl_id"]
-        # 비율의 분자 · 분모 짝이면 짝 값도 이 표에서 함께 찾아 본다 (가: 한 표에서 읽기)
-        ask = [v, *[by_id[p] for p in partners(pairs, v["id"]) if p in by_id]]
-        if skip(t):
-            g, notes = {}, ["추계 표라 건너뜀 (실제 값 질문)"]
-        else:
-            g, notes = await ask_table(question, t, ask, calc) if t else ({}, ["표 고르기 none"])
+    # c 남은 값 · 아직 임시인 값마다 다시 검색 — 값끼리는 서로 기다릴 필요가 없어 동시에
+    # (12/07 세진: 값마다 검색어 다시 쓰기 · 검색 · 표 고르기 · 칸 고르기를 차례로 해 못 찾은 값
+    # 수만큼 시간이 더해지던 것). 결과는 값 순서대로 합쳐 동시에 돌려도 결과가 같게 한다
+    gate = asyncio.Semaphore(RESEARCH_CONCURRENCY)
+
+    async def research(v: dict) -> tuple[dict, str, str | None, dict, list[str]]:
+        async with gate:
+            rw = await chat_json(
+                prompts.load("values_rewrite"), value_text(v), REWRITE_SCHEMA, effort="off"
+            )
+            query = (rw.data.get("query") or v.get("measure") or "").strip()
+            sub: dict = {
+                "route": {"question_full": query, "route": "numeric"},
+                "notices": [],
+                "trace": [],
+            }
+            sub.update(await search_node.search(sub))
+            # 실제 값 질문이면 다시 검색의 후보에서 추계 표를 빼고 고른다 (12/07: 다시 검색 1위가
+            # 또 추계 표라 건너뛰고 끝나던 것 — 아래 실제 값 표를 고를 기회가 없었음)
+            cands = (sub.get("search") or {}).get("candidates") or []
+            sub["search"] = {
+                **sub["search"],
+                "candidates": [c for c in cands if not skip(c["tbl_id"])],
+            }
+            sub["route"]["question_full"] = f"{value_text(v)} (원래 질문: {question})"
+            sub.update(await pick_node.pick(sub))
+            t = sub["pick"]["tbl_id"]
+            # 비율의 분자 · 분모 짝이면 짝 값도 이 표에서 함께 찾아 본다 (가: 한 표에서 읽기)
+            ask = [v, *[by_id[p] for p in partners(pairs, v["id"]) if p in by_id]]
+            if skip(t):
+                g, notes = {}, ["추계 표라 건너뜀 (실제 값 질문)"]
+            else:
+                g, notes = (
+                    await ask_table(question, t, ask, calc) if t else ({}, ["표 고르기 none"])
+                )
+            return v, query, t, g, notes
+
+    for v, query, t, g, notes in await asyncio.gather(
+        *(research(v) for v in values if unsettled(v))
+    ):
         if v["id"] in g:
             keep_better(v["id"], g[v["id"]], "c")
         if t:

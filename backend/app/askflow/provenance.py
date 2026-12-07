@@ -120,6 +120,8 @@ def _picked(spec: Any) -> dict[str, Any]:
                 **({"each": True} if spec.each is not None and dim in spec.each else {}),
             }
         )
+    if len(spec.items) > 1:  # 항목 여럿 (항목마다 따로 읽음) — 이름을 모두 (많으면 앞 몇 개 + 개수)
+        return {"item": ", ".join(_names(list(spec.items), item_codes)), "axes": picks}
     return {"item": item.name if item else str(spec.item), "axes": picks}
 
 
