@@ -12,6 +12,7 @@ LLM이 고른 칸 이름은 코드로 바꾸고, 목록에 없거나 fetch.check
 
 import asyncio
 import json
+import re
 from datetime import date
 from typing import Any
 
@@ -209,6 +210,9 @@ def to_spec(tbl_id: str, ans: dict, value: dict) -> tuple[CellSpec | None, list[
             k = next((c.key for c in axis.codes if name in (c.name, c.path)), None)
             if k is not None:
                 roles[k] = role
+    if not errors and item is not None and ITEM_OK not in str(ans.get("changed") or ""):
+        if clash := item_region_clash(items, item, by_name, chosen):
+            errors.append(clash)
     if errors or item is None:
         return None, errors or ["항목을 고르지 않음"]
     spec = CellSpec(
@@ -225,6 +229,56 @@ def to_spec(tbl_id: str, ans: dict, value: dict) -> tuple[CellSpec | None, list[
     )
     errs = check(spec)
     return (None, errs) if errs else (spec, [])
+
+
+ITEM_OK = "항목 분류 확인"  # 지역 이름이 든 항목을 정말 그 분류로 고를 때 changed 에 적는 말
+
+
+def _short(name: str) -> set[str]:
+    """지역 칸 이름 → 항목 이름에 쓰일 수 있는 꼴 (서울특별시 → 서울, 전라남도 → 전남)"""
+    out = {name}
+    for suffix in ("특별자치도", "특별자치시", "특별시", "광역시", "도", "시", "군", "구"):
+        if name.endswith(suffix) and len(name) > len(suffix) + 1:
+            out.add(name[: -len(suffix)])
+            break
+    if len(name) == 4 and name.endswith("도"):  # 전라남도 → 전남, 경상북도 → 경북
+        out.add(name[0] + name[2])
+    return out
+
+
+def item_region_clash(
+    items: catalog.Axis | None,
+    item: int,
+    by_name: dict[str, catalog.Axis],
+    chosen: dict[int, list[int]],
+) -> str | None:
+    """계약 검사 (12/07): 지역 축이 따로 있는 표에서, 고른 항목 이름이 지역 축에서 고른 지역과 같은
+    지역 이름으로 시작하면(전라남도 + '전남-계') 그 항목은 지역이 아니라 표 이름의 다른 분류
+    (출생지 · 전입지 등)다 — 이유를 붙여 LLM 이 다시 고르게 한다. 고르기는 LLM, 코드는 표 구조만.
+    (전남 노인 비율 분모로 '전남에서 태어나 전남에 사는 사람'을 골라 36.7% 가 나온 일)"""
+    if items is None:
+        return None
+    name = next((c.name for c in items.codes if c.key == item), "")
+    head = re.split(r"\s*-\s*", name, maxsplit=1)[0].strip()
+    if not head or head == name or head == "전국":
+        return None
+    for axis in by_name.values():
+        if not axis.is_region:
+            continue
+        picked = [c for c in axis.codes if c.key in set(chosen.get(axis.dim) or [])]
+        if any(head in _short(c.name) for c in picked):
+            whole = next(
+                (c.name for c in items.codes if re.split(r"\s*-\s*", c.name)[0] == "전국"), None
+            )
+            return (
+                f"항목 '{name}'은 지역 축 '{axis.name}'의 지역이 아니라 표 이름이 말하는 다른 "
+                "분류(태어난 곳 · 옮겨 오기 전 지역 등)의 칸입니다. 지역은 지역 축에서 이미 "
+                "골랐으므로, 질문이 그 분류를 묻지 않으면 항목은 전체"
+                + (f"('{whole}')" if whole else "(전국 · 계)")
+                + "를 고르세요. 질문이 정말 그 분류를 묻는 값이면 changed 에 "
+                f"'{ITEM_OK}'라고 적고 다시 고르세요."
+            )
+    return None
 
 
 def period_gap(spec: CellSpec) -> str | None:
@@ -250,6 +304,53 @@ def period_gap(spec: CellSpec) -> str | None:
 
 
 PICK_OPS = ("top_n", "bottom_n", "top_pct", "argmax", "argmin", "rank")
+
+
+RATIO_OPS = frozenset({"ratio", "divide"})
+
+
+def ratio_pairs(plan: dict) -> list[tuple[str, str]]:
+    """비율 · 나누기에 바로 들어가는 (분자 값 id, 분모 값 id)"""
+    ids = {v.get("id") for v in plan.get("values") or [] if isinstance(v, dict)}
+    out = []
+    for s in plan.get("steps") or []:
+        if not isinstance(s, dict):
+            continue
+        ins = s.get("in") or []
+        if s.get("op") in RATIO_OPS and len(ins) == 2 and all(i in ids for i in ins):
+            out.append((ins[0], ins[1]))
+    return out
+
+
+def partners(pairs: list[tuple[str, str]], vid: str) -> list[str]:
+    return [b if a == vid else a for a, b in pairs if vid in (a, b) and a != b]
+
+
+def same_table_pairs(
+    pairs: list[tuple[str, str]], found: dict[str, dict], seen: dict[str, dict[str, dict]]
+) -> list[dict]:
+    """같은 비율의 분자 · 분모를 다른 표에서 읽게 됐는데 둘 다 읽은 표가 있으면 그 표로 맞춘다
+    (12/07 세진 가: 조사 · 기준 · 시점이 같아야 비율이 맞다 — 인구총조사 65세 이상 ÷ 출생지별 표
+    총인구 등). 시점을 바꿔야 하는 표(임시)로는 옮기지 않는다 — 최신 값을 옛 시점으로 끌어내림
+    (12/07 8003: 2025년 65세 이상을 2010년에서 끝나는 표의 값으로 바꿔 20.4%). 고친 것은 log 로"""
+    out = []
+    for n, d in pairs:
+        cn, cd = found.get(n), found.get(d)
+        if cn and cd and cn.get("table") == cd.get("table"):
+            continue
+        both = [
+            (max(_rank(g[n]), _rank(g[d])), t)
+            for t, g in seen.items()
+            if n in g and d in g and not (g[n].get("tentative") or g[d].get("tentative"))
+        ]
+        best = min(both, key=lambda x: x[0], default=None)  # 같으면 먼저 본 표(후보 순서)
+        if best is None:
+            continue
+        t = best[1]
+        found[n] = {**seen[t][n], "round": "pair"}
+        found[d] = {**seen[t][d], "round": "pair"}
+        out.append({"round": "pair", "table": t, "found": sorted({n, d}), "notes": []})
+    return out
 
 
 def split_needed(plan: dict) -> set[str]:
@@ -385,6 +486,7 @@ async def ask_table(
 
 async def cells(state: AskState) -> dict[str, Any]:
     from app.askflow.nodes import pick as pick_node  # 순환 import 피함
+    from app.askflow.nodes import plan as plan_node
     from app.askflow.nodes import search as search_node
 
     question = state["route"]["question_full"]
@@ -401,14 +503,33 @@ async def cells(state: AskState) -> dict[str, Any]:
     log: list[dict] = []
     calc = calc_text(plan)
 
+    # 실제 값 질문이면 칸 고르기도 장래추계 표를 건너뛴다 (12/07 세진: table 을 비운 값이 고른
+    # 추계 표로 돌아가거나, 다음 후보의 다른 추계 표에서 총인구를 읽던 것). 건너뛴 표는 적어 두고
+    # 끝까지 실제 값이 없으면 계산 노드가 그 표로 볼지 묻는다
+    actual = not plan_node.wants_projection(question, date.today())
+    skipped: list[str] = list(state.get("blocked_projection") or [])
+
+    def skip(t: str | None) -> bool:
+        if not (actual and t and plan_node.is_projection_table(t)):
+            return False
+        if t not in skipped:
+            skipped.append(t)
+        return True
+
     # a 힌트 표 또는 고른 표 (표가 다르면 동시에)
     groups: dict[str, list[dict]] = {}
     for v in values:
         t = v.get("table") if v.get("table") in allowed else pick["tbl_id"]
-        groups.setdefault(t, []).append(v)
+        if not skip(t):
+            groups.setdefault(t, []).append(v)
     got = await asyncio.gather(*(ask_table(question, t, vs, calc) for t, vs in groups.items()))
+    # 표마다 찾은 값 (같은 비율의 분자 · 분모를 한 표에서 읽을 수 있나 볼 때 씀)
+    seen: dict[str, dict[str, dict]] = {}
+    pairs = ratio_pairs(plan)
+    by_id = {v["id"]: v for v in values}
     for t, (g, notes) in zip(groups, got, strict=True):
         found.update({k: {**x, "round": "a"} for k, x in g.items()})
+        seen.setdefault(t, {}).update(g)
         log.append({"round": "a", "table": t, "found": sorted(g), "notes": notes})
 
     def unsettled(v: dict) -> bool:
@@ -425,12 +546,13 @@ async def cells(state: AskState) -> dict[str, Any]:
 
     # b 다음 후보 표 (동시에): 못 찾은 값 + 시점을 바꿔야 했던 값
     left = [v for v in values if unsettled(v)]
-    nxt = [t for t in pick.get("fallback") or [] if t not in groups]
+    nxt = [t for t in pick.get("fallback") or [] if t not in groups and not skip(t)]
     if left and nxt:
         got = await asyncio.gather(*(ask_table(question, t, left, calc) for t in nxt))
         for t, (g, notes) in zip(nxt, got, strict=True):
             for k, x in g.items():
                 keep_better(k, x, "b")
+            seen.setdefault(t, {}).update(g)
             log.append({"round": "b", "table": t, "found": sorted(g), "notes": notes})
 
     # c 남은 값 · 아직 임시인 값마다 다시 검색
@@ -445,12 +567,23 @@ async def cells(state: AskState) -> dict[str, Any]:
             "trace": [],
         }
         sub.update(await search_node.search(sub))
+        # 실제 값 질문이면 다시 검색의 후보에서 추계 표를 빼고 고른다 (12/07: 다시 검색 1위가
+        # 또 추계 표라 건너뛰고 끝나던 것 — 아래 실제 값 표를 고를 기회가 없었음)
+        cands = (sub.get("search") or {}).get("candidates") or []
+        sub["search"] = {**sub["search"], "candidates": [c for c in cands if not skip(c["tbl_id"])]}
         sub["route"]["question_full"] = f"{value_text(v)} (원래 질문: {question})"
         sub.update(await pick_node.pick(sub))
         t = sub["pick"]["tbl_id"]
-        g, notes = await ask_table(question, t, [v], calc) if t else ({}, ["표 고르기 none"])
+        # 비율의 분자 · 분모 짝이면 짝 값도 이 표에서 함께 찾아 본다 (가: 한 표에서 읽기)
+        ask = [v, *[by_id[p] for p in partners(pairs, v["id"]) if p in by_id]]
+        if skip(t):
+            g, notes = {}, ["추계 표라 건너뜀 (실제 값 질문)"]
+        else:
+            g, notes = await ask_table(question, t, ask, calc) if t else ({}, ["표 고르기 none"])
         if v["id"] in g:
             keep_better(v["id"], g[v["id"]], "c")
+        if t:
+            seen.setdefault(t, {}).update(g)
         log.append(
             {
                 "round": "c",
@@ -462,11 +595,13 @@ async def cells(state: AskState) -> dict[str, Any]:
             }
         )
 
+    log += same_table_pairs(pairs, found, seen)
     missing = [v["id"] for v in values if v["id"] not in found]
     out = {"found": found, "missing": missing, "log": log}
     warn = sorted({n[4:] for e in log for n in e.get("notes") or [] if n.startswith("주의: ")})
     return {
         "cells": out,
+        **({"blocked_projection": skipped} if skipped else {}),
         "notices": [
             *state.get("notices", []),
             *[w for w in warn if w not in state.get("notices", [])],

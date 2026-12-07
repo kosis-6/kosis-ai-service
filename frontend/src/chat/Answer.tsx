@@ -3,7 +3,7 @@ import type { Analysis, Applied, AskResponse, ChartView, Parsed, Recommendation,
 import { askReflect } from "./api";
 import { Icon } from "../components/Icon";
 import { safeUrl, splitLinks } from "./format";
-import { Markdown } from "./Markdown";
+import { Inline, Markdown } from "./Markdown";
 import { Reply, TopCard, type Send } from "./Reply";
 import { getReport, type Report } from "./reports";
 
@@ -148,7 +148,7 @@ function AnswerText({
         <ul className="answer-notes">
           {notes.map((note, i) => (
             <li key={i}>
-              <Linked text={note} />
+              {markdown ? <Inline text={note} render={(s) => <Linked text={s} />} /> : <Linked text={note} />}
             </li>
           ))}
         </ul>

@@ -36,7 +36,9 @@ ROUTES = {
     ),
     "tables": (
         "Asks which statistics tables or data exist or where to find them, not a value "
-        "('어떤 통계가 있어', '자료 어디서 봐')."
+        "('어떤 통계가 있어', '자료 어디서 봐'). Not when the message picks one of the ways the "
+        "chatbot just offered to see a value ('실제 값 보기 — [table name]', '공식 추계 보기 — …',"
+        " '직접 계산하기 — …') — that wants the values, so it is numeric."
     ),
     "concept": (
         "Asks the meaning, definition or formula of an indicator or term without asking its "

@@ -38,6 +38,7 @@ import httpx
 from app.agent import basis, chart_tool, easter, regions, router
 from app.agent import combine as combine_tool
 from app.askflow import engine, follow, llm
+from app.askflow.nodes import plan as askflow_plan
 from app.prompts import integrated as prompt
 from app.services import llm_json, progress
 
@@ -212,11 +213,12 @@ async def _run_tool(
             return obs, st
         if tool == "find_tables":
             st = await engine.find_tables(text)
+            listed = await engine.table_list(st)
             return {
                 "id": rid,
                 "tool": tool,
                 "input": text,
-                "tables": await engine.table_list(st),
+                "tables": await asyncio.to_thread(_with_years, listed),
             }, st
         if tool == "lookup_definition":
             defs = await asyncio.to_thread(_definitions, text)
@@ -225,6 +227,22 @@ async def _run_tool(
         logger.exception("도구 실패: %s", tool)
         return {"id": rid, "tool": tool, "input": text, "error": type(e).__name__}, None
     return {"id": rid, "tool": tool, "error": "모르는 도구"}, None
+
+
+def _with_years(listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """표 안내에 수록 기간 · 장래추계 표인지를 붙인다 — 미래 값 볼 방법을 물을 때
+    '[표]로 [끝]년까지 볼 수 있다'를 쓰게 (원칙 8, 12/07 세진). 기간 · 추계 여부는 DB 에서 코드가"""
+    out = []
+    for t in listed:
+        span = askflow_plan._span(t["tbl_id"])  # noqa: SLF001
+        out.append(
+            {
+                **t,
+                "years": f"{span[0]}~{span[1]}년" if span else None,
+                "projection": askflow_plan.is_projection_table(t["tbl_id"]),
+            }
+        )
+    return out
 
 
 # ── LLM ───────────────────────────────────────────────────────────────
@@ -489,6 +507,7 @@ async def handle(
         router.choose(question, state["history"]),
         basis.choose(router.state_text(state["history"], question)),
     )
+    route = _picked_option(route, question, state["history"])
     state["context"] = _context(state, route.relation)
     if pick.clarify:
         # 기준을 정하지 못했어도(unclear · 확신 낮음) 엔진보다 먼저 되묻지 않는다
@@ -505,6 +524,25 @@ async def handle(
     out, turn = await _answer(sid, question, route, pick, state, screen, start)
     state["history"].append(turn)
     return out
+
+
+def _picked_option(
+    route: router.Route, question: str, history: list[dict[str, Any]]
+) -> router.Route:
+    """앞 턴이 되물었고 지금 말이 그 보기 글과 같으면(버튼을 누름) 되묻기 답이다 (12/07 세진).
+    버튼은 정의상 앞 질문의 답이라 Jev 에 맡기지 않는다 — '공식 추계 보기 — [표]'를 새 질문으로
+    보고 서울 · 2030년을 빼고 조회한 일 (8003). 되묻기는 수치 갈래에서만 하므로 갈래도 수치"""
+    if not history or not history[-1].get("asked"):
+        return route
+    if question.strip() not in {o.strip() for o in history[-1].get("options") or []}:
+        return route
+    trace = {k: v for k, v in route.trace.items() if k != "declined"}
+    return router.Route(
+        "numeric",
+        "clarify_reply",
+        route.by,
+        trace | {"picked_option": True, "jev": [route.route, route.relation]},
+    )
 
 
 async def _answer(
@@ -604,6 +642,10 @@ async def _answer(
         "user": question,
         "answer": answer,
         "asked": asked,
+        # 되물은 보기 — 다음 턴에 사용자가 그 보기를 골랐는지 코드가 본다 (_picked_option)
+        "options": [str(o) for o in (evidence.get("ask") or {}).get("options") or []]
+        if asked
+        else [],
         "evidence": [
             {
                 "id": o["id"],
@@ -634,7 +676,7 @@ async def _answer(
         if asked
         else "chart"
         if state["drawn"] and not lookups
-        else _status(route.route, lookups),
+        else _status(route.route, lookups, observations),
         "answer": answer,
         "full_answer": True,
         "sources": [{"name": s} for s in sources],
@@ -748,10 +790,19 @@ def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> 
     return out
 
 
-def _status(route: str, lookups: list[dict[str, Any]]) -> str:
+def _status(
+    route: str, lookups: list[dict[str, Any]], observations: list[dict[str, Any]] | None = None
+) -> str:
     if route != "numeric":
         return route
     if any(o.get("status") == "answered" for o in lookups):
+        return "ok"
+    # 이번 턴에 조회 없이 앞 턴 값으로 계산(combine)만 해서 결과가 나왔으면 성공
+    # (12/07: 자연증가 이어 묻기가 답은 맞는데 failed 로 보임)
+    if not lookups and any(
+        o.get("tool") == "combine" and o.get("text") and not o.get("error")
+        for o in observations or []
+    ):
         return "ok"
     return (lookups[-1].get("status") if lookups else None) or "failed"
 

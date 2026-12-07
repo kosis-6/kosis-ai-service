@@ -39,3 +39,27 @@ def test_without_projection_table(monkeypatch):
     assert "공식 장래추계 자료가 없습니다" in got["ask"] and "예측일 뿐" in got["ask"]
     assert got["options"][-1].startswith("지난 추세로 예상값 계산하기")
     assert not any("장래추계 값 보기" in o for o in got["options"])
+
+
+def _forecast_plan(table):
+    return {
+        "status": "ready",
+        "values": [{"id": "v1", "table": table, "period": {"kind": "last_n_years", "n": 20}}],
+        "steps": [{"id": "s1", "op": "forecast", "in": ["v1"], "args": {"to_year": 2040}}],
+    }
+
+
+def test_forecast_on_projection_table_is_rejected():
+    # 8003 실측: '지난 추세로 예측'이 장래추계 표의 지난 해 + 추계 해를 바탕으로 예측함
+    errors = P.forecast_base_errors(_forecast_plan("PROJ"))
+    assert len(errors) == 1
+    assert "values[0].table 'PROJ'" in errors[0]
+    assert "table 을 비워" in errors[0]
+
+
+def test_forecast_on_observed_table_passes():
+    assert P.forecast_base_errors(_forecast_plan("OBS")) == []
+    # 예측이 아닌 계획 · 되묻는 계획은 보지 않는다
+    plain = {**_forecast_plan("PROJ"), "steps": [{"id": "s1", "op": "value", "in": ["v1"]}]}
+    assert P.forecast_base_errors(plain) == []
+    assert P.forecast_base_errors({**_forecast_plan("PROJ"), "status": "clarify"}) == []
