@@ -74,7 +74,6 @@ def _session(session_id: str | None) -> tuple[str, dict[str, Any]]:
         "next_id": 0,
         "regions": set(),
         "refs": {},
-        "combine_seen": set(),
         "results": {},  # 조회 결과 id → {shown, label} (make_chart 용)
         "drawn": [],  # 이번 턴에 그린 차트
     }
@@ -162,7 +161,7 @@ async def _run_tool(
                 state["drawn"][:] = drawn
             return {"id": rid, "tool": tool, "sources": call.get("sources"), **got}, None
         if tool == "combine":
-            out, problem = combine_tool.run(call, state["refs"], state["combine_seen"])
+            out, problem = combine_tool.run(call, state["refs"])
             if out is None:
                 return {
                     "id": rid,
@@ -179,7 +178,6 @@ async def _run_tool(
                 "ref": rid,
                 "text": out["text"],
                 "how": out["how"],
-                **({"warning": out["warning"]} if out.get("warning") else {}),
             }, None
         if not text:
             return {"id": rid, "tool": tool, "error": "input 이 비었습니다"}, None
@@ -382,11 +380,9 @@ async def _lookup(
     question: str,
     rel: str,
     state: dict[str, Any],
-    hint: str | None = None,
     fixed: str | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict], dict[str, Any], list[dict]]:
     """수치 갈래: 조회 담당(Qwen)이 지역 확인 · 질문 정리 · 엔진 호출. 답은 쓰지 않는다.
-    hint: 자기 점검(integrated_reflect)이 다시 돌릴 때 붙이는 앞 시도의 문제 · 고칠 방향
 
     fixed: 용어 고르기(basis)가 정한 기준 — 조회 담당이 바꾸지 않게 함께 넘긴다.
     → (끝낸 결정 {action: done|ask, ask, options}, 관찰, 엔진 상태, 걸음 기록)
@@ -398,8 +394,7 @@ async def _lookup(
             "content": f"## 오늘\n{date.today():%Y-%m-%d}\n\n## 앞 대화\n{_history_text(state)}\n\n"
             f"## 갈래\n{RELATION_KO.get(rel, rel)}\n\n"
             + (f"{fixed}\n\n" if fixed else "")
-            + f"## 지금 사용자 말\n{question}"
-            + (f"\n\n{hint}" if hint else ""),
+            + f"## 지금 사용자 말\n{question}",
         },
     ]
     observations: list[dict[str, Any]] = []
@@ -555,10 +550,8 @@ async def _answer(
     state: dict[str, Any],
     screen: bool,
     start: float,
-    hint: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """갈래 · 기준을 고른 뒤 한 턴: 근거 모으기 → 답 쓰기 → 숫자 대조 → (응답, 세션 기록에 넣을 턴).
-    자기 점검이 다시 돌 때(hint)도 이것을 세션 사본으로 부른다 (integrated_reflect)"""
+    """조회 근거로 답을 쓰고 검사한 뒤 응답과 대화 기록을 만든다."""
     state["drawn"] = []
     evidence: dict[str, Any] = {}
     observations: list[dict[str, Any]] = []
@@ -581,7 +574,7 @@ async def _answer(
             evidence["declined"] = prompt.DECLINED_WRITER
             fixed = "\n\n".join(x for x in (fixed, prompt.DECLINED_LOOKUP) if x)
         done, observations, engine_states, steps = await _lookup(
-            question, route.relation, state, hint=hint, fixed=fixed
+            question, route.relation, state, fixed=fixed
         )
         evidence["asked"] = [
             {"id": o["id"], "input": o.get("input"), "restated": o.get("restated")}
@@ -623,7 +616,7 @@ async def _answer(
 
     progress.now("답변 정리")
     user = _writer_input(question, route, state, evidence)
-    answer, writer_model, checks = await _write_checked(user, user, observations)
+    answer, writer_model, checks = await _write_checked(user, observations)
 
     if card:
         answer = answer.rstrip() + "\n\n" + card
@@ -705,41 +698,25 @@ async def _answer(
         out["engine_states"] = engine_states
         out["ask"] = evidence.get("ask")
         out["lookups"] = _full_lookups(observations, state)
-    # 자기 점검(integrated_reflect)이 읽는 재료 — 화면 모양(to_screen)은 쓰지 않는다
-    out["_reflect"] = {
-        "route": route,
-        "pick": pick,
-        "writer_input": user,
-        "engine_states": engine_states,
-        "done": {"action": "ask", **evidence["ask"]} if asked else None,
-        "sources": sources,
-        "asked": asked,
-        "screen": screen,
-    }
     return out, turn
 
 
 async def _write_checked(
-    user: str, allowed: str, observations: list[dict[str, Any]]
+    user: str, observations: list[dict[str, Any]]
 ) -> tuple[str, str, list[dict[str, Any]]]:
-    """답 쓰기 + 숫자 대조 → (답, 쓴 모델, 검사 기록).
-    allowed: 답에 나와도 되는 숫자가 든 글 (답 쓰기 입력 — 점검이 붙인 문제 글은 빼고)"""
+    """같은 조회 근거로 문장을 한 번 다시 쓰고, 실패하면 코드 답변을 쓴다."""
     answer, writer_model = await _write(user)
-    bad = unsupported_numbers(answer, allowed)
+    if not answer.strip():
+        return _fallback(observations), writer_model, [{"empty_answer": True, "fallback": True}]
+    bad = unsupported_numbers(answer, user)
     checks: list[dict[str, Any]] = []
     if bad:  # 숫자 대조: 이유를 붙여 한 번만 다시, 그래도면 엔진 결과로 만든 정형 문장
         checks.append({"unsupported_numbers": bad})
         answer2, writer_model = await _write(
             user + prompt.NUMBER_FIX.format(answer=answer, numbers=", ".join(bad))
         )
-        bad = unsupported_numbers(answer2, allowed)
-        if bad and os.environ.get("ASKFLOW_SHOW_DRAFT", "1") != "0":
-            # 시험 기간(세진 12/05): 정형 문장 대신 LLM 답을 보여 주고 걸린 이유를 주의로 밝힌다
-            checks.append({"unsupported_numbers": bad, "draft": True})
-            answer2 = (
-                answer2.rstrip() + f"\n\n※ 답 검사(시험 표시): 근거에 없는 숫자 {', '.join(bad)}"
-            )
-        elif bad:
+        bad = unsupported_numbers(answer2, user)
+        if bad or not answer2.strip():
             checks.append({"unsupported_numbers": bad, "fallback": True})
             answer2 = _fallback(observations)
         answer = answer2
@@ -811,10 +788,17 @@ def _fallback(observations: list[dict[str, Any]]) -> str:
     """LLM 답이 없거나 숫자 대조에 두 번 걸림: 엔진 결과를 정형 문장으로 (지어내지 않음)"""
     lines = []
     for o in observations:
-        if o.get("tool") == "query_statistics" and o.get("results"):
-            for r in o["results"]:
-                cells = "; ".join(f"{c['where']} {c['text']}" for c in r["cells"][:8])
-                lines.append(f"{r['label']}: {cells}")
+        if o.get("tool") == "query_statistics":
+            missing = list(o.get("missing") or [])
+            for result in o.get("results") or []:
+                cells = "; ".join(f"{c['where']} {c['text']}" for c in result["cells"][:8])
+                if cells:
+                    lines.append(f"{result['label']}: {cells}")
+                missing.extend(result.get("missing") or [])
+            if changes := o.get("changed"):
+                lines.append("적용 조건 변경: " + " · ".join(changes))
+            if missing:
+                lines.append("누락: " + " · ".join(dict.fromkeys(missing)))
         if o.get("tool") == "combine" and o.get("text"):
             lines.append(f"{o.get('label') or '계산'}: {o['text']} ({o.get('how')})")
     return "\n".join(lines) or "죄송합니다. 이 질문은 지금 답하지 못했습니다."

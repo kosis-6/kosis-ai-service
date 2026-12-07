@@ -45,8 +45,8 @@ async def handle(
     session_id: str | None, question: str, user_id: int | None, *, listed: bool = True
 ) -> dict[str, Any]:
     """listed=False: 보고서 에이전트가 따로 조회할 때 (ask_stat). 보고서 말로 넘기지 않고,
-    지난 대화 목록에 남기지 않으며, 자기 점검을 돌리지 않는다"""
-    from app.agent import integrated, integrated_reflect, report_offer, report_router
+    지난 대화 목록에 남기지 않는다."""
+    from app.agent import integrated, report_offer, report_router
     from app.services.ask import ask_session
     from app.services.ask.turns import turn_state
     from app.services.llm import llm_calls
@@ -97,61 +97,7 @@ async def handle(
         res["trace"]["flow"] = list(steps)
         res["trace"]["llm_calls"] = list(calls)
         await ask_session._save(sid, after, res, legacy, question, user_id, listed)  # noqa: SLF001
-        if not listed:
-            return res
-        # 자기 점검은 저장 뒤에, 뒤에서 (INTEGRATED_REFLECT).
-        # 저장된 응답에는 reflect_id 를 넣지 않는다
-        res["reflect_id"] = integrated_reflect.start(
-            got, to_screen, _saver(res.get("turn_id"), sid, user_id)
-        )
     return res
-
-
-def _saver(turn_id: int | None, sid: str, user_id: int | None):
-    """고친 답으로 그 턴의 대화 저장(app.chat_turns)을 바꾸는 함수 (로그인 턴만, D3).
-    처음 답은 flow 에 '자기 점검' 줄로 남긴다"""
-    if turn_id is None or user_id is None:
-        return None
-
-    async def save(answer: dict[str, Any], note: str, first: str) -> None:
-        import json
-
-        from sqlalchemy import text
-
-        from app.core.db import engine
-        from app.services.ask import ask_session, conversations
-        from app.services.observability.log_redaction import mask, redact
-
-        step = [
-            {
-                "stage": "자기 점검",
-                "result": "revised",
-                "detail": f"{note} / 처음 답: {first[:300]}",
-            }
-        ]
-        async with engine.begin() as conn:
-            await conn.execute(
-                text(
-                    "update app.chat_turns set status = :status, answer = :answer,"
-                    " response = cast(:response as jsonb),"
-                    " flow = (case when jsonb_typeof(flow) = 'array' then flow"
-                    " else '[]'::jsonb end) || cast(:step as jsonb)"
-                    " where id = :tid and session_id = :sid and user_id = :uid"
-                ),
-                {
-                    "status": answer.get("status"),
-                    "answer": mask(ask_session.lead(answer.get("answer") or "")),
-                    "response": json.dumps(
-                        redact(conversations.replay(answer)), ensure_ascii=False, default=str
-                    ),
-                    "step": json.dumps(redact(step), ensure_ascii=False),
-                    "tid": turn_id,
-                    "sid": sid,
-                    "uid": user_id,
-                },
-            )
-
-    return save
 
 
 def to_screen(got: dict[str, Any]) -> dict[str, Any]:

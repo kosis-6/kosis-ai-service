@@ -96,10 +96,6 @@ async def ask(body: AskRequest, user: OptionalUser) -> AskResponse:
 async def ask_reflect(reflect_id: Annotated[str, Path(max_length=32)]) -> dict:
     """checking · rechecking(note) · same · kept · revised(note, answer) · error. 없으면 404"""
     got = askflow_legacy.reflect_result(reflect_id)
-    if got is None:  # 통합판 점검 (agent/integrated_reflect, INTEGRATED_REFLECT)
-        from app.agent import integrated_reflect
-
-        got = integrated_reflect.result(reflect_id)
     if got is None:
         raise HTTPException(status_code=404, detail="점검 기록이 없습니다.")
     return got

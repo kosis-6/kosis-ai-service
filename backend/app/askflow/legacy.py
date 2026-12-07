@@ -1,7 +1,7 @@
 """새 흐름(askflow)을 기존 /ask 자리에서 돌리기 (설정 ASK_FLOW=askflow, 기본은 기존 경로).
 
 지금 화면(frontend/src/chat)은 /ask 의 AskResponse 모양을 읽는다. 여기서는
-  1. 그래프를 돌려 respond.build 로 새 응답을 만들고 (/ask/v2 와 같은 일)
+  1. 그래프를 돌려 respond.build 로 새 응답을 만들고
   2. 그것을 화면이 읽는 모양으로 바꾸고 (to_legacy — 모양만 바꾼다. 답 · 값은 고치지 않는다)
   3. 기존 대화 기록(app.chat_turns · 대화 목록 · 'ask:' 상태)에 남겨
      지난 대화 · 보고서가 그대로 돈다.

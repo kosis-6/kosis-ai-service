@@ -28,7 +28,7 @@ def run(monkeypatch):
         async def choose_basis(text):
             return basis.Pick(group=GROUP, clarify=True, trace={"option_confidence": 0.44})
 
-        async def answer(sid, question, route, pick, state, screen, start, hint=None):
+        async def answer(sid, question, route, pick, state, screen, start):
             seen["pick"] = pick
             return {"session_id": sid}, {"user": question, "evidence": []}
 

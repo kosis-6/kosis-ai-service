@@ -12,9 +12,8 @@ COMBINE = json.loads(FIXTURE.read_text(encoding="utf-8"))["combine"]
 @pytest.mark.parametrize("case", COMBINE["cases"], ids=lambda case: case["name"])
 def test_combine_integration_cases(case):
     expected = case["expected"]
-    seen = set()
     for _ in range(case.get("attempts", 1)):
-        result, reason = run(case["plan"], COMBINE["refs"], seen)
+        result, reason = run(case["plan"], COMBINE["refs"])
         if expected.get("rejected"):
             assert result is None
             assert expected["reason_contains"] in reason
