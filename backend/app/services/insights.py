@@ -138,7 +138,7 @@ def facts_of(lookups: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         "value": float(value),
                         "text": c.get("text"),
                         "sources": lk.get("sources") or [],
-                        # 결과의 칸이 일부만 담겼다 (엔진이 MAX_CELLS_SHOWN 개만 보여 줌):
+                        # 결과의 칸이 일부만 담겼다 (엔진이 engine.cell_limit 칸만 보여 줌):
                         # 순위의 '가장 낮은 곳' · 전국보다 높은 곳의 수는 말할 수 없다
                         "partial": bool(r.get("more")),
                     }

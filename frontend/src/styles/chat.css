@@ -956,6 +956,13 @@ button.pill:active { transform: scale(0.97); }
 .ribbon-when { margin-left: 6px; color: var(--muted); font-size: 11px; font-weight: 400; }
 .ribbon-extra { margin-left: 4px; color: var(--muted); font-size: 11px; font-weight: 400; white-space: nowrap; }
 .ribbon-values li.missing { border-color: var(--bad-soft); background: var(--bad-soft); }
+/* '외 N칸' 누르면 상자를 한 줄 전체로 넓혀 읽은 칸을 펼친다 (12/08) */
+.ribbon-values li.wide { grid-column: 1 / -1; }
+.ribbon-values li.wide .ribbon-num { white-space: normal; }
+.ribbon-extra-btn { padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: none; cursor: pointer; font: inherit; font-size: 11px; color: var(--muted); }
+.ribbon-extra-btn:hover { background: var(--accent-soft); color: var(--ok); }
+.ribbon-step-cells { flex-basis: 100%; padding-left: 52px; }
+.ribbon-unused { padding: 8px 20px 12px; border-top: 1px solid var(--line); font-size: 13px; line-height: 20px; }
 .ribbon-values li.missing .ribbon-num { color: var(--bad); }
 .ribbon-steps { margin: 12px 0 0; padding: 0; list-style: none; }
 .ribbon-steps li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 13px; line-height: 20px; }

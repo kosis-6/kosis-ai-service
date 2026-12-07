@@ -729,7 +729,9 @@ async def _answer(
         out["engine_states"] = engine_states
         out["ask"] = evidence.get("ask")
         out["lookups"] = _full_lookups([*observations, *(r["obs"] for r in reused)], state)
-        out["provenance"] = _provenance(observations, engine_states, reused, state["refs"])
+        out["provenance"] = _mark_used(
+            _provenance(observations, engine_states, reused, state["refs"]), observations, answer
+        )
     # 자기 점검(integrated_reflect)이 읽는 재료 — 화면 모양(to_screen)은 쓰지 않는다
     out["_reflect"] = {
         "route": route,
@@ -845,6 +847,35 @@ def _provenance(
         if r.get("provenance"):
             out.append({"id": r["obs"]["id"], "kind": "earlier", **r["provenance"]})
     return out
+
+
+def _mark_used(
+    items: list[dict[str, Any]], observations: list[dict[str, Any]], answer: str
+) -> list[dict[str, Any]]:
+    """조회마다 답에 썼는지 (12/08 세진: 최종 답에 쓴 값만 보이게, 헛돈 조회는 접어 둔다).
+    코드만 본다 — 결과 칸의 숫자가 답 글에 나오거나, 그래프 · 결과끼리 계산이 그 조회를 썼으면
+    '썼음'. 답에 숫자가 하나도 맞지 않으면(반올림해 쓴 답 등) 아무것도 접지 않는다"""
+    said = _numbers_in(answer)
+    cited: set[str] = set()
+    numbers: dict[str, set[str]] = {}
+    for o in observations:
+        if o.get("tool") == "make_chart":
+            cited |= {i for i in o.get("sources") or [] if isinstance(i, str)}
+        elif o.get("tool") == "combine":
+            cited |= {i.split("#")[0] for i in o.get("inputs") or [] if isinstance(i, str)}
+        elif o.get("tool") == "query_statistics":
+            texts = [
+                c.get("text") or "" for r in o.get("results") or [] for c in r.get("cells") or []
+            ]
+            # 한 자리 정수(순위 · 개수)는 우연히 맞기 쉬워 뺀다
+            numbers[o["id"]] = {
+                n for n in _numbers_in(" ".join(texts)) if not (n.isdigit() and int(n) < 10)
+            }
+    lookups = [p for p in items if p.get("kind") == "lookup"]
+    used = {p["id"] for p in lookups if p["id"] in cited or numbers.get(p["id"], set()) & said}
+    if not used:
+        return items
+    return [{**p, "used": p["id"] in used} if p.get("kind") == "lookup" else p for p in items]
 
 
 def _ref_line(ref: str, cell: dict[str, Any] | None) -> str:

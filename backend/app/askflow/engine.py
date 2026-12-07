@@ -28,6 +28,14 @@ from app.askflow.state import AskState
 # 대화 계층에 보여 줄 칸 수 (결과마다). 12/06 세진: 24 → 40 (24 일 때 서울 25개 구 중 중구,
 # 1981~2025 출생아 중 2005 이후가 빠짐). 넘치면 결과에 cut 글을 붙여 답 쓰기가 밝히게 한다
 MAX_CELLS_SHOWN = 40
+# 시점 하나짜리 결과(나이 1세 단위 · 시군구 · 사유별 등)는 칸 하나가 짧아 더 넘긴다 (12/08 세진:
+# 대구 여자 혼인 나이 61칸 중 40칸만 넘어가 '가장 적은 나이' · '16세는?'을 못 답할 수 있음)
+MAX_CELLS_ONE_PERIOD = 120
+
+
+def cell_limit(cells: list[dict[str, Any]]) -> int:
+    """결과마다 대화 계층에 넘길 칸 수: 시점이 하나면 120, 여러 시점이면 40"""
+    return MAX_CELLS_ONE_PERIOD if len({c.get("period") for c in cells}) <= 1 else MAX_CELLS_SHOWN
 
 
 def _after_pick(state: AskState) -> str:
@@ -114,19 +122,21 @@ def _cut(shown: dict[str, Any]) -> str | None:
     """칸이 한도를 넘으면 넘기지 않은 칸을 밝히는 글 (12/06 세진: '자료에 없다'가 아니라
     '한 번에 N개까지만 가져올 수 있다'로). 값은 넣지 않고 범위만"""
     cells = shown.get("cells") or []
-    if len(cells) <= MAX_CELLS_SHOWN:
+    limit = cell_limit(cells)
+    if len(cells) <= limit:
         return None
-    rest = cells[MAX_CELLS_SHOWN:]
+    rest = cells[limit:]
     return (
-        f"결과 칸이 {len(cells)}개인데 한 번에 {MAX_CELLS_SHOWN}개까지만 가져올 수 있어 앞 "
-        f"{MAX_CELLS_SHOWN}개만 넘김. 넘기지 않은 {len(rest)}개: "
+        f"결과 칸이 {len(cells)}개인데 한 번에 {limit}개까지만 가져올 수 있어 앞 "
+        f"{limit}개만 넘김. 넘기지 않은 {len(rest)}개: "
         f"{_where(rest[0])} ~ {_where(rest[-1])}"
     )
 
 
 def _cells(shown: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
-    for c in (shown.get("cells") or [])[:MAX_CELLS_SHOWN]:
+    cells = shown.get("cells") or []
+    for c in cells[: cell_limit(cells)]:
         out.append(
             {
                 "where": _where(c),
@@ -180,7 +190,7 @@ def result(state: AskState) -> dict[str, Any]:
             "label": s.get("label") or s["from"],
             "unit": s.get("unit"),
             "cells": _cells(s),
-            "more": max(0, len(s.get("cells") or []) - MAX_CELLS_SHOWN),
+            "more": max(0, len(s.get("cells") or []) - cell_limit(s.get("cells") or [])),
             **({"cut": cut} if (cut := _cut(s)) else {}),
             **({"missing": s["missing"]} if s.get("missing") else {}),
             # 증감 · 증감률이 비교한 두 시점 (12/07: 5년 증감을 답 쓰기가 '전년 대비'로 씀)

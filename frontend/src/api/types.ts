@@ -45,6 +45,8 @@ export type Provenance = {
   input?: string | null; values?: ProvenanceValue[]; steps?: ProvenanceStep[];
   changed?: string[]; missing?: string[];
   op_ko?: string; inputs?: string[]; text?: string;
+  /** 조회를 답에 썼는지 (서버 코드가 숫자 대조 · 그래프 · 계산 입력으로 판단). false 면 접어 둔다 */
+  used?: boolean;
 };
 export type ReflectJob = {
   status: "checking" | "rechecking" | "same" | "kept" | "revised" | "error";

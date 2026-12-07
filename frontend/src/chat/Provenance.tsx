@@ -21,10 +21,17 @@ export function SourceRibbon({
   onlyIfEmpty?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const numbered = number(items);
+  const [showUnused, setShowUnused] = useState(false);
+  // 답에 쓰지 않은 조회(used === false)는 요약에서 빼고 맨 아래에 접어 둔다 (12/08 세진).
+  // 번호는 쓴 조회부터 매겨, 접힌 조회는 그 뒤 번호를 이어 받는다
+  const usedItems = items.filter((p) => p.used !== false);
+  const unusedItems = items.filter((p) => p.used === false);
+  const all = number([...usedItems, ...unusedItems]);
+  const numbered = all.slice(0, all.length - unusedItems.length);
+  const unused = all.slice(all.length - unusedItems.length);
   const values = numbered.flatMap((p) => p.values);
   const steps = numbered.flatMap((p) => p.steps);
-  const combines = items.filter((p) => p.kind === "combine");
+  const combines = usedItems.filter((p) => p.kind === "combine");
   const tables = tablesOf(values.map(({ v }) => v), extra, onlyIfEmpty);
   const tableNo = new Map(tables.map((t, i) => [t.id, i + 1]));
   const last = steps[steps.length - 1];
@@ -73,30 +80,13 @@ export function SourceRibbon({
           </div>
           <ul className="ribbon-values">
             {values.map(({ v, mark }) => (
-              <li key={mark} className={v.not_found ? "missing" : undefined}>
-                <div className="ribbon-vhead">
-                  <span className="ribbon-mark">{mark}</span>
-                  {v.table?.id && tableNo.has(v.table.id) && <span className="ribbon-ref">{`표 ${tableNo.get(v.table.id)}`}</span>}
-                </div>
-                <p className="ribbon-cell">{cellName(v)}</p>
-                <p className="ribbon-num">
-                  {v.not_found ? "찾지 못함" : <Head {...headValue(v)} />}
-                  {!v.not_found && v.read_periods.length > 0 && <span className="ribbon-when">{periods(v.read_periods)}</span>}
-                </p>
-              </li>
+              <ValueBox key={mark} v={v} mark={mark} tableNo={v.table?.id ? tableNo.get(v.table.id) : undefined} onExpand={() => setOpen(true)} />
             ))}
           </ul>
           {(steps.length > 0 || combines.length > 0) && (
             <ol className="ribbon-steps">
               {steps.map(({ s, name, refs }, i) => (
-                <li key={name} className={i === steps.length - 1 && combines.length === 0 ? "final" : undefined}>
-                  <span className="ribbon-step">{name}</span>
-                  <span className="ribbon-expr">{expr(s, refs)}</span>
-                  <span className="ribbon-eq">=</span>
-                  <span className={`ribbon-res${stepFailed(s) ? " bad" : ""}`}>
-                    {stepFailed(s) ? "못 냄" : <Head {...stepResult(s)} />}
-                  </span>
-                </li>
+                <StepRow key={name} s={s} name={name} refs={refs} final={i === steps.length - 1 && combines.length === 0} onExpand={() => setOpen(true)} />
               ))}
               {combines.map((c, i) => (
                 <li key={c.id} className={i === combines.length - 1 ? "final" : undefined}>
@@ -122,6 +112,14 @@ export function SourceRibbon({
           {numbered.map((p) => (
             <LookupDetail key={p.item.id} p={p} />
           ))}
+        </div>
+      )}
+      {unused.length > 0 && (
+        <div className="ribbon-unused">
+          <button type="button" className="cell-more" aria-expanded={showUnused} onClick={() => setShowUnused((x) => !x)}>
+            {showUnused ? "답에 쓰지 않은 조회 접기" : `답에 쓰지 않은 조회 ${unused.length}개`}
+          </button>
+          {showUnused && unused.map((p) => <LookupDetail key={p.item.id} p={p} />)}
         </div>
       )}
       <button type="button" className="ribbon-toggle" aria-expanded={open} onClick={() => setOpen((x) => !x)}>
@@ -203,13 +201,76 @@ function stepFailed(s: ProvenanceStep): boolean {
 
 type HeadParts = { value: string; extra: number };
 
-/** 첫 칸 값 + '외 N칸' (나머지 칸은 자세히 보기에) */
-function Head({ value, extra }: HeadParts) {
+/** 요약의 값 상자: '외 N칸'이면 눌러서 읽은 칸 전부를 상자 안에 펼친다 (카드도 함께 펼침) */
+function ValueBox({ v, mark, tableNo, onExpand }: { v: ProvenanceValue; mark: string; tableNo?: number; onExpand: () => void }) {
+  const [cellsOpen, setCellsOpen] = useState(false);
+  const head = headValue(v);
+  const canOpen = !v.not_found && head.extra > 0;
+  const toggle = () => {
+    if (!cellsOpen) onExpand();
+    setCellsOpen((x) => !x);
+  };
   return (
-    <>
-      {value}
-      {extra > 0 && <span className="ribbon-extra">{`외 ${extra}칸`}</span>}
-    </>
+    <li className={[v.not_found ? "missing" : "", cellsOpen ? "wide" : ""].filter(Boolean).join(" ") || undefined}>
+      <div className="ribbon-vhead">
+        <span className="ribbon-mark">{mark}</span>
+        {tableNo !== undefined && <span className="ribbon-ref">{`표 ${tableNo}`}</span>}
+      </div>
+      <p className="ribbon-cell">{cellName(v)}</p>
+      <p className="ribbon-num">
+        {v.not_found ? (
+          "찾지 못함"
+        ) : (
+          <>
+            {head.value}
+            {canOpen && (
+              <button type="button" className="ribbon-extra ribbon-extra-btn" aria-expanded={cellsOpen} onClick={toggle}>
+                {cellsOpen ? "접기" : `외 ${head.extra}칸`}
+              </button>
+            )}
+          </>
+        )}
+        {!v.not_found && v.read_periods.length > 0 && <span className="ribbon-when">{periods(v.read_periods)}</span>}
+      </p>
+      {cellsOpen && <CellList lines={v.cells} more={v.more} dropped={v.dropped} />}
+    </li>
+  );
+}
+
+/** 요약의 계산 한 줄: 결과가 여러 칸이면 '외 N칸'을 눌러 줄 아래에 전부 펼친다 */
+function StepRow({ s, name, refs, final, onExpand }: { s: ProvenanceStep; name: string; refs: string[]; final: boolean; onExpand: () => void }) {
+  const [cellsOpen, setCellsOpen] = useState(false);
+  const failed = stepFailed(s);
+  const head = stepResult(s);
+  const toggle = () => {
+    if (!cellsOpen) onExpand();
+    setCellsOpen((x) => !x);
+  };
+  return (
+    <li className={final ? "final" : undefined}>
+      <span className="ribbon-step">{name}</span>
+      <span className="ribbon-expr">{expr(s, refs)}</span>
+      <span className="ribbon-eq">=</span>
+      <span className={`ribbon-res${failed ? " bad" : ""}`}>
+        {failed ? (
+          "못 냄"
+        ) : (
+          <>
+            {head.value}
+            {head.extra > 0 && (
+              <button type="button" className="ribbon-extra ribbon-extra-btn" aria-expanded={cellsOpen} onClick={toggle}>
+                {cellsOpen ? "접기" : `외 ${head.extra}칸`}
+              </button>
+            )}
+          </>
+        )}
+      </span>
+      {cellsOpen && (
+        <div className="ribbon-step-cells">
+          <CellList lines={s.result} more={s.more} />
+        </div>
+      )}
+    </li>
   );
 }
 

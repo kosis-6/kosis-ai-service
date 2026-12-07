@@ -92,3 +92,22 @@ def test_result_over_limit_says_cut_not_missing(monkeypatch):
     assert "한 번에 40개까지만 가져올 수 있어" in long["cut"]
     assert "넘기지 않은 5개: 서울특별시 2021 ~ 서울특별시 2025" in long["cut"]
     assert "cut" not in short and short["more"] == 0
+
+
+def test_one_period_result_passes_up_to_120(monkeypatch):
+    """시점 하나짜리 결과는 120칸까지 (12/08: 1세 단위 나이 61칸이 40칸에서 잘림)"""
+    ages = [{"region": "대구광역시", "period": 2025, "label": f"{a}세", "value": 1.0, "text": "1건"}
+            for a in range(15, 145)]
+    state = {
+        "route": {"route": "numeric", "question_full": "q"},
+        "pick": {"tbl_id": "T"},
+        "plan": {"restated": "q", "steps": []},
+        "facts": {"shown": [{"from": "v1", "label": "혼인", "cells": ages[:61]},
+                            {"from": "v2", "label": "많은", "cells": ages}], "values": {}},
+        "answer": {"status": "answered"},
+    }  # fmt: skip
+    monkeypatch.setattr(engine.respond, "_sources", lambda st: [])
+    some, many = engine.result(state)["results"]
+    assert len(some["cells"]) == 61 and some["more"] == 0 and "cut" not in some
+    assert len(many["cells"]) == 120 and many["more"] == 10
+    assert "한 번에 120개까지만" in many["cut"]
