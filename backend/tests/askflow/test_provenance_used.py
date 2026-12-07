@@ -49,3 +49,23 @@ def test_single_digit_numbers_do_not_mark_used():
     obs = [_lookup("S1", "3위"), _lookup("S2", "12,345명"), _lookup("S3", "6만")]
     got = integrated._mark_used(ITEMS, obs, "3개 구 중 12,345명이 가장 많습니다.")
     assert [p["used"] for p in got] == [False, True, False]
+
+
+def test_chat_writes_with_qwen_first(monkeypatch):
+    """잡담은 Qwen 이 먼저 쓴다 (12/08). Sonnet 은 부르지 않는다"""
+    import asyncio
+
+    from app.askflow import llm
+
+    async def qwen(system, user, schema, **kw):
+        return llm.LLMResult({"answer": "안녕하세요!"}, "qwen", [])
+
+    async def sonnet(*a, **kw):
+        raise AssertionError("잡담에 Sonnet 을 부름")
+
+    monkeypatch.setattr(integrated.llm, "chat_json", qwen)
+    monkeypatch.setattr(integrated.llm, "_call_claude", sonnet)
+    monkeypatch.setattr(integrated.llm, "_claude_ready", lambda: True)
+    monkeypatch.setattr(integrated.prompt, "writer_system", lambda: "s")
+    answer, model = asyncio.run(integrated._write("안녕", qwen_first=True))
+    assert answer == "안녕하세요!" and model == "qwen (잡담)"

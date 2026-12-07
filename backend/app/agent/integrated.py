@@ -282,8 +282,18 @@ async def _agent_step(messages: list[dict[str, Any]]) -> tuple[dict[str, Any] | 
     return None, ""
 
 
-async def _write(user: str) -> tuple[str, str]:
-    """답 쓰기(Sonnet). Sonnet 이 안 되면 Qwen 으로 쓰고 모델 이름에 남긴다."""
+async def _write(user: str, qwen_first: bool = False) -> tuple[str, str]:
+    """답 쓰기(Sonnet). Sonnet 이 안 되면 Qwen 으로 쓰고 모델 이름에 남긴다.
+    qwen_first: 잡담은 Qwen 이 먼저 쓰고, Qwen 이 안 되면 Sonnet (12/08 세진)"""
+    if qwen_first:
+        try:
+            res = await llm.chat_json(
+                prompt.writer_system(), user, prompt.WRITER_SCHEMA, max_tokens=WRITER_TOKENS
+            )
+            if answer := str(res.data.get("answer") or ""):
+                return answer, f"{res.model} (잡담)"
+        except Exception as e:  # noqa: BLE001 — Qwen 못 씀 → Sonnet
+            logger.warning("잡담 Qwen 실패 → Sonnet: %s", e)
     if llm._claude_ready():  # noqa: SLF001
         try:
             text = await llm._call_claude(  # noqa: SLF001
@@ -643,7 +653,9 @@ async def _answer(
 
     progress.now("답변 정리")
     user = _writer_input(question, route, state, evidence)
-    answer, writer_model, checks = await _write_checked(user, user, observations)
+    answer, writer_model, checks = await _write_checked(
+        user, user, observations, qwen_first=route.route == "chat"
+    )
 
     if card:
         answer = answer.rstrip() + "\n\n" + card
@@ -747,11 +759,11 @@ async def _answer(
 
 
 async def _write_checked(
-    user: str, allowed: str, observations: list[dict[str, Any]]
+    user: str, allowed: str, observations: list[dict[str, Any]], qwen_first: bool = False
 ) -> tuple[str, str, list[dict[str, Any]]]:
     """답 쓰기 + 숫자 대조 → (답, 쓴 모델, 검사 기록).
     allowed: 답에 나와도 되는 숫자가 든 글 (답 쓰기 입력 — 점검이 붙인 문제 글은 빼고)"""
-    answer, writer_model = await _write(user)
+    answer, writer_model = await _write(user, qwen_first)
     bad = unsupported_numbers(answer, allowed)
     checks: list[dict[str, Any]] = []
     if bad:  # 숫자 대조: 이유를 붙여 한 번만 다시, 그래도면 엔진 결과로 만든 정형 문장

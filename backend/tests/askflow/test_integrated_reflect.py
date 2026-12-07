@@ -67,7 +67,7 @@ def fake(monkeypatch):
         calls["evidence"].append(user)
         return LLMResult(dict(calls["check"]), "fake-qwen")
 
-    async def write(user):
+    async def write(user, qwen_first=False):
         calls["writes"].append(user)
         return "고친 답 45516", "fake-writer"
 

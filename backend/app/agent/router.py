@@ -24,8 +24,8 @@ logger = logging.getLogger(__name__)
 
 ROUTES = {
     "chat": (
-        "Greeting, thanks, small talk, or asking what this chatbot can do. "
-        "Not a statistics request."
+        "Greeting, thanks, small talk, asking what this chatbot can do, or asking about "
+        "the team or people who made this chatbot. Not a statistics request."
     ),
     "refuse": (
         "Cannot be answered with statistics values: asks why a trend happened "
