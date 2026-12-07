@@ -151,7 +151,13 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
                 **({"goal": v["measure"]} if v.get("measure") else {}),
                 # 계획이 정한 시점 꼴을 코드가 글로 (실제로 읽은 시점과 나란히 보인다)
                 "asked_period": period_text(v.get("period")),
-                "table": {"id": tbl, "name": (meta or {}).get("name")} if tbl else None,
+                # 출처 칸(화면)이 표마다 기관 · 조사 · KOSIS 주소를 보인다
+                "table": {
+                    "id": tbl,
+                    **{k: (meta or {}).get(k) for k in ("name", "org", "survey", "url")},
+                }
+                if tbl
+                else None,
                 **(_picked(spec) if spec else {}),
                 "read_periods": sorted({_when(c.get("period")) for c in got if c.get("period")}),
                 "cells": [_cell_line(c) for c in got[:MAX_CELLS]],

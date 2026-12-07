@@ -66,7 +66,8 @@ def test_build_keeps_engine_record_without_llm_text(monkeypatch):
     state["facts"]["changed"] = ["old: LLM이 쓴 바꾼 조건", "old: 옛 지역 코드로 읽음"]
     got = provenance.build(state)
     old, whole = got["values"]
-    assert old["table"] == {"id": "T1", "name": "주민등록 표"} and old["item"] == "인구"
+    assert old["table"]["id"] == "T1" and old["table"]["name"] == "주민등록 표"
+    assert old["item"] == "인구"
     region, age = old["axes"]
     assert region == {"axis": "행정구역", "cells": ["전라남도"]}
     # 칸이 많으면 앞 8개 + 개수, 모두 더한 축(each 빈 집합)은 '따로' 표시 없음

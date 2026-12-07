@@ -216,52 +216,65 @@ it("예/아니요 결론 문장은 숫자가 없어도 핵심 문장으로 (작�
   expect(answerParts("표에 해당 구간이 없어 가까운 구간으로 답합니다. 인구는 10명입니다.").preface).toHaveLength(1);
 });
 
-describe("이렇게 구했어요 (통합판 provenance)", () => {
-  const card = { tbl_id: "T1", tbl_nm: "주민등록 표", org_nm: "기관", survey_nm: "조사", period: "2008~2026", url: "https://kosis.kr/x" };
+describe("출처 + 이렇게 구했어요 한 카드 (통합판 provenance)", () => {
+  const card = { tbl_id: "T2", tbl_nm: "주민등록 표", org_nm: "행정안전부", survey_nm: "주민등록인구현황", period: "2008~2026", url: "https://kosis.kr/x" };
+  const t1 = { id: "T1", name: "고령자 표", org: "국가데이터처", survey: "인구총조사", url: "https://kosis.kr/t1" };
   const prov = {
     id: "S2", kind: "lookup" as const, input: "전라남도 노인 인구 비율",
     values: [
       {
         id: "old", asked_period: "최신", read_periods: ["2025년"], cells: ["전라남도 · 2025년 = 485,330명"], more: 0,
-        table: { id: "T1", name: "주민등록 표" }, item: "인구",
+        table: t1, item: "인구",
         axes: [{ axis: "행정구역", cells: ["전라남도"] }, { axis: "연령", cells: ["65~69세", "70~74세", "75~79세", "외 5개"] }],
       },
       { id: "all", asked_period: "최신", read_periods: [], cells: [], more: 0, not_found: true },
     ],
-    steps: [{ id: "s1", n: 1, op: "ratio", op_ko: "비율", goal: "고령인구 비율", in: [{ kind: "value" as const, n: 1 }, { kind: "value" as const, n: 2 }], result: ["전라남도 · 2025년 = 27.29%"], more: 0 }],
+    steps: [{ id: "s1", n: 1, op: "ratio", op_ko: "비율", goal: "고령인구 비율", args: { scale: 100 }, in: [{ kind: "value" as const, n: 1 }, { kind: "value" as const, n: 2 }], result: ["전라남도 · 2025년 = 27.29%"], more: 0 }],
+    changed: ["all: 최신 달 202611 값이 없어 연간 최신 2025년 값"],
   };
-  it("표 카드 옆에 실제 칸 기준 요약을 두고 자세히는 접는다", () => {
-    const html = render({
-      status: "ok", answer: "27.29%입니다.", parsed: {}, result: {}, sources: [],
-      tables: { status: "ok", recommendations: [card] }, provenance: [prov],
-    });
-    expect(html).toContain("source-split");
-    expect(html).toContain("이 수치의 통계표");
-    expect(html).toContain("읽은 값 2개 · 연산 1번");
+  const ok = (extra = {}) => render({
+    status: "ok", answer: "27.29%입니다.", parsed: {}, result: {}, sources: [],
+    tables: { status: "ok", recommendations: [card] }, provenance: [prov], ...extra,
+  });
+  it("쓴 표를 모두 왼쪽에, 값 → 계산 → 결과를 오른쪽에 한 카드로", () => {
+    const html = ok();
+    expect(html).toContain("ribbon");
+    expect(html).toContain("이 수치의 통계표 2개");
+    expect(html).toContain("고령자 표");
+    expect(html).toContain("주민등록 표");
     expect(html).toContain("인구 · 전라남도 · 65~69세, 70~74세 외 6개");
     expect(html).toContain("485,330명");
-    expect(html).toContain("맞는 칸을 찾지 못함");
-    expect(html).toContain("계산 1 = 비율(①, ②)");
+    expect(html).toContain("찾지 못함");
+    expect(html).toContain("① ÷ ② × 100");
     expect(html).toContain("27.29%");
-    expect(html).toContain("<details class=\"prov-detail\">");
-    expect(html).toContain("엔진에 넘긴 문장: 전라남도 노인 인구 비율");
-    expect(html).toContain("LLM이 정한 목표: 고령인구 비율");
+    expect(html).toContain("고령인구 비율");
+    expect(html).toContain("② 최신 달 202611 값이 없어 연간 최신 2025년 값");
+    expect(html).toContain("자세히 보기");
+    expect(html).not.toContain("함께 쓴 통계표");
   });
-  it("연이은 값은 범위로 묶는다 (①~④)", () => {
+  it("못 냈거나 되물은 답에도 같은 카드 (기록에 표가 있으면 그 표만)", () => {
+    const html = render({
+      status: "clarify", answer: "총인구를 찾지 못했어요.", parsed: {}, result: {}, sources: [],
+      tables: { status: "ok", recommendations: [card] }, provenance: [prov],
+    });
+    expect(html).toContain("관련 통계표");
+    expect(html).toContain("고령자 표");
+    expect(html).not.toContain("주민등록 표");
+  });
+  it("연이은 값의 합은 범위로 (①~④ 합)", () => {
     const v = (id: string) => ({ id, asked_period: "최신", read_periods: [], cells: ["1"], more: 0, item: id });
     const html = render({
       status: "ok", answer: "합 4", parsed: {}, result: {}, sources: [],
-      tables: { status: "ok", recommendations: [card] },
       provenance: [{ id: "S1", kind: "lookup", values: ["a", "b", "c", "d"].map(v), steps: [{ id: "s1", n: 1, op: "add", op_ko: "더하기", in: [1, 2, 3, 4].map((n) => ({ kind: "value" as const, n })), result: ["4"], more: 0 }] }],
     });
-    expect(html).toContain("계산 1 = 더하기(①~④)");
+    expect(html).toContain("①~④ 합");
   });
   it("기록이 없으면 표 카드만 그대로", () => {
     const html = render({
       status: "ok", answer: "10명입니다.", parsed: {}, result: {}, sources: [],
       tables: { status: "ok", recommendations: [card] },
     });
-    expect(html).not.toContain("source-split");
+    expect(html).not.toContain("ribbon");
     expect(html).toContain("이 수치의 통계표");
   });
 });

@@ -30,7 +30,7 @@ export type AskResponse = Omit<Schemas["AskResponse"], "tables"> & {
 };
 export type ProvenanceValue = {
   id: string; asked_period: string; goal?: string;
-  table?: { id?: string | null; name?: string | null } | null;
+  table?: { id?: string | null; name?: string | null; org?: string | null; survey?: string | null; url?: string | null } | null;
   item?: string; axes?: { axis: string; cells: string[]; each?: boolean }[];
   read_periods: string[]; cells: string[]; more: number; not_found?: boolean;
 };

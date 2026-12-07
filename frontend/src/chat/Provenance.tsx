@@ -1,91 +1,154 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import type { Provenance, ProvenanceRef, ProvenanceStep, ProvenanceValue } from "../api/types";
+import { useState } from "react";
+import type { Provenance, ProvenanceRef, ProvenanceStep, ProvenanceValue, Recommendation } from "../api/types";
 
-/** '이렇게 구했어요' (12/07 세진): 답의 숫자를 어떻게 구했는지 — 엔진이 실제로 읽은 표와 칸,
- *  읽은 값, 수행한 연산은 서버 코드가 남긴 기록 그대로다. 계획 LLM이 정한 목표(goal: 무엇을
- *  구하려 했는지)만 'LLM이 정한 목표'로 따로 보인다 — 목표와 실제 칸 · 연산이 어긋나면 바로 보이게.
- *  접힌 동안은 왼쪽 표 카드와 같은 높이로 자르고(넘치면 …), 자세히 보기를 펼치면 전부 보인다. */
-export function ProvenanceCard({ items }: { items: Provenance[] }) {
-  // 여러 조회의 값 · 연산을 하나로 이어 번호를 붙인다 (조회마다 번호가 겹치지 않게)
+/** 출처 + '이렇게 구했어요'를 한 카드로 (12/07 세진, 디자인 초안 D 통합 리본).
+ *  왼쪽: 값을 읽은 표 전부 (번호 · 이름 · 기관 · KOSIS). 오른쪽: 읽은 값 → 계산 → 결과.
+ *  모두 서버 코드가 남긴 기록 그대로이고, 계획 LLM이 정한 목표 이름만 'LLM'으로 따로 표시한다.
+ *  처음에는 높이를 고정해 넘치는 아래는 흐리게 자르고, 자세히 보기로 전부 펼친다.
+ *  계산은 단계마다 한 줄 식으로 써서 단계가 많거나 길어도 줄이 자연스럽게 넘어간다. */
+export function SourceRibbon({
+  items,
+  badge = "이 수치의 통계표",
+  extra,
+  onlyIfEmpty = false,
+}: {
+  items: Provenance[];
+  badge?: string;
+  /** 화면의 통계표 카드 정보(쓴 표 · 고른 표) — 기록에 없는 표를 뒤에 더한다 (onlyIfEmpty: 기록에 표가 없을 때만) */
+  extra?: Recommendation[];
+  onlyIfEmpty?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
   const numbered = number(items);
   const values = numbered.flatMap((p) => p.values);
   const steps = numbered.flatMap((p) => p.steps);
   const combines = items.filter((p) => p.kind === "combine");
-  const [open, setOpen] = useState(false);
-  const listRef = useRef<HTMLOListElement>(null);
-  const [clipped, setClipped] = useState(false);
-  useLayoutEffect(() => {
-    const el = listRef.current;
-    if (!el || open) return setClipped(false);
-    const check = () => setClipped(el.scrollHeight > el.clientHeight + 1);
-    check();
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(check) : null;
-    ro?.observe(el);
-    return () => ro?.disconnect();
-  }, [open, items]);
+  const tables = tablesOf(values.map(({ v }) => v), extra, onlyIfEmpty);
+  const tableNo = new Map(tables.map((t, i) => [t.id, i + 1]));
+  const last = steps[steps.length - 1];
+  const goal = last?.s.goal ?? (steps.length === 0 && values.length === 1 ? values[0].v.goal : undefined);
+  const notes = changedNotes(numbered);
   return (
-    <article className={`card prov-card${open ? " open" : ""}`}>
-      <div className="card-top">
-        <span className="card-badge">이렇게 구했어요</span>
-      </div>
-      <p className="card-meta">{`읽은 값 ${values.length}개 · 연산 ${steps.length + combines.length}번`}</p>
-      <ol className="prov-summary" ref={listRef}>
-        {steps.map(({ s, name, refs }) => (
-          <li key={name} className="prov-step-line">
-            <span className="prov-line">
-              {`${name} = ${s.op_ko}(${refs})`}
-              {s.result.length > 0 && <span className="prov-val"> = {s.result.length + s.more > 1 ? s.result[0] : tail(s.result[0])}</span>}
-              {s.result.length + s.more > 1 && <span className="prov-sub">{` 외 ${s.result.length + s.more - 1}칸`}</span>}
-              {(s.missing?.length ?? 0) > 0 && s.result.length === 0 && <span className="prov-bad"> = 못 냄</span>}
-            </span>
-            {s.goal && <span className="prov-goal">{`LLM이 정한 목표: ${s.goal}`}</span>}
-          </li>
-        ))}
-        {combines.map((c) => (
-          <li key={c.id} className="prov-step-line">
-            <span className="prov-line">
-              {`${c.id} = ${c.op_ko}(${(c.inputs ?? []).map(short).join(", ")})`}
-              <span className="prov-val"> = {c.text}</span>
-            </span>
-          </li>
-        ))}
-        {values.map(({ v, mark }) => (
-          <li key={mark}>
-            <span className="prov-line">
-              <span className="prov-mark">{mark}</span> {cellName(v)}
-              {v.not_found ? <span className="prov-bad"> — 맞는 칸을 찾지 못함</span> : <ValueTail v={v} />}
-            </span>
-          </li>
-        ))}
-      </ol>
-      {clipped && <p className="prov-clip">…</p>}
-      <details className="prov-detail" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
-        <summary>{open ? "접기" : "자세히 보기"}</summary>
-        {numbered.map((p) => (
-          <LookupDetail key={p.item.id} p={p} />
-        ))}
-        {combines.map((c) => (
-          <section key={c.id} className="prov-block">
-            <h4>{`${c.id} · 결과끼리 계산 (코드)`}</h4>
-            <p>{`${c.op_ko} = ${c.text}`}</p>
-            <ul className="prov-list">
-              {(c.inputs ?? []).map((i) => (
-                <li key={i}>{i}</li>
+    <article className={`card ribbon${open ? " open" : ""}`}>
+      <div className="ribbon-body">
+        <section className="ribbon-sources">
+          <div className="ribbon-head">
+            <span className="card-badge">{tables.length > 1 ? `${badge} ${tables.length}개` : badge}</span>
+          </div>
+          <ol className="ribbon-tables">
+            {tables.map((t, i) => (
+              <li key={t.id}>
+                <span className="ribbon-no">{i + 1}</span>
+                <div className="ribbon-table">
+                  <h3>{t.name ?? t.id}</h3>
+                  <p className="card-meta">
+                    {[t.org, t.survey].filter(Boolean).join(" · ")}
+                    <code className="tbl-id">{t.id}</code>
+                  </p>
+                  {t.url && (
+                    <a className="ribbon-link" href={t.url} target="_blank" rel="noreferrer">
+                      KOSIS에서 보기 ↗
+                    </a>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>
+        <section className="ribbon-calc">
+          <div className="ribbon-head">
+            <span className="ribbon-title">이렇게 구했어요</span>
+            {goal && (
+              <span className="ribbon-goal">
+                <span className="ribbon-llm">LLM 목표</span>
+                {goal}
+              </span>
+            )}
+          </div>
+          <ul className="ribbon-values">
+            {values.map(({ v, mark }) => (
+              <li key={mark} className={v.not_found ? "missing" : undefined}>
+                <div className="ribbon-vhead">
+                  <span className="ribbon-mark">{mark}</span>
+                  {v.table?.id && tableNo.has(v.table.id) && <span className="ribbon-ref">{`표 ${tableNo.get(v.table.id)}`}</span>}
+                </div>
+                <p className="ribbon-cell">{cellName(v)}</p>
+                <p className="ribbon-num">
+                  {v.not_found ? "찾지 못함" : <Head {...headValue(v)} />}
+                  {!v.not_found && v.read_periods.length > 0 && <span className="ribbon-when">{periods(v.read_periods)}</span>}
+                </p>
+              </li>
+            ))}
+          </ul>
+          {(steps.length > 0 || combines.length > 0) && (
+            <ol className="ribbon-steps">
+              {steps.map(({ s, name, refs }, i) => (
+                <li key={name} className={i === steps.length - 1 && combines.length === 0 ? "final" : undefined}>
+                  <span className="ribbon-step">{name}</span>
+                  <span className="ribbon-expr">{expr(s, refs)}</span>
+                  <span className="ribbon-eq">=</span>
+                  <span className={`ribbon-res${stepFailed(s) ? " bad" : ""}`}>
+                    {stepFailed(s) ? "못 냄" : <Head {...stepResult(s)} />}
+                  </span>
+                </li>
+              ))}
+              {combines.map((c, i) => (
+                <li key={c.id} className={i === combines.length - 1 ? "final" : undefined}>
+                  <span className="ribbon-step">{c.id}</span>
+                  <span className="ribbon-expr">{`${c.op_ko}(${(c.inputs ?? []).map(short).join(", ")})`}</span>
+                  <span className="ribbon-eq">=</span>
+                  <span className="ribbon-res">{c.text}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+          {notes.length > 0 && (
+            <ul className="ribbon-notes">
+              {notes.map((n) => (
+                <li key={n}>{n}</li>
               ))}
             </ul>
-          </section>
-        ))}
-      </details>
+          )}
+        </section>
+      </div>
+      {open && (
+        <div className="ribbon-detail">
+          {numbered.map((p) => (
+            <LookupDetail key={p.item.id} p={p} />
+          ))}
+        </div>
+      )}
+      <button type="button" className="ribbon-toggle" aria-expanded={open} onClick={() => setOpen((x) => !x)}>
+        {open ? "접기" : "자세히 보기"}
+      </button>
     </article>
   );
+}
+
+type Table = { id: string; name?: string | null; org?: string | null; survey?: string | null; url?: string | null };
+
+function tablesOf(values: ProvenanceValue[], extra: Recommendation[] = [], onlyIfEmpty = false): Table[] {
+  const out = new Map<string, Table>();
+  for (const v of values) {
+    const t = v.table;
+    if (t?.id && !out.has(t.id)) out.set(t.id, { ...t, id: t.id });
+  }
+  if (onlyIfEmpty && out.size > 0) return [...out.values()];
+  for (const r of extra) {
+    const have = out.get(r.tbl_id);
+    const card = { id: r.tbl_id, name: r.tbl_nm, org: r.org_nm, survey: r.survey_nm, url: r.url };
+    out.set(r.tbl_id, have ? { ...card, ...Object.fromEntries(Object.entries(have).filter(([, x]) => x)) } : card);
+  }
+  return [...out.values()];
 }
 
 type NumberedLookup = {
   item: Provenance;
   values: { v: ProvenanceValue; mark: string }[];
-  steps: { s: ProvenanceStep; name: string; refs: string }[];
+  steps: { s: ProvenanceStep; name: string; refs: string[] }[];
 };
 
+/** 여러 조회의 값 · 연산을 하나로 이어 번호를 붙인다 (조회마다 번호가 겹치지 않게) */
 function number(items: Provenance[]): NumberedLookup[] {
   let v = 0;
   let s = 0;
@@ -98,15 +161,72 @@ function number(items: Provenance[]): NumberedLookup[] {
       const steps = (item.steps ?? []).map((x) => {
         const name = `계산 ${++s}`;
         stepName.push(name);
-        const refs = joinRefs(
-          x.in.map((r: ProvenanceRef) =>
-            r.kind === "value" ? valueMark[r.n! - 1] ?? "?" : r.kind === "step" ? stepName[r.n! - 1] ?? "?" : r.id ?? "?",
-          ),
+        const refs = x.in.map((r: ProvenanceRef) =>
+          r.kind === "value" ? valueMark[r.n! - 1] ?? "?" : r.kind === "step" ? stepName[r.n! - 1] ?? "?" : r.id ?? "?",
         );
         return { s: x, name, refs };
       });
       return { item, values, steps };
     });
+}
+
+/** 계산 한 줄: 산수는 식으로 (① ÷ ② × 100), 그 밖은 연산 이름(입력) */
+export function expr(s: ProvenanceStep, refs: string[]): string {
+  const scale = Number((s.args as { scale?: number } | undefined)?.scale ?? 100);
+  switch (s.op) {
+    case "ratio":
+      return `${refs[0]} ÷ ${refs[1]}${scale !== 1 ? ` × ${scale}` : ""}`;
+    case "divide":
+      return refs.join(" ÷ ");
+    case "multiply":
+      return refs.join(" × ");
+    case "subtract":
+    case "diff":
+      return refs.join(" − ");
+    case "add":
+    case "sum":
+      return refs.length > 3 ? `${joinRefs(refs)} 합` : refs.join(" + ");
+    default:
+      return `${s.op_ko}(${joinRefs(refs)})`;
+  }
+}
+
+function stepFailed(s: ProvenanceStep): boolean {
+  return s.result.length === 0 || s.result.every((r) => tail(r) === "못 냄");
+}
+
+type HeadParts = { value: string; extra: number };
+
+/** 첫 칸 값 + '외 N칸' (나머지 칸은 자세히 보기에) */
+function Head({ value, extra }: HeadParts) {
+  return (
+    <>
+      {value}
+      {extra > 0 && <span className="ribbon-extra">{`외 ${extra}칸`}</span>}
+    </>
+  );
+}
+
+function stepResult(s: ProvenanceStep): HeadParts {
+  return { value: tail(s.result[0] ?? ""), extra: Math.max(0, s.result.length - 1 + s.more) };
+}
+
+function headValue(v: ProvenanceValue): HeadParts {
+  if (!v.cells.length) return { value: "—", extra: 0 };
+  return { value: tail(v.cells[0]), extra: v.cells.length - 1 + v.more };
+}
+
+/** 코드가 읽으며 바꾼 것 ('total: 최신 달 … 연간 2025년 값') → 값 번호로 */
+function changedNotes(numbered: NumberedLookup[]): string[] {
+  const out: string[] = [];
+  for (const p of numbered) {
+    const mark = new Map(p.values.map(({ v, mark }) => [v.id, mark]));
+    for (const c of p.item.changed ?? []) {
+      const m = /^([^:]+):\s*(.*)$/.exec(c);
+      out.push(m && mark.has(m[1]) ? `${mark.get(m[1])} ${m[2]}` : c);
+    }
+  }
+  return [...new Set(out)];
 }
 
 function LookupDetail({ p }: { p: NumberedLookup }) {
@@ -120,21 +240,20 @@ function LookupDetail({ p }: { p: NumberedLookup }) {
       ))}
       {p.steps.length > 0 && (
         <div className="prov-steps">
-          <h5>연산 (코드)</h5>
+          <h5>계산</h5>
           <ol>
             {p.steps.map(({ s, name, refs }) => (
               <li key={name}>
-                {`${name} = ${s.op_ko}(${refs})${s.args ? ` ${JSON.stringify(s.args)}` : ""}`}
-                {s.goal && <span className="prov-goal">{`LLM이 정한 목표: ${s.goal}`}</span>}
+                {`${name} = ${expr(s, refs)}`}
                 {s.result.length > 0 && <span className="prov-val">{` → ${s.result.join(" / ")}`}</span>}
                 {s.more > 0 && <span className="prov-sub">{` 외 ${s.more}칸`}</span>}
                 {(s.missing?.length ?? 0) > 0 && <span className="prov-bad">{` ⚠ ${s.missing!.join(" · ")}`}</span>}
+                {s.goal && <span className="prov-goal">{`LLM 목표: ${s.goal}`}</span>}
               </li>
             ))}
           </ol>
         </div>
       )}
-      {(item.changed?.length ?? 0) > 0 && <p className="prov-sub">{`읽으며 바꾼 것: ${item.changed!.join(" · ")}`}</p>}
       {(item.missing?.length ?? 0) > 0 && <p className="prov-sub prov-bad">{`빠진 것: ${item.missing!.join(" · ")}`}</p>}
     </section>
   );
@@ -144,7 +263,7 @@ function ValueBlock({ v, mark }: { v: ProvenanceValue; mark: string }) {
   return (
     <div className="prov-value">
       <h5>{`${mark} ${cellName(v)}`}</h5>
-      {v.goal && <p className="prov-goal">{`LLM이 정한 목표: ${v.goal}`}</p>}
+      {v.goal && <p className="prov-goal">{`LLM 목표: ${v.goal}`}</p>}
       <dl className="prov-dl">
         <dt>표</dt>
         <dd>{v.table ? `${v.table.name ?? ""} ${v.table.id ?? ""}`.trim() : "—"}</dd>
@@ -178,18 +297,6 @@ function ValueBlock({ v, mark }: { v: ProvenanceValue; mark: string }) {
         </dd>
       </dl>
     </div>
-  );
-}
-
-function ValueTail({ v }: { v: ProvenanceValue }) {
-  if (!v.cells.length) return null;
-  const extra = v.cells.length - 1 + v.more;
-  return (
-    <>
-      {v.read_periods.length > 0 && <span className="prov-sub">{` (${periods(v.read_periods)})`}</span>}
-      <span className="prov-val"> = {extra > 0 ? v.cells[0] : tail(v.cells[0])}</span>
-      {extra > 0 && <span className="prov-sub">{` 외 ${extra}칸`}</span>}
-    </>
   );
 }
 
@@ -227,7 +334,7 @@ function circled(n: number): string {
 
 /** 연이은 동그라미 번호는 범위로 (①, ②, ③, ④ → ①~④) */
 function joinRefs(refs: string[]): string {
-  const code = (r: string) => (r.length === 1 && r >= "\u2460" && r <= "\u2473" ? r.charCodeAt(0) : null);
+  const code = (r: string) => (r.length === 1 && r >= "①" && r <= "⑳" ? r.charCodeAt(0) : null);
   const out: string[] = [];
   let i = 0;
   while (i < refs.length) {
