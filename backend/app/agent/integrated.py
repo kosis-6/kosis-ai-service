@@ -35,9 +35,10 @@ from uuid import uuid4
 
 import httpx
 
-from app.agent import basis, chart_tool, easter, regions, router
+from app.agent import basis, chart_tool, easter, regions, result_evidence, router
 from app.agent import combine as combine_tool
 from app.askflow import engine, follow, llm
+from app.askflow.calculation_evidence import for_result
 from app.askflow.nodes import plan as askflow_plan
 from app.prompts import integrated as prompt
 from app.services.llm import llm_json
@@ -88,6 +89,9 @@ def _history_text(state: dict[str, Any]) -> str:
             lines.append(
                 f"  (조회 {ev['id']}: {ev['input']} → {ev.get('restated') or ev['status']})"
             )
+        for result in turn.get("calculated") or []:
+            if result["id"] in state["results"]:
+                lines.append(f"  (계산 {result['id']}: {result['label']} {result['text']})")
         lines.append(f"챗봇: {turn['answer'][:ANSWER_CHARS]}")
     return "\n".join(lines) or "(첫 질문)"
 
@@ -101,16 +105,36 @@ def _observe_lookup(rid: str, text: str, b: dict[str, Any], state: dict) -> dict
     n = 0
     shown = []
     for r in b.get("results") or []:
+        calculation = for_result(r["from"], b.get("calculation") or {})
+        used_tables = {item["table"] for item in calculation.get("inputs", {}).values()}
+        cards = b.get("source_cards") or []
+        if used_tables:
+            cards = [card for card in cards if card.get("tbl_id") in used_tables]
         cells = []
         for c in r["cells"]:
             n += 1
             ref = f"{rid}#{n}"
-            state["refs"][ref] = {**c, "unit": r.get("unit"), "where": f"{r['label']} {c['where']}"}
+            state["refs"][ref] = {
+                **c,
+                "from": r["from"],
+                "unit": r.get("unit"),
+                "where": f"{r['label']} {c['where']}",
+                "source_cards": cards,
+                "sources": [card["name"] for card in cards] if cards else b.get("sources") or [],
+                "calculation": calculation,
+            }
             cells.append({"ref": ref, "where": c["where"], "text": c["text"]})
         shown.append({**r, "cells": cells})
     if shown:
         obs["results"] = shown
     return obs
+
+
+def _keep_result(state: dict, rid: str, label: str, shown: list[dict], raw: list[str]) -> None:
+    kept = state["results"]
+    kept[rid] = {"shown": shown, "label": label, "raw": raw}
+    if len(kept) > RESULTS_KEPT:
+        kept.pop(next(iter(kept)))
 
 
 def _definitions(term: str) -> list[dict[str, Any]]:
@@ -169,16 +193,19 @@ async def _run_tool(
                     "inputs": call.get("inputs"),
                     "error": problem,
                 }, None
-            state["refs"][rid] = {**out, "where": call.get("label") or "", "text": out["text"]}
-            return {
-                "id": rid,
-                "tool": tool,
-                "label": call.get("label"),
-                "op": call.get("op"),
-                "ref": rid,
-                "text": out["text"],
-                "how": out["how"],
-            }, None
+            obs = result_evidence.combined(rid, call, out, state["refs"])
+            cell = obs["results"][0]["cells"][0]
+            state["refs"][rid] = {
+                **out,
+                **cell,
+                "from": rid,
+                "period": out["period"],
+                "where": obs["label"],
+                **{k: obs[k] for k in ("sources", "source_cards", "calculation")},
+            }
+            _keep_result(state, rid, obs["label"], obs["results"], [])
+            state["results"][rid]["combined"] = True
+            return obs, None
         if not text:
             return {"id": rid, "tool": tool, "error": "input 이 비었습니다"}, None
         if tool == "resolve_region":
@@ -199,16 +226,9 @@ async def _run_tool(
             obs = _observe_lookup(rid, text, engine.result(st), state)
             shown = (st.get("facts") or {}).get("shown") or []
             if shown:
-                kept = state["results"]
-                kept[rid] = {
-                    "shown": shown,
-                    "label": obs.get("restated") or text,
-                    # 계산 없이 표에서 꺼낸 값 이름 (그래프는 계산한 결과부터 그린다)
-                    "raw": list(((st.get("facts") or {}).get("values") or {}).keys()),
-                }
-                while len(kept) > RESULTS_KEPT:
-                    kept.pop(next(iter(kept)))
-                obs["chartable"] = chart_tool._engine_chart(kept[rid]) is not None  # noqa: SLF001
+                raw = list(((st.get("facts") or {}).get("values") or {}).keys())
+                _keep_result(state, rid, obs.get("restated") or text, shown, raw)
+                obs["chartable"] = chart_tool._engine_chart(state["results"][rid]) is not None
             return obs, st
         if tool == "find_tables":
             st = await engine.find_tables(text)
@@ -616,7 +636,9 @@ async def _answer(
 
     progress.now("답변 정리")
     user = _writer_input(question, route, state, evidence)
-    answer, writer_model, checks = await _write_checked(user, observations)
+    answer, writer_model, checks = await _write_checked(user, observations, verify_facts=not asked)
+    if not asked and (notes := result_evidence.calculation_notes(observations)):
+        answer = answer.rstrip() + "\n\n**계산 기준**\n" + "\n".join(f"- {note}" for note in notes)
 
     if card:
         answer = answer.rstrip() + "\n\n" + card
@@ -625,12 +647,13 @@ async def _answer(
         dict.fromkeys(
             s
             for o in observations
-            if o.get("tool") == "query_statistics"
+            if o.get("tool") in {"query_statistics", "combine"}
             for s in o.get("sources") or []
         )
     )
     answer = with_sources(answer, sources, asked, screen)
     lookups = [o for o in observations if o.get("tool") == "query_statistics"]
+    full_lookups = _full_lookups(observations, state)
     turn = {
         "user": question,
         "answer": answer,
@@ -639,6 +662,11 @@ async def _answer(
         "options": [str(o) for o in (evidence.get("ask") or {}).get("options") or []]
         if asked
         else [],
+        "calculated": [
+            {k: o[k] for k in ("id", "label", "text")}
+            for o in observations
+            if o.get("tool") == "combine" and o.get("results")
+        ],
         "evidence": [
             {
                 "id": o["id"],
@@ -673,6 +701,7 @@ async def _answer(
         "answer": answer,
         "full_answer": True,
         "sources": [{"name": s} for s in sources],
+        "source_cards": result_evidence.source_cards(observations),
         "tables": tables_seen if route.route == "numeric" else evidence.get("tables"),
         "chart": state["drawn"][0] if state["drawn"] else None,
         "charts": state["drawn"] if len(state["drawn"]) > 1 else None,
@@ -683,6 +712,7 @@ async def _answer(
             "agent": steps,
             "agent_tools": observations,
             "writer": {"model": writer_model, "checks": checks},
+            "calculations": [lookup for lookup in full_lookups if lookup.get("calculation")],
             "engine_calls": len(engine_states),
             "engine_trace": {
                 k: [
@@ -697,17 +727,33 @@ async def _answer(
     if screen:
         out["engine_states"] = engine_states
         out["ask"] = evidence.get("ask")
-        out["lookups"] = _full_lookups(observations, state)
+        out["lookups"] = full_lookups
     return out, turn
 
 
 async def _write_checked(
-    user: str, observations: list[dict[str, Any]]
+    user: str, observations: list[dict[str, Any]], *, verify_facts: bool = True
 ) -> tuple[str, str, list[dict[str, Any]]]:
     """같은 조회 근거로 문장을 한 번 다시 쓰고, 실패하면 코드 답변을 쓴다."""
+    facts = result_evidence.statements(observations) if verify_facts else {}
+    if facts:
+        user += prompt.RESULT_REFERENCES.format(refs=", ".join(f"[[{ref}]]" for ref in facts))
     answer, writer_model = await _write(user)
     if not answer.strip():
         return _fallback(observations), writer_model, [{"empty_answer": True, "fallback": True}]
+    if facts:
+        checks = result_evidence.validate_draft(answer, facts)
+        if not checks:
+            return result_evidence.render_draft(answer, facts), writer_model, []
+        revised, writer_model = await _write(user + "\n\n## 다시 작성할 이유\n" + "\n".join(checks))
+        revised_errors = result_evidence.validate_draft(revised, facts)
+        if revised_errors:
+            return (
+                _fallback(observations),
+                writer_model,
+                [{"evidence": checks}, {"evidence": revised_errors, "fallback": True}],
+            )
+        return result_evidence.render_draft(revised, facts), writer_model, [{"evidence": checks}]
     bad = unsupported_numbers(answer, user)
     checks: list[dict[str, Any]] = []
     if bad:  # 숫자 대조: 이유를 붙여 한 번만 다시, 그래도면 엔진 결과로 만든 정형 문장
@@ -737,7 +783,7 @@ def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> 
     """
     out = []
     for o in observations:
-        if o.get("tool") != "query_statistics" or not o.get("results"):
+        if o.get("tool") not in {"query_statistics", "combine"} or not o.get("results"):
             continue
         results = []
         for r in o["results"]:
@@ -753,15 +799,17 @@ def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> 
                     }
                 )
             # method: 검정 · 예측 결과 표시 — 보고서 인사이트가 관측값으로 쓰지 않게 (12/07)
-            keep = ("label", "unit", "more", "method")
+            keep = ("from", "label", "unit", "more", "method")
             results.append({k: r[k] for k in keep if k in r} | {"cells": cells})
         out.append(
             {
                 "id": o["id"],
+                "tool": o["tool"],
                 "input": o.get("input"),
                 "restated": o.get("restated"),
                 "results": results,
                 "sources": o.get("sources") or [],
+                **({"calculation": o["calculation"]} if o.get("calculation") else {}),
             }
         )
     return out
