@@ -1,8 +1,12 @@
 import asyncio
+import json
 
 import pytest
 
-from app.agent import integrated
+from app.agent import integrated, integrated_screen, result_evidence
+from app.askflow import engine
+from app.askflow.exec.fetch import CellSpec
+from app.services.observability import request_log
 
 
 @pytest.mark.parametrize("revised", ["서울 98,765명", ""])
@@ -34,3 +38,127 @@ def test_failed_rewrite_uses_existing_results_and_discloses_gaps(monkeypatch, re
     assert "2024년 → 2023년" in answer
     assert "부산 자료 없음" in answer
     assert checks[-1]["fallback"] is True
+
+
+def test_writer_rejects_swapped_values_and_renders_factual_references(monkeypatch):
+    drafts = iter(["서울 12,866명, 부산 39,456명", "- [[S1#1]]\n- [[S1#2]]"])
+
+    async def write(user):
+        return next(drafts), "test"
+
+    monkeypatch.setattr(integrated, "_write", write)
+    observations = [
+        {
+            "tool": "query_statistics",
+            "results": [
+                {
+                    "label": "출생아 수",
+                    "cells": [
+                        {"ref": "S1#1", "where": "서울 2023", "text": "39,456명"},
+                        {"ref": "S1#2", "where": "부산 2023", "text": "12,866명"},
+                    ],
+                }
+            ],
+        }
+    ]
+    answer, _, checks = asyncio.run(integrated._write_checked("서울·부산 출생아 수", observations))
+    assert checks[0]["evidence"]
+    assert "서울 2023: 39,456명" in answer
+    assert "부산 2023: 12,866명" in answer
+    assert "[[" not in answer
+
+
+def test_calculation_flows_to_answer_report_chart_and_request_log(monkeypatch, tmp_path):
+    inputs = {
+        "pets": ("개·고양이 보유 가구", 2_997_522, 1),
+        "total": ("전체 일반가구", 20_926_710, 2),
+        "other": ("기타 동물만 키우는 가구", 131_440, 3),
+    }
+    card = {"tbl_id": "DT_PETS", "name": "반려동물 가구 통계", "basis": "2020", "url": None}
+    state = {
+        "plan": {"values": [{"id": key, "measure": name} for key, (name, _, _) in inputs.items()]},
+        "cells": {
+            "found": {
+                key: {"table": "DT_PETS", "spec": CellSpec("DT_PETS", item, {1: [5]}, {})}
+                for key, (_, _, item) in inputs.items()
+            }
+        },
+        "facts": {
+            "shown": [
+                {
+                    "from": key,
+                    "label": name,
+                    "unit": "가구",
+                    "cells": [
+                        {"region": "전국", "period": 2020, "value": value, "text": f"{value:,}가구"}
+                    ],
+                }
+                for key, (name, value, _) in inputs.items()
+            ],
+            "values": {
+                key: {
+                    "source": ["실제 선택한 칸"],
+                    "unit": "가구",
+                    "cells": [
+                        {"region": "전국", "period": 2020, "value": value, "text": f"{value:,}가구"}
+                    ],
+                }
+                for key, (_, value, _) in inputs.items()
+            },
+        },
+    }
+    monkeypatch.setattr(engine.respond, "_sources", lambda _: [card])
+    got = engine.result(state)
+    session = {"refs": {}, "results": {}, "drawn": []}
+    lookup = integrated._observe_lookup("S1", "2020년 전국 가구", got, session)
+
+    async def combine_and_draw():
+        percent, _ = await integrated._run_tool(
+            {
+                "tool": "combine",
+                "op": "percent",
+                "inputs": ["S1#1", "S1#2"],
+                "label": "개·고양이 보유 비율",
+            },
+            "C2",
+            session,
+        )
+        other, _ = await integrated._run_tool(
+            {
+                "tool": "combine",
+                "op": "percent",
+                "inputs": ["S1#3", "S1#2"],
+                "label": "기타 동물만 보유 비율",
+            },
+            "C3",
+            session,
+        )
+        chart, _ = await integrated._run_tool(
+            {"tool": "make_chart", "sources": ["C2", "C3"], "view": "bar"}, "G4", session
+        )
+        return percent, other, chart
+
+    percent, other, chart = asyncio.run(combine_and_draw())
+    assert chart["problems"] == []
+    assert [row["value"] for row in session["drawn"][0]["rows"]] == [14.32, 0.63]
+    lookups = integrated._full_lookups([lookup, percent, other], session)
+    report = integrated_screen._report_data("ok", {"lookups": lookups})
+    assert report["reportable"]
+    result = report["report_data"]["lookups"][1]
+    assert result["id"] == "C2"
+    assert result["results"][0]["cells"][0]["value"] == pytest.approx(14.323904713)
+    assert result["sources"] == [card["name"]]
+    assert result_evidence.statements([percent])["C2"].endswith("14.32%")
+    path = tmp_path / "requests.jsonl"
+    calculations = [{"id": "C2", "calculation": percent["calculation"]}]
+    request_log.log_request(
+        "개·고양이 비율", {"trace": {"integrated": {"calculations": calculations}}}, path=path
+    )
+    record = json.loads(path.read_text())
+    calc = record["calculations"][0]["calculation"]
+    assert calc["steps"][0]["in"] == ["S1#1", "S1#2"]
+    denominator = calc["inputs"]["S1#2"]
+    assert denominator["value"] == 20_926_710
+    assert list(denominator["lookup"]["inputs"]) == ["total"]
+    source = denominator["lookup"]["inputs"]["total"]
+    assert (source["table"], source["item"], source["filters"]) == ("DT_PETS", 2, {"1": [5]})
