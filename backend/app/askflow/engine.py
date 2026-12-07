@@ -16,6 +16,7 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 
 from app.askflow import respond, tables
+from app.askflow.calculation_evidence import collect
 from app.askflow.exec import ops_infer
 from app.askflow.nodes import answer as answer_node
 from app.askflow.nodes import cells as cells_node
@@ -211,7 +212,10 @@ def result(state: AskState) -> dict[str, Any]:
     steps = answer_node._steps(plan, facts)  # noqa: SLF001 — 같은 엔진의 계산 단계 글
     if steps:
         out["steps"] = steps
-    out["sources"] = [s["name"] for s in respond._sources(state)]  # noqa: SLF001
+    if calculation := collect(state):
+        out["calculation"] = calculation
+    out["source_cards"] = respond._sources(state)  # noqa: SLF001
+    out["sources"] = [s["name"] for s in out["source_cards"]]
     if status == "failed" and state.get("plan_errors"):
         out["why"] = state["plan_errors"][:3]
     return out
