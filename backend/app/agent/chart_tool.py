@@ -33,8 +33,52 @@ def _engine_chart(stored: dict[str, Any]) -> dict[str, Any] | None:
         for kind in ("line", "bar"):
             chart = respond._chart(shown, {"type": kind, "from": s["from"]})  # noqa: SLF001
             if chart:
-                return chart
+                return _with_siblings(shown, raw, s, chart)
     return None
+
+
+def _yearly_line(chart: dict[str, Any] | None) -> bool:
+    return bool(chart and chart.get("type") == "line" and chart.get("category") == "연도")
+
+
+def _with_siblings(
+    shown: list[dict[str, Any]], raw: set, first: dict[str, Any], chart: dict[str, Any]
+) -> dict[str, Any]:
+    """연도별 꺾은선이면, 같은 조회 결과 안에서 따로 그려도 연도별 꺾은선이 되는 같은 종류
+    (표에서 꺼낸 값끼리 · 계산 결과끼리) · 같은 단위의 값을 한 그래프의 선으로 함께 그린다
+    (12/07 세진: 엔진이 마포구 · 용산구 출생아 수를 지역마다 따로 낸 결과에서 첫 값만 그려,
+    '마포구·용산구' 제목에 마포구 선 하나만 나옴). 값 하나짜리 요약 · 다른 단위는 묶지 않는다"""
+    if not _yearly_line(chart):
+        return chart
+    side = first["from"] in raw
+    names = [first["from"]]
+    for x in shown:
+        if x is first or (x["from"] in raw) != side:
+            continue
+        if (x.get("unit") or "") != (first.get("unit") or ""):
+            continue
+        alone = respond._chart(shown, {"type": "line", "from": x["from"]})  # noqa: SLF001
+        if _yearly_line(alone):
+            names.append(x["from"])
+    if len(names) < 2:
+        return chart
+    labels = [next(x.get("label") or x["from"] for x in shown if x["from"] == n) for n in names]
+    together = respond._chart(  # noqa: SLF001
+        shown, {"type": "line", "from": names, "title": _common_title(labels)}
+    )
+    return together if _yearly_line(together) else chart
+
+
+def _common_title(labels: list[str]) -> str:
+    """선 이름(지역)이 따로 붙으니 제목은 라벨들의 공통 끝말('마포구 출생아 수' · '용산구 출생아 수'
+    → '출생아 수'). 공통 끝말이 없으면 라벨을 잇는다"""
+    words = [label.split() for label in labels]
+    common: list[str] = []
+    while (
+        all(len(w) > len(common) for w in words) and len({w[-1 - len(common)] for w in words}) == 1
+    ):
+        common.insert(0, words[0][-1 - len(common)])
+    return " ".join(common) if common else " · ".join(labels)
 
 
 def _year(label: str) -> int | None:

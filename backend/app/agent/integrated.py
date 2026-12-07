@@ -130,9 +130,12 @@ def _observe_lookup(rid: str, text: str, b: dict[str, Any], state: dict) -> dict
     return obs
 
 
-def _keep_result(state: dict, rid: str, label: str, shown: list[dict], raw: list[str]) -> None:
+def _keep_result(
+    state: dict, rid: str, label: str, shown: list[dict], raw: list[str], obs: dict | None = None
+) -> None:
+    """obs: 도구 관찰 — 다음 턴에 차트 · 계산으로 다시 쓰면 답 근거 · 출처에 넣는다 (_reused)"""
     kept = state["results"]
-    kept[rid] = {"shown": shown, "label": label, "raw": raw}
+    kept[rid] = {"shown": shown, "label": label, "raw": raw, "obs": obs}
     if len(kept) > RESULTS_KEPT:
         kept.pop(next(iter(kept)))
 
@@ -203,7 +206,7 @@ async def _run_tool(
                 "where": obs["label"],
                 **{k: obs[k] for k in ("sources", "source_cards", "calculation")},
             }
-            _keep_result(state, rid, obs["label"], obs["results"], [])
+            _keep_result(state, rid, obs["label"], obs["results"], [], obs)
             state["results"][rid]["combined"] = True
             return obs, None
         if not text:
@@ -227,7 +230,7 @@ async def _run_tool(
             shown = (st.get("facts") or {}).get("shown") or []
             if shown:
                 raw = list(((st.get("facts") or {}).get("values") or {}).keys())
-                _keep_result(state, rid, obs.get("restated") or text, shown, raw)
+                _keep_result(state, rid, obs.get("restated") or text, shown, raw, obs)
                 obs["chartable"] = chart_tool._engine_chart(state["results"][rid]) is not None
             return obs, st
         if tool == "find_tables":
@@ -494,6 +497,7 @@ def _writer_input(
         ("답할 수 없는 부분이 섞임", "declined"),
         ("엔진에 넘긴 질문 (조회 담당이 정리한 것)", "asked"),
         ("근거: 지역 확인 · 엔진 결과 · combine 결과", "observations"),
+        ("근거: 앞 턴 조회 결과 (이번 턴에 차트 · 계산으로 다시 씀)", "earlier"),
         ("지표 정의", "definitions"),
         ("찾은 표", "tables"),
         ("되물을 것", "ask"),
@@ -578,6 +582,8 @@ async def _answer(
     engine_states: dict[str, Any] = {}
     steps: list[dict[str, Any]] = []
     asked = False
+    done: dict[str, Any] | None = None
+    reused: list[dict[str, Any]] = []  # 이번 턴에 차트 · 계산으로 다시 쓴 앞 턴 결과 (_reused)
     tables_seen: list[dict[str, Any]] = []
     basis_record: dict[str, Any] = {}
     answered = False
@@ -602,6 +608,9 @@ async def _answer(
             if o.get("tool") == "query_statistics"
         ]
         evidence["observations"] = observations
+        reused = _reused(observations, state)
+        if reused:
+            evidence["earlier"] = reused
         if done and done.get("action") == "ask":
             asked = True
             evidence["ask"] = {"ask": done.get("ask"), "options": done.get("options") or []}
@@ -636,7 +645,9 @@ async def _answer(
 
     progress.now("답변 정리")
     user = _writer_input(question, route, state, evidence)
-    answer, writer_model, checks = await _write_checked(user, observations, verify_facts=not asked)
+    # 앞 턴 결과도 이번 답의 근거 — 결과 참조(facts) · 출처 · 보고서 조회 결과에 함께
+    grounds = [*observations, *reused]
+    answer, writer_model, checks = await _write_checked(user, grounds, verify_facts=not asked)
     if not asked and (notes := result_evidence.calculation_notes(observations)):
         answer = answer.rstrip() + "\n\n**계산 기준**\n" + "\n".join(f"- {note}" for note in notes)
 
@@ -646,14 +657,14 @@ async def _answer(
     sources = list(
         dict.fromkeys(
             s
-            for o in observations
+            for o in grounds
             if o.get("tool") in {"query_statistics", "combine"}
             for s in o.get("sources") or []
         )
     )
     answer = with_sources(answer, sources, asked, screen)
     lookups = [o for o in observations if o.get("tool") == "query_statistics"]
-    full_lookups = _full_lookups(observations, state)
+    full_lookups = _full_lookups(grounds, state)
     turn = {
         "user": question,
         "answer": answer,
@@ -697,11 +708,13 @@ async def _answer(
         if asked
         else "chart"
         if state["drawn"] and not lookups
-        else _status(route.route, lookups, observations),
+        else _status(
+            route.route, lookups, observations, _from_history(route, done, checks, answer)
+        ),
         "answer": answer,
         "full_answer": True,
         "sources": [{"name": s} for s in sources],
-        "source_cards": result_evidence.source_cards(observations),
+        "source_cards": result_evidence.source_cards(grounds),
         "tables": tables_seen if route.route == "numeric" else evidence.get("tables"),
         "chart": state["drawn"][0] if state["drawn"] else None,
         "charts": state["drawn"] if len(state["drawn"]) > 1 else None,
@@ -815,12 +828,57 @@ def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> 
     return out
 
 
+def _reused(observations: list[dict[str, Any]], state: dict[str, Any]) -> list[dict[str, Any]]:
+    """이번 턴에 차트(make_chart sources) · 계산(combine 입력 ref 'S6#3')으로 다시 쓴 앞 턴 결과의
+    관찰 (12/07 세진: '출생아 수랑 혼인 건수도 같이'에서 출생아 수는 앞 턴 결과로 그렸는데,
+    답 쓰기 근거에 그 값이 없어 보이지 못하고 출처에서도 앞 턴 표가 빠짐).
+    이번 턴에 낸 결과는 빼고, 이 대화에 남아 있는 결과만"""
+    now = {o.get("id") for o in observations}
+    ids: list[str] = []
+    for o in observations:
+        if o.get("error"):
+            continue
+        if o.get("tool") == "make_chart":
+            ids += [i for i in o.get("sources") or [] if isinstance(i, str)]
+        elif o.get("tool") == "combine":
+            inputs = (o.get("calculation") or {}).get("inputs") or {}
+            ids += [ref.split("#")[0] for ref in inputs]
+    kept = state.get("results") or {}
+    return [
+        kept[i]["obs"]
+        for i in dict.fromkeys(ids)
+        if i not in now and (kept.get(i) or {}).get("obs")
+    ]
+
+
+def _from_history(
+    route: router.Route, done: dict[str, Any] | None, checks: list[dict[str, Any]], answer: str
+) -> bool:
+    """이어 묻기에서 조회 · 계산 없이 앞 대화에 나온 값으로 답했는지 (12/07 세진: '둘 중 감소율이 더
+    큰 곳은?'이 답은 맞는데 failed). 조회 담당이 되묻지 않고 끝냈고, 답 쓰기의 숫자 대조를
+    통과했고(정형 문장으로 바꾸지 않음), 답에 값 숫자가 있을 때만 — 숫자는 앞 대화에 있던 것만
+    통과하므로, 값을 못 냈다는 말뿐인 답은 실패로 남는다"""
+    if route.relation not in ("followup", "clarify_reply"):
+        return False
+    if not done or done.get("action") != "done":
+        return False
+    if any(c.get("fallback") for c in checks):
+        return False
+    # 값 숫자만 센다 — 연도 · 나이 · 개수(숫자 대조와 같은 FREE_AFTER)는 값이 아니다
+    return any(not FREE_AFTER.match(answer[m.end() :]) for m in NUMBER.finditer(answer))
+
+
 def _status(
-    route: str, lookups: list[dict[str, Any]], observations: list[dict[str, Any]] | None = None
+    route: str,
+    lookups: list[dict[str, Any]],
+    observations: list[dict[str, Any]] | None = None,
+    from_history: bool = False,
 ) -> str:
     if route != "numeric":
         return route
     if any(o.get("status") == "answered" for o in lookups):
+        return "ok"
+    if not lookups and from_history:
         return "ok"
     # 이번 턴에 조회 없이 앞 턴 값으로 계산(combine)만 해서 결과가 나왔으면 성공
     # (12/07: 자연증가 이어 묻기가 답은 맞는데 failed 로 보임)
