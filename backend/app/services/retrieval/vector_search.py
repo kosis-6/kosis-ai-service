@@ -3,6 +3,7 @@ import logging
 from collections import OrderedDict
 from typing import Any
 
+import httpx
 import numpy as np
 from sqlalchemy import text
 
@@ -14,6 +15,7 @@ LOCAL_MODEL = "BAAI/bge-m3"
 ADAPTER_FILE = "data/embeddings/hyper_adapter.npz"
 _adapter: dict[str, Any] | None = None
 CLOVA_MODEL = "v2"
+REMOTE_MODEL = "bge-m3"
 VECTORS_SQL = "SELECT tbl_id, embedding::real[] AS embedding FROM catalog.table_embeddings"
 QUERY_TIMEOUT = 3.0
 CACHE_SIZE = 1000
@@ -44,6 +46,24 @@ def _local_encode(question: str) -> list[float]:
     return _encoder.encode([question], normalize_embeddings=True)[0]
 
 
+async def _remote_encode(question: str) -> list[float]:
+    """GPU 서버의 bge-m3 (OpenAI 호환 /embeddings). 표 벡터와 같은 모델이라 그대로 비교된다"""
+    s = get_settings()
+    base = s.embedding_remote_url.rstrip("/")
+    if not base:
+        raise RuntimeError("EMBEDDING_REMOTE_URL 없음")
+    key = s.embedding_remote_key or getattr(s, "gemma_api_key", "")
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    async with httpx.AsyncClient(timeout=QUERY_TIMEOUT) as client:
+        r = await client.post(
+            f"{base}/embeddings",
+            json={"model": REMOTE_MODEL, "input": [question], "encoding_format": "float"},
+            headers=headers,
+        )
+    r.raise_for_status()
+    return r.json()["data"][0]["embedding"]
+
+
 async def warm_up() -> None:
     if get_settings().embedding_backend == "local":
         await asyncio.to_thread(_local_encode, "준비")
@@ -60,6 +80,8 @@ async def embed_query(question: str) -> np.ndarray | None:
     try:
         if backend == "local":
             vector = await asyncio.to_thread(_local_encode, question)
+        elif backend == "remote":
+            vector = await _remote_encode(question)
         else:
             from app.services.llm import embedding
 

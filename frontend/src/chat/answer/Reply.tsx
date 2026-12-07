@@ -17,6 +17,7 @@ import {
   settlePicked,
   splitLinks,
 } from "./format";
+import { Markdown } from "../Markdown";
 
 export type Send = (question: string, selections?: Record<string, string>) => void;
 
@@ -199,6 +200,22 @@ function Notice({ data }: { data: SearchResponse }) {
   );
 }
 
+function Linked({ text }: { text: string }) {
+  return (
+    <>
+      {splitLinks(text).map((part, i) =>
+        part.href ? (
+          <a key={i} href={part.href} target="_blank" rel="noopener">
+            {part.text}
+          </a>
+        ) : (
+          part.text
+        ),
+      )}
+    </>
+  );
+}
+
 type Props = {
   data: SearchResponse;
   fullAnswer?: boolean;
@@ -215,14 +232,11 @@ export function Reply({ data, fullAnswer, busy, onSend, onOthers, onAskAgain }: 
     <>
       <div className="bubble">
         {title && <p className="bubble-title">{title}</p>}
-        {splitLinks(fullAnswer ? data.answer : bubbleText(data)).map((part, i) =>
-          part.href ? (
-            <a key={i} href={part.href} target="_blank" rel="noopener">
-              {part.text}
-            </a>
-          ) : (
-            part.text
-          ),
+        {fullAnswer ? (
+          // 통합판 답(표 안내 등)은 답 쓰기가 쓴 마크다운 그대로 (표 · 목록 · 굵게)
+          <Markdown text={data.answer} render={(s) => <Linked text={s} />} />
+        ) : (
+          <Linked text={bubbleText(data)} />
         )}
       </div>
       {data.notice && <Notice data={data} />}

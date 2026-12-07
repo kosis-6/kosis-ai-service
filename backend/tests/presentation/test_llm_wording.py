@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 from app.core.config import get_settings
+from app.services.ask.turns.turn_responses import _reuse
 from app.services.presentation import llm_wording, wording
 
 TREND = {
@@ -200,6 +201,21 @@ def test_rewrite_replaces_only_the_sentence(monkeypatch: pytest.MonkeyPatch) -> 
     want = "2023년 부산광역시의 출생아 수는 13,000명으로, 2022년(14,000명)보다"
     assert res["answer"].startswith(want)
     assert res["answer"].endswith(body)
+
+
+def test_rewrite_keeps_chart_response_from_existing_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable(monkeypatch, AssertionError("기존 차트를 다시 보여줄 때는 모델을 호출하지 않는다"))
+    chart = {"view": "bar", "rows": [{"label": "서울", "value": 39456}]}
+    sources = [{"tbl_id": "DT_1B8000H"}]
+    state = {"last": {"status": "ok", "sources": sources}, "conditions": {}}
+    res = _reuse(state, "막대그래프로 바꿨습니다.", chart, "chart")
+
+    asyncio.run(llm_wording.rewrite(res, "막대그래프로 보여줘."))
+
+    assert res["answer"] == "막대그래프로 바꿨습니다."
+    assert res["chart"] == chart
+    assert res["sources"] == sources
+    assert res["trace"] == {}
 
 
 def test_rewrite_keeps_template_when_check_fails(monkeypatch: pytest.MonkeyPatch) -> None:

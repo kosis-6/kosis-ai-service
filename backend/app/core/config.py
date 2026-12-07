@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     hcx_max_concurrency: int = 3
     hcx_retry_budget_seconds: float = 15.0
     question_cache: bool = True
+    # /ask 가 쓰는 흐름: legacy(기존 경로) · askflow(재설계 그래프, askflow/legacy.py). 기본 legacy
+    # integrated: 통합 실험판 (대화 계층 + askflow 엔진, agent/integrated.py)
+    ask_flow: Literal["legacy", "askflow", "integrated"] = "legacy"
     plan_cache: bool = False
     understand_merged: Literal["off", "gemma"] = "off"
     cell_name_llm: bool = False
@@ -73,7 +76,11 @@ class Settings(BaseSettings):
     mail_from: str = ""
     mail_from_name: str = "LIKE SNAKE"
 
-    embedding_backend: Literal["clova", "local", "off"] = "clova"
+    # 질문 임베딩: clova(CLOVA bge-m3) · local(앱 안 CPU) · remote(GPU 서버 bge-m3) · off
+    embedding_backend: Literal["clova", "local", "remote", "off"] = "clova"
+    # remote 일 때 주소(…/v1)와 키. 키가 비면 GEMMA_API_KEY(같은 GPU 서버 키)를 쓴다
+    embedding_remote_url: str = ""
+    embedding_remote_key: str = ""
     llm_pick: bool = True
     llm_pick_mode: Literal["filter", "pick", "pick_decided", "resolve"] | None = None
     llm_pick_together: bool = False

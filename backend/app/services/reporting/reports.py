@@ -29,6 +29,8 @@ SNAPSHOT_KEYS = (
     "summary",
     "notice",
     "applied",
+    "analysis",
+    "report_data",  # 통합판 답: 조회 결과 (인사이트 보고서)
 )
 
 
@@ -332,6 +334,7 @@ async def generate(
     생성 중 항목이 바뀌면 저장하지 않는다.
     """
     from app.core.db import engine
+    from app.services import insight_report
     from app.services.reporting import report_writer
 
     async with engine.begin() as conn:
@@ -340,13 +343,23 @@ async def generate(
         raise ReportError(CHANGED, "축약은 생성된 보고서에서 할 수 있습니다.")
     if not report["items"]:
         raise ReportError(EMPTY, "보고서에 담긴 결과가 없습니다.")
+    insight = all((i["snapshot"] or {}).get("report_data") for i in report["items"])
     seen = [(i["turn_id"], i["sort_order"]) for i in report["items"]]
     stamp = report["updated_at"]
     try:
         options = {"compact": True} if shorten else {}
-        content = await report_writer.write(
-            report["title"], report["purpose"], report["items"], style, **options
-        )
+        if insight:  # 통합판 답만 담긴 보고서: 사용자가 원하는 모양으로 (고쳐 달라는 말도 여기로)
+            content = await _insight_content(report, style, shorten=shorten)
+        else:
+            content = await report_writer.write(
+                report["title"], report["purpose"], report["items"], style, **options
+            )
+            if mixed := sum(1 for i in report["items"] if (i["snapshot"] or {}).get("report_data")):
+                # 통합판 답은 이 형식(figure)에 담기지 않는다: 말없이 빠지지 않게 알린다
+                content.setdefault("warnings", []).append(
+                    f"새 방식(통합판)으로 답한 결과 {mixed}개는 이 보고서 형식에 담지 못했습니다."
+                    " 그 답들만 골라 따로 만들면 인사이트 보고서로 만들어집니다."
+                )
         status = "ready"
     except ValueError as e:
         content, status = {"error": str(e)}, "failed"
@@ -364,9 +377,8 @@ async def generate(
         if shorten:
             if status != "ready":
                 raise ReportError(NOT_REPORTABLE, content["error"])
-            if report_writer.body_length(content) >= report_writer.body_length(
-                report["content"] or {}
-            ):
+            measure = insight_report.body_length if insight else report_writer.body_length
+            if measure(content) >= measure(report["content"] or {}):
                 raise ReportError(NOT_SHORTER, ALREADY_SHORT)
         await conn.execute(
             text(
@@ -380,3 +392,56 @@ async def generate(
             },
         )
         return await report_records._full(conn, user_id, report_id)
+
+
+async def _insight_content(
+    report: dict, style: str | None = None, *, shorten: bool = False
+) -> dict:
+    """통합판 답들로 인사이트 보고서. 사용자가 원하는 모양(요청)대로 LLM 이 구성한다.
+
+    요청 = 목적(purpose, 보고서 창에 적은 말) + 이번에 고쳐 달라는 말(style).
+    이미 만든 보고서를 고치는 것이면 앞 보고서를 함께 넘겨 그것을 고치게 한다.
+    조회 id(S2 …)는 답마다 다시 붙인다 (서버를 다시 켜면 답끼리 겹칠 수 있다)"""
+    from app.services import insight_report
+
+    lookups, questions = [], []
+    for n, item in enumerate(report["items"], 1):
+        snap = item["snapshot"] or {}
+        if snap.get("question"):
+            questions.append(snap["question"])
+        for lk in (snap.get("report_data") or {}).get("lookups") or []:
+            lid = f"q{n}.{lk.get('id')}"
+            lookups.append(
+                {
+                    **lk,
+                    "id": lid,
+                    "results": [
+                        {
+                            **r,
+                            "cells": [
+                                {**c, "ref": f"q{n}.{c['ref']}" if c.get("ref") else None}
+                                for c in r.get("cells") or []
+                            ],
+                        }
+                        for r in lk.get("results") or []
+                    ],
+                }
+            )
+    ask = style or ("더 짧게 줄여 주세요" if shorten else None)
+    request = " / ".join(x for x in (report.get("purpose"), ask) if x)
+    previous = report.get("content") if report.get("status") == "ready" and ask else None
+    content = await insight_report.write(lookups, questions, request or None, previous)
+    # 예측 · 검정 결과 절 (12/07 세진): 인사이트 문장에는 섞지 않고 따로 — 표(항목 · 값 · 뜻) ·
+    # 그림 · 주의. 답마다 화면에 낸 analysis(엔진 stat_viz.analyses)를 그대로 옮긴다
+    # (보고서를 만들며 다시 계산하지 않음)
+    analysis = [
+        {
+            "question": (item["snapshot"] or {}).get("question"),
+            **{k: a.get(k) for k in ("label", "title", "kind", "rows", "caveats", "svg")},
+        }
+        for item in report["items"]
+        for a in (item["snapshot"] or {}).get("analysis") or []
+    ]
+    if analysis:
+        content["analysis"] = analysis
+    return content

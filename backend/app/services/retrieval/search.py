@@ -11,6 +11,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from app.services import search_rules
 from app.services.language import timeref
 from app.services.retrieval import search as search_module
 from app.services.retrieval import slots as slot_parser  # noqa: F401
@@ -173,6 +174,7 @@ SELECT s.tbl_id, s.org_id, s.table_name, s.survey_name, s.organization, s.period
        s.prev_region_levels, s.sex_coverage, s.has_total, s.url, s.comments,
        f.family_id, f.family_name, f.target, f.sex, f.edition_order, f.edition, f.renamed_from
 FROM catalog.table_meta s JOIN catalog.table_families f USING (tbl_id)
+ORDER BY s.tbl_id
 """
 
 
@@ -401,6 +403,7 @@ def find(
     result["other_families"] = others
     if (
         allow_clarify
+        and search_rules.on("our_place")
         and not slots["conditions"].get("region")
         and search_catalog.OUR_PLACE.search(slots.get("question") or "")
         and (sido := search_catalog.SIDO_PREFIX.match(top["table"]["table_name"]))

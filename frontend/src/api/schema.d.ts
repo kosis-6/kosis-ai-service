@@ -891,7 +891,25 @@ export interface components {
              * @description 꺾은선이 많아(6개 넘음) 겹쳐 그리지 않는다: 지역별 작은 꺾은선으로 그리고 막대 보기는 두지 않는다. 서버가 정하고 화면은 이 값을 따른다
              * @default false
              */
+            /**
+             * Refs
+             * @description 막대 · 꺾은선 위에 그을 기준선 (평균 · 중앙값 등 통계 값). 새 흐름(askflow)에서 답 쓰기가 고른 결과만. 없으면 긋지 않는다
+             */
+            refs?: components["schemas"]["ChartRef"][] | null;
             crowded?: boolean;
+        };
+        /** ChartRef */
+        ChartRef: {
+            /**
+             * Label
+             * @description 기준선 이름 (평균 · 중앙값 · 전국 값 등)
+             */
+            label: string;
+            /**
+             * Value
+             * @description 기준선 값 (차트와 같은 단위)
+             */
+            value: number;
         };
         /** ChartMap */
         ChartMap: {
@@ -1219,7 +1237,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "local_region" | "move_scope" | "table_cell" | "alternative";
+            kind: "local_region" | "move_scope" | "table_cell" | "alternative" | "report_choice" | "metric_definition" | "pick_cell" | "region" | "route";
             /** Prompt */
             prompt: string;
             /** Options */

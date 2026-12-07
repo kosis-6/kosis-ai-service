@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.services import search_rules
 from app.services.retrieval import search, synonyms, vector_search
 from app.services.retrieval.candidates import search_support, search_terms
 from app.services.statistics import indicators
@@ -177,10 +178,18 @@ def rank(
             + search.PASS_BONUS * passed
             - search.FAIL_PENALTY * (len(failed) - soft_failed)
             - search.SOFT_FAIL_PENALTY * soft_failed
-            - search.MODIFIER_PENALTY * len(unasked_modifiers(t, said))
-            - (search.SURVEY_PENALTY if _population_unmentioned(t, said_n) else 0.0)
-            + (recency_bonus(t, slots) if timeless else 0.0)
-            + (cycle_bonus(t, cycle) if cycle else 0.0)
+            - (
+                search.MODIFIER_PENALTY * len(unasked_modifiers(t, said))
+                if search_rules.on("subset_modifiers")
+                else 0.0
+            )
+            - (
+                search.SURVEY_PENALTY
+                if search_rules.on("survey_population") and _population_unmentioned(t, said_n)
+                else 0.0
+            )
+            + (recency_bonus(t, slots) if timeless and search_rules.on("recency") else 0.0)
+            + (cycle_bonus(t, cycle) if cycle and search_rules.on("cycle") else 0.0)
         )
         ranked.append({"table": t, "keyword": kw, "dense": d, "checks": checks, "score": score})
     ranked.sort(key=lambda r: (-r["score"], r["table"]["edition_order"], r["table"]["tbl_id"]))

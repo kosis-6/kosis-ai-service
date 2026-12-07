@@ -64,9 +64,27 @@ class Ctx:
         self.previous_items = list(saved.get("last_added") or []) if self.corrects_add else []
 
 
+def _lookup_results(response: dict) -> list[dict]:
+    """통합판 답(report_data.lookups)의 결과들. figure 가 없는 답이라 이것으로 이름 · 값을 보인다"""
+    data = response.get("report_data") or {}
+    return [r for lk in data.get("lookups") or [] for r in lk.get("results") or []]
+
+
+def _cells_text(response: dict) -> list[str]:
+    """통합판 답의 칸 글 ("서울 2023 · 9,386,034명"). 엔진이 쓴 글 그대로 (코드가 계산하지 않음)"""
+    return [
+        f"{c.get('where')} {c.get('text')}".strip()
+        for r in _lookup_results(response)
+        for c in r.get("cells") or []
+        if c.get("text")
+    ]
+
+
 def _label(response: dict) -> str | None:
-    """지표 여럿을 함께 물은 답은 지표 이름을 ' · '로 잇는다."""
+    """지표 여럿을 함께 물은 답은 지표 이름을 ' · '로 잇는다"""
     names = [f.get("label") for f in figure.figures(response) if f.get("label")]
+    if not names:
+        names = list(dict.fromkeys(r["label"] for r in _lookup_results(response) if r.get("label")))
     return " · ".join(names) or None
 
 
@@ -76,18 +94,19 @@ def _value(response: dict) -> str | None:
         for f in figure.figures(response)
         if f.get("value") is not None
     ]
+    if not shown and (cells := _cells_text(response)):
+        shown = [cells[-1]]  # 대표 값 하나: 마지막 칸 (추이면 마지막 해). 전부는 values
     return " · ".join(shown) or None
 
 
+# 값 목록에 적을 줄 수 상한 (17개 시도 순위 · 긴 추이도 문맥을 많이 쓰지 않게)
 MAX_VALUE_ROWS = 20
 
 
 def _values(response: dict) -> str | None:
     """여러 해 · 여러 지역 답의 값 전부를 코드가 쓴 글로 ("2023년 9,386,034명 · 2024년 …").
-
     value 는 대표 값 하나(추이면 마지막 해)라, 이것이 없으면 에이전트가 중간 해의 값이 없다고 보고
-    다시 조회한다. 줄이 하나뿐이면 value 로 충분해 None.
-    """
+    다시 조회한다. 줄이 하나뿐이면 value 로 충분해 None"""
     shown = []
     for fig in figure.figures(response):
         rows = [r for r in fig.get("rows") or [] if r.get("value") is not None]
@@ -95,6 +114,8 @@ def _values(response: dict) -> str | None:
             continue
         unit = "%" if fig.get("kind") == "parts" else str(fig.get("unit") or "")
         shown += [f"{r.get('label')} {report_compare._fmt(r['value'], unit)}" for r in rows]
+    if not shown and len(cells := _cells_text(response)) > 1:
+        shown = cells
     if not shown:
         return None
     if len(shown) > MAX_VALUE_ROWS:
@@ -163,13 +184,25 @@ async def current_report(ctx: Ctx) -> dict | None:
 
 
 def report_view(report: dict | None) -> dict | None:
-    """에이전트에게 보여 줄 보고서 요약 (snapshot 전체는 주지 않는다)."""
+    """에이전트에게 보여 줄 보고서 요약 (snapshot 전체는 주지 않는다)"""
     if not report:
         return None
+    content = report.get("content") or {}
+    extra = {}
+    if content.get("kind") == "insight":
+        # 인사이트 보고서: 지금 실린 인사이트 (사용자가 'N번 인사이트'라고 가리킬 때)
+        extra = {
+            "kind": "insight",
+            "insights": [
+                {"n": i.get("n") or n, "headline": i.get("headline") or i.get("statement")}
+                for n, i in enumerate(content.get("insights") or [], 1)
+            ],
+        }
     return {
         "id": report["id"],
         "title": report["title"],
         "status": report["status"],
+        **extra,
         "items": [
             {
                 "turn_id": i["turn_id"],
@@ -179,6 +212,9 @@ def report_view(report: dict | None) -> dict | None:
             for i in report["items"]
         ],
     }
+
+
+# ---- 도구 ---------------------------------------------------------------------------
 
 
 async def find_turns(ctx: Ctx, text_: str = "", **args: Any) -> dict:

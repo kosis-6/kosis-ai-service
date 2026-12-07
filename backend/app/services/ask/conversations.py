@@ -9,6 +9,7 @@ TITLE_MAX = 60
 REPLAY_KEYS = (
     "status",
     "answer",
+    "full_answer",  # 통합판: 답 글이 마크다운 (빠지면 다시 연 대화에서 ** 가 그대로 보임)
     "chart",
     "tables",
     "notice",
@@ -19,10 +20,13 @@ REPLAY_KEYS = (
     "figure",
     "figures",
     "reportable",
+    "report_data",  # 통합판: 인사이트 보고서에 담을 조회 결과
     "unreportable",
     "report_ref",
     "talk_summary",
     "sources",
+    "reflection",
+    "analysis",
 )
 
 

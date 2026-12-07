@@ -1,0 +1,176 @@
+# 기준 묶음 (12/06, exp/integrated-1206): 같은 말이 여러 기준으로 세어지는 통계
+#
+# 쓰는 곳: app/agent/basis.py
+#   1. 용어 고르기 (Jev): 매 질문 "이 말이 아래 묶음 중 무엇을 묻나"(없으면 none) →
+#      묶음이면 "어느 기준인가"(선택지 = options, 모르겠으면 unclear).
+#      율 묶음의 desc 에는 같은 주제의 건수 · 사람 수는 아니라고 적는다 (12/06: '혼인 건수'가 혼인율로 감)
+#      되묻지 않는다(12/07): unclear 이거나 확신이 낮으면 기준을 정하지 않고 엔진에 맡기고,
+#      값이 나온 조사로 기준을 알아내 답 끝 주석에 밝힌다. (ask 문장은 지금 쓰지 않음)
+#      고른 기준은 조회 담당(Qwen)에게 '바꾸지 말 것'으로 넘긴다 (다시 쓰며 뜻이 바뀌지 않게).
+#   2. 셈 기준 안내 (코드): 답 끝에 붙인다. 설명만, 다른 기준의 값은 조회하지 않는다.
+#      - 값이 나온 표의 조사가 [surveys] 에 있으면 그 조사의 셈 기준
+#      - 묶음을 골랐으면 고른 기준과 다른 기준들의 셈 기준
+#
+# 문장 출처: 11/19 기준 기본값(docs/basis_defaults_2026-11-19.md · catalog_notes.toml basis_note).
+# verified = false 인 것은 12/06 새로 쓴 문장 — KOSIS 통계설명자료로 대조할 것.
+
+# ---- 조사별 셈 기준 (catalog.table_meta.survey_name 과 같은 이름) ----------------
+
+[surveys."주민등록인구현황"]
+label = "주민등록 통계(행정안전부)"
+how = "주민등록에 올라 있는 내국인을 매월 말(연간 값은 12월 31일) 기준으로 셉니다. 외국인은 들어가지 않습니다"
+verified = true
+
+[surveys."인구총조사"]
+label = "인구총조사(국가데이터처)"
+how = "11월 1일 기준으로 국내에 사는 내국인과 외국인을 셉니다. 2015년부터는 행정자료로 매년, 그 전에는 5년마다 조사했습니다"
+verified = false
+
+[surveys."장래인구추계"]
+label = "장래인구추계(국가데이터처)"
+how = "출생 · 사망 · 이동에 가정을 두고 7월 1일 기준으로 추정한 값입니다. 실제로 센 값이 아닙니다"
+verified = true
+
+[surveys."출입국자및체류외국인통계"]
+label = "출입국 · 외국인 통계(법무부)"
+how = "등록외국인은 90일 넘게 머물려고 외국인등록을 한 외국인(귀화자 제외)이고, 입국자는 그 기간에 들어온 외국인 수(관광 등 짧은 방문 포함)입니다"
+verified = false
+
+[surveys."지방자치단체외국인주민현황"]
+label = "외국인주민 현황(행정안전부)"
+how = "90일 넘게 머무는 외국인에 귀화자와 외국인주민 자녀를 더해 11월 1일 기준으로 셉니다"
+verified = true
+
+# ---- 묶음 ------------------------------------------------------------------------
+# id · name · desc(Jev 가 볼 설명, 어떤 말로 묻는지) · ask(되물을 때 첫 문장)
+# options: id · label · how · default(말에 단서가 없을 때 보통 뜻)
+#   · survey(이 기준의 값이 나오는 조사 — 값이 다른 조사에서 나오면 답 · 안내에 그대로 밝힌다)
+
+[[groups]]
+id = "population"
+name = "인구 수"
+desc = "how many people live somewhere: '인구', '몇 명 살아', '인구수', '사는 사람'"
+ask = "인구는 기준에 따라 값이 다릅니다. 어느 기준으로 볼까요?"
+options = [
+  { id = "resident", label = "주민등록인구", how = "주민등록에 올라 있는 내국인, 12월 31일 기준", default = true, survey = "주민등록인구현황" },
+  { id = "census", label = "인구총조사 인구", how = "외국인을 포함해 국내에 사는 사람, 11월 1일 기준", survey = "인구총조사" },
+  { id = "projection", label = "장래추계인구", how = "가정을 두고 추정한 값, 7월 1일 기준 (미래 연도 포함)", survey = "장래인구추계" },
+]
+
+[[groups]]
+id = "households"
+name = "세대 · 가구 수"
+desc = "number of households or 세대: '세대', '가구', '몇 집', '1인 가구'"
+ask = "세대와 가구는 세는 방식이 다릅니다. 어느 쪽을 볼까요?"
+verified = false
+options = [
+  { id = "resident_household", label = "주민등록 세대", how = "주민등록표에 함께 올라 있는 단위입니다. 한 집에 세대가 여럿일 수 있습니다. 월말 · 연말 기준", survey = "주민등록인구현황" },
+  { id = "census_household", label = "인구총조사 가구", how = "실제로 함께 살며 생계를 같이하는 단위입니다(일반가구). 11월 1일 기준", survey = "인구총조사" },
+]
+
+[[groups]]
+id = "foreigners"
+name = "외국인 수 · 외국인 비율"
+desc = "how many foreigners (living here, registered, or entering the country), or the share of foreigners: '외국인 몇 명', '외국인 비율', '외국인 입국자', '외국인이 들어왔어', '등록된 외국인'"
+ask = "외국인은 어떤 사람을 세느냐에 따라 값이 크게 다릅니다. 어느 기준으로 볼까요?"
+options = [
+  { id = "foreign_residents", label = "외국인주민(행정안전부)", how = "90일 넘게 머무는 외국인 + 귀화자 + 외국인주민 자녀, 11월 1일 기준", default = true, survey = "지방자치단체외국인주민현황" },
+  { id = "registered", label = "등록외국인(법무부)", how = "외국인등록을 한 외국인만(귀화자 제외), 연말 기준", survey = "출입국자및체류외국인통계" },
+  { id = "entrants", label = "외국인 입국자(법무부)", how = "그 기간에 한국에 들어온 외국인 수(관광 등 짧은 방문 포함, 승무원 제외). 머무는 사람 수가 아님", survey = "출입국자및체류외국인통계" },
+]
+
+[[groups]]
+id = "divorce_rate"
+name = "이혼율"
+desc = "divorce rate per 1,000 people: '이혼율', '이혼률'. Not the number of divorces itself ('이혼 건수', '몇 건')"
+ask = "이혼율은 분모에 따라 여러 가지입니다. 어느 것을 볼까요?"
+options = [
+  { id = "crude", label = "조이혼율", how = "전체 인구 1,000명당 이혼 건수", default = true },
+  { id = "general", label = "일반이혼율", how = "15세 이상 인구 1,000명당 이혼 건수", verified = false },
+  { id = "age_specific", label = "연령별 이혼율", how = "성 · 연령별 인구 1,000명당 이혼 건수", verified = false },
+]
+
+[[groups]]
+id = "marriage_rate"
+name = "혼인율"
+desc = "marriage rate per 1,000 people: '혼인율', '결혼율', '혼인률'. Not the number of marriages itself ('혼인 건수', '결혼 몇 건')"
+ask = "혼인율은 분모에 따라 여러 가지입니다. 어느 것을 볼까요?"
+options = [
+  { id = "crude", label = "조혼인율", how = "전체 인구 1,000명당 혼인 건수", default = true },
+  { id = "general", label = "일반혼인율", how = "15세 이상 남자 · 여자 인구 1,000명당 혼인 건수" },
+  { id = "age_specific", label = "연령별 혼인율", how = "성 · 연령별 인구 1,000명당 혼인 건수", verified = false },
+]
+
+[[groups]]
+id = "birth_rate"
+name = "출산율 · 출생률"
+desc = "birth or fertility rate: '출산율', '출생률', '아이를 얼마나 낳아'. Not the number of births itself ('출생아 수', '몇 명 태어나')"
+ask = "출산율은 지표가 여럿입니다. 어느 것을 볼까요?"
+options = [
+  { id = "tfr", label = "합계출산율", how = "여자 한 명이 15~49세에 낳을 것으로 예상되는 평균 출생아 수", default = true },
+  { id = "crude", label = "조출생률", how = "전체 인구 1,000명당 출생아 수" },
+  { id = "age_specific", label = "연령별 출산율", how = "해당 연령 여자 인구 1,000명당 출생아 수", verified = false },
+]
+
+[[groups]]
+id = "death_rate"
+name = "사망률"
+desc = "death rate per 1,000 people: '사망률', '얼마나 죽어'. Not the number of deaths itself ('사망자 수', '몇 명 죽어')"
+ask = "사망률은 지표가 여럿입니다. 어느 것을 볼까요?"
+options = [
+  { id = "crude", label = "조사망률", how = "전체 인구 1,000명당 사망자 수", default = true },
+  { id = "age_specific", label = "연령별 사망률", how = "성 · 연령마다 그 연령 인구에 대한 사망자 수로 따로 계산한 값", verified = false },
+]
+
+[[groups]]
+id = "elderly_ratio"
+name = "노인 비율 · 고령화 정도"
+desc = "how old the population is: '노인 비율', '고령화율', '고령 비율', '노인이 얼마나 많아', '노령화'"
+ask = "고령화를 보는 지표가 여럿입니다. 어느 것을 볼까요?"
+options = [
+  { id = "aged_share", label = "고령인구 비율", how = "전체 인구 중 65세 이상 인구의 비율(%)", default = true },
+  { id = "aging_index", label = "노령화지수", how = "0~14세 인구 100명당 65세 이상 인구" },
+  { id = "old_dependency", label = "노년부양비", how = "15~64세 인구 100명당 65세 이상 인구" },
+]
+
+[[groups]]
+id = "dependency"
+name = "부양비"
+desc = "dependency ratio: '부양비'"
+ask = "부양비는 누구를 부양하는지에 따라 나뉩니다. 어느 것을 볼까요?"
+options = [
+  { id = "total", label = "총부양비", how = "15~64세 인구 100명당 0~14세와 65세 이상 인구", default = true },
+  { id = "old", label = "노년부양비", how = "15~64세 인구 100명당 65세 이상 인구" },
+  { id = "young", label = "유소년부양비", how = "15~64세 인구 100명당 0~14세 인구" },
+]
+
+[[groups]]
+id = "sex_ratio"
+name = "성비"
+desc = "sex ratio: '성비', '남녀 비율', '남자가 더 많아'"
+ask = "성비는 두 가지로 봅니다. 어느 것을 볼까요?"
+options = [
+  { id = "population", label = "성비(인구)", how = "여자 100명당 남자 수(주민등록인구)", default = true },
+  { id = "birth", label = "출생성비", how = "그해 태어난 여아 100명당 남아 수" },
+]
+
+[[groups]]
+id = "birth_age"
+name = "출산 연령"
+desc = "mother's age at birth: '평균 출산연령', '몇 살에 낳아', '출산 나이'"
+ask = "출산 연령은 두 가지로 봅니다. 어느 것을 볼까요?"
+options = [
+  { id = "all", label = "모의 평균 출산연령", how = "그해 태어난 모든 아이의 어머니 평균 나이", default = true },
+  { id = "first", label = "첫째아 평균 출산연령", how = "첫째 아이를 낳은 어머니의 평균 나이" },
+]
+
+[[groups]]
+id = "life_expectancy"
+name = "기대수명"
+desc = "life expectancy: '기대수명', '평균 수명', '몇 살까지 살아'"
+ask = "기대수명은 실제 값과 추계 값이 있습니다. 어느 것을 볼까요?"
+verified = false
+options = [
+  { id = "life_table", label = "생명표 기대수명", how = "실제 사망 자료로 계산한 출생 시 기대여명. 매년 말에 전년도 값이 공표됩니다", default = true },
+  { id = "projection", label = "장래추계 기대수명", how = "앞으로의 사망 수준을 가정해 추정한 값(미래 연도 포함)" },
+]

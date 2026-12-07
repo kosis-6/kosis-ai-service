@@ -160,3 +160,58 @@ describe("답 본문: 핵심 문장 · 들여쓴 목록 · 수치 형광펜", ()
     expect([...rate.matchAll(/<mark class="num">([^<]*)<\/mark>/g)].map((m) => m[1])).toEqual(["0.721명"]);
   });
 });
+
+describe("표 안내는 항상 (새 흐름)", () => {
+  const card = (tbl_id: string, tbl_nm: string) => ({
+    tbl_id, tbl_nm, org_nm: "기관", survey_nm: "조사", period: "2000~2024", url: "https://kosis.kr/x",
+  });
+  it("답하지 못한 답에도 고른 표와 다른 후보 버튼을 보인다", () => {
+    const html = render({
+      status: "failed", answer: "값을 낼 수 없었습니다.", parsed: {}, result: {}, sources: [],
+      tables: { status: "ok", recommendations: [card("T1", "귀화 표"), card("T2", "국적 취득 표")] },
+    });
+    expect(html).toContain("관련 통계표");
+    expect(html).toContain("귀화 표");
+    expect(html).toContain("다른 통계표 1개 더 보기");
+  });
+  it("수치 답은 쓴 표 카드 뒤에 관련 통계표 버튼을 둔다", () => {
+    const html = render({
+      status: "ok", answer: "인구는 10명입니다.", parsed: {}, result: {}, sources: [],
+      tables: { status: "ok", recommendations: [card("T1", "쓴 표")], related: [card("T2", "후보 표")] },
+    });
+    expect(html).toContain("이 수치의 통계표");
+    expect(html).toContain("관련 통계표 1개 보기");
+  });
+});
+
+describe("자기 점검 · 검정 그림 (새 흐름)", () => {
+  const ok: AskResponse = { status: "ok", answer: "고친 답 10명입니다.", parsed: {}, result: {}, sources: [] };
+  it("고친 답이면 위에 안내와 접힌 처음 답을 보인다", () => {
+    const html = render({ ...ok, reflection: { note: "앗, 연도를 잘못 봤어요. 다시 계산했습니다.", first_text: "처음 답 9명입니다." } });
+    expect(html).toContain("앗, 연도를 잘못 봤어요");
+    expect(html).toContain("처음 답 보기");
+    expect(html).toContain("처음 답 9명입니다.");
+  });
+  it("검정 결과는 p값 · 귀무가설 · 그림(img) · 주의를 보인다", () => {
+    const html = render({ ...ok, analysis: [{ title: "추세 검정", h0: "추세 없음", p: 0.0002, alpha: 0.05, how: "맨-켄달", caveats: ["전수 자료라 p값은 참고"], svg: "<svg><script>x()</script></svg>" }] });
+    expect(html).toContain("p &lt; 0.001");
+    expect(html).toContain("귀무가설: 추세 없음");
+    expect(html).toContain('<img class="analysis-svg"');
+    expect(html).not.toContain("<script>");  // 서버 그림 속 글은 img 안에서만 (스크립트로 돌지 않음)
+    expect(html).toContain("전수 자료라 p값은 참고");
+  });
+});
+
+it("자기 점검 번호가 있으면 첫 답을 먼저 그리고 그 아래에 '점검 중'을 띄운다", () => {
+  const html = render({ status: "ok", answer: "첫 답 10명입니다.", parsed: {}, result: {}, sources: [], reflect_id: "abc" });
+  expect(html.indexOf("첫 답 10명입니다.")).toBeLessThan(html.indexOf("답을 한 번 더 점검하고 있어요"));
+});
+
+it("예/아니요 결론 문장은 숫자가 없어도 핵심 문장으로 (작은 앞 안내로 두지 않음)", () => {
+  const parts = answerParts("아니요, 두 지역 모두 출생아 수는 줄었지만 혼인 건수는 늘었습니다. 춘천시는 출생아 수가 26명 줄었습니다.");
+  expect(parts.preface).toEqual([]);
+  expect(parts.lead).toBe("아니요, 두 지역 모두 출생아 수는 줄었지만 혼인 건수는 늘었습니다.");
+  expect(parts.points).toEqual(["춘천시는 출생아 수가 26명 줄었습니다."]);
+  // 앞 안내는 그대로: 숫자 앞 조건 설명 문장
+  expect(answerParts("표에 해당 구간이 없어 가까운 구간으로 답합니다. 인구는 10명입니다.").preface).toHaveLength(1);
+});

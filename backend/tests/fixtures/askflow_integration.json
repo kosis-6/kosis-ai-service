@@ -1,0 +1,121 @@
+{
+  "lookup": {
+    "question": "2020년 전국 아파트에서 개만 키우는 가구 수와 고양이만 키우는 가구 수를 알려줘.",
+    "queries": [
+      {
+        "question": "2020년 전국 아파트에서 개만 키우는 가구 수는?",
+        "status": "answered",
+        "ref": "S1#1",
+        "requested": {"region": "전국", "period": "2020", "dwelling": "아파트", "pet": "개만"},
+        "applied": {"region": "전국", "period": "2020", "dwelling": "아파트", "pet": "개만"},
+        "value": 120,
+        "unit": "가구",
+        "source": {"table_id": "FIXTURE_PETS", "item_id": "DOG_ONLY", "filters": {"DWELLING": "APT"}},
+        "changed": [],
+        "missing": []
+      },
+      {
+        "question": "2020년 전국 아파트에서 고양이만 키우는 가구 수는?",
+        "status": "answered",
+        "ref": "S2#1",
+        "requested": {"region": "전국", "period": "2020", "dwelling": "아파트", "pet": "고양이만"},
+        "applied": {"region": "전국", "period": "2020", "dwelling": "아파트", "pet": "고양이만"},
+        "value": 75,
+        "unit": "가구",
+        "source": {"table_id": "FIXTURE_PETS", "item_id": "CAT_ONLY", "filters": {"DWELLING": "APT"}},
+        "changed": [],
+        "missing": []
+      }
+    ],
+    "missing_apartment_case": {
+      "ref": "S2#1",
+      "applied_dwelling": "전체 거처",
+      "expected_shown_refs": ["S1#1"],
+      "expected_missing": ["고양이만 키우는 아파트 가구 수"]
+    }
+  },
+  "combine": {
+    "refs": {
+      "S1#1": {"value": 100, "unit": "명", "period": "2024", "text": "100명", "where": "2024년 서울"},
+      "S2#1": {"value": 20, "unit": "가구", "period": "2024", "text": "20가구", "where": "2024년 서울"},
+      "S3#1": {"value": 80, "unit": "명", "period": "2023", "text": "80명", "where": "2023년 서울"},
+      "S4#1": {"value": 0, "unit": "명", "period": "2024", "text": "0명", "where": "2024년 서울"}
+    },
+    "cases": [
+      {
+        "name": "different_units_cannot_be_summed",
+        "plan": {"op": "sum", "inputs": ["S1#1", "S2#1"]},
+        "expected": {"rejected": true, "reason_contains": "단위"}
+      },
+      {
+        "name": "different_units_cannot_be_subtracted",
+        "plan": {"op": "diff", "inputs": ["S1#1", "S2#1"]},
+        "expected": {"rejected": true, "reason_contains": "단위"}
+      },
+      {
+        "name": "repeating_mismatched_years_stays_rejected",
+        "plan": {"op": "sum", "inputs": ["S1#1", "S3#1"]},
+        "attempts": 2,
+        "expected": {"rejected": true, "reason_contains": "시점"}
+      },
+      {
+        "name": "zero_denominator_cannot_produce_a_ratio",
+        "plan": {"op": "ratio", "inputs": ["S1#1", "S4#1"]},
+        "expected": {"rejected": true, "reason_contains": "0으로 나눔"}
+      },
+      {
+        "name": "requested_year_over_year_change_keeps_its_direction",
+        "plan": {"op": "pct_change", "inputs": ["S3#1", "S1#1"]},
+        "expected": {"value": 25, "unit": "%"}
+      }
+    ]
+  },
+  "baseline_dialogues": [
+    {
+      "id": "followup_replaces_place_and_year",
+      "turns": ["2024년 부산 출생아 수는?", "2023년 서울은?"],
+      "expected": {
+        "indicator": "출생아 수",
+        "region": "서울",
+        "period": "2023년",
+        "inherited": ["지표"]
+      }
+    },
+    {
+      "id": "composite_preserves_dwelling",
+      "turns": ["2020년 전국 아파트에서 개만 키우는 가구 수와 고양이만 키우는 가구 수를 알려줘."],
+      "expected": {
+        "region": "전국",
+        "period": "2020년",
+        "dwelling": "아파트",
+        "items": ["개만 키우는 가구 수", "고양이만 키우는 가구 수"],
+        "unsupported_item": "확인된 항목만 답하고 나머지 항목과 누락 사유를 표시"
+      }
+    },
+    {
+      "id": "chart_reuses_comparison_values",
+      "turns": ["2023년 서울과 부산 출생아 수 비교해줘.", "막대그래프로 보여줘."],
+      "expected": {
+        "indicator": "출생아 수",
+        "regions": ["서울", "부산"],
+        "period": "2023년",
+        "unit": "명",
+        "view": "bar",
+        "reuse": ["지역별 값", "출처 표"]
+      }
+    }
+  ],
+  "presentation": {
+    "facts": {
+      "S1#1": {"region": "서울", "period": "2023", "value": 40000, "unit": "명", "table_id": "FIXTURE_SEOUL"},
+      "S2#1": {"region": "부산", "period": "2023", "value": 13000, "unit": "명", "table_id": "FIXTURE_BUSAN"}
+    },
+    "invalid_answer_values": {"S1#1": 13000, "S2#1": 40000},
+    "expected": {
+      "reject_swapped_values": true,
+      "answer_refs": ["S1#1", "S2#1"],
+      "chart_refs": ["S1#1", "S2#1"],
+      "fallback_after_failed_rewrite": true
+    }
+  }
+}

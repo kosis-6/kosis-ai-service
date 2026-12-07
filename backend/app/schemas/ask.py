@@ -67,6 +67,11 @@ class ChartMap(BaseModel):
     rows: list[ChartRow] = Field(description="지역별 값 전체 (label은 '경기도' · '경기도 수원시')")
 
 
+class ChartRef(BaseModel):
+    label: str = Field(description="기준선 이름 (평균 · 중앙값 · 전국 값 등)")
+    value: float = Field(description="기준선 값 (차트와 같은 단위)")
+
+
 class Chart(BaseModel):
     type: Literal["line", "bar", "parts", "scatter", "group", "pyramid"] = Field(
         description="line: 연도별 꺾은선 / bar: 가로 막대 (큰 순·순위 순) / parts: 구성비 나뉜 막대"
@@ -99,10 +104,14 @@ class Chart(BaseModel):
     map: ChartMap | None = Field(
         default=None, description="지도 보기용 지역별 값 (시도 · 시군구 막대일 때만)"
     )
+    refs: list[ChartRef] | None = Field(
+        default=None,
+        description="막대 · 꺾은선 위에 그을 기준선 (평균 · 중앙값 등 통계 값)."
+        " 새 흐름(askflow)에서 답 쓰기가 고른 결과만. 없으면 긋지 않는다",
+    )
     pie: list[ChartRow] | None = Field(
         default=None,
-        description="원그래프 보기용 조각"
-        " (항목이 많은 구성비 막대일 때만. 작은 항목은 '그 밖'으로 묶음)",
+        description="원그래프 보기용 조각 (항목이 많은 구성비 막대일 때는 '그 밖'으로 묶음)",
     )
     crowded: bool = Field(
         default=False,
@@ -170,7 +179,18 @@ class Figure(BaseModel):
 
 
 class QuestionClarification(BaseModel):
-    kind: Literal["local_region", "move_scope", "table_cell", "alternative", "report_choice"]
+    kind: Literal[
+        "local_region",
+        "move_scope",
+        "table_cell",
+        "alternative",
+        "report_choice",
+        # 새 흐름(askflow, ASK_FLOW=askflow)의 되묻기: 지표 정의 제안 · 칸 고르기 · 지역 · 갈래
+        "metric_definition",
+        "pick_cell",
+        "region",
+        "route",
+    ]
     prompt: str
     options: list[str] = Field(default_factory=list)
 
@@ -203,6 +223,14 @@ class AskResponse(BaseModel):
     sources: list[Source] = Field(description="답변에 쓴 통계표")
     chart: Chart | None = Field(
         default=None, description="그릴 차트. 값 하나짜리 답이나 답변 불가면 null"
+    )
+    charts: list[Chart] | None = Field(
+        default=None,
+        description="(통합 실험) 차트가 여럿일 때 전부. 첫 번째는 chart와 같다",
+    )
+    full_answer: bool = Field(
+        default=False,
+        description="(통합 실험) 답을 요지 · 자세히로 나누지 않고 모두 보여 준다",
     )
     summary: Summary | None = Field(
         default=None,
@@ -257,4 +285,19 @@ class AskResponse(BaseModel):
         " (/reports/{id} 응답과 같은 모양)",
     )
     report_ref: ReportReference | None = None
+    reflection: dict[str, Any] | None = Field(
+        default=None,
+        description="새 흐름 자기 점검이 답을 고쳤을 때 {note, first_text, problems, kept_first}."
+        " 화면은 답 위에 note, 접힌 '처음 답 보기'에 first_text",
+    )
+    reflect_id: str | None = Field(
+        default=None,
+        description="새 흐름 자기 점검이 뒤에서 도는 번호."
+        " 화면이 GET /ask/reflect/{id} 로 결과를 읽는다",
+    )
+    analysis: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="새 흐름 검정 · 예측 결과 [{title, kind, h0, alpha, p, how, caveats, svg}]."
+        " svg 는 서버가 만든 그림 글",
+    )
     talk_summary: TalkSummary | None = None

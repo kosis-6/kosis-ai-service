@@ -65,6 +65,32 @@ const DRAW = { isAnimationActive: MOTION, animationDuration: 700, animationEasin
 
 type TipProps = { active?: boolean; payload?: readonly { value?: unknown }[]; label?: unknown };
 
+const REF = "#b4532a";
+
+/** 기준선 (평균 · 중앙값 등, chart.refs). 값이 축 밖이면 축을 늘린다 */
+function refLines(chart: Chart, axis: "x" | "y") {
+  // 가까운 두 선의 이름이 겹치지 않게 번갈아 둔다 (세로선: 선 왼쪽 · 오른쪽, 가로선: 선 위 · 아래)
+  const side = (i: number) =>
+    axis === "x" ? (i % 2 ? "insideTopLeft" : "insideTopRight") : i % 2 ? "insideBottomRight" : "insideTopRight";
+  return (chart.refs ?? []).map((r, i) => (
+    <ReferenceLine
+      key={`${r.label}-${r.value}`}
+      {...(axis === "x" ? { x: r.value } : { y: r.value })}
+      stroke={REF}
+      strokeDasharray="5 4"
+      strokeWidth={1.5}
+      ifOverflow="extendDomain"
+      label={{ value: r.label, position: side(i), fontSize: 11, fill: REF }}
+    />
+  ));
+}
+
+export function refText(chart: Pick<Chart, "refs" | "unit">): string | null {
+  const refs = chart.refs ?? [];
+  if (!refs.length) return null;
+  return `기준선: ${refs.map((r) => `${r.label} ${withUnit(r.value, chart.unit)}`).join(" · ")}`;
+}
+
 function Tip({ active, payload, label, chart }: TipProps & { chart: Chart }) {
   const value = payload?.[0]?.value;
   if (!active || typeof value !== "number") return null;
@@ -106,6 +132,7 @@ function LineView({ chart }: { chart: Chart }) {
           tickFormatter={(v: number) => axisTick(v, top)}
         />
         <Tooltip cursor={{ stroke: MUTED, strokeWidth: 1 }} content={(p) => <Tip {...p} chart={chart} />} />
+        {refLines(chart, "y")}
         <Line
           dataKey="value"
           stroke={SERIES}
@@ -148,6 +175,7 @@ function ColumnView({ chart }: { chart: Chart }) {
         <XAxis dataKey="label" tickLine={false} axisLine={{ stroke: GRID }} tick={TICK} minTickGap={8} />
         <YAxis width={48} tickLine={false} axisLine={false} tick={TICK} tickFormatter={(v: number) => axisTick(v, top)} />
         <Tooltip cursor={{ fill: HOVER }} content={(p) => <Tip {...p} chart={chart} />} />
+        {refLines(chart, "y")}
         <Bar dataKey="value" fill={SERIES} maxBarSize={24} radius={[4, 4, 0, 0]} {...DRAW} />
       </BarChart>
     </ResponsiveContainer>
@@ -227,6 +255,7 @@ function MultiLineView({ chart }: { chart: Chart }) {
             tickFormatter={(v: number) => axisTick(v, top)}
           />
           <Tooltip cursor={{ stroke: MUTED, strokeWidth: 1 }} content={(p) => <SeriesTip {...p} chart={chart} />} />
+          {refLines(chart, "y")}
           {names.map((name, i) => (
             <Line
               key={name}
@@ -481,8 +510,8 @@ function BarView({ chart }: { chart: Chart }) {
   const rows = chart.rows;
   const negative = rows.some((r) => (r.value ?? 0) < 0);
   return (
-    <ResponsiveContainer width="100%" height={rows.length * 36 + 16}>
-      <BarChart data={rows} layout="vertical" margin={{ top: 4, right: 72, bottom: 4, left: 0 }}>
+    <ResponsiveContainer width="100%" height={rows.length * 36 + 16 + (chart.refs?.length ? 18 : 0)}>
+      <BarChart data={rows} layout="vertical" margin={{ top: chart.refs?.length ? 22 : 4, right: 72, bottom: 4, left: 0 }}>
         <XAxis type="number" hide domain={negative ? WITH_ZERO : [0, "auto"]} />
         <YAxis
           type="category"
@@ -495,6 +524,7 @@ function BarView({ chart }: { chart: Chart }) {
         />
         <Tooltip cursor={{ fill: HOVER }} content={(p) => <Tip {...p} chart={chart} />} />
         {negative && <ReferenceLine x={0} stroke={MUTED} />}
+        {refLines(chart, "x")}
         <Bar dataKey="value" fill={SERIES} maxBarSize={20} radius={[0, 4, 4, 0]} {...DRAW}>
           {negative && rows.map((r) => <Cell key={r.label} fill={signColor(r.value)} />)}
           <LabelList dataKey="value" content={signedLabel((v) => withUnit(v, chart.unit))} />
@@ -932,6 +962,7 @@ export default function ChartCard({ chart, onViewChange }: { chart: Chart; onVie
         <ChartBody chart={chart} view={view} crowded={crowded} />
       </div>
       {chart.note && !showsAll(chart, view) && <p className="chart-note">{chart.note}</p>}
+      {refText(chart) && <p className="chart-note">{refText(chart)}</p>}
     </figure>
   );
 }

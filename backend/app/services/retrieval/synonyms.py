@@ -5,6 +5,7 @@ import sys
 from functools import cache
 from pathlib import Path
 
+from app.services import search_rules
 from app.services.language import agegroup
 
 SYNONYMS_PATH = Path(__file__).resolve().parents[3] / "config" / "synonyms.json"
@@ -117,14 +118,17 @@ def keyword_text(
     whole 의 말('고령산모' 같은 정의어)은 한 낱말이라 안의 말('고령')을 펼치지 않는다.
     """
     question = agegroup.native_to_digits(question)
-    table = load() if table is None else table
+    if table is None:
+        table = load() if search_rules.on("synonym_expansion") else {}
     if agegroup.said(question):
         table = {k: "연령별 출산율" if FERTILITY.fullmatch(k) else v for k, v in table.items()}
     source = question
     for word in whole or []:
         source = source.replace(word, " ")
     text = expand(clean_query(question), table, exclude, source=source)
-    for pattern, words in DURATION_WORDS:
+    # 숫자로 말한 결혼 · 동거 기간 ('결혼하고 1년 6개월 안에 태어난'): 사전의 '결혼하고 몇 년'은
+    # 글자로만 맞아 숫자 기간에 걸리지 않는다
+    for pattern, words in DURATION_WORDS if search_rules.on("duration_words") else ():
         if pattern.search(source) and words not in text:
             text += f" {words}"
     return text
