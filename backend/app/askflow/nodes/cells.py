@@ -91,6 +91,17 @@ def calc_text(plan: dict) -> str:
 
 
 LEVELS = {"시도": 1, "시군구": 2, "읍면동": 3}
+# 한 단계 전체를 펼칠 때 같은 깊이에 나란히 있는 합계 칸 (12/08 세진: 시도/합계출산율 같은 표는
+# '전국'이 시도와 같은 줄에 있어 '@시도'에 딸려 오고, LLM 이 roles 표시를 빠뜨리면 시도별 검정 ·
+# 순위에 섞였다)
+REGION_TOTALS = {"전국", "계", "합계", "전체", "총계"}
+
+
+def expanded_totals(axis: catalog.Axis, keys: list[int]) -> list[int]:
+    """펼치기로 고른 칸 가운데 합계 칸 — 빼지 않고 roles 에 total 로 표시해
+    계산(is_detail)에서만 뺀다"""
+    names = {c.key: c.name.replace(" ", "") for c in axis.codes}
+    return [k for k in keys if names.get(k) in REGION_TOTALS]
 
 
 def expand(axis: catalog.Axis, token: str) -> list[int]:
@@ -201,6 +212,7 @@ def to_spec(tbl_id: str, ans: dict, value: dict) -> tuple[CellSpec | None, list[
             code(items, raw_item or "") if raw_item or len(items.codes) != 1 else items.codes[0].key
         )
     chosen: dict[int, list[int]] = {}
+    totals: list[int] = []  # 펼치기로 딸려 온 합계 칸 (전국 등)
     for name, cells in (ans.get("axes") or {}).items():
         axis = by_name.get(name)
         if axis is None:
@@ -213,13 +225,14 @@ def to_spec(tbl_id: str, ans: dict, value: dict) -> tuple[CellSpec | None, list[
                 if not got:
                     errors.append(f"축 '{axis.name}'의 '{c}': 그 단계의 칸이 없음")
                 keys += got
+                totals += expanded_totals(axis, got)
             else:
                 keys.append(code(axis, c))
         chosen[axis.dim] = [k for k in keys if k is not None]
     each = None
     if isinstance(ans.get("each"), list):
         each = {by_name[n].dim for n in ans["each"] if n in by_name}
-    roles = {}
+    roles = {k: "total" for k in totals}
     for name, role in (ans.get("roles") or {}).items():
         for axis in by_name.values():
             k = next((c.key for c in axis.codes if name in (c.name, c.path)), None)
