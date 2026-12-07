@@ -104,7 +104,7 @@ def to_screen(got: dict[str, Any]) -> dict[str, Any]:
     """integrated.handle(screen=True) 결과 → AskResponse 모양"""
     states: dict[str, Any] = got.get("engine_states") or {}
     status = STATUS.get(got["status"], "failed")
-    sources: list[dict[str, Any]] = []
+    sources: list[dict[str, Any]] = list(got.get("source_cards") or [])
     for st in states.values():
         for s in respond._sources(st):  # noqa: SLF001
             if all(s["tbl_id"] != x["tbl_id"] for x in sources):
