@@ -27,15 +27,50 @@ from app.askflow.state import AskState
 
 # 대화 계층에 보여 줄 칸 수 (결과마다). 12/06 세진: 24 → 40 (24 일 때 서울 25개 구 중 중구,
 # 1981~2025 출생아 중 2005 이후가 빠짐). 넘치면 결과에 cut 글을 붙여 답 쓰기가 밝히게 한다
-MAX_CELLS_SHOWN = 40
+# 12/08 세진: 여러 시점도 40 → 120 (합계출산율 1970~2072 추이에서 앞 40칸만 넘어가 추계값이 다 빠짐)
+MAX_CELLS_SHOWN = 120
 # 시점 하나짜리 결과(나이 1세 단위 · 시군구 · 사유별 등)는 칸 하나가 짧아 더 넘긴다 (12/08 세진:
 # 대구 여자 혼인 나이 61칸 중 40칸만 넘어가 '가장 적은 나이' · '16세는?'을 못 답할 수 있음)
 MAX_CELLS_ONE_PERIOD = 120
 
 
 def cell_limit(cells: list[dict[str, Any]]) -> int:
-    """결과마다 대화 계층에 넘길 칸 수: 시점이 하나면 120, 여러 시점이면 40"""
+    """결과마다 대화 계층에 넘길 칸 수 (시점이 하나일 때 · 여럿일 때)"""
     return MAX_CELLS_ONE_PERIOD if len({c.get("period") for c in cells}) <= 1 else MAX_CELLS_SHOWN
+
+
+def _period_key(c: dict[str, Any]) -> str:
+    return str(c.get("period") if c.get("period") is not None else "")
+
+
+def split_cells(cells: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """한도 안에서 넘길 칸 · 넘기지 않을 칸. 여러 시점이 넘치면 앞에서부터 자르지 않고
+    처음 시점 + 최근 시점부터 거꾸로 채운다 (12/08 세진: '다시 오를까' · '줄었어?'는 최근 · 미래 값이
+    핵심인데 앞에서부터 자르면 그 값이 빠짐). 넘기는 칸은 원래 순서를 지킨다"""
+    limit = cell_limit(cells)
+    if len(cells) <= limit:
+        return cells, []
+    periods = sorted({_period_key(c) for c in cells})
+    if len(periods) <= 1:
+        return cells[:limit], cells[limit:]
+    count: dict[str, int] = {}
+    for c in cells:
+        count[_period_key(c)] = count.get(_period_key(c), 0) + 1
+    keep: set[str] = set()
+    used = 0
+    # 처음 시점이 들어가면 비교의 기준이 남는다. 처음 시점만으로 한도를 넘으면 최근 시점부터만
+    if count[periods[0]] < limit:
+        keep.add(periods[0])
+        used = count[periods[0]]
+    for p in reversed(periods[1:]):
+        if used + count[p] > limit:
+            break
+        keep.add(p)
+        used += count[p]
+    if not keep:  # 시점 하나의 칸만으로도 한도를 넘음
+        return cells[:limit], cells[limit:]
+    kept = [c for c in cells if _period_key(c) in keep]
+    return kept, [c for c in cells if _period_key(c) not in keep]
 
 
 def _after_pick(state: AskState) -> str:
@@ -123,20 +158,22 @@ def _cut(shown: dict[str, Any]) -> str | None:
     '한 번에 N개까지만 가져올 수 있다'로). 값은 넣지 않고 범위만"""
     cells = shown.get("cells") or []
     limit = cell_limit(cells)
-    if len(cells) <= limit:
+    kept, rest = split_cells(cells)
+    if not rest:
         return None
-    rest = cells[limit:]
+    if kept and kept == cells[: len(kept)]:
+        how = f"앞 {len(kept)}개만 넘김"
+    else:
+        how = f"처음 시점과 최근 시점의 {len(kept)}개를 넘김"
     return (
-        f"결과 칸이 {len(cells)}개인데 한 번에 {limit}개까지만 가져올 수 있어 앞 "
-        f"{limit}개만 넘김. 넘기지 않은 {len(rest)}개: "
-        f"{_where(rest[0])} ~ {_where(rest[-1])}"
+        f"결과 칸이 {len(cells)}개인데 한 번에 {limit}개까지만 가져올 수 있어 {how}. "
+        f"넘기지 않은 {len(rest)}개: {_where(rest[0])} ~ {_where(rest[-1])}"
     )
 
 
 def _cells(shown: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
-    cells = shown.get("cells") or []
-    for c in cells[: cell_limit(cells)]:
+    for c in split_cells(shown.get("cells") or [])[0]:
         out.append(
             {
                 "where": _where(c),
@@ -190,7 +227,7 @@ def result(state: AskState) -> dict[str, Any]:
             "label": s.get("label") or s["from"],
             "unit": s.get("unit"),
             "cells": _cells(s),
-            "more": max(0, len(s.get("cells") or []) - cell_limit(s.get("cells") or [])),
+            "more": len(split_cells(s.get("cells") or [])[1]),
             **({"cut": cut} if (cut := _cut(s)) else {}),
             **({"missing": s["missing"]} if s.get("missing") else {}),
             # 증감 · 증감률이 비교한 두 시점 (12/07: 5년 증감을 답 쓰기가 '전년 대비'로 씀)
