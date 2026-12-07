@@ -300,7 +300,7 @@ async def rewrite(res: dict[str, Any], question: str) -> None:
     if not enabled() or res.get("status") != "ok":
         return
     result = res.get("result") or {}
-    if result.get("status") != "ok":
+    if result.get("status") != "ok" or result.get("reused"):
         return
     template = wording.summary(result)
     answer = res.get("answer") or ""
