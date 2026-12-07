@@ -62,6 +62,8 @@ def log_request(question, res=None, error=None, elapsed_ms=None, path=None, user
         record["understand_cached"] = True
     if trace.get("flow"):
         record["flow"] = trace["flow"]
+    if calculations := (trace.get("integrated") or {}).get("calculations"):
+        record["calculations"] = calculations
     if trace.get("llm_calls"):
         record["llm_calls"] = trace["llm_calls"]
     if trace.get("plan_cache"):
