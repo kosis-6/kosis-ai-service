@@ -121,11 +121,26 @@ def make_chart(spec: dict[str, Any], results: dict[str, dict[str, Any]]) -> tupl
     start = start if isinstance(start, int) else None
     end = end if isinstance(end, int) else None
     problems: list[str] = []
+    notes: list[str] = []
     parts: list[tuple[str, dict[str, Any]]] = []
+    combined: dict[str, list[tuple[str, dict]]] = {}
     for rid in ids:
         stored = results.get(rid)
         if stored is None:
             problems.append(f"{rid}: 이 대화에 없는 결과 id")
+            continue
+        if stored.get("combined") and spec.get("layout") != "separate":
+            result = stored["shown"][0]
+            period = result["cells"][0].get("period")
+            year = _year(str(period))
+            if (start is not None or end is not None) and (
+                year is None
+                or (start is not None and year < start)
+                or (end is not None and year > end)
+            ):
+                problems.append(f"{rid}: 요청 기간에 그릴 계산 결과가 없음")
+                continue
+            combined.setdefault(result.get("unit") or "", []).append((rid, result))
             continue
         chart = _engine_chart(stored)
         if chart is None:
@@ -136,12 +151,29 @@ def make_chart(spec: dict[str, Any], results: dict[str, dict[str, Any]]) -> tupl
             problems.append(f"{rid}: {why}")
             continue
         parts.append((stored.get("label") or "", chart))
+    for group in combined.values():
+        in_range = [result for _, result in group]
+        if len(in_range) > 1:
+            chart = respond._chart(
+                in_range,
+                {
+                    "type": "line" if view == "line" else "bar",
+                    "from": [r["from"] for r in in_range],
+                },
+            )
+            if chart:
+                parts.append(("", chart))
+                continue
+        problems.append(
+            f"{', '.join(rid for rid, _ in group)}: 같은 단위로 함께 그릴 계산 결과가 부족함"
+        )
+    if len(combined) > 1 and parts:
+        notes.append("단위가 다른 계산 결과는 같은 축에 그리지 않았습니다")
     if not parts:
         return [], {"charts": [], "notes": [], "problems": problems or ["sources 가 비었습니다"]}
 
     title = (spec.get("title") or "").strip()
     built: list[dict[str, Any]] = []
-    notes: list[str] = []
     if len(parts) > 1 and spec.get("layout") != "separate":
         # 연도별 꺾은선은 단위가 같은 것끼리 한 그래프로 묶고, 나머지는 따로 그린다
         groups: dict[str, list[tuple[str, dict[str, Any]]]] = {}
