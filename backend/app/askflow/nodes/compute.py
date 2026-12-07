@@ -96,6 +96,9 @@ def _period_mismatch(values: dict[str, Frame]) -> list[str]:
     return []
 
 
+STEP_CELLS = 6
+
+
 async def compute(state: AskState) -> dict[str, Any]:
     plan = state["plan"]
     found = state["cells"]["found"]
@@ -116,6 +119,10 @@ async def compute(state: AskState) -> dict[str, Any]:
     changed += _period_mismatch(values)
     env, log = run_steps(values, plan.get("steps") or [], today)
     digits = (plan.get("output") or {}).get("user_digits")
+    # 연산마다 결과 칸 몇 개 — '이렇게 구했어요'(provenance)가 중간 결과까지 보이게 (12/07)
+    for entry in log:
+        if (f := env.get(entry["id"])) is not None and f.cells:
+            entry["result"] = show(f, digits)[:STEP_CELLS]
     step_of = {s.get("id"): s for s in plan.get("steps") or [] if isinstance(s, dict)}
     shown = []
     for item in (plan.get("output") or {}).get("show") or []:

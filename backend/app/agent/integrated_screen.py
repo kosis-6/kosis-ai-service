@@ -190,6 +190,8 @@ def to_screen(got: dict[str, Any]) -> dict[str, Any]:
         "applied": _applied(states) if status == "ok" else [],
         # 검정 · 예측 결과 그림(정규분포 곡선 등). 옛 경로 answer.analysis 와 같은 모양
         "analysis": _analysis(states) if status == "ok" else None,
+        # '이렇게 구했어요': 필요한 값 · 고른 표와 칸 · 연산 기록 (agent.integrated._provenance)
+        "provenance": (got.get("provenance") or None) if status == "ok" else None,
         "tables": _tables(status, states, sources, got),
         "clarification": clarification,
         "trace": {"integrated": got.get("trace") or {}},

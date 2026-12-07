@@ -4,6 +4,7 @@ import { askReflect } from "./api";
 import { Icon } from "../components/Icon";
 import { safeUrl, splitLinks } from "./format";
 import { Inline, Markdown } from "./Markdown";
+import { ProvenanceCard } from "./Provenance";
 import { Reply, TopCard, type Send } from "./Reply";
 import { getReport, type Report } from "./reports";
 
@@ -457,7 +458,15 @@ export function Answer(allProps: Props) {
           </div>
         </details>
       )}
-      {cards.length > 0 && <TopCard r={cards[0]} badge="이 수치의 통계표" />}
+      {/* 표 출처 | 이렇게 구했어요 (12/07 세진): 넓은 화면은 반씩, 좁으면 위아래 */}
+      {(data.provenance?.length ?? 0) > 0 ? (
+        <div className="source-split">
+          {cards.length > 0 && <TopCard r={cards[0]} badge="이 수치의 통계표" />}
+          <ProvenanceCard items={data.provenance!} />
+        </div>
+      ) : (
+        cards.length > 0 && <TopCard r={cards[0]} badge="이 수치의 통계표" />
+      )}
       {cards.length > 1 && (
         <button type="button" className="btn secondary card-link" onClick={() => onOthers(cards.slice(1), {})}>
           {`함께 쓴 통계표 ${cards.length - 1}개 더 보기`}

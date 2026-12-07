@@ -37,7 +37,7 @@ import httpx
 
 from app.agent import basis, chart_tool, easter, regions, router
 from app.agent import combine as combine_tool
-from app.askflow import engine, follow, llm, respond
+from app.askflow import engine, follow, llm, provenance, respond
 from app.askflow.nodes import plan as askflow_plan
 from app.prompts import integrated as prompt
 from app.services import llm_json, progress
@@ -215,6 +215,8 @@ async def _run_tool(
                         if k in obs
                     },
                     "table_sources": respond._sources(st),  # noqa: SLF001
+                    # '이렇게 구했어요' 기록 — 다음 턴에 이 결과를 다시 쓰면 그 턴에도 보인다
+                    "provenance": provenance.build(st),
                 }
                 while len(kept) > RESULTS_KEPT:
                     kept.pop(next(iter(kept)))
@@ -725,6 +727,7 @@ async def _answer(
         out["engine_states"] = engine_states
         out["ask"] = evidence.get("ask")
         out["lookups"] = _full_lookups([*observations, *(r["obs"] for r in reused)], state)
+        out["provenance"] = _provenance(observations, engine_states, reused, state["refs"])
     # 자기 점검(integrated_reflect)이 읽는 재료 — 화면 모양(to_screen)은 쓰지 않는다
     out["_reflect"] = {
         "route": route,
@@ -808,6 +811,53 @@ def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> 
             }
         )
     return out
+
+
+def _provenance(
+    observations: list[dict[str, Any]],
+    engine_states: dict[str, Any],
+    reused: list[dict[str, Any]],
+    refs: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """'이렇게 구했어요' 칸 (12/07 세진): 조회마다 엔진이 필요하다고 본 값 · 고른 표와 칸 · 연산,
+    대화 계층의 계산(combine), 이번 턴에 다시 쓴 앞 턴 결과. 모두 코드가 남긴 기록 그대로"""
+    out = []
+    for o in observations:
+        if o.get("error"):
+            continue
+        if o.get("tool") == "query_statistics" and (st := engine_states.get(o["id"])):
+            if got := provenance.build(st):
+                out.append({"id": o["id"], "kind": "lookup", **got})
+        elif o.get("tool") == "combine" and o.get("text"):
+            # 입력은 결과 이름(LLM) 없이 칸의 지역 · 시점 · 값으로 (refs 는 엔진이 낸 칸)
+            out.append(
+                {
+                    "id": o["id"],
+                    "kind": "combine",
+                    "op_ko": combine_tool.OPS.get(o.get("op"), o.get("op")),
+                    "inputs": [_ref_line(r, refs.get(r)) for r in o.get("inputs") or []],
+                    "text": o["text"],
+                }
+            )
+    for r in reused:
+        if r.get("provenance"):
+            out.append({"id": r["obs"]["id"], "kind": "earlier", **r["provenance"]})
+    return out
+
+
+def _ref_line(ref: str, cell: dict[str, Any] | None) -> str:
+    if not cell:
+        return ref
+    period = cell.get("period")
+    when = (
+        f"{period // 100}년 {period % 100}월"
+        if isinstance(period, int) and period > 9999
+        else f"{period}년"
+        if period
+        else ""
+    )
+    where = " · ".join(str(x) for x in (cell.get("region"), when) if x)
+    return f"{ref} ({where} = {cell.get('text')})" if where else f"{ref} ({cell.get('text')})"
 
 
 def _reused(observations: list[dict[str, Any]], state: dict[str, Any]) -> list[dict[str, Any]]:

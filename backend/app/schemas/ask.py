@@ -297,4 +297,9 @@ class AskResponse(BaseModel):
         description="새 흐름 검정 · 예측 결과 [{title, kind, h0, alpha, p, how, caveats, svg}]."
         " svg 는 서버가 만든 그림 글",
     )
+    provenance: list[dict[str, Any]] | None = Field(
+        default=None,
+        description="통합판 '이렇게 구했어요': 조회마다 필요한 값 · 고른 표와 칸 · 연산 ·"
+        " combine 기록 (코드가 남긴 그대로, why 만 LLM 글)",
+    )
     talk_summary: TalkSummary | None = None
