@@ -65,12 +65,13 @@ def run_steps(
         sid, op = s["id"], s["op"]
         ins = [env[i] for i in s.get("in") or [] if i in env]
         fn = IMPL.get(op)
+        resolved_args = {}
         if fn is None or len(ins) != len(s.get("in") or []):
             env[sid] = Frame({}, missing=[f"{sid}: 연산 '{op}' 또는 입력이 없음"])
         else:
-            args = resolve_args(s.get("args") or {}, env, ins[0] if ins else None, today)
+            resolved_args = resolve_args(s.get("args") or {}, env, ins[0] if ins else None, today)
             try:
-                env[sid] = fn(ins, args)
+                env[sid] = fn(ins, resolved_args)
             except (KeyError, ValueError, TypeError, ZeroDivisionError) as e:
                 env[sid] = Frame({}, missing=[f"{sid}: {op} 계산 실패 ({type(e).__name__}: {e})"])
         log.append(
@@ -79,7 +80,9 @@ def run_steps(
                 "op": op,
                 "in": s.get("in"),
                 "args": s.get("args") or {},
+                "resolved_args": resolved_args,
                 "cells": len(env[sid].cells),
+                "has_value": any(value is not None for value in env[sid].cells.values()),
                 "missing": env[sid].missing[-3:],
             }
         )
