@@ -157,6 +157,26 @@ def cumulative(f, args):
     return a.derive(cells)
 
 
+def yoy_change(f, args):
+    """해마다 직전 시점 대비 증감을 줄로.
+    (12/07: change 는 처음 → 끝 값 하나만 내서 '연도별 전년 대비
+    증감'을 상관 검정에 넣으면 값 하나가 모든 해에 붙어 nan). 첫 시점은 앞 값이 없어 빠진다.
+    args.pct 이면 증감률(%)"""
+    a, pct = f[0], bool(args.get("pct"))
+    cells = {}
+    for s in _series(a):
+        for (_, prev), (k, v) in zip(s, s[1:], strict=False):
+            if prev is None or v is None:
+                cells[k] = None
+            elif pct:
+                cells[k] = (v - prev) / prev * 100 if prev else None
+            else:
+                cells[k] = v - prev
+    if pct:
+        return a.derive(cells, kind="ratio", unit="%")
+    return a.derive(cells)
+
+
 def index(f, args):
     """기준 시점 = 100 (args.base 는 run 이 실제 시점으로 바꿔 넘김)"""
     a, base = f[0], args.get("base")
@@ -177,5 +197,6 @@ OPS = {
     "moving_average": moving_average,
     "slope": slope,
     "cumulative": cumulative,
+    "yoy_change": yoy_change,
     "index": index,
 }

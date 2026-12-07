@@ -16,6 +16,7 @@ from typing import Any
 from langgraph.graph import END, START, StateGraph
 
 from app.askflow import respond, tables
+from app.askflow.exec import ops_infer
 from app.askflow.nodes import answer as answer_node
 from app.askflow.nodes import cells as cells_node
 from app.askflow.nodes import compute as compute_node
@@ -24,7 +25,9 @@ from app.askflow.nodes import plan as plan_node
 from app.askflow.nodes import search as search_node
 from app.askflow.state import AskState
 
-MAX_CELLS_SHOWN = 24  # 대화 계층에 보여 줄 칸 수 (결과마다)
+# 대화 계층에 보여 줄 칸 수 (결과마다). 12/06 세진: 24 → 40 (24 일 때 서울 25개 구 중 중구,
+# 1981~2025 출생아 중 2005 이후가 빠짐). 넘치면 결과에 cut 글을 붙여 답 쓰기가 밝히게 한다
+MAX_CELLS_SHOWN = 40
 
 
 def _after_pick(state: AskState) -> str:
@@ -103,13 +106,30 @@ def status_of(state: AskState) -> str:
     return "answered" if answer_node.status_of(state) == "answered" else "failed"
 
 
+def _where(c: dict[str, Any]) -> str:
+    return " ".join(str(x) for x in (c.get("region"), c.get("period"), c.get("label")) if x)
+
+
+def _cut(shown: dict[str, Any]) -> str | None:
+    """칸이 한도를 넘으면 넘기지 않은 칸을 밝히는 글 (12/06 세진: '자료에 없다'가 아니라
+    '한 번에 N개까지만 가져올 수 있다'로). 값은 넣지 않고 범위만"""
+    cells = shown.get("cells") or []
+    if len(cells) <= MAX_CELLS_SHOWN:
+        return None
+    rest = cells[MAX_CELLS_SHOWN:]
+    return (
+        f"결과 칸이 {len(cells)}개인데 한 번에 {MAX_CELLS_SHOWN}개까지만 가져올 수 있어 앞 "
+        f"{MAX_CELLS_SHOWN}개만 넘김. 넘기지 않은 {len(rest)}개: "
+        f"{_where(rest[0])} ~ {_where(rest[-1])}"
+    )
+
+
 def _cells(shown: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for c in (shown.get("cells") or [])[:MAX_CELLS_SHOWN]:
-        where = " ".join(str(x) for x in (c.get("region"), c.get("period"), c.get("label")) if x)
         out.append(
             {
-                "where": where,
+                "where": _where(c),
                 "text": c.get("text"),
                 "value": c.get("value"),
                 "period": c.get("period"),
@@ -118,6 +138,20 @@ def _cells(shown: dict[str, Any]) -> list[dict[str, Any]]:
                 "label": c.get("label"),
             }
         )
+    return out
+
+
+def _method(meta: dict[str, Any]) -> dict[str, Any]:
+    """검정 · 예측 결과의 설명 (askflow 답 쓰기의 [통계 기법]과 같은 내용)"""
+    out = {"kind": "forecast" if meta["test"] == "forecast" else "test", "title": meta.get("title")}
+    if meta.get("h0"):
+        out["h0"] = meta["h0"]
+        if h1 := ops_infer.H1.get(meta["test"]):
+            out["h1"] = h1
+        out["alpha"] = meta.get("alpha")
+    for key in ("how", "notes", "caveats"):
+        if meta.get(key):
+            out[key] = meta[key]
     return out
 
 
@@ -147,6 +181,7 @@ def result(state: AskState) -> dict[str, Any]:
             "unit": s.get("unit"),
             "cells": _cells(s),
             "more": max(0, len(s.get("cells") or []) - MAX_CELLS_SHOWN),
+            **({"cut": cut} if (cut := _cut(s)) else {}),
             **({"missing": s["missing"]} if s.get("missing") else {}),
             # 증감 · 증감률이 비교한 두 시점 (12/07: 5년 증감을 답 쓰기가 '전년 대비'로 씀)
             **(
@@ -154,6 +189,9 @@ def result(state: AskState) -> dict[str, Any]:
                 if (cmp := (s.get("meta") or {}).get("compare"))
                 else {}
             ),
+            # 검정 · 예측 (ASKFLOW_STATS): 기법 · 귀무가설 · p값 · 주의 (12/07: 답 쓰기에 안 넘어가
+            # p값 · '공식 통계 아님' 안내가 빠짐). 그림(svg) · 계산 세부는 넘기지 않는다
+            **({"method": _method(m)} if (m := s.get("meta") or {}).get("test") else {}),
         }
         for s in facts.get("shown") or []
     ]

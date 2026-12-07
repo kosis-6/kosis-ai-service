@@ -16,6 +16,7 @@ scipy · statsmodels 가 없으면 '못 냄'으로 돌린다 (앱 이미지 의�
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 from app.askflow.exec import units
@@ -28,6 +29,19 @@ POPULATION_NOTE = (
     "참고 값입니다"
 )
 CAUSAL_NOTE = "상관 · 추세는 원인을 뜻하지 않습니다"
+# 대립가설 (12/07 세진: 답 맨 위에 H0 · H1 을 크게) — 검정마다 귀무가설의 반대를 코드가 정해 둔다
+H1 = {
+    "trend": "시간에 따른 추세가 있다 (기울기 ≠ 0)",
+    "slope_compare": "두 값의 연간 변화 크기가 다르다",
+    "groups": "묶음들의 값이 다르다",
+    "paired": "짝끼리의 차이가 0이 아니다",
+    "normality": "값들이 정규분포를 따르지 않는다",
+    "distribution_fit": "구간별 건수의 분포가 정규분포 모양이 아니다",
+    "correlation": "두 값 사이에 상관이 있다",
+    "chi_square": "두 분류가 서로 독립이 아니다 (묶음마다 분포가 다르다)",
+    "structural_break": "기준 시점 앞뒤의 추세가 다르다",
+    "rate": "두 율이 다르다",
+}
 FORECAST_NOTE = "공식 추계가 아니라 지난 값의 추세를 늘려 계산한 참고용 예측입니다"
 
 
@@ -188,6 +202,76 @@ def trend_test(f: list[Frame], args: dict) -> Frame:
         "viz": {"type": "trend_fit"},
     }
     return _result(a, cells, text, meta)
+
+
+def slope_compare(f: list[Frame], args: dict) -> Frame:
+    """두 시점 줄의 연간 변화 속도(기울기의 크기)가 다른가 (12/07 세진: '출생 감소와 사망 증가 중
+    어느 쪽이 인구 변화에 더 영향'). 두 줄에서 같은 시점만 쓰고, 기울기마다 최소제곱 + 표준오차.
+    H0: 두 줄의 연간 변화 크기가 같다 (|기울기1| = |기울기2|).
+    z = (|b1| − |b2|) / √(se1² + se2²)."""
+    st = _stats()
+    alpha = _alpha(args)
+    rows = []
+    for frame in f[:2]:
+        got = _series(frame)
+        if not got:
+            return _fail(f[0], "기울기 비교: 시점 줄이 없음")
+        rows.append((frame, got[0]))
+    common = sorted({p for p, _ in rows[0][1][1]} & {p for p, _ in rows[1][1][1]})
+    if len(common) < 5:
+        return _fail(f[0], f"기울기 비교: 두 줄에 같은 시점이 5개 이상 필요 (지금 {len(common)}개)")
+    names = args.get("names") if isinstance(args.get("names"), list) else []
+    fits = []
+    for i, (frame, (key, pts)) in enumerate(rows):
+        val = dict(pts)
+        x = [_t(p) for p in common]
+        y = [val[p] for p in common]
+        lr = st.linregress(x, y)
+        fits.append(
+            {
+                "name": (names[i] if i < len(names) else "") or _name(key) or f"값{i + 1}",
+                "slope": lr.slope,
+                "se": lr.stderr,
+                "r2": lr.rvalue**2,
+                "unit": f"{frame.unit}/년" if frame.unit else "/년",
+                "points": [[p, val[p]] for p in common],
+                "fit": [[p, lr.intercept + lr.slope * _t(p)] for p in common],
+            }
+        )
+    a, b = fits
+    se = math.sqrt(a["se"] ** 2 + b["se"] ** 2)
+    diff = abs(a["slope"]) - abs(b["slope"])
+    z = diff / se if se else math.inf
+    p = float(2 * st.norm.sf(abs(z)))
+    zc = st.norm.ppf(1 - alpha / 2)
+    lo, hi = diff - zc * se, diff + zc * se
+    big = a if abs(a["slope"]) >= abs(b["slope"]) else b
+    small = b if big is a else a
+    times = abs(big["slope"]) / abs(small["slope"]) if small["slope"] else math.inf
+    text = (
+        f"{common[0]}~{common[-1]} ({len(common)}개 시점) 연간 변화: {a['name']} {_sig(a['slope'])}"
+        f"{a['unit']}, {b['name']} {_sig(b['slope'])}{b['unit']}; 크기 차이 {_sig(diff)}"
+        f" (95% 신뢰구간 {_sig(lo)}~{_sig(hi)}), {_p_text(p)}"
+        f" → '변화 크기가 같다' {_decide(p, alpha)};"
+        f" {big['name']} 쪽이 약 {times:.1f}배"
+    )
+    meta = {
+        "test": "slope_compare",
+        "title": "변화 속도 비교 (기울기 크기 검정)",
+        "h0": "두 값의 연간 변화 크기(기울기의 크기)가 같다",
+        "alpha": alpha,
+        "p": p,
+        "how": text,
+        "series": fits,
+        "caveats": [
+            POPULATION_NOTE,
+            "시점끼리 값이 이어져(자기상관) 표준오차가 작게 잡혀 p값이 작게 나올 수 있음",
+            "변화 크기는 늘어난 쪽 · 줄어든 쪽 방향과 상관없이 크기만 비교함",
+            CAUSAL_NOTE,
+        ],
+        "viz": {"type": "slope_compare"},
+    }
+    return _result(f[0], {Key(): p}, {Key(): text}, meta)
 
 
 # ── 2 두 묶음 · 여러 묶음 비교 ─────────────────────────────────────────────────
@@ -397,6 +481,177 @@ def normality(f: list[Frame], args: dict) -> Frame:
     return _result(a, {Key(): sw.pvalue}, {Key(): text}, meta)
 
 
+# ── 3-2 분포 모양 (도수분포의 정규 적합도) ─────────────────────────────────────────
+# '서울 인구가 정규분포인가' = 연령별 인구(나이 구간 → 사람 수)가 종 모양인가 (12/07 세진).
+# normality 는 값들(구별 인구 25개 등)의 퍼짐을 보고, 이것은 구간별 건수를 도수분포로 본다.
+
+_BIN = re.compile(
+    r"(\d+)\s*(?:세|살)?\s*(?:(?:~|-|–|부터)\s*(\d+))?\s*(?:세|살)?\s*(이상|이하|미만)?"
+)
+BIG_N = 10_000  # 건수가 이만큼 넘으면 p 는 거의 늘 0 — 크기(겹침 · w)로 판단하라고 알린다
+
+
+def _bin(label: str) -> tuple[float, float | None, str] | None:
+    """구간 이름 → (아래, 위(없으면 None), 꼴). '0세' · '5 - 9세' · '15~19세' · '100세 이상'.
+    꼴: one(한 값) · range(범위) · open(… 이상) · under(… 미만 · 이하)"""
+    m = _BIN.search(label or "")
+    if not m:
+        return None
+    lo, hi, tail = float(m.group(1)), m.group(2), m.group(3)
+    if tail == "이상":
+        return lo, None, "open"
+    if tail in ("미만", "이하"):
+        return 0.0, lo + (1 if tail == "이하" else 0), "under"
+    if hi is not None:
+        return lo, float(hi) + 1, "range"  # 15~19세 = [15, 20)
+    return lo, lo + 1, "one"
+
+
+def _bins(cells: dict[Key, float], a: Frame) -> tuple[list[list[float]], list[str]] | None:
+    """칸 → [[아래, 위, 건수]] (겹치지 않게, 아래 순). 열린 끝 구간은 앞 구간 너비로 닫고 알린다"""
+    notes: list[str] = []
+    parsed, skipped = [], []
+    for k, v in cells.items():
+        if v is None or not a.is_detail(k):
+            continue
+        b = _bin(k.label)
+        if b is None:  # '계' · '연령미상'처럼 구간이 아닌 칸
+            skipped.append(k.label)
+            continue
+        parsed.append((b, float(v), k.label))
+    if len(parsed) < 5:
+        return None
+    if skipped:
+        notes.append(f"구간이 아닌 칸은 뺌: {', '.join(skipped[:5])}")
+    # 1세별과 5세별이 함께 있으면 겹친다 → 가장 많은 꼴(너비)만 남긴다
+    widths: dict[float, int] = {}
+    for (lo, hi, _), _, _ in parsed:
+        if hi is not None:
+            widths[hi - lo] = widths.get(hi - lo, 0) + 1
+    w = max(widths, key=widths.get) if widths else 1.0
+    keep = [p for p in parsed if p[0][1] is None or p[0][1] - p[0][0] == w]
+    if len(keep) < len(parsed):
+        notes.append(
+            f"너비가 다른 구간(겹치는 묶음) {len(parsed) - len(keep)}개는 빼고 {w:g} 너비 구간만 씀"
+        )
+    keep.sort(key=lambda p: p[0][0])
+    out = []
+    for (lo, hi, _), v, label in keep:
+        if out and lo < out[-1][1]:
+            return None  # 여전히 겹침 — 이 연산으로 볼 수 없음
+        if hi is None:
+            hi = lo + w
+            notes.append(f"'{label}'은 끝이 열린 구간이라 {w:g} 너비로 보고 계산함")
+        out.append([lo, hi, v])
+    return out, notes
+
+
+def _peaks(bins: list[list[float]]) -> list[float]:
+    """봉우리 위치 (구간 가운데). 너비당 건수를 이웃 구간과 고르게(약 5 단위) 한 뒤, 앞뒤
+    약 10 단위 안에서 가장 높고 가장 높은 봉우리의 40% 이상인 곳. 정규분포는 봉우리가 하나"""
+    dens = [c / (hi - lo) for lo, hi, c in bins]
+    width = bins[0][1] - bins[0][0] or 1
+    k = max(1, round(2 / width))  # 1세 구간이면 앞뒤 2칸(5세 폭)
+    smooth = [
+        sum(dens[max(0, i - k) : i + k + 1]) / len(dens[max(0, i - k) : i + k + 1])
+        for i in range(len(dens))
+    ]
+    top = max(smooth)
+    r = max(1, round(10 / width))
+    out = []
+    for i, v in enumerate(smooth):
+        near = smooth[max(0, i - r) : i + r + 1]
+        if v >= 0.4 * top and v == max(near) and (not out or i - out[-1] > r):
+            out.append(i)
+    return [round((bins[i][0] + bins[i][1]) / 2 - 0.5 * (width == 1)) for i in out]
+
+
+def distribution_fit(f: list[Frame], args: dict) -> Frame:
+    """순서 있는 구간별 건수(나이별 인구 등)의 분포가 정규분포 모양인가.
+    건수로 가중한 평균 · 표준편차의 정규분포와 비교:
+    카이제곱 적합도 + 효과 크기 w(코언) + 겹침 비율.
+    H0: 분포가 정규분포 모양이다."""
+    st = _stats()
+    a, alpha = f[0], _alpha(args)
+    periods = sorted({k.period for k in a.cells})
+    cells, notes = a.cells, []
+    if len(periods) > 1:
+        cells = {k: v for k, v in cells.items() if k.period == periods[-1]}
+        notes.append(f"시점이 여럿이라 {periods[-1]} 값만 씀")
+    regions = sorted({k.region for k in cells})
+    if len(regions) > 1:
+        cells = {k: v for k, v in cells.items() if k.region == regions[0]}
+        notes.append(f"지역이 여럿이라 {regions[0]} 만 봄")
+    got = _bins(cells, a)
+    if got is None:
+        return _fail(a, "분포 모양: 순서 있는 구간 칸(0세 · 5~9세 · 100세 이상 등)이 5개 이상 필요")
+    bins, more = got
+    notes += more
+    n = sum(c for _, _, c in bins)
+    if n <= 0:
+        return _fail(a, "분포 모양: 건수 합이 0")
+    mids = [(lo + hi) / 2 for lo, hi, _ in bins]
+    mean = sum(m * c for m, (_, _, c) in zip(mids, bins, strict=True)) / n
+    var = sum(c * (m - mean) ** 2 for m, (_, _, c) in zip(mids, bins, strict=True)) / n
+    sd = math.sqrt(var)
+    if not sd:
+        return _fail(a, "분포 모양: 모든 건수가 한 구간에 있음")
+    skew = sum(c * ((m - mean) / sd) ** 3 for m, (_, _, c) in zip(mids, bins, strict=True)) / n
+    kurt = sum(c * ((m - mean) / sd) ** 4 for m, (_, _, c) in zip(mids, bins, strict=True)) / n - 3
+    # 정규분포라면 구간마다 몇 건인가 — 양 끝 구간이 정규분포의 꼬리까지 받는다
+    cdf = [0.0] + [st.norm.cdf((hi - mean) / sd) for _, hi, _ in bins[:-1]] + [1.0]
+    expected = [n * (cdf[i + 1] - cdf[i]) for i in range(len(bins))]
+    obs = [c for _, _, c in bins]
+    chi2 = sum((o - e) ** 2 / e for o, e in zip(obs, expected, strict=True) if e > 0)
+    dof = max(1, len(bins) - 3)  # 구간 수 − 1 − 추정한 모수 2개
+    p = float(st.chi2.sf(chi2, dof))
+    w = math.sqrt(chi2 / n)  # 코언 w: 0.1 작음 · 0.3 중간 · 0.5 큼
+    overlap = sum(min(o, e) for o, e in zip(obs, expected, strict=True)) / n
+    size = "작음" if w < 0.1 else "중간" if w < 0.3 else "큼" if w < 0.5 else "매우 큼"
+    unit = a.unit or ""
+    peaks = _peaks(bins)
+    text = (
+        f"구간 {len(bins)}개 · 합 {n:,.0f}{unit}, 가중 평균 {_sig(mean)} · 표준편차 {_sig(sd)}, "
+        f"왜도 {skew:.2f} · 첨도 {kurt:.2f}, 봉우리 {len(peaks)}개"
+        f"({' · '.join(f'{x:g} 근처' for x in peaks)}); 정규분포와 겹침 {overlap * 100:.1f}%, "
+        f"카이제곱 적합도 {_p_text(p)} → '정규분포 모양' {_decide(p, alpha)}, "
+        f"어긋남 크기 w {w:.2f}({size})"
+    )
+    caveats = [
+        "겹침 비율은 실제 분포와 같은 평균 · 표준편차의 정규분포가 겹치는 정도(100%면 똑같음)",
+        "왜도: 0이면 좌우 대칭, 음수면 왼쪽(작은 값) 꼬리가 김",
+        "첨도: 0이면 정규분포만큼 뾰족, 음수면 더 평평(봉우리가 넓거나 여럿)",
+    ]
+    if n > BIG_N:
+        caveats.insert(
+            0,
+            f"건수가 {n:,.0f}{unit}로 매우 커서 아주 작은 어긋남도 p값이 거의 0이 됨 — "
+            "정규분포 모양인지는 겹침 비율 · 어긋남 크기(w)로 판단할 것",
+        )
+    meta = {
+        "test": "distribution_fit",
+        "title": "분포 모양 검정 (정규분포 적합도)",
+        "h0": "구간별 건수의 분포가 정규분포 모양이다",
+        "alpha": alpha,
+        "p": p,
+        "how": text,
+        "n": n,
+        "mean": mean,
+        "sd": sd,
+        "skew": skew,
+        "kurtosis": kurt,
+        "overlap": overlap,
+        "peaks": peaks,
+        "w": w,
+        "bins": [[lo, hi, c, e] for (lo, hi, c), e in zip(bins, expected, strict=True)],
+        "unit": unit,
+        "notes": notes,
+        "caveats": caveats,
+        "viz": {"type": "dist_fit"},
+    }
+    return _result(a, {Key(): p}, {Key(): text}, meta)
+
+
 # ── 4 상관 검정 ────────────────────────────────────────────────────────────────
 
 
@@ -410,8 +665,18 @@ def correlation_test(f: list[Frame], args: dict) -> Frame:
     rows = [r for r in rows if a.is_detail(r[0])]
     if len(rows) < 4:
         return _fail(a, "상관 검정: 짝이 4개 이상 필요")
+    for frame, name in ((a, "첫째"), (b, "둘째")):
+        if len(frame.cells) == 1:  # 값 하나를 모든 짝에 붙인 것 (12/07: change 결과를 넣어 nan)
+            return _fail(
+                a,
+                f"상관 검정: {name} 값이 하나뿐이라 짝마다 같은 값이 붙음"
+                " — 해마다의 값 · 증감 줄이 필요",
+            )
     x = [r[1] for r in rows]
     y = [r[2] for r in rows]
+    for vals, name in ((x, "첫째"), (y, "둘째")):
+        if len(set(vals)) < 2:
+            return _fail(a, f"상관 검정: {name} 값이 모두 같아 상관을 계산할 수 없음")
     pr = st.pearsonr(x, y)
     sp = st.spearmanr(x, y)
     ci = pr.confidence_interval(1 - alpha)
@@ -425,7 +690,11 @@ def correlation_test(f: list[Frame], args: dict) -> Frame:
     lr = st.linregress(x, y)
     caveats = [CAUSAL_NOTE, POPULATION_NOTE]
     if over_time:
-        caveats.append("두 값이 모두 시간에 따라 변하면 관계가 없어도 상관이 크게 나올 수 있음")
+        caveats.append(
+            "두 값이 모두 시간에 따라 늘거나 줄기만 하면 서로 관계가 없어도"
+            " 상관이 크게 나옴(허위 상관)"
+            " — 영향을 보려면 수 자체보다 해마다의 증감끼리 비교할 것"
+        )
     meta = {
         "test": "correlation",
         "title": "상관 검정 (피어슨 · 스피어만)",
@@ -846,9 +1115,17 @@ def _guarded(fn):
 
     def wrap(f: list[Frame], args: dict) -> Frame:
         try:
-            return fn(f, args)
+            out = fn(f, args)
         except _NoLib as e:
             return _fail(f[0], str(e))
+        p = (out.meta or {}).get("p")
+        if isinstance(p, float) and math.isnan(
+            p
+        ):  # 값이 모두 같음 등 — nan 을 판정으로 쓰지 않게 (12/07)
+            return _fail(
+                f[0], f"{fn.__name__}: 계산 결과가 정의되지 않음(값이 모두 같거나 짝이 맞지 않음)"
+            )
+        return out
 
     wrap.__name__ = fn.__name__
     return wrap
@@ -858,8 +1135,10 @@ OPS = {
     name: _guarded(fn)
     for name, fn in {
         "trend_test": trend_test,
+        "slope_compare": slope_compare,
         "group_test": group_test,
         "normality": normality,
+        "distribution_fit": distribution_fit,
         "correlation_test": correlation_test,
         "chi_square": chi_square,
         "structural_break": structural_break,

@@ -299,3 +299,150 @@ def test_cells_near_names_for_missing_cell():
     )
     assert cells._near(ax, "중위 추계") == [long]
     assert cells._near(ax, "저위") == []
+
+
+# ── 분포 모양 (distribution_fit, 12/07) ──
+
+
+def ages(counts: dict[str, float], region: str = "서울특별시") -> Frame:
+    return Frame({Key(region, 2025, k): v for k, v in counts.items()}, kind="count", unit="명")
+
+
+def _normal_counts(mean: float, sd: float, n: float, top: int = 100) -> dict[str, float]:
+    out = {}
+    for a in range(top + 1):
+        lo = stats.norm.cdf((a - mean) / sd) if a else 0.0
+        hi = stats.norm.cdf((a + 1 - mean) / sd) if a < top else 1.0
+        out[f"{a}세" if a < top else f"{a}세 이상"] = n * (hi - lo)
+    return out
+
+
+def test_bin_labels():
+    assert I._bin("0세") == (0, 1, "one")
+    assert I._bin("15~19세") == (15, 20, "range")
+    assert I._bin("5 - 9세") == (5, 10, "range")
+    assert I._bin("100세 이상") == (100, None, "open")
+    assert I._bin("85세이상") == (85, None, "open")
+    assert I._bin("계") is None
+
+
+def test_distribution_fit_bell_shape_overlaps():
+    out = I.OPS["distribution_fit"]([ages(_normal_counts(42, 15, 9_000_000))], {})
+    m = out.meta
+    assert m["test"] == "distribution_fit"
+    assert m["mean"] == pytest.approx(42, abs=0.1)
+    assert m["sd"] == pytest.approx(15, abs=0.3)
+    assert m["overlap"] > 0.99 and m["w"] < 0.05
+    assert any("매우 커서" in c for c in m["caveats"])
+    assert len(m["bins"]) == 101 and any("끝이 열린" in n for n in m["notes"])
+
+
+def test_distribution_fit_flat_shape_is_far_from_normal():
+    flat = {f"{a}세": 100_000.0 for a in range(80)}
+    m = I.OPS["distribution_fit"]([ages(flat)], {}).meta
+    assert m["kurtosis"] < -1 and m["w"] > 0.1 and m["overlap"] < 0.95
+    assert m["p"] < 0.001
+
+
+def test_distribution_fit_keeps_one_width_and_skips_totals():
+    five = {f"{a}~{a + 4}세": 1000.0 + a for a in range(0, 80, 5)}
+    mixed = {**five, "15~64세": 99_999.0, "계": 1e6, "0세": 5.0, "1세": 6.0}
+    m = I.OPS["distribution_fit"]([ages(mixed)], {}).meta
+    assert [b[1] - b[0] for b in m["bins"]] == [5] * 16
+    assert any("구간이 아닌 칸" in n for n in m["notes"])
+    assert any("너비가 다른" in n for n in m["notes"])
+
+
+def test_distribution_fit_needs_ordered_bins():
+    out = I.OPS["distribution_fit"]([ages({"평균 초과": 1.0, "평균 이하": 2.0})], {})
+    assert out.cells[Key()] is None and out.missing
+
+
+def test_distribution_fit_svg():
+    from app.askflow import stat_viz
+
+    m = I.OPS["distribution_fit"]([ages(_normal_counts(42, 15, 9_000_000))], {}).meta
+    s = stat_viz.svg(m)
+    assert s and s.count("<rect") > 100 and "정규분포 곡선" in s
+
+
+def test_distribution_fit_peaks():
+    one = I.OPS["distribution_fit"]([ages(_normal_counts(42, 15, 9_000_000))], {}).meta
+    assert one["peaks"] == [pytest.approx(42, abs=2)]
+    a, b = _normal_counts(30, 6, 4_000_000), _normal_counts(55, 7, 4_000_000)
+    two = I.OPS["distribution_fit"]([ages({k: a[k] + b[k] for k in a})], {}).meta
+    assert [round(x / 5) * 5 for x in two["peaks"]] == [30, 55]
+    assert "봉우리 2개" in two["how"]
+
+
+def test_slope_compare_births_fall_faster_than_deaths_rise():
+    births = series({2015 + i: 83_000 - 3_700 * i + (300 if i % 2 else -300) for i in range(11)})
+    deaths = series({2015 + i: 43_000 + 950 * i + (200 if i % 3 else -200) for i in range(11)})
+    out = I.OPS["slope_compare"]([births, deaths], {"names": ["출생아 수", "사망자 수"]})
+    m = out.meta
+    assert m["test"] == "slope_compare"
+    assert m["series"][0]["slope"] == pytest.approx(-3700, rel=0.02)
+    assert m["series"][1]["slope"] == pytest.approx(950, rel=0.05)
+    assert m["p"] < 0.001 and "출생아 수 쪽이 약 3.9배" in m["how"]
+
+
+def test_slope_compare_needs_five_common_points():
+    a = series({2021 + i: 10.0 + i for i in range(5)})
+    b = series({2023 + i: 5.0 + i for i in range(5)})
+    out = I.OPS["slope_compare"]([a, b], {})
+    assert out.cells[Key()] is None and "5개 이상" in out.missing[-1]
+
+
+def test_slope_compare_svg():
+    from app.askflow import stat_viz
+
+    a = series({2015 + i: 100.0 - 3 * i for i in range(8)})
+    b = series({2015 + i: 50.0 + i for i in range(8)})
+    s = stat_viz.svg(I.OPS["slope_compare"]([a, b], {"names": ["가", "나"]}).meta)
+    assert s and "기울기" in s
+
+
+def test_rows_for_report_tables():
+    from app.askflow import stat_viz
+
+    m = I.OPS["distribution_fit"]([ages(_normal_counts(42, 15, 9_000_000))], {}).meta
+    r = {row[0]: row for row in stat_viz.rows(m)}
+    assert r["귀무가설 (H0)"][1] == m["h0"] and "대립가설 (H1)" in r and "겹침" in "".join(r)
+    assert r["정규분포와 겹침"][1].endswith("%") and all(len(x) == 3 for x in r.values())
+    fc = I.OPS["forecast"](
+        [series({2010 + i: 100.0 + 5 * i for i in range(12)})], {"ahead": 2}
+    ).meta
+    fr = stat_viz.rows(fc)
+    assert any("예측" in x[0] and "실제 값이 아니라" in x[2] for x in fr)
+    for meta in (
+        I.OPS["trend_test"]([series({2015 + i: 100.0 - 3 * i for i in range(8)})], {}).meta,
+        I.OPS["normality"]([regions({f"r{i}": float(i * i) for i in range(8)})], {}).meta,
+    ):
+        assert stat_viz.rows(meta) and all(len(x) == 3 for x in stat_viz.rows(meta))
+
+
+def test_correlation_refuses_single_value_and_constant():
+    births = series({2016 + i: 75_000.0 - 3_000 * i for i in range(10)}, region="서울특별시")
+    one = Frame({Key("서울특별시", 2025, ""): -490_440.0}, kind="count", unit="명")
+    out = I.OPS["correlation_test"]([births, one], {})
+    assert out.cells[Key()] is None and "하나뿐" in out.missing[-1]
+    flat = series({2016 + i: 5.0 for i in range(10)}, region="서울특별시")
+    out = I.OPS["correlation_test"]([births, flat], {})
+    assert out.cells[Key()] is None and "모두 같아" in out.missing[-1]
+
+
+def test_correlation_over_time_warns_spurious():
+    a = series({2016 + i: 100.0 - 3 * i + (i % 2) for i in range(10)}, region="서울특별시")
+    b = series({2016 + i: 50.0 - i + (i % 3) for i in range(10)}, region="서울특별시")
+    m = I.OPS["correlation_test"]([a, b], {}).meta
+    assert any("허위 상관" in c for c in m["caveats"])
+
+
+def test_validate_rejects_single_change_into_test():
+    from app.askflow.plan import validate as V
+
+    made_by = {"s1": "change"}
+    step = {"id": "s2", "op": "correlation_test", "in": ["births", "s1"], "args": {}}
+    errs = V._single_into_test_errors(step, 1, made_by)
+    assert errs and "yoy_change" in errs[0]
+    assert not V._single_into_test_errors({**step, "in": ["births", "y"]}, 1, {"y": "yoy_change"})

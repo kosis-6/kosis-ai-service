@@ -6,9 +6,8 @@
 흔들림 자체(어느 표를 고르나)는 막지 않는다. 대신
 
 1. 용어 고르기 (Jev, 매 질문): 이 말이 기준 묶음(config/basis_groups.toml) 중 무엇을 묻나 → 묶음이면
-   어느 기준인가. 사용자에게 되묻지 않는다(12/07 결정): 먼저 답하고 다른 기준은 주석으로만.
-   'unclear' 이거나 확신이 낮으면 Jev 가 고른 것(unclear 면 보통 뜻)으로 답한다.
-   고른 기준은 조회 담당에게 '바꾸지 말 것'으로 넘긴다.
+   어느 기준인가. 'unclear' 이거나 확신이 낮으면 조회하지 않고 사용자에게 되묻는다(선택지마다
+   어떻게 다르게 세는지 함께). 고른 기준은 조회 담당에게 '바꾸지 말 것'으로 넘긴다.
 2. 셈 기준 안내 (코드): 답 끝에 붙인다. 값이 나온 표의 조사가 어떻게 세는지 + 고른 묶음의 다른
    기준은 어떻게 다르게 세는지. 설명만 하고 다른 기준의 값은 조회하지 않는다 (12/06 결정).
 
@@ -31,16 +30,23 @@ from app.askflow import jev, tables
 logger = logging.getLogger(__name__)
 
 REGISTRY = Path(__file__).resolve().parents[2] / "config" / "basis_groups.toml"
-# Jev 확신도가 이보다 낮으면 '골라서 썼다'고 기록만 한다 (되묻지 않음, 12/07 결정)
+# Jev 확신도가 이보다 낮으면 되묻는다 (Jev 판단 기준 아래 되묻기, 12/06 결정)
 MIN_CONFIDENCE = float(os.environ.get("BASIS_MIN_CONFIDENCE", "0.5"))
 NONE = "none"
 UNCLEAR = "unclear"
 
+# 12/06 세진: '혼인 건수' · '출생아 수' · '사망자 수'가 율 묶음으로 가서 되묻거나 율로 고정됨 →
+# 묶음은 설명에 적힌 그 양일 때만, 같은 주제의 다른 양이면 none (율 묶음 desc 에 '건수 아님').
+# 기준 보기에 '다른 양(other)'을 더하는 것도 시험했으나 맞는 기준의 확신도를 떨어뜨려
+# (세대 0.88→0.57, 외국인 비율 0.92→0.55) 되묻기가 늘어 뺐다 — 묶음 단계에서 걸러지면 충분
 GROUP_Q = (
     "A Korean population-statistics chatbot. Some statistics are counted in several different "
     "ways, so the same words can mean different numbers. Does the new message ask for a value of "
     "one of these statistics? Choose the one it asks about. Choose none if it asks about none of "
-    "them (other statistics, greetings, or a question that is not about a value)."
+    "them (other statistics, greetings, or a question that is not about a value). "
+    "Each statistic is exactly the quantity its description says: if the message asks for a "
+    "different quantity on the same topic (for example the plain number of events or people "
+    "when the statistic is a rate), choose none."
 )
 OPTION_Q = (
     "The new message asks about '{name}'. Which way of counting does the user mean? "
@@ -55,12 +61,21 @@ OPTION_Q = (
 class Pick:
     group: dict[str, Any] | None = None  # 고른 묶음 (없으면 None)
     option: dict[str, Any] | None = None  # 고른 기준
-    guessed: bool = False  # 말에서 기준이 분명하지 않아 골라서 씀 (되묻지 않음)
+    clarify: bool = False  # 사용자에게 되물을지
     trace: dict[str, Any] = field(default_factory=dict)
+
+    def ask(self) -> dict[str, Any] | None:
+        """되물을 말과 선택지 — 선택지마다 어떻게 세는지 (답 쓰기가 문장을 다듬는다)"""
+        if not (self.clarify and self.group):
+            return None
+        return {
+            "ask": self.group["ask"],
+            "options": [f"{o['label']}: {o['how']}" for o in self.group["options"]],
+        }
 
     def fixed_text(self) -> str | None:
         """조회 담당(Qwen)에게: 고른 기준을 바꾸지 말 것"""
-        if not (self.group and self.option):
+        if not (self.group and self.option) or self.clarify:
             return None
         o = self.option
         return (
@@ -126,17 +141,13 @@ async def choose(state_text: str) -> Pick:
         return Pick(group=group, trace=trace)
     o = got2["basis_option"]
     trace |= {"option": o.choice, "option_confidence": o.confidence}
-    opts = group["options"]
-    option = next((x for x in opts if x["id"] == o.choice), None)
+    option = next((x for x in group["options"] if x["id"] == o.choice), None)
     low = o.confidence is not None and o.confidence < MIN_CONFIDENCE
-    # 되묻지 않는다 (12/07 결정): 기준이 분명하지 않아도 Jev 가 고른 것(unclear 면 보통 뜻,
-    # 없으면 첫 기준)으로 먼저 답하고, 다른 기준은 답 끝 주석으로만 밝힌다
-    guessed = option is None or low
-    if option is None:
-        option = next((x for x in opts if x.get("default")), opts[0])
-    if guessed:
-        trace |= {"guessed": True, "used": option["id"]}
-    return Pick(group=group, option=option, guessed=guessed, trace=trace)
+    # unclear 이거나 확신이 낮으면 되묻는다 (12/06 결정)
+    clarify = option is None or low
+    if low:
+        trace["low_confidence"] = True
+    return Pick(group=group, option=option, clarify=clarify, trace=trace)
 
 
 # ── 셈 기준 안내 ───────────────────────────────────────────────────────
@@ -191,10 +202,19 @@ async def note(pick: Pick, engine_states: dict[str, Any]) -> tuple[str | None, d
     """
     used, seen = await surveys_used(engine_states)
     surveys = registry().get("surveys") or {}
-    chosen = pick.group and pick.option
+    chosen = pick.group and pick.option and not pick.clarify
     want = (pick.option or {}).get("survey") if chosen else None
     mismatch = bool(want and seen and want not in seen)
     lines = []
+    # 묶음은 알지만 기준을 정하지 않고 엔진에 맡긴 턴(되묻기 미룸): 값이 나온 조사로 어느 기준인지
+    # 알아내 '값은 이 기준'으로 밝히고 다른 기준을 주석으로 단다 (12/07: 먼저 답, 다른 기준은 주석)
+    if pick.group and not chosen and seen:
+        inferred = next(
+            (o for o in pick.group["options"] if o.get("survey") and o["survey"] in seen), None
+        )
+        if inferred:
+            pick = Pick(group=pick.group, option=inferred, trace=pick.trace)
+            chosen, want = True, inferred["survey"]
     if chosen and mismatch:
         got = ", ".join(surveys[s]["label"] if s in surveys else s for s in seen)
         lines.append(
@@ -203,8 +223,7 @@ async def note(pick: Pick, engine_states: dict[str, Any]) -> tuple[str | None, d
         )
     elif chosen:
         lines.append(
-            ("말씀에서 기준이 분명하지 않아 " if pick.guessed else "")
-            + f"{_eun(pick.group['name'])} {_ro(pick.option['label'])} 보았습니다 — {pick.option['how']}."
+            f"{_eun(pick.group['name'])} {_ro(pick.option['label'])} 보았습니다 — {pick.option['how']}."
         )
     for s in seen:  # 고른 기준의 설명과 겹치는 조사 설명은 빼고
         if s in surveys and s != want:

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { FlowStep, PersonRead, SessionRead, TurnDetail } from "../api/types";
+import { plain } from "../chat/Markdown";
 import * as api from "./api";
 import { changes, conditionLine, count, day, flowLabel, person, requestLabel, stuckStep, when } from "./format";
 import { Choice, DAYS, Empty, More, Problem, SkeletonRows, Status, useLoad, usePaged, useSettled, WHO } from "./parts";
@@ -298,7 +299,7 @@ function Turn({ turn }: { turn: TurnDetail }) {
         {!turn.recomputed && <span className="turn-note">다시 계산하지 않음</span>}
       </p>
       <p className="turn-said">{turn.message}</p>
-      {turn.answer && <p className="turn-answer">{turn.answer}</p>}
+      {turn.answer && <p className="turn-answer">{plain(turn.answer)}</p>}
       {changed.length > 0 && (
         <ul className="turn-changes">
           {changed.map((c) => (

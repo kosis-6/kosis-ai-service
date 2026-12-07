@@ -273,3 +273,13 @@ def test_years_between_annual_and_month_endpoint():
               kind="count", unit="명")  # fmt: skip
     (text,) = IMPL["trend_summary"]([a], {}).text.values()
     assert text.startswith("2021년 100명 → 2026년 11월 90명") and "연평균 -2.1%" in text
+
+
+def test_yoy_change_makes_a_series():
+    """해마다 직전 시점 대비 증감 (12/07: change 는 처음 → 끝 값 하나)"""
+    a = Frame({Key("서울", y, ""): v for y, v in ((2020, 100.0), (2021, 90.0), (2022, 95.0))},
+              kind="count", unit="명")  # fmt: skip
+    out = IMPL["yoy_change"]([a], {})
+    assert out.cells == {Key("서울", 2021, ""): -10.0, Key("서울", 2022, ""): 5.0}
+    pct = IMPL["yoy_change"]([a], {"pct": True})
+    assert pct.unit == "%" and pct.cells[Key("서울", 2021, "")] == pytest.approx(-10.0)

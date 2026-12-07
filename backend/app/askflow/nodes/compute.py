@@ -13,6 +13,7 @@ from app.askflow.exec import units
 from app.askflow.exec.fetch import FetchError, fetch
 from app.askflow.exec.frame import Frame
 from app.askflow.exec.run import run_steps
+from app.askflow.nodes.plan import offer_projection
 from app.askflow.state import AskState
 
 MAX_CELLS = 300  # 한 값에서 사실 목록에 담을 칸 수
@@ -145,10 +146,23 @@ async def compute(state: AskState) -> dict[str, Any]:
         "assumptions": plan.get("assumptions") or [],
         "metrics": plan.get("metrics") or [],
     }
+    has = any(
+        c.get("value") is not None or (c.get("text") and c.get("text") != "못 냄")
+        for s in shown
+        for c in s.get("cells") or []
+    )
+    # 실제 값 표를 끝까지 못 찾았고 앞에서 추계 표를 막았으면 추계로 볼지 되묻는다 (12/07 세진)
+    offer = offer_projection(state, has)
     return {
         "facts": facts,
+        **offer,
         "trace": [
             *state.get("trace", []),
-            {"node": "compute", "shown": len(shown), "missing": missing[:10]},
+            {
+                "node": "compute",
+                "shown": len(shown),
+                "missing": missing[:10],
+                **({"offer_projection": offer["plan"]["clarify"]["table"]} if offer else {}),
+            },
         ],
     }

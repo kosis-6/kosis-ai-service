@@ -23,6 +23,8 @@ class AskState(TypedDict, total=False):
     plan: dict[str, Any]  # 계산 계획 (plan/ 의 스키마)
     plan_errors: list[str]  # 계획 검사에 걸린 이유 (다시 쓰기에 넘김)
     plan_attempts: int
+    # 실제 값 질문이라 계획 검사가 막은 장래추계 표 — 끝까지 실제 값 표가 없으면 추계로 볼지 묻는다
+    blocked_projection: list[str]
     cells: dict[
         str, Any
     ]  # 칸 고르기 {"found": {값 id: {table, spec, changed, why, round}}, "missing", "log"}

@@ -103,6 +103,9 @@ def facts_of(lookups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for lk in lookups:
         for r in lk.get("results") or []:
+            # 검정 · 예측 결과(p값 · 예측값)는 관측값이 아니다 — 보고서의 따로 된 절로 (12/07)
+            if r.get("method"):
+                continue
             cells = r.get("cells") or []
             has_keys = any("region" in c or "period" in c for c in cells)
             regions = {str(c.get("region")) for c in cells if c.get("region")}

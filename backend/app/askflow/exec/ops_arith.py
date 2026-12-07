@@ -55,15 +55,35 @@ def divide(ins, args):
     return binary(ins[0], ins[1], _div, kind="number", unit="")
 
 
+def _period_clash(a: Frame, b: Frame) -> str | None:
+    """분자 · 분모가 각각 시점 하나인데 그 시점이 다르면 이유 (12/07 세진: 2025년 65세 이상 ÷
+    2010년 총인구로 비율을 내던 것). 정해진 계산 규칙 — 같은 시점끼리만 비율을 낸다"""
+    pa = {k.period for k in a.cells if k.period}
+    pb = {k.period for k in b.cells if k.period}
+
+    def year(p: int) -> int:  # 월(YYYYMM)은 그 해로 — 연 값과 같은 해의 월 값은 막지 않음
+        return p // 100 if p > 9999 else p
+
+    if len(pa) == 1 and len(pb) == 1 and year(min(pa)) != year(min(pb)):
+        return (
+            f"분자({next(iter(pa))}) · 분모({next(iter(pb))})의 시점이 달라 비율을 내지 않음"
+            " — 같은 시점의 분자 · 분모가 필요"
+        )
+    return None
+
+
 def ratio(ins, args):
     s = float(args.get("scale", 100))
-    return binary(
+    out = binary(
         ins[0],
         ins[1],
         lambda x, y: None if y == 0 else x / y * s,
         kind="ratio",
         unit=units.ratio_unit(s),
     )
+    if why := _period_clash(ins[0], ins[1]):
+        out = out.derive({k: None for k in out.cells}, roles=out.roles, missing=[why])
+    return out
 
 
 def multiple(ins, args):

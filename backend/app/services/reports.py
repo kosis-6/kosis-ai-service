@@ -515,4 +515,18 @@ async def _insight_content(report: dict) -> dict:
                     ],
                 }
             )
-    return await insight_report.write(lookups, questions, report.get("purpose"))
+    content = await insight_report.write(lookups, questions, report.get("purpose"))
+    # 예측 · 검정 결과 절 (12/07 세진): 인사이트 문장에는 섞지 않고 따로 — 표(항목 · 값 · 뜻) ·
+    # 그림 · 주의. 답마다 화면에 낸 analysis(엔진 stat_viz.analyses)를 그대로 옮긴다
+    # (보고서를 만들며 다시 계산하지 않음)
+    analysis = [
+        {
+            "question": (item["snapshot"] or {}).get("question"),
+            **{k: a.get(k) for k in ("label", "title", "kind", "rows", "caveats", "svg")},
+        }
+        for item in report["items"]
+        for a in (item["snapshot"] or {}).get("analysis") or []
+    ]
+    if analysis:
+        content["analysis"] = analysis
+    return content

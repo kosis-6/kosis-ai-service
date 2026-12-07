@@ -5,12 +5,14 @@ LLM 은 부르지 않는다. 색은 화면 차트(Chart.tsx · chartFormat.ts)�
 
 그림 종류 (meta.viz.type)
   trend_fit       점(실제 값) + 맞춘 직선
+  slope_compare   두 값의 점 + 각각 맞춘 직선 (변화 속도 비교)
   forecast        실제 값 선 + 예측 점선 + 예측구간 띠
   break_fit       점 + 기준 시점 앞뒤로 따로 맞춘 직선 + 기준 세로선
   groups          묶음마다 값 점 + 평균 막대(가로선)
   paired          두 값의 시점별 선 두 개
   scatter         짝 점 + 회귀 직선
   histogram       값 막대그래프(구간) + 같은 평균 · 표준편차의 정규분포 곡선
+  dist_fit        구간 순(나이 순) 건수 막대 + 건수로 가중한 평균 · 표준편차의 정규분포 곡선
   stacked_share   묶음마다 100% 누적 막대 (교차표 구성비)
 """
 
@@ -133,7 +135,8 @@ def _legend(items: list[tuple[str, str, str]]) -> str:
     """(색, 모양 line|dash|dot|band, 이름) → 오른쪽 위 범례"""
     out, x = [], W - R
     for color, shape, name in reversed(items):
-        w = 7 * len(name) + 30
+        # 한글은 글자가 넓다 (12/07: '실제 분포'와 다음 범례가 겹침)
+        w = sum(11 if ord(ch) > 0x2E80 else 7 for ch in name) + 34
         x -= w
         if shape == "band":
             out.append(f'<rect x="{x}" y="10" width="18" height="10" fill="{color}"/>')
@@ -163,6 +166,23 @@ def _trend_fit(meta: dict) -> str:
     out.append(_line([(x(p), y(v)) for p, v in s["fit"]], COLORS[1], dash=True))
     out += [_dot(x(p), y(v), SERIES, tip=f"{p} {_fmt(v)}") for p, v in pts]
     out.append(_legend([(SERIES, "dot", "실제 값"), (COLORS[1], "dash", "맞춘 추세선")]))
+    return "".join(out)
+
+
+def _slope_compare(meta: dict) -> str:
+    """두 값의 시점별 점 + 맞춘 직선 (변화 속도 비교)"""
+    rows = meta["series"][:2]
+    allp = [p for s in rows for p, _ in s["points"]]
+    vals = [v for s in rows for _, v in s["points"] + s["fit"]]
+    x = Axis(min(allp), max(allp), L, W - R, nice=False)
+    y = Axis(*_ymax(vals), H - B, T)
+    out = [_frame(x, y, _year_ticks(min(allp), max(allp)))]
+    legend = []
+    for s, c in zip(rows, (COLORS[0], COLORS[1]), strict=False):
+        out.append(_line([(x(p), y(v)) for p, v in s["fit"]], c, dash=True))
+        out += [_dot(x(p), y(v), c, 3, f"{s['name']} {p} {_fmt(v)}") for p, v in s["points"]]
+        legend.append((c, "dot", f"{s['name']} (기울기 {_fmt(s['slope'])}/년)"))
+    out.append(_legend(legend))
     return "".join(out)
 
 
@@ -311,6 +331,43 @@ def _histogram(meta: dict) -> str:
     return "".join(out)
 
 
+def _dist_fit(meta: dict) -> str:
+    """구간 순(나이 순) 막대 + 같은 평균 · 표준편차의 정규분포 곡선 (12/07 세진: 종 모양과 비교).
+    구간 너비가 1이 아니면 막대 높이는 '너비 1당 건수'로 맞춘다 (곡선과 같은 눈금)"""
+    bins, n, mean, sd = meta["bins"], meta["n"], meta["mean"], meta["sd"]
+    dens = [(lo, hi, c / (hi - lo)) for lo, hi, c, _ in bins]
+    lo0, hi0 = bins[0][0], bins[-1][1]
+    pad = (hi0 - lo0) * 0.02
+    x = Axis(lo0 - pad, hi0 + pad, L, W - R, nice=False)
+    peak_curve = n / (sd * math.sqrt(2 * math.pi))
+    y = Axis(0, max(max(d for _, _, d in dens), peak_curve) * 1.15, H - B, T)
+    step = next(s for s in (1, 2, 5, 10, 20, 50, 100) if (hi0 - lo0) / s <= 10)
+    first = math.ceil(lo0 / step) * step
+    ticks = [(float(t), f"{t:g}") for t in range(int(first), int(hi0) + 1, step)]
+    out = [_frame(x, y, ticks)]
+    unit = meta.get("unit") or ""
+    for lo, hi, d in dens:
+        x0, x1 = x(lo), x(hi)
+        gap = 0.5 if x1 - x0 > 3 else 0
+        out.append(
+            f'<rect x="{x0 + gap:.1f}" y="{y(d):.1f}" width="{max(0.8, x1 - x0 - 2 * gap):.1f}"'
+            f' height="{y(0) - y(d):.1f}" fill="{SERIES}" opacity="0.8">'
+            f"<title>{lo:g}~{hi - 1:g}: {d * (hi - lo):,.0f}{escape(unit)}</title></rect>"
+        )
+    curve = []
+    for i in range(121):
+        a = x.lo + (x.hi - x.lo) * i / 120
+        pdf = math.exp(-0.5 * ((a - mean) / sd) ** 2) / (sd * math.sqrt(2 * math.pi))
+        curve.append((x(a), y(pdf * n)))
+    out.append(_line(curve, COLORS[1], w=2.5))
+    out.append(
+        f'<text x="{W - R}" y="{H - 8}" text-anchor="end" fill="{MUTED}">'
+        f"평균 {mean:,.1f} · 표준편차 {sd:,.1f} · 겹침 {meta['overlap'] * 100:.0f}%</text>"
+    )
+    out.append(_legend([(SERIES, "band", "실제 분포"), (COLORS[1], "line", "정규분포 곡선")]))
+    return "".join(out)
+
+
 def _stacked_share(meta: dict) -> str:
     rows, cols, table = meta["rows"], meta["cols"], meta["table"]
     x = Axis(0, 100, L + 40, W - R, nice=False)
@@ -338,14 +395,222 @@ def _stacked_share(meta: dict) -> str:
 
 DRAW = {
     "trend_fit": _trend_fit,
+    "slope_compare": _slope_compare,
     "forecast": _forecast,
     "break_fit": _break_fit,
     "groups": _groups,
     "paired": _paired,
     "scatter": _scatter,
     "histogram": _histogram,
+    "dist_fit": _dist_fit,
     "stacked_share": _stacked_share,
 }
+
+
+# ── 보고서 · 화면용 표 (항목 · 값 · 뜻) — LLM 없이 meta 에서 (12/07 세진: 수치는 본문 말고 표로) ──
+
+
+def _pv(p: float | None) -> str:
+    if p is None:
+        return "-"
+    return "0.001 미만" if p < 0.001 else f"{p:.3f}"
+
+
+def _n(v: float | None, d: int = 2) -> str:
+    if v is None:
+        return "-"
+    return f"{v:,.0f}" if abs(v) >= 1000 else f"{v:,.{d}f}"
+
+
+def rows(meta: dict[str, Any]) -> list[list[str]]:
+    """검정 · 예측 결과 → [[항목, 값, 뜻]]. 숫자는 meta 에서만 (계산하지 않고 옮기기만)"""
+    t, out = meta.get("test"), []
+    a = meta.get("alpha") or 0.05
+    if meta.get("h0"):
+        from app.askflow.exec.ops_infer import H1
+
+        out.append(["귀무가설 (H0)", meta["h0"], "확인한 가정 — 기각되면 아래 대립가설 쪽"])
+        if h1 := H1.get(t):
+            out.append(["대립가설 (H1)", h1, "귀무가설이 기각될 때 받아들이는 주장"])
+        out.append(["유의수준", f"{a:g}", "p값이 이보다 작으면 가정을 기각"])
+
+    def judge(p: float | None, what: str = "가정") -> None:
+        if p is None:
+            return
+        rej = p < a
+        out.append(
+            [
+                "p값 · 판정",
+                f"{_pv(p)} → {'기각' if rej else '기각하지 못함'}",
+                f"{what}과 다르다고 볼 근거가 {'있음' if rej else '없음'}",
+            ]
+        )
+
+    if t == "trend":
+        for s in meta.get("series") or []:
+            nm = f"{s['name']} " if s.get("name") else ""
+            lo, hi = s.get("slope_ci") or [None, None]
+            out.append(
+                [
+                    f"{nm}기울기",
+                    f"{_n(s['slope'])}{s.get('unit', '')} (95% {_n(lo)}~{_n(hi)})",
+                    "1년에 늘거나 주는 양",
+                ]
+            )
+            out.append(
+                [
+                    f"{nm}R²",
+                    f"{s['r2']:.2f}",
+                    "직선 추세가 값의 움직임을 설명하는 정도(1에 가까울수록)",
+                ]
+            )
+            out.append([f"{nm}t 검정 p", _pv(s["p_t"]), "직선 추세가 없다는 가정에 대한 p값"])
+            out.append(
+                [
+                    f"{nm}맨-켄달 타우 · p",
+                    f"{s['tau']:.2f} · {_pv(s['p_mk'])}",
+                    "순위로 본 증가(+) · 감소(−) 경향, 분포 가정 없음",
+                ]
+            )
+    elif t == "slope_compare":
+        for s in meta.get("series") or []:
+            out.append(
+                [
+                    f"{s['name']} 연간 변화",
+                    f"{_n(s['slope'])}{s.get('unit', '')}",
+                    "1년에 늘거나 주는 양 (맞춘 직선의 기울기)",
+                ]
+            )
+        judge(meta.get("p"), "변화 크기가 같다는 가정")
+    elif t == "distribution_fit":
+        judge(meta.get("p"), "정규분포 모양이라는 가정")
+        out += [
+            [
+                "가중 평균 · 표준편차",
+                f"{_n(meta['mean'], 1)} · {_n(meta['sd'], 1)}",
+                "분포의 가운데와 퍼짐",
+            ],
+            [
+                "정규분포와 겹침",
+                f"{meta['overlap'] * 100:.1f}%",
+                "같은 평균 · 표준편차의 정규분포와 겹치는 정도(100%면 똑같음)",
+            ],
+            [
+                "어긋남 크기 w",
+                f"{meta['w']:.2f}",
+                "0.1 작음 · 0.3 중간 · 0.5 큼 (건수가 많을 때는 p값보다 이것으로)",
+            ],
+            ["왜도", f"{meta['skew']:.2f}", "0이면 좌우 대칭, 음수면 작은 값 쪽 꼬리가 김"],
+            ["첨도", f"{meta['kurtosis']:.2f}", "0이면 정규분포만큼 뾰족, 음수면 더 평평"],
+            [
+                "봉우리",
+                " · ".join(f"{x:g} 근처" for x in meta.get("peaks") or []) or "-",
+                "정규분포는 봉우리가 하나",
+            ],
+        ]
+    elif t == "normality":
+        judge(meta.get("p"), "정규분포를 따른다는 가정")
+        out += [
+            ["샤피로-윌크 W", f"{meta['w']:.3f}", "1에 가까울수록 정규분포에 가까움"],
+            [
+                "왜도 · 첨도",
+                f"{meta['skew']:.2f} · {meta['kurtosis']:.2f}",
+                "0이면 정규분포와 같은 모양",
+            ],
+            ["값 개수", str(len(meta.get("values") or [])), "20개 미만이면 검정 힘이 약함"],
+        ]
+    elif t == "correlation":
+        judge(meta.get("p"), "상관이 없다는 가정")
+        lo, hi = meta.get("r_ci") or [None, None]
+        out += [
+            ["피어슨 r", f"{meta['r']:.2f} (95% {_n(lo)}~{_n(hi)})", "−1~1, 0이면 직선 관계 없음"],
+            [
+                "스피어만 rho · p",
+                f"{meta['rho']:.2f} · {_pv(meta.get('p_spearman'))}",
+                "순위로 본 관계",
+            ],
+        ]
+    elif t == "chi_square":
+        judge(meta.get("p"), "두 분류가 서로 독립이라는 가정")
+        out.append(
+            [
+                "크라메르 V",
+                f"{meta['cramers_v']:.2f}",
+                "0이면 관계 없음, 0.1 작음 · 0.3 중간 · 0.5 큼",
+            ]
+        )
+    elif t == "paired":
+        judge(meta.get("p"), "짝끼리 차이가 0이라는 가정")
+        lo, hi = meta.get("diff_ci") or [None, None]
+        out.append(
+            [
+                "평균 차이",
+                f"{_n(meta.get('mean_diff'))} (95% {_n(lo)}~{_n(hi)})",
+                "짝끼리 뺀 값의 평균",
+            ]
+        )
+    elif t == "groups":
+        judge(meta.get("p"), "묶음들의 값이 같다는 가정")
+        r = meta.get("result") or {}
+        for g in meta.get("groups") or []:
+            out.append(
+                [f"{g['name']} 평균", f"{_n(g['mean'])} ({g['n']}개)", "묶음 안 값들의 평균"]
+            )
+        if "diff" in r:
+            lo, hi = r.get("diff_ci") or [None, None]
+            out.append(
+                ["평균 차이", f"{_n(r['diff'])} (95% {_n(lo)}~{_n(hi)})", "첫 묶음 − 둘째 묶음"]
+            )
+            out.append(["효과 크기 g", f"{r['hedges_g']:.2f}", "0.2 작음 · 0.5 중간 · 0.8 큼"])
+        if "eta2" in r:
+            out.append(
+                [
+                    "효과 크기 에타제곱",
+                    f"{r['eta2']:.2f}",
+                    "묶음 차이가 설명하는 몫(0.01 작음 · 0.06 중간 · 0.14 큼)",
+                ]
+            )
+    elif t == "structural_break":
+        for s2 in meta.get("series") or []:
+            nm = f"{s2['name']} " if s2.get("name") else ""
+            out.append(
+                [
+                    f"{nm}기준 앞 · 뒤 기울기",
+                    f"{_n(s2['slope_before'])} → {_n(s2['slope_after'])}",
+                    f"{s2['at']} 앞뒤 1년당 변화",
+                ]
+            )
+            judge(s2.get("p"), "앞뒤 추세가 같다는 가정")
+    elif t == "forecast":
+        for s in meta.get("series") or []:
+            nm = f"{s['name']} " if s.get("name") else ""
+            for yr, m, lo, hi in s.get("forecast") or []:
+                out.append(
+                    [
+                        f"{nm}{yr}년 예측",
+                        f"{_n(m)} (95% {_n(lo)}~{_n(hi)})",
+                        "실제 값이 아니라 지난 추세로 계산한 예측값과 예측구간",
+                    ]
+                )
+            out.append(
+                [
+                    "예측 방법",
+                    f"{s.get('model_ko')} (지난 {s.get('n')}개 시점)",
+                    "모형 3개 중 맞혀 보기 오차가 가장 작은 것",
+                ]
+            )
+            out.append(
+                ["맞혀 보기 평균 오차율", f"{s.get('mape', 0):.1f}%", "가려 둔 최근 값을 맞힌 오차"]
+            )
+    else:
+        judge(meta.get("p"))
+    if not any(r[0] == "p값 · 판정" for r in out) and t not in (
+        "trend",
+        "forecast",
+        "structural_break",
+    ):
+        judge(meta.get("p"))
+    return out
 
 
 def analyses(shown: list[dict]) -> list[dict[str, Any]]:
@@ -359,6 +624,8 @@ def analyses(shown: list[dict]) -> list[dict[str, Any]]:
         out.append(
             {
                 "from": s.get("from"),
+                # 결과 이름 (계획이 붙임, 예 '남자 연령 분포') — 같은 검정이 여럿일 때 구분
+                "label": s.get("label"),
                 "title": m.get("title"),
                 "kind": m.get("test"),
                 "h0": m.get("h0"),
@@ -367,6 +634,7 @@ def analyses(shown: list[dict]) -> list[dict[str, Any]]:
                 "how": m.get("how"),
                 "caveats": m.get("caveats") or [],
                 "svg": svg(m),
+                "rows": rows(m),
             }
         )
     return out

@@ -42,7 +42,7 @@ OPTION_MARK = re.compile(r"^\s*(?:[-*•·]|\d+[.)])\s+")
 
 
 async def handle(session_id: str | None, question: str, user_id: int | None) -> dict[str, Any]:
-    from app.agent import integrated, report_offer, report_router
+    from app.agent import integrated, integrated_reflect, report_offer, report_router
     from app.services import ask_session, flow, indicators, llm_calls
 
     sid = session_id or askflow_session.new_id()
@@ -89,7 +89,59 @@ async def handle(session_id: str | None, question: str, user_id: int | None) -> 
         res["trace"]["flow"] = list(steps)
         res["trace"]["llm_calls"] = list(calls)
         await ask_session._save(sid, after, res, legacy, question, user_id)  # noqa: SLF001
+        # 자기 점검은 저장 뒤에, 뒤에서 (INTEGRATED_REFLECT).
+        # 저장된 응답에는 reflect_id 를 넣지 않는다
+        res["reflect_id"] = integrated_reflect.start(
+            got, to_screen, _saver(res.get("turn_id"), sid, user_id)
+        )
     return res
+
+
+def _saver(turn_id: int | None, sid: str, user_id: int | None):
+    """고친 답으로 그 턴의 대화 저장(app.chat_turns)을 바꾸는 함수 (로그인 턴만, D3).
+    처음 답은 flow 에 '자기 점검' 줄로 남긴다"""
+    if turn_id is None or user_id is None:
+        return None
+
+    async def save(answer: dict[str, Any], note: str, first: str) -> None:
+        import json
+
+        from sqlalchemy import text
+
+        from app.core.db import engine
+        from app.services import ask_session, conversations
+        from app.services.log_redaction import mask, redact
+
+        step = [
+            {
+                "stage": "자기 점검",
+                "result": "revised",
+                "detail": f"{note} / 처음 답: {first[:300]}",
+            }
+        ]
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "update app.chat_turns set status = :status, answer = :answer,"
+                    " response = cast(:response as jsonb),"
+                    " flow = (case when jsonb_typeof(flow) = 'array' then flow"
+                    " else '[]'::jsonb end) || cast(:step as jsonb)"
+                    " where id = :tid and session_id = :sid and user_id = :uid"
+                ),
+                {
+                    "status": answer.get("status"),
+                    "answer": mask(ask_session.lead(answer.get("answer") or "")),
+                    "response": json.dumps(
+                        redact(conversations.replay(answer)), ensure_ascii=False, default=str
+                    ),
+                    "step": json.dumps(redact(step), ensure_ascii=False),
+                    "tid": turn_id,
+                    "sid": sid,
+                    "uid": user_id,
+                },
+            )
+
+    return save
 
 
 def to_screen(got: dict[str, Any]) -> dict[str, Any]:
@@ -129,12 +181,25 @@ def to_screen(got: dict[str, Any]) -> dict[str, Any]:
         if got["status"] == "chart"
         else REQUEST_TYPE.get(got.get("relation") or "new", "new"),
         "applied": _applied(states) if status == "ok" else [],
+        # 검정 · 예측 결과 그림(정규분포 곡선 등). 옛 경로 answer.analysis 와 같은 모양
+        "analysis": _analysis(states) if status == "ok" else None,
         "tables": _tables(status, states, sources, got),
         "clarification": clarification,
         "trace": {"integrated": got.get("trace") or {}},
         # 보고서(인사이트 보고서, services/insight_report)에 담을 조회 결과. 수치로 답했을 때만
         **_report_data(status, got),
     }
+
+
+def _analysis(states: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """조회마다 엔진이 낸 검정 · 예측 결과(facts.shown[].meta)를 그림 묶음으로 모은다.
+    그림(svg)은 엔진 쪽 stat_viz 가 그리고, 여기서는 모으기만 한다"""
+    from app.askflow import stat_viz
+
+    found: list[dict[str, Any]] = []
+    for st in states.values():
+        found += stat_viz.analyses(((st or {}).get("facts") or {}).get("shown") or [])
+    return found or None
 
 
 def _report_data(status: str, got: dict[str, Any]) -> dict[str, Any]:
