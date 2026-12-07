@@ -19,7 +19,7 @@ from app.askflow import tables
 from app.askflow.exec import catalog
 from app.askflow.nodes.answer import OP_KO
 
-MAX_CELLS = 6  # 값마다 · 연산마다 보여 줄 칸
+MAX_CELLS = 400  # 값마다 · 연산마다 기록할 칸 (화면은 처음 몇 칸 + 더보기)
 MAX_CODES = 8  # 축마다 보여 줄 칸 이름 (시군구 전부 등은 앞 몇 개 + 개수)
 
 # 답 쓰기 노드의 OP_KO 에 없는 연산 이름 (화면 기록용). 모르는 연산은 연산 이름 그대로
@@ -176,6 +176,9 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
     steps = []
     for n, s in enumerate(facts.get("steps") or [], 1):
         args = {k: v for k, v in (s.get("args") or {}).items() if v not in (None, [], {})}
+        result = list(s.get("result") or [])
+        if s.get("op") == "rank":  # 순위는 1위부터 (표 순서대로 두면 '17위'가 먼저 보임)
+            result.sort(key=lambda c: (c.get("value") is None, c.get("value") or 0))
         steps.append(
             {
                 "id": s.get("id"),
@@ -185,12 +188,26 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
                 **({"goal": goals[s["id"]]} if goals.get(s.get("id")) else {}),
                 "in": [ref.get(i, {"kind": "other", "id": i}) for i in s.get("in") or []],
                 **({"args": args} if args else {}),
-                "result": [_cell_line(c) for c in s.get("result") or []],
-                "more": max(0, (s.get("cells") or 0) - len(s.get("result") or [])),
+                "result": [_cell_line(c) for c in result],
+                "more": max(0, (s.get("cells_total") or s.get("cells") or 0) - len(result)),
+                # 입력에는 있는데 이 연산 결과에서 빠진 칸 (순위 · 거르기가 뺀 전국 · 동부 등)
+                **({"dropped": s["dropped"]} if s.get("dropped") else {}),
                 **({"missing": s["missing"]} if s.get("missing") else {}),
             }
         )
         ref[s.get("id")] = {"kind": "step", "n": n}
+    # 값마다 '읽었지만 계산에서 뺀 칸' — 그 값을 바로 입력으로 받은 연산이 뺀 칸
+    for v in values:
+        dropped = sorted(
+            {
+                d
+                for st in steps
+                if {"kind": "value", "n": ref[v["id"]]["n"]} in st["in"]
+                for d in st.get("dropped") or []
+            }
+        )
+        if dropped:
+            v["dropped"] = dropped
     # 칸 고르기 LLM 이 쓴 '바꾼 조건' 글은 빼고, 코드가 읽으며 바꾼 것(옛 지역 코드 · 직전 시점)만
     llm_said = {f"{vid}: {f['changed']}" for vid, f in found.items() if f.get("changed")}
     return {

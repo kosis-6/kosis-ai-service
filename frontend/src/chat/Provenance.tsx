@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { Provenance, ProvenanceRef, ProvenanceStep, ProvenanceValue, Recommendation } from "../api/types";
+import { Icon } from "../components/Icon";
+import { safeUrl } from "./format";
 
 /** 출처 + '이렇게 구했어요'를 한 카드로 (12/07 세진, 디자인 초안 D 통합 리본).
  *  왼쪽: 값을 읽은 표 전부 (번호 · 이름 · 기관 · KOSIS). 오른쪽: 읽은 값 → 계산 → 결과.
@@ -27,7 +29,10 @@ export function SourceRibbon({
   const tableNo = new Map(tables.map((t, i) => [t.id, i + 1]));
   const last = steps[steps.length - 1];
   const goal = last?.s.goal ?? (steps.length === 0 && values.length === 1 ? values[0].v.goal : undefined);
-  const notes = changedNotes(numbered);
+  const notes = [
+    ...changedNotes(numbered),
+    ...values.flatMap(({ v, mark }) => ((v.dropped?.length ?? 0) > 0 ? [`${mark} 계산에서 뺀 칸: ${v.dropped!.join(" · ")}`] : [])),
+  ];
   return (
     <article className={`card ribbon${open ? " open" : ""}`}>
       <div className="ribbon-body">
@@ -46,8 +51,9 @@ export function SourceRibbon({
                     <code className="tbl-id">{t.id}</code>
                   </p>
                   {t.url && (
-                    <a className="ribbon-link" href={t.url} target="_blank" rel="noreferrer">
-                      KOSIS에서 보기 ↗
+                    <a className="btn kosis-link ribbon-kosis" href={safeUrl(t.url)} target="_blank" rel="noopener">
+                      KOSIS에서 보기
+                      <Icon name="external" size={14} />
                     </a>
                   )}
                 </div>
@@ -245,8 +251,8 @@ function LookupDetail({ p }: { p: NumberedLookup }) {
             {p.steps.map(({ s, name, refs }) => (
               <li key={name}>
                 {`${name} = ${expr(s, refs)}`}
-                {s.result.length > 0 && <span className="prov-val">{` → ${s.result.join(" / ")}`}</span>}
-                {s.more > 0 && <span className="prov-sub">{` 외 ${s.more}칸`}</span>}
+                {s.result.length > 0 && <CellList lines={s.result} more={s.more} />}
+                {(s.dropped?.length ?? 0) > 0 && <span className="prov-sub prov-block-line">{`뺀 칸: ${s.dropped!.join(" · ")}`}</span>}
                 {(s.missing?.length ?? 0) > 0 && <span className="prov-bad">{` ⚠ ${s.missing!.join(" · ")}`}</span>}
                 {s.goal && <span className="prov-goal">{`LLM 목표: ${s.goal}`}</span>}
               </li>
@@ -289,12 +295,15 @@ function ValueBlock({ v, mark }: { v: ProvenanceValue; mark: string }) {
           {v.not_found ? (
             <span className="prov-bad">맞는 칸을 찾지 못함</span>
           ) : (
-            <>
-              {v.cells.join(" / ")}
-              {v.more > 0 && <span className="prov-sub">{` 외 ${v.more}칸`}</span>}
-            </>
+            <CellList lines={v.cells} more={v.more} dropped={v.dropped} />
           )}
         </dd>
+        {(v.dropped?.length ?? 0) > 0 && (
+          <>
+            <dt>계산에서 뺀 칸</dt>
+            <dd>{v.dropped!.join(" · ")}</dd>
+          </>
+        )}
       </dl>
     </div>
   );
@@ -344,4 +353,33 @@ function joinRefs(refs: string[]): string {
     i = j + 1;
   }
   return out.join(", ");
+}
+
+const PREVIEW = 6;
+
+/** 칸 목록: 처음 몇 칸만 보이고 '더보기'로 전부 (서버가 남긴 칸 그대로, 최대 400칸).
+ *  계산에서 뺀 칸(dropped: '지역 · 항목' 이름)은 흐리게 표시한다 */
+function CellList({ lines, more = 0, dropped = [] }: { lines: string[]; more?: number; dropped?: string[] }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? lines : lines.slice(0, PREVIEW);
+  const hidden = lines.length - shown.length;
+  const out = (line: string) => dropped.some((d) => line === d || line.startsWith(`${d} · `) || line.startsWith(`${d} = `));
+  return (
+    <div className="cell-list">
+      <ul>
+        {shown.map((line, i) => (
+          <li key={i} className={out(line) ? "dropped" : undefined}>
+            {line}
+            {out(line) && <span className="prov-sub"> (계산에서 뺌)</span>}
+          </li>
+        ))}
+      </ul>
+      {(hidden > 0 || (all && lines.length > PREVIEW)) && (
+        <button type="button" className="cell-more" onClick={() => setAll((x) => !x)}>
+          {all ? "접기" : `더보기 (${hidden}칸)`}
+        </button>
+      )}
+      {more > 0 && (all || hidden === 0) && <span className="prov-sub">{`외 ${more}칸은 기록하지 않음`}</span>}
+    </div>
+  );
 }
