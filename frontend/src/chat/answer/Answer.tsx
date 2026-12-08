@@ -4,6 +4,7 @@ import { askReflect } from "../api";
 import { Icon } from "../../components/Icon";
 import { safeUrl, splitLinks } from "./format";
 import { Inline, Markdown } from "../Markdown";
+import { SourceRibbon } from "./Provenance";
 import { Reply, TopCard, type Send } from "./Reply";
 import { getReport, type Report } from "../reports/reports";
 
@@ -64,7 +65,6 @@ export function answerParts(text: string): { preface: string[]; lead: string; po
     if (point) items.push({ text: point[1], point: true });
     else items.push(...line.split(SENTENCE_END).filter(Boolean).map((s) => ({ text: s, point: false })));
   }
-  // 예/아니요 질문의 결론("아니요, 두 지역 모두 …")은 숫자가 없어도 핵심 문장 — 작은 앞 안내로 두지 않는다
   let at = items.findIndex((it) => !it.point && YES_NO.test(it.text));
   if (at < 0) at = items.findIndex((it) => !it.point && HAS_VALUE.test(it.text));
   if (at < 0) at = items.findIndex((it) => !it.point);
@@ -93,8 +93,6 @@ function Marked({ text }: { text: string }) {
   );
 }
 
-/** 본문 아래에 ※ 안내를 구분선 · 작은 글자로 따로 둔다. structured: 답 말풍선의 본문을
- *  핵심 문장 + 들여쓴 목록 + 수치 강조로 그린다 (답 글 자체는 그대로 · 보고서 · 판정도 같은 글을 쓴다) */
 function AnswerText({
   text,
   structured = false,
@@ -102,7 +100,6 @@ function AnswerText({
 }: {
   text: string;
   structured?: boolean;
-  /** 통합판: 답 쓰기가 쓴 마크다운(표 · 목록 · 굵게)을 그대로 그린다 */
   markdown?: boolean;
 }) {
   const { body, notes } = splitNotes(text);
@@ -166,7 +163,6 @@ function Conditions({ applied }: { applied: Applied[] }) {
   );
 }
 
-/** 자기 점검이 답을 고쳤을 때: 답 위 노란 안내 + 접힌 '처음 답 보기' */
 function ReflectionNote({ r }: { r: Reflection }) {
   return (
     <div className="answer-reflect" role="note">
@@ -186,13 +182,11 @@ export function pText(p: number | null | undefined): string {
   return p < 0.001 ? "p < 0.001" : `p = ${p.toFixed(3)}`;
 }
 
-/** 서버가 만든 SVG 를 그림(img)으로: 그림 안의 글이 무엇이든 스크립트로 돌지 않는다 */
 export function svgSrc(svg: string): string {
   const fixed = svg.includes("xmlns=") ? svg : svg.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(fixed)}`;
 }
 
-/** 검정 · 예측 결과: 제목 · 귀무가설 · p값 · 방법 한 줄 · 그림 · 주의 */
 function AnalysisCards({ items }: { items: Analysis[] }) {
   return (
     <>
@@ -220,12 +214,10 @@ function AnalysisCards({ items }: { items: Analysis[] }) {
 const REFLECT_POLL_MS = 1500;
 const REFLECT_GIVE_UP_MS = 180_000;
 
-/** 첫 답을 먼저 보여 준 뒤 뒤에서 도는 자기 점검: 점검 중 표시 → 고쳤으면 '앗, …' + 고친 답을 아래에 */
 function ReflectFollow({ id, props }: { id: string; props: Props }) {
   const [job, setJob] = useState<ReflectJob>({ status: "checking" });
   const box = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    // 고친 답이 붙으면 그쪽으로 내려 보여 준다
     if (job.status === "revised") box.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [job.status]);
   useEffect(() => {
@@ -243,7 +235,6 @@ function ReflectFollow({ id, props }: { id: string; props: Props }) {
     return () => { stopped = true; clearTimeout(timer); };
   }, [id]);
   if (job.status === "checking") return <p className="answer-notice reflect-checking">답을 한 번 더 점검하고 있어요…</p>;
-  // 점검이 돌았다는 것이 보이게: 고칠 것이 없으면 짧은 완료 표시, 점검을 못 했으면 그렇다고
   if (job.status === "same") return <p className="answer-notice reflect-done">✓ 답을 한 번 더 점검했어요. 고칠 것이 없습니다.</p>;
   if (job.status === "error") return <p className="answer-notice">답 점검을 마치지 못했어요. 위 답은 첫 계산 그대로입니다.</p>;
   if (job.status === "kept") {
@@ -433,8 +424,11 @@ export function Answer(allProps: Props) {
           <AnswerText text={data.answer} markdown={Boolean(data.full_answer)} />
         </div>
         {reportButton}
-        {/* 답하지 못했어도 고른 표 · 후보는 안내한다 (새 흐름, 세진 12/05 "표 안내는 항상") */}
-        {(tables?.recommendations?.length ?? 0) > 0 && <TopCard r={tables!.recommendations[0]} badge="관련 통계표" />}
+        {(data.provenance?.length ?? 0) > 0 ? (
+          <SourceRibbon items={data.provenance!} badge="관련 통계표" extra={tables?.recommendations?.slice(0, 1)} onlyIfEmpty />
+        ) : (
+          (tables?.recommendations?.length ?? 0) > 0 && <TopCard r={tables!.recommendations[0]} badge="관련 통계표" />
+        )}
         {(tables?.recommendations?.length ?? 0) > 1 && (
           <button type="button" className="btn secondary card-link" onClick={() => onOthers(tables!.recommendations.slice(1), {})}>
             {`다른 통계표 ${tables!.recommendations.length - 1}개 더 보기`}
@@ -479,8 +473,12 @@ export function Answer(allProps: Props) {
           </div>
         </details>
       )}
-      {cards.length > 0 && <TopCard r={cards[0]} badge="이 수치의 통계표" />}
-      {cards.length > 1 && (
+      {(data.provenance?.length ?? 0) > 0 ? (
+        <SourceRibbon items={data.provenance!} extra={cards} />
+      ) : (
+        cards.length > 0 && <TopCard r={cards[0]} badge="이 수치의 통계표" />
+      )}
+      {cards.length > 1 && !(data.provenance?.length ?? 0) && (
         <button type="button" className="btn secondary card-link" onClick={() => onOthers(cards.slice(1), {})}>
           {`함께 쓴 통계표 ${cards.length - 1}개 더 보기`}
           <Icon name="chevronDown" />

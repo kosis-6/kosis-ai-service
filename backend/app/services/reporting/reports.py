@@ -26,11 +26,12 @@ SNAPSHOT_KEYS = (
     "figures",
     "sources",
     "chart",
+    "charts",
     "summary",
     "notice",
     "applied",
     "analysis",
-    "report_data",  # 통합판 답: 조회 결과 (인사이트 보고서)
+    "report_data",
 )
 
 
@@ -94,11 +95,21 @@ def clean_purpose(purpose: str | None) -> str | None:
     return words[:PURPOSE_MAX] or None
 
 
+def same_first(snap: dict[str, Any]) -> None:
+    """그래프가 여럿인 답: 화면에서 고른 보기는 chart(= 첫 그래프)에만 남는다 → charts[0] 에도."""
+    chart, many = snap.get("chart"), snap.get("charts")
+    if isinstance(chart, dict) and isinstance(many, list) and many:
+        first = many[0]
+        if isinstance(first, dict) and first.get("title") == chart.get("title"):
+            snap["charts"] = [chart, *many[1:]]
+
+
 def snapshot_of(turn: dict) -> dict[str, Any]:
     response = turn.get("response") or {}
     snap = {k: response[k] for k in SNAPSHOT_KEYS if response.get(k) is not None}
     snap["question"] = turn.get("question")
     snap["turn_created_at"] = str(turn.get("created_at") or "")
+    same_first(snap)
     return snap
 
 
@@ -348,14 +359,13 @@ async def generate(
     stamp = report["updated_at"]
     try:
         options = {"compact": True} if shorten else {}
-        if insight:  # 통합판 답만 담긴 보고서: 사용자가 원하는 모양으로 (고쳐 달라는 말도 여기로)
+        if insight:
             content = await _insight_content(report, style, shorten=shorten)
         else:
             content = await report_writer.write(
                 report["title"], report["purpose"], report["items"], style, **options
             )
             if mixed := sum(1 for i in report["items"] if (i["snapshot"] or {}).get("report_data")):
-                # 통합판 답은 이 형식(figure)에 담기지 않는다: 말없이 빠지지 않게 알린다
                 content.setdefault("warnings", []).append(
                     f"새 방식(통합판)으로 답한 결과 {mixed}개는 이 보고서 형식에 담지 못했습니다."
                     " 그 답들만 골라 따로 만들면 인사이트 보고서로 만들어집니다."
@@ -401,7 +411,8 @@ async def _insight_content(
 
     요청 = 목적(purpose, 보고서 창에 적은 말) + 이번에 고쳐 달라는 말(style).
     이미 만든 보고서를 고치는 것이면 앞 보고서를 함께 넘겨 그것을 고치게 한다.
-    조회 id(S2 …)는 답마다 다시 붙인다 (서버를 다시 켜면 답끼리 겹칠 수 있다)"""
+    조회 id(S2 …)는 답마다 다시 붙인다 (서버를 다시 켜면 답끼리 겹칠 수 있다)
+    """
     from app.services import insight_report
 
     lookups, questions = [], []
@@ -431,9 +442,6 @@ async def _insight_content(
     request = " / ".join(x for x in (report.get("purpose"), ask) if x)
     previous = report.get("content") if report.get("status") == "ready" and ask else None
     content = await insight_report.write(lookups, questions, request or None, previous)
-    # 예측 · 검정 결과 절 (12/07 세진): 인사이트 문장에는 섞지 않고 따로 — 표(항목 · 값 · 뜻) ·
-    # 그림 · 주의. 답마다 화면에 낸 analysis(엔진 stat_viz.analyses)를 그대로 옮긴다
-    # (보고서를 만들며 다시 계산하지 않음)
     analysis = [
         {
             "question": (item["snapshot"] or {}).get("question"),

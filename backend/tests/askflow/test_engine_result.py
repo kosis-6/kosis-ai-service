@@ -1,10 +1,8 @@
-"""엔진 → 대화 계층 결과 (engine.result)"""
-
 from app.askflow import engine
 
 
 def test_result_carries_compared_span(monkeypatch):
-    """증감 결과가 비교한 두 시점을 대화 계층에도 넘긴다 (12/07: 5년 증감을 '전년 대비'로 씀)"""
+    """증감 결과가 비교한 두 시점을 대화 계층에도 넘긴다 (5년 증감을 '전년 대비'로 쓰지 않게)."""
     state = {
         "route": {"route": "numeric", "question_full": "q"},
         "pick": {"tbl_id": "T"},
@@ -25,7 +23,7 @@ def test_result_carries_compared_span(monkeypatch):
 
 
 def test_result_carries_test_and_forecast_method(monkeypatch):
-    """검정 · 예측의 기법 · 귀무가설 · p값 · 주의를 대화 계층에 넘긴다 (12/07)"""
+    """검정 · 예측의 기법 · 귀무가설 · p값 · 주의를 대화 계층에 넘긴다."""
     cell = [{"region": "전국", "period": 2030, "value": 1.0, "text": "예측 1건"}]
     trend = {
         "test": "trend",
@@ -72,11 +70,13 @@ def test_result_carries_test_and_forecast_method(monkeypatch):
 
 
 def test_result_over_limit_says_cut_not_missing(monkeypatch):
-    """칸이 한도(40)를 넘으면 앞 40칸 + '한 번에 40개까지만' 글
-    (12/06: 2005 이후를 '근거에 없다'고 씀)"""
+    """칸이 한도(120)를 넘으면 처음 · 최근 시점 120칸과 한도 안내 글을 넘긴다.
+
+    빠진 칸을 '근거에 없다'고 쓰지 않고, 앞에서부터 잘라 최근 · 추계 값이 빠지지 않게 한다.
+    """
     cells = [
         {"region": "서울특별시", "period": y, "value": 1.0, "text": "1명"}
-        for y in range(1981, 2026)
+        for y in range(1901, 2026)
     ]
     state = {
         "route": {"route": "numeric", "question_full": "q"},
@@ -88,7 +88,55 @@ def test_result_over_limit_says_cut_not_missing(monkeypatch):
     }  # fmt: skip
     monkeypatch.setattr(engine.respond, "_sources", lambda st: [])
     long, short = engine.result(state)["results"]
-    assert len(long["cells"]) == 40 and long["more"] == 5
-    assert "한 번에 40개까지만 가져올 수 있어" in long["cut"]
-    assert "넘기지 않은 5개: 서울특별시 2021 ~ 서울특별시 2025" in long["cut"]
+    assert len(long["cells"]) == 120 and long["more"] == 5
+    assert "한 번에 120개까지만 가져올 수 있어 처음 시점과 최근 시점" in long["cut"]
+    assert "넘기지 않은 5개: 서울특별시 1902 ~ 서울특별시 1906" in long["cut"]
+    years = [c["period"] for c in long["cells"]]
+    assert years[0] == 1901 and years[1] == 1907 and years[-1] == 2025
     assert "cut" not in short and short["more"] == 0
+
+
+def test_cut_keeps_first_and_recent_periods_for_every_region():
+    """시점마다 칸이 여럿(지역 × 연도)이어도 시점 단위로 남긴다: 처음 해 + 최근 해부터."""
+    cells = [
+        {"region": r, "period": y, "value": 1.0}
+        for y in range(1970, 2073)
+        for r in ("서울", "부산")
+    ]
+    kept, rest = engine.split_cells(cells)
+    years = sorted({c["period"] for c in kept})
+    assert len(kept) == 120 and len(rest) == len(cells) - 120
+    assert years[0] == 1970 and years[-1] == 2072 and 2014 in years and 2013 not in years
+    assert all(sum(c["period"] == y for c in kept) == 2 for y in years)
+    assert kept == [c for c in cells if c in kept]
+
+
+def test_cut_one_period_too_big_keeps_front():
+    cells = [
+        {"region": "r", "period": y, "label": str(i), "value": 1.0}
+        for y in (2024, 2025)
+        for i in range(130)
+    ]
+    kept, rest = engine.split_cells(cells)
+    assert len(kept) == 120 and kept == cells[:120]
+
+
+def test_one_period_result_passes_up_to_120(monkeypatch):
+    """시점 하나짜리 결과는 120칸까지 넘긴다 (1세 단위 나이 61칸 등)."""
+    ages = [
+        {"region": "대구광역시", "period": 2025, "label": f"{a}세", "value": 1.0, "text": "1건"}
+        for a in range(15, 145)
+    ]
+    state = {
+        "route": {"route": "numeric", "question_full": "q"},
+        "pick": {"tbl_id": "T"},
+        "plan": {"restated": "q", "steps": []},
+        "facts": {"shown": [{"from": "v1", "label": "혼인", "cells": ages[:61]},
+                            {"from": "v2", "label": "많은", "cells": ages}], "values": {}},
+        "answer": {"status": "answered"},
+    }  # fmt: skip
+    monkeypatch.setattr(engine.respond, "_sources", lambda st: [])
+    some, many = engine.result(state)["results"]
+    assert len(some["cells"]) == 61 and some["more"] == 0 and "cut" not in some
+    assert len(many["cells"]) == 120 and many["more"] == 10
+    assert "한 번에 120개까지만" in many["cut"]

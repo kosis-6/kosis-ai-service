@@ -1,17 +1,7 @@
-"""칸 지정 → DB에서 값 읽기 → Frame (결정 B1 · B2 · B3 · B4 · B7). LLM을 부르지 않는다. 동기 함수.
-
-칸 지정(CellSpec)은 칸 고르기 노드가 만든다: 표 · 항목 · 축마다 칸(code_key) · 축마다 합칠지(sum)
-따로 둘지(each) · 시점 꼴 · 칸 표시(합계/소계/기타).
-- 모든 분류 축에 칸이 있어야 한다 (안 정한 축이 있으면 FetchError — 칸 고르기가 다시 고름)
-- 합칠 축에 상위 칸과 그 아래 칸이 같이 있으면 겹침 → FetchError (B3)
-- 비공개(X) = 값 없음 → 그 칸 못 냄 (B1). 없음(-) = 더할 때 0, 그것만 있으면 '해당 없음' (B2)
-- 시점: period.resolve (없는 시점 하나는 가장 가까운 시점 + changed, B4)
-- 단위: 천 명 → 명처럼 기본 단위로 (B7)
-"""
-
 from __future__ import annotations
 
 import itertools
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import date
 
@@ -24,21 +14,20 @@ GRAIN_SE = {"year": ("A", "F"), "month": ("M",), "quarter": ("Q",)}
 
 
 class FetchError(ValueError):
-    """칸 지정이 잘못됨 — 칸 고르기에 이유를 돌려준다"""
+    """칸 지정이 잘못됨 — 칸 고르기에 이유를 돌려준다."""
 
 
 @dataclass
 class CellSpec:
     table: str
-    item: int  # 항목 code_key
-    axes: dict[int, list[int]]  # 축 번호 → code_key 목록
-    period: dict  # 시점 꼴
+    item: int
+    axes: dict[int, list[int]]
+    period: dict
     kind: str = "count"
-    each: set[int] | None = None  # 칸을 따로 둘 축. None = 지역 축만 따로, 빈 집합 = 모두 더함
-    roles: dict[int, str] = field(default_factory=dict)  # code_key → total|subtotal|other|detail
-    # 표 메타에 단위가 없을 때 칸 고르기 LLM 이 항목 · 칸 이름에서 읽은 단위 (12/07, 코드가 이름을
-    # 잘라 읽지 않음). 메타에 단위가 있으면 메타가 먼저
+    each: set[int] | None = None
+    roles: dict[int, str] = field(default_factory=dict)
     unit: str | None = None
+    items: tuple[int, ...] = ()
 
 
 @dataclass
@@ -49,7 +38,12 @@ class Fetched:
 
 
 def check(spec: CellSpec) -> list[str]:
-    """실행 전에 칸 지정을 본다 (값은 안 읽고, 칸에 값이 있는지만 본다)"""
+    """실행 전에 칸 지정을 본다 (값은 안 읽고, 칸에 값이 있는지만 본다).
+
+    항목이 여럿이면 항목마다 본다.
+    """
+    if len(spec.items) > 1:
+        return list(dict.fromkeys(e for one in _per_item(spec) for e in check(one)))
     ax = {a.dim: a for a in catalog.axes(spec.table)}
     if not ax:
         return [f"표 {spec.table}: 적재되지 않았거나 칸 정보 없음"]
@@ -70,10 +64,8 @@ def check(spec: CellSpec) -> list[str]:
             errors.append(f"축 '{a.name}': 이 축에 없는 칸 {bad}")
             continue
         have = catalog.cells_with_values(spec.table, spec.item, dim)
-        empty = [k for k in chosen if have and k not in have]  # 값을 못 읽었으면(빈 집합) 보지 않음
-        if empty and len(empty) == len(
-            chosen
-        ):  # 고른 칸이 모두 비어 있음 (일부만 비면 빠진 칸으로 알림)
+        empty = [k for k in chosen if have and k not in have]
+        if empty and len(empty) == len(chosen):
             kids = {
                 known[k].name: [c.name for c in a.codes if c.path.startswith(known[k].path + " > ")]
                 for k in empty
@@ -99,13 +91,77 @@ def _each(spec: CellSpec, ax: dict) -> set[int]:
     return {d for d, a in ax.items() if a.is_region}
 
 
-LATEST_FALLBACK_STEPS = 3  # 최신 시점 값이 비었을 때 거슬러 올라갈 시점 수
+ITEM_READERS = 4
+LATEST_FALLBACK_STEPS = 3
+
+
+def _per_item(spec: CellSpec) -> list[CellSpec]:
+    return [replace(spec, item=k, items=()) for k in dict.fromkeys(spec.items)]
 
 
 def fetch(spec: CellSpec, today: date | None = None) -> Fetched:
-    """칸 값을 읽는다. '최신'(latest)을 물었는데 최신 시점 값이 모두 비어 있으면
-    (아직 공표 전 '-' · 비공개 · 줄 없음) 직전 시점으로 내려가 다시 읽고 changed 에 밝힌다 (12/06).
-    사용자가 지정한 시점의 자료가 없으면 그 사실을 알린다.
+    """칸 값을 읽는다. 항목이 여럿이면 항목마다 읽어 칸 이름에 항목 이름을 붙여 합친다."""
+    if len(spec.items) > 1:
+        return _fetch_items(spec, today)
+    return _fetch_latest(spec, today)
+
+
+def _fetch_items(spec: CellSpec, today: date | None) -> Fetched:
+    """항목마다 따로 읽은 값을 한 Frame 으로 합친다.
+
+    값은 고치지 않는다. 칸 이름에 항목 이름을 붙여 순위 · 합 같은 연산이 항목끼리 계산하게 할
+    뿐이다. 단위가 다른 항목은 합치지 않는다.
+    """
+    ax = {a.dim: a for a in catalog.axes(spec.table)}
+    names = {c.key: c.name for c in ax[0].codes} if 0 in ax else {}
+    one = _per_item(spec)
+    with ThreadPoolExecutor(max_workers=min(ITEM_READERS, len(one))) as pool:
+        read = list(pool.map(lambda k: _fetch_latest(k, today), one))
+    parts = [(k.item, got) for k, got in zip(one, read, strict=True)]
+    base = parts[0][1]
+    cells: dict[Key, float | None] = {}
+    missing: list[str] = []
+    source: list[str] = []
+    changed: list[str] = []
+    for item, got in parts:
+        name = names.get(item, str(item))
+        if got.frame.unit != base.frame.unit:
+            missing.append(
+                f"{name}: 단위({got.frame.unit})가 다른 항목({base.frame.unit})과 달라 뺌"
+            )
+            continue
+        for k, v in got.frame.cells.items():
+            cells[Key(k.region, k.period, " · ".join(x for x in (k.label, name) if x))] = v
+        missing += [f"{name}: {m}" for m in got.frame.missing]
+        source += [x for x in got.frame.source if x not in source]
+        if got.resolved.changed:
+            changed.append(f"{name}: {got.resolved.changed}")
+    frame = Frame(
+        cells,
+        kind=base.frame.kind,
+        unit=base.frame.unit,
+        digits=max(g.frame.digits or 0 for _, g in parts),
+        roles=base.frame.roles,
+        missing=missing,
+        source=source,
+    )
+    periods = sorted({k.period for k in cells})
+    resolved = P.Resolved(
+        base.resolved.grain,
+        periods or base.resolved.periods,
+        missing=base.resolved.missing,
+        note=base.resolved.note,
+        changed=" / ".join(dict.fromkeys(changed)) or None,
+    )
+    return Fetched(frame, resolved, base.prd_se)
+
+
+def _fetch_latest(spec: CellSpec, today: date | None = None) -> Fetched:
+    """칸 값을 읽는다.
+
+    '최신'(latest)을 물었는데 최신 시점 값이 모두 비어 있으면(아직 공표 전 '-' · 비공개 · 줄 없음)
+    직전 시점으로 내려가 다시 읽고 changed 에 밝힌다. 월 값이 몇 시점째 비어 있으면 연간 최신 값으로
+    한 번 더 읽고 changed 에 밝힌다. 사용자가 지정한 시점의 자료가 없으면 그 사실을 알린다.
     """
     got = _fetch_once(spec, today)
     if spec.period.get("kind") != "latest" or not got.resolved.periods or _has_value(got):
@@ -120,6 +176,15 @@ def fetch(spec: CellSpec, today: date | None = None) -> Fetched:
             )
             older.resolved.missing = [first]
             return older
+    if got.resolved.grain == "month":
+        annual = _fetch_once(replace(spec, period={"kind": "latest", "grain": "year"}), today)
+        if annual.resolved.grain == "year" and _has_value(annual):
+            year = annual.resolved.periods[0] if annual.resolved.periods else None
+            annual.resolved.changed = (
+                f"최신 달 {first} 값이 없어(해당 없음 · 비공개 · 미공표) 연간 최신 {year}년 값"
+            )
+            annual.resolved.missing = [first]
+            return annual
     return got
 
 
@@ -128,7 +193,7 @@ def _has_value(got: Fetched) -> bool:
 
 
 def _exact(p: int, grain: str) -> dict:
-    """시점 하나를 정확히 가리키는 꼴 (연간 2024 · 월별 202410)"""
+    """시점 하나를 정확히 가리키는 꼴 (연간 2024 · 월별 202410)."""
     if grain == "month":
         return {"kind": "month", "year": p // 100, "month": p % 100}
     return {"kind": "year", "year": p}
@@ -176,7 +241,6 @@ def _fetch_once(spec: CellSpec, today: date | None = None) -> Fetched:
             a["digits"] = max(a["digits"], _decimals(r["value"]))
     cells: dict[Key, float | None] = {}
     missing = [f"{p}: 표에 없는 시점" for p in res.missing if not res.changed]
-    # 더할 칸 수 = 합치는 축마다 고른 칸 수의 곱. 일부만 있으면 그 합은 틀린 값 → 못 냄 (12/05 점검)
     expected = 1
     for dim, keys in spec.axes.items():
         if dim not in each:
@@ -195,7 +259,7 @@ def _fetch_once(spec: CellSpec, today: date | None = None) -> Fetched:
         else:
             cells[k] = a["sum"]
     for k in _expected_keys(spec, each, label, res.periods, ax):
-        if k not in acc:  # 고른 칸인데 그 시점에 줄이 아예 없음 — 조용히 빠지지 않게
+        if k not in acc:
             cells[k] = None
             missing.append(f"{_name(k)}: 표에 값이 없음")
     digits = max((a["digits"] for a in acc.values()), default=0) if factor == 1 else 0
@@ -215,7 +279,10 @@ def _fetch_once(spec: CellSpec, today: date | None = None) -> Fetched:
 
 
 def _labels(spec: CellSpec, ax: dict, names: dict, each: set[int]) -> dict[int, str]:
-    """따로 둘 칸의 이름. 지역은 표준 이름(표마다 다른 이름을 맞춤, 12/05 점검), 겹치면 경로"""
+    """따로 둘 칸의 이름.
+
+    지역은 표준 이름(표마다 다른 이름을 맞춤)으로 쓰고, 이름이 겹치면 경로로 쓴다.
+    """
     std = catalog.region_names(spec.table)
     out: dict[int, str] = {}
     for dim in each:
@@ -252,7 +319,7 @@ def _key(r: dict, each: set[int], label: dict[int, str], ax: dict) -> Key:
 
 
 def _expected_keys(spec: CellSpec, each: set[int], label: dict[int, str], periods, ax) -> list[Key]:
-    """고른 칸 × 시점마다 있어야 할 Key (_key 와 같은 규칙: 첫 지역 축 + 나머지 따로 축의 조합)"""
+    """고른 칸 × 시점마다 있어야 할 Key (_key 와 같은 규칙: 첫 지역 축 + 나머지 따로 축의 조합)."""
     dims = sorted(d for d in each if d in ax and spec.axes.get(d))
     region_dim = next((d for d in dims if ax[d].is_region), None)
     others = [d for d in dims if d != region_dim]

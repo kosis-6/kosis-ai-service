@@ -1,11 +1,26 @@
-"""Provenance from the cells that were actually read and the steps that ran."""
-
 from typing import Any
 
 MAX_INPUT_CELLS = 6
 
 
-def collect(state: dict[str, Any]) -> dict[str, Any]:
+def _cut_step(step: dict[str, Any], max_cells: int) -> dict[str, Any]:
+    """연산 결과 칸(result)도 같은 한도로 — 요청 로그 · 관찰에 칸이 통째로 실리지 않게."""
+    result = step.get("result")
+    if not isinstance(result, list) or len(result) <= max_cells:
+        return step
+    return {
+        **step,
+        "result": result[:max_cells],
+        "cells_total": step.get("cells_total") or len(result),
+    }
+
+
+def collect(state: dict[str, Any], max_cells: int = MAX_INPUT_CELLS) -> dict[str, Any]:
+    """엔진이 실제로 읽은 칸과 수행한 연산의 공용 기록을 만든다.
+
+    답 쓰기 · 검증 · 보고서 · 요청 로그는 기본 한도(값 · 연산 결과마다 앞 몇 칸)로 쓰고, 화면의
+    '이렇게 구했어요'(provenance.build)는 max_cells 를 늘려 쓴다.
+    """
     facts = state.get("facts") or {}
     found = (state.get("cells") or {}).get("found") or {}
     plan = state.get("plan") or {}
@@ -19,17 +34,21 @@ def collect(state: dict[str, Any]) -> dict[str, Any]:
         cell = found.get(vid) or {}
         spec = cell.get("spec")
         rows = value.get("cells") or []
+        items = tuple(getattr(spec, "items", ()) or ()) if spec else ()
+        each = getattr(spec, "each", None) if spec else None
         inputs[vid] = {
             "label": labels.get(vid, vid),
             "table": spec.table if spec else cell.get("table"),
             "item": spec.item if spec else None,
+            **({"items": list(items)} if len(items) > 1 else {}),
+            **({"each": sorted(each)} if each is not None else {}),
             "filters": {str(axis): codes for axis, codes in spec.axes.items()} if spec else {},
             "sources": value.get("source") or [],
             "unit": value.get("unit"),
-            "cells": rows[:MAX_INPUT_CELLS],
-            "omitted": max(0, len(rows) - MAX_INPUT_CELLS),
+            "cells": rows[:max_cells],
+            "omitted": max(0, len(rows) - max_cells),
         }
-    steps = facts.get("steps") or []
+    steps = [_cut_step(s, max_cells) for s in facts.get("steps") or []]
     return {"inputs": inputs, "steps": steps} if inputs or steps else {}
 
 
