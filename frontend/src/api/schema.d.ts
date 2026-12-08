@@ -1242,6 +1242,12 @@ export interface components {
             prompt: string;
             /** Options */
             options?: string[];
+            /**
+             * Multiple
+             * @description 선택지를 여러 개 골라 한 번에 보내는가
+             * @default false
+             */
+            multiple?: boolean;
         };
         /** SearchLogDetail */
         SearchLogDetail: {

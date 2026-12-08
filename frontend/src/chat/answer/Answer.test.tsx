@@ -28,6 +28,28 @@ describe("질문 의미 확인", () => {
     expect(html.match(/disabled=""/g)).toHaveLength(2);
   });
 
+  it("보고서에 담을 답 고르기는 여러 개를 고른 뒤 한 번에 보낸다", () => {
+    const html = render({
+      ...base, status: "report", answer: "어떤 내용을 보고서에 담을까요?",
+      clarification: {
+        kind: "report_choice", prompt: "어떤 내용을 보고서에 담을까요?",
+        options: ["서울 고령인구 비율", "부산 고령인구 비율"], multiple: true,
+      },
+    });
+    expect(html.match(/aria-pressed="false"/g)).toHaveLength(2);
+    expect(html).toContain("여러 개를 함께 고를 수 있어요.");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>담을 내용을 고르세요<\/button>/);
+  });
+
+  it("여러 개 고르기가 아닌 선택지는 누르면 바로 보낸다", () => {
+    const html = render({
+      ...base, status: "report", answer: "담을까요?",
+      clarification: { kind: "report_choice", prompt: "담을까요?", options: ["담기", "그만두기"] },
+    });
+    expect(html).not.toContain("aria-pressed");
+    expect(html).not.toContain("담을 내용을 고르세요");
+  });
+
   it("지역 이름을 묻는 경우 임의의 선택지를 만들지 않는다", () => {
     const html = render({
       ...base, answer: "어느 지역인가요?",

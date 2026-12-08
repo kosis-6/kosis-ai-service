@@ -108,27 +108,99 @@ def _choice_text(value: str) -> str:
     return "".join(re.findall(r"[가-힣A-Za-z0-9]+", value)).casefold()
 
 
+CHOICE_JOINERS = re.compile(r"이랑|하고|그리고|랑|및|과|와")
+
+
+def _option_turns(options: list[str], turns: list[dict], allowed: set[int]) -> dict[str, int]:
+    """선택지마다 그 선택지가 가리키는 이 대화의 답 하나를 찾는다.
+
+    답 이름(label)에서 먼저 찾고, 어느 답 이름에도 없으면 질문에서 찾는다. 답 하나에만 들어맞는
+    선택지만 돌려준다.
+
+    Args:
+        options: 글자만 남긴 선택지 (_choice_text).
+        turns: 이 대화의 답 목록 (session_turns).
+        allowed: 고를 수 있는 답 id. 비면 담을 수 있는 답 전부.
+
+    Returns:
+        선택지에서 답 id로의 대응.
+    """
+    named = [
+        (turn["turn_id"], _choice_text(turn["label"] or ""), _choice_text(turn["question"] or ""))
+        for turn in turns
+        if turn["reportable"] and (not allowed or turn["turn_id"] in allowed)
+    ]
+    found = {}
+    for option in options:
+        if len(option) < 2:
+            continue
+        matches = [tid for tid, label, _ in named if label and option in label]
+        if not matches:
+            matches = [tid for tid, _, question in named if question and option in question]
+        if len(matches) == 1:
+            found[option] = matches[0]
+    return found
+
+
+def _named_options(reply: str, options: list[str]) -> list[str]:
+    """답이 선택지 여러 개를 이어 쓴 말이면 그 선택지들을 준다.
+
+    긴 선택지부터 지워 나가고, 남는 글자가 '랑 · 과 · 그리고' 같은 잇는 말뿐일 때만 고른 것으로
+    본다. '서울 말고 부산'처럼 다른 말이 섞이면 빈 목록이다.
+
+    Args:
+        reply: 글자만 남긴 사용자의 답.
+        options: 글자만 남긴 선택지.
+
+    Returns:
+        고른 선택지 (선택지 순서대로).
+    """
+    rest, named = reply, set()
+    for option in sorted(set(options), key=len, reverse=True):
+        if len(option) >= 2 and option in rest:
+            named.add(option)
+            rest = rest.replace(option, "|")
+    if not named or CHOICE_JOINERS.sub("", rest).replace("|", ""):
+        return []
+    return [option for option in dict.fromkeys(options) if option in named]
+
+
 def _pending_add_action(ctx: tools.Ctx, context: dict) -> dict | None:
     pending = context.get("pending") or {}
     choice = report_agent.SELECT_AND_ADD.match(ctx.question)
     reply = _choice_text(choice["choice"] if choice else ctx.question)
     options = [_choice_text(option) for option in pending.get("options") or []]
-    selected = [option for option in options if option.startswith(reply)]
-    if not ctx.wants_add or len(reply) < 2 or len(selected) != 1:
+    if not ctx.wants_add or len(reply) < 2:
         return None
-    turns = [
-        (turn["turn_id"], _choice_text(turn["label"] or turn["question"] or ""))
-        for turn in context["turns"]
-        if turn["reportable"] and (not ctx.confirmable or turn["turn_id"] in ctx.confirmable)
-    ]
-    choices = {}
-    for option in options:
-        matches = [tid for tid, label in turns if len(option) >= 2 and option in label]
-        if len(matches) == 1:
-            choices[option] = matches[0]
-    if len(set(choices.values())) >= 2 and (tid := choices.get(selected[0])) is not None:
-        return {"action": "add_item", "args": {"turn_ids": [tid]}}
-    return None
+    selected = [option for option in options if option.startswith(reply)]
+    if len(selected) != 1:
+        selected = _named_options(reply, options)
+    choices = _option_turns(options, context["turns"], ctx.confirmable)
+    if not selected or len(set(choices.values())) < 2 or any(o not in choices for o in selected):
+        return None
+    turn_ids = list(dict.fromkeys(choices[option] for option in selected))
+    return {"action": "add_item", "args": {"turn_ids": turn_ids}}
+
+
+def multiple_choice(ctx: tools.Ctx, clar: dict, turns: list[dict]) -> dict:
+    """선택지가 모두 이 대화의 서로 다른 답을 가리키면 여러 개를 함께 고를 수 있게 표시한다.
+
+    '담기 · 그만두기', '광주광역시 · 경기도 광주시'처럼 답을 가리키지 않는 선택지는 하나만 고른다.
+
+    Args:
+        ctx: 이번 요청의 도구 상태.
+        clar: 되묻기 (kind, prompt, options).
+        turns: 이 대화의 답 목록 (session_turns).
+
+    Returns:
+        multiple 을 붙인 되묻기. 해당하지 않으면 받은 그대로.
+    """
+    options = list(dict.fromkeys(_choice_text(o) for o in clar.get("options") or []))
+    allowed = set(ctx.new_candidates) | ctx.confirmable
+    choices = _option_turns(options, turns, allowed)
+    if len(options) >= 2 and len(choices) == len(options) and len(set(choices.values())) >= 2:
+        return {**clar, "multiple": True}
+    return clar
 
 
 def _outside_note(question: str, answer: str) -> str | None:

@@ -872,6 +872,10 @@ button.pill:active { transform: scale(0.97); }
 }
 .option-list .btn:hover:not(:disabled) { border-color: var(--sage); background: var(--accent-soft); }
 .option-list .btn:disabled { opacity: .6; }
+.option-list .btn[aria-pressed="true"] { gap: 6px; border-color: var(--sage); background: var(--accent-soft); color: var(--ink); }
+.option-pick { display: flex; flex-direction: column; gap: 10px; }
+.option-submit { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+.option-submit .btn { height: 32px; padding: 0 14px; border-radius: 8px; font-size: 13px; line-height: 20px; }
 
 /* 새 흐름: 자기 점검 안내 (답을 고쳤을 때) */
 .answer-reflect { margin: 0 0 8px; padding: 10px 14px; border-radius: 12px; background: #fff6d6; border: 1px solid #f0dc8c; color: #5b4a12; font-size: 13px; line-height: 20px; }

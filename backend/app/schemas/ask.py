@@ -193,6 +193,7 @@ class QuestionClarification(BaseModel):
     ]
     prompt: str
     options: list[str] = Field(default_factory=list)
+    multiple: bool = Field(default=False, description="선택지를 여러 개 골라 한 번에 보내는가")
 
 
 class TalkSummary(BaseModel):

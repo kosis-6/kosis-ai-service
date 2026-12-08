@@ -8,7 +8,7 @@ from sqlalchemy import text
 from app.agent import report_agent as ra
 from app.agent import report_router as router
 from app.agent import report_tools as tools
-from app.agent.report import report_tool_context
+from app.agent.report import report_agent_results, report_tool_context
 from app.services.reporting import reports
 
 FIG = {
@@ -1169,6 +1169,44 @@ def test_pending_add_accepts_an_existing_turn_selection(db, monkeypatch):
     assert [item["turn_id"] for item in result["report"]["items"]] == [t1]
     assert result["report"]["status"] == "draft"
     assert seen == []
+
+
+def test_turn_choices_can_be_picked_together(db, monkeypatch):
+    """이 대화의 답을 가리키는 선택지는 여러 개 골라 보낼 수 있고, 고른 답을 모두 담는다."""
+    sid, uid, (t1, t2, _) = db
+    labels = ["2020년 서울특별시 1인가구", "2020년 부산광역시 1인가구"]
+    script(monkeypatch, [act("ask_user", question="어떤 결과를 담을까요?", options=labels)])
+    first = run(ra.run("보고서에 담아줘", sid, {"turn_no": 3}, uid))
+    assert first["clarification"]["multiple"] is True
+    state = {"turn_no": 4, "report_agent": first["report_agent_state"]}
+
+    script(monkeypatch, [act("finish", message="담았어요.")])
+    result = run(ra.run(", ".join(labels), sid, state, uid))
+    steps = result["trace"]["report_agent"]["steps"]
+    assert steps[0]["action"] == "add_item" and steps[0]["args"] == {"turn_ids": [t1, t2]}
+    assert [item["turn_id"] for item in result["report"]["items"]] == [t1, t2]
+
+
+def test_choices_that_are_not_turns_stay_single(db, monkeypatch):
+    sid, uid, _ = db
+    script(monkeypatch, [act("ask_user", question="담을까요?", options=["담기", "그만두기"])])
+    res = run(ra.run("서울 1인 가구 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    assert res["clarification"]["options"] == ["담기", "그만두기"]
+    assert not res["clarification"].get("multiple")
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("서울부산", ["서울", "부산"]),
+        ("부산이랑서울", ["서울", "부산"]),
+        ("서울과부산", ["서울", "부산"]),
+        ("서울말고부산", []),
+        ("대구", []),
+    ],
+)
+def test_named_options_allow_only_joining_words(reply, expected):
+    assert report_agent_results._named_options(reply, ["서울", "부산"]) == expected
 
 
 def test_pending_add_uses_explicit_selection_when_write_is_deferred(db, monkeypatch):

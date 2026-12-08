@@ -334,6 +334,51 @@ function ReportLink({ report, id, onShow }: { report?: Report; id?: number; onSh
   );
 }
 
+type Clarification = NonNullable<AskResponse["clarification"]>;
+
+function Choices({ clarification, busy, onSend }: { clarification: Clarification; busy: boolean; onSend: Send }) {
+  const [picked, setPicked] = useState<string[]>([]);
+  const options = clarification.options ?? [];
+  const send = (text: string) => onSend(text, { clarification_kind: clarification.kind, clarification_value: text });
+
+  if (!clarification.multiple) {
+    return (
+      <div className="option-list" role="group" aria-label="선택지">
+        {options.map((option) => (
+          <button key={option} type="button" className="btn" disabled={busy} onClick={() => send(option)}>
+            {option}
+          </button>
+        ))}
+      </div>
+    );
+  }
+
+  const chosen = options.filter((option) => picked.includes(option));
+  const toggle = (option: string) =>
+    setPicked((prev) => (prev.includes(option) ? prev.filter((p) => p !== option) : [...prev, option]));
+  return (
+    <div className="option-pick">
+      <div className="option-list" role="group" aria-label="선택지 (여러 개 선택)">
+        {options.map((option) => {
+          const on = picked.includes(option);
+          return (
+            <button key={option} type="button" className="btn" aria-pressed={on} disabled={busy} onClick={() => toggle(option)}>
+              {on && <Icon name="check" size={14} />}
+              {option}
+            </button>
+          );
+        })}
+      </div>
+      <div className="option-submit">
+        <span>여러 개를 함께 고를 수 있어요.</span>
+        <button type="button" className="btn primary" disabled={busy || !chosen.length} onClick={() => send(chosen.join(", "))}>
+          {chosen.length ? `선택한 ${chosen.length}개 담기` : "담을 내용을 고르세요"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function Answer(allProps: Props) {
   const { data, busy, onReport, onShowReport, onChartViewChange, onSend, onOthers, onAskAgain } = allProps;
   const follow = data.reflect_id ? <ReflectFollow key={data.reflect_id} id={data.reflect_id} props={allProps} /> : null;
@@ -393,22 +438,7 @@ export function Answer(allProps: Props) {
           </button>
         )}
         {clarification && options.length > 0 && (
-          <div className="option-list" role="group" aria-label="선택지">
-            {options.map((option) => (
-              <button
-                key={option}
-                type="button"
-                className="btn"
-                disabled={busy}
-                onClick={() => onSend(option, {
-                  clarification_kind: clarification.kind,
-                  clarification_value: option,
-                })}
-              >
-                {option}
-              </button>
-            ))}
-          </div>
+          <Choices clarification={clarification} busy={busy} onSend={onSend} />
         )}
         {follow}
       </>

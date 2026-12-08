@@ -244,6 +244,8 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     if end.get("limit") and (keep := _ask_to_keep(ctx)):
         end = {**keep, "limit": end["limit"]}
     answer, clar = report_agent_results._reply(ctx, end, report_agent_results._changed(trace))
+    if clar and clar.get("options"):
+        clar = report_agent_results.multiple_choice(ctx, clar, await tools.session_turns(ctx))
     if end.get("end") in ("ask_user", "finish") and (
         note := report_agent_results._outside_note(question, answer)
     ):
