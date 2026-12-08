@@ -128,7 +128,7 @@ describe("보고서의 새 보기", () => {
 
   it("지도 경계를 불러오지 못하면 지역별 막대로 그린다", () => {
     const svg = chartSvg(mapped);
-    expect(svg).not.toContain("<path ");
+    expect(svg).not.toContain("<path d="); // 지역 모양 없음 (바탕 판은 <path class="chart-panel">)
     expect(svg.match(/<rect /g)).toHaveLength(2);
   });
 
@@ -357,5 +357,57 @@ describe("인사이트 보고서 블록 (사용자가 원한 모양)", () => {
     );
     expect(html).toContain("<h1>옛 주제</h1>");
     expect(html).toContain("A가 늘었습니다.");
+  });
+});
+
+describe("인사이트 보고서 그래프 (12/08)", () => {
+  const chart = (over: Record<string, unknown> = {}) => ({
+    type: "bar", title: "시도별 인구", category: "지역", unit: "명",
+    rows: [{ label: "서울특별시", value: 10 }, { label: "부산광역시", value: 5 }], ...over,
+  }) as never;
+  const insight = (items: Report["items"]): Report => ({
+    id: 1, session_id: "A_1", title: "t", purpose: null, status: "ready", items,
+    content: { kind: "insight", title: "제목", blocks: [], insights: [], data: [] } as never,
+  });
+
+  it("담은 답마다 그래프를 질문과 함께 그리고, 여러 그래프 · 표 보기도 처리한다", () => {
+    const html = bundleBody(insight([
+      { turn_id: 1, snapshot: { question: "시도별 인구는?", chart: chart() } },
+      { turn_id: 2, snapshot: { question: "두 그래프", chart: chart({ title: "첫째" }), charts: [chart({ title: "첫째" }), chart({ title: "둘째" })] } },
+      { turn_id: 3, snapshot: { question: "표로 본 답", chart: chart({ view: "table" }) } },
+    ]), new Date("2026-12-08T00:00:00Z"));
+    expect(html).toContain("<h2>그래프</h2>");
+    expect(html).toContain("시도별 인구는?");
+    expect(html).toContain("첫째");
+    expect(html).toContain("둘째");
+    expect(html).not.toContain("표로 본 답");
+  });
+
+  it("그래프가 없으면 그래프 절을 두지 않는다", () => {
+    expect(bundleBody(insight([{ turn_id: 1, snapshot: { question: "q" } }]), new Date())).not.toContain("<h2>그래프</h2>");
+  });
+
+  it("담은 답의 지도 보기도 경계를 미리 불러오게 한다", () => {
+    const map = chart({ view: "map", map: { level: "시군구", rows: [] } });
+    expect(mapLevels(insight([{ turn_id: 1, snapshot: { question: "q", chart: map } }]))).toEqual(["시군구"]);
+  });
+});
+
+describe("보고서 그래프 바탕 · 격자 (12/08)", () => {
+  it("막대 · 추이 그래프에 화면처럼 바탕 판과 눈금 격자선을 그린다", () => {
+    const bar = chartSvg({ type: "bar", title: "인구", category: "지역", unit: "명", rows: [{ label: "서울", value: 940 }, { label: "부산", value: 330 }] } as never);
+    expect(bar).toContain('class="chart-panel"');
+    expect(bar).toContain('stroke="#e1e9df"');
+    expect(bar).toContain(">500<");
+    expect(bar).not.toContain("style=");
+    const line = chartSvg({ type: "line", title: "추이", category: "연도", unit: "명", rows: [{ label: "2020", value: 10 }, { label: "2024", value: 40 }] } as never);
+    expect(line).toContain('class="chart-panel"');
+    expect(line).toContain(">20<");
+  });
+
+  it("지도에는 바탕 판을 깔지 않는다", () => {
+    const shape = { level: "시도", viewBox: "0 0 10 10", source: "s", regions: [{ code: "11", name: "서울특별시", d: "M0 0L1 1Z" }] } as never;
+    const map = { type: "bar", title: "t", category: "지역", unit: "명", view: "map", map: { level: "시도", rows: [{ label: "서울특별시", value: 1 }] }, rows: [{ label: "서울특별시", value: 1 }] } as never;
+    expect(chartSvg(map, { 시도: shape })).not.toContain("chart-panel");
   });
 });

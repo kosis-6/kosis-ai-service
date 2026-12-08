@@ -1,4 +1,4 @@
-import type { Analysis, Applied, Source } from "../../api/types";
+import type { Analysis, Applied, Chart, Source } from "../../api/types";
 import { safeUrl } from "../answer/format";
 import { svgSrc } from "../answer/Answer";
 import { chartSvg, escape, number, unitFirst, value, type Maps } from "./reportChart";
@@ -71,8 +71,18 @@ function overviewText(lines: ReportLine[] = []): string {
   return paragraphs.length ? `<h2>전체 요약</h2><div class="overview">${paragraphs.join("")}</div>` : "";
 }
 
+/** 답마다 담을 때 저장한 그래프 (통합판 답은 그래프가 여럿일 수 있음) */
+function snapCharts(report: Report): { question: string; charts: Chart[] }[] {
+  return report.items.map((i) => {
+    const snap = i.snapshot ?? {};
+    return { question: snap.question ?? "", charts: snap.charts?.length ? snap.charts : snap.chart ? [snap.chart] : [] };
+  }).filter((x) => x.charts.length);
+}
+
 export function mapLevels(report: Report): ("시도" | "시군구")[] {
-  const charts = [...(report.content?.charts ?? []), ...(report.content?.items ?? []).map((i) => i.chart)];
+  // 인사이트 보고서는 담긴 답의 그래프를 그린다 (insightCharts) — 그 지도도 미리 불러온다
+  const shown = report.content?.kind === "insight" ? snapCharts(report).flatMap((x) => x.charts) : [];
+  const charts = [...(report.content?.charts ?? []), ...(report.content?.items ?? []).map((i) => i.chart), ...shown];
   return [...new Set(charts.flatMap((c) => (c?.view === "map" && c.map ? [c.map.level] : [])))];
 }
 
@@ -109,7 +119,16 @@ function insightAnalysis(items: InsightAnalysis[] | undefined): string {
   }).join("");
 }
 
-function insightBody(report: Report, at: Date): string {
+/** 인사이트 보고서의 '그래프' 절 (12/08 세진: 인사이트 보고서에 그래프가 빠져 있었음).
+ *  답마다 화면에서 보던 그래프 그대로 (담을 때 고른 보기 포함) */
+function insightCharts(report: Report, maps: Maps): string {
+  return snapCharts(report).map(({ question, charts }) => {
+    const drawn = charts.map((c) => chartSvg(c, maps)).join("");
+    return drawn ? `<section class="result">${question ? `<h3>${escape(question)}</h3>` : ""}${drawn}</section>` : "";
+  }).join("");
+}
+
+function insightBody(report: Report, at: Date, maps: Maps = {}): string {
   const c = report.content ?? {};
   const tests = insightAnalysis((c as unknown as { analysis?: InsightAnalysis[] }).analysis);
   // 12/07 전 보고서(blocks 없음)는 인사이트 문장만 차례로
@@ -137,11 +156,12 @@ function insightBody(report: Report, at: Date): string {
   const sources = (c.sources ?? []).map((s) => `<li>${escape(s)}</li>`).join("");
   const notes = [c.notice, ...(c.limits ?? []), ...(c.warnings ?? [])].filter((n): n is string => !!n).map((n) => `<li>${escape(n)}</li>`).join("");
   const when = at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "long", timeStyle: "short" });
-  return `${MASTHEAD}<h1>${escape(c.title || c.topic || report.title)}</h1><p class="meta">${escape(when)} 작성 (한국 시간)</p>${body}${missing}${tests ? `<h2>예측 · 검정 결과</h2>${tests}` : ""}<h2>근거 자료</h2>${data}${sources ? `<ul class="sources">${sources}</ul>` : ""}${notes ? `<h2>유의할 점</h2><ul class="notes">${notes}</ul>` : ""}<footer>대화에서 고른 답의 조회 결과로 작성했습니다. 인사이트의 숫자 근거는 조회 값으로 코드가 계산해 그대로 넣었고, 보고서를 만들며 자료를 다시 조회하거나 의견 · 원인 · 전망을 덧붙이지 않았습니다.</footer>`;
+  const graphs = insightCharts(report, maps);
+  return `${MASTHEAD}<h1>${escape(c.title || c.topic || report.title)}</h1><p class="meta">${escape(when)} 작성 (한국 시간)</p>${body}${graphs ? `<h2>그래프</h2>${graphs}` : ""}${missing}${tests ? `<h2>예측 · 검정 결과</h2>${tests}` : ""}<h2>근거 자료</h2>${data}${sources ? `<ul class="sources">${sources}</ul>` : ""}${notes ? `<h2>유의할 점</h2><ul class="notes">${notes}</ul>` : ""}<footer>대화에서 고른 답의 조회 결과로 작성했습니다. 인사이트의 숫자 근거는 조회 값으로 코드가 계산해 그대로 넣었고, 보고서를 만들며 자료를 다시 조회하거나 의견 · 원인 · 전망을 덧붙이지 않았습니다.</footer>`;
 }
 
 export function bundleBody(report: Report, at: Date, maps: Maps = {}): string {
-  if (report.content?.kind === "insight") return insightBody(report, at);
+  if (report.content?.kind === "insight") return insightBody(report, at, maps);
   const c = report.content ?? {};
   const items = c.items ?? [];
   const snaps = new Map(report.items.map((i) => [i.turn_id, i.snapshot ?? {}]));
