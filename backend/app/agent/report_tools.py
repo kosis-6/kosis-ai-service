@@ -104,6 +104,32 @@ STOP = {
     "그",
 }
 WORD = re.compile(r"[가-힣A-Za-z0-9]{2,}")
+# 조건 없이 '보고서 만들어줘'만 한 말: 이 낱말들과 조사 · 어미뿐이다
+# (12/08 세진: 그러면 지금까지 대화의 답을 모두 담아 만든다).
+# '서울 · 1인 가구 · 짧게 · 다시'처럼 다른 말이 하나라도 있으면 아니다
+_BARE_WORDS = (
+    r"(?:보고서|리포트|레포트|pdf|지금까지|여태까지|여태|이제까지|여기까지|지금|대화|내용|전체|전부"
+    r"|모두|다|한번|좀|위|앞|답|결과|기존|이번|합쳐|합치|모아|묶어|만들|작성|정리|생성|써|쓰|뽑|해|하"
+    r"|파일)"
+)
+BARE_TOKEN = re.compile(
+    rf"(?:{_BARE_WORDS}+(?:들)?(?:으로|로|를|을|은|는|이|가|에서|에|의|도|까지)?"
+    r"(?:어|아|어서|아서|서|고)?)?(?:줘|줘요|주세요|줄래|줄래요|봐|요)?[.!?~]*",
+    re.I,
+)
+
+
+def bare_write(question: str) -> bool:
+    """조건 없이 보고서를 만들어 달라는 말인가
+    ('보고서 만들어줘' · '지금까지 대화로 보고서 써줘')"""
+    tokens = question.replace(",", " ").split()
+    return (
+        report_router.says_report(question)
+        and bool(tokens)
+        and all(BARE_TOKEN.fullmatch(t) for t in tokens)
+    )
+
+
 REFUSE_WHY = {
     "out_of_scope": "제공 범위(KOSIS 인구 통계) 밖이라 보고서에 넣을 수 없어요.",
     "unverified": "검증된 수치로 답한 결과만 보고서에 담을 수 있어요.",
@@ -134,6 +160,7 @@ class Ctx:
         self.ask_where: dict | None = None  # 만든 보고서에 담기 전 물을 것 (turn_ids · 보고서)
         self.written = False  # 이번 요청에서 보고서를 만들었나 (답을 보고서 글로 보인다)
         self.added_now: list[int] = []
+        self.lead_note = ""  # 보고서 글 앞에 덧붙일 코드의 말 (대화 전체로 만들 때 빠진 답)
         # 코드가 LLM 대신 정하거나 흐름을 바꾼 곳 (report_agent._rule). trace 의 code_rules
         self.code_rules: list[dict] = []
         # 담기 전에 부른 write_report 의 제목 · 목적. None 이면 부르지 않았다
@@ -409,6 +436,30 @@ async def _join_talk(ctx: Ctx, turn_id: int) -> None:
             ),
             {"sid": ctx.sid, "no": ctx.turn_no or 0, "tid": turn_id, "uid": ctx.user_id},
         )
+
+
+async def reportable_turns(ctx: Ctx, limit: int = 50) -> list[tuple[int, int]]:
+    """이 대화에서 보고서에 담을 수 있는 답 (turn_id, 차지하는 수치 수), 오래된 것부터.
+    담을 수 있는 조건 · 수치 수는 reports._turn · _add 와 같다"""
+    from app.core.db import engine
+
+    async with engine.begin() as conn:
+        rows = await conn.execute(
+            text(
+                "select id, response from app.chat_turns"
+                " where session_id = :sid and user_id = :uid"
+                " and coalesce(request_type, '') <> 'report'"
+                " order by turn_no desc, id desc limit :limit"
+            ),
+            {"sid": ctx.sid, "uid": ctx.user_id, "limit": limit},
+        )
+        out = []
+        for r in rows.mappings().all():
+            resp = r["response"] or {}
+            figs = figure.figures(resp)
+            if resp.get("reportable") and (figs or resp.get("report_data")):
+                out.append((r["id"], max(1, len(figs))))
+    return out[::-1]
 
 
 async def add_item(ctx: Ctx, turn_ids: list[int] | None = None) -> dict:
