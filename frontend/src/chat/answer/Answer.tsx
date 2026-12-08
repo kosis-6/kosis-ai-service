@@ -354,6 +354,7 @@ function Choices({ clarification, busy, onSend }: { clarification: Clarification
   }
 
   const chosen = options.filter((option) => picked.includes(option));
+  const all = chosen.length === options.length;
   const toggle = (option: string) =>
     setPicked((prev) => (prev.includes(option) ? prev.filter((p) => p !== option) : [...prev, option]));
   return (
@@ -371,6 +372,9 @@ function Choices({ clarification, busy, onSend }: { clarification: Clarification
       </div>
       <div className="option-submit">
         <span>여러 개를 함께 고를 수 있어요.</span>
+        <button type="button" className="text-btn" disabled={busy} onClick={() => setPicked(all ? [] : options)}>
+          {all ? "모두 해제" : "모두 고르기"}
+        </button>
         <button type="button" className="btn primary" disabled={busy || !chosen.length} onClick={() => send(chosen.join(", "))}>
           {chosen.length ? `선택한 ${chosen.length}개 담기` : "담을 내용을 고르세요"}
         </button>

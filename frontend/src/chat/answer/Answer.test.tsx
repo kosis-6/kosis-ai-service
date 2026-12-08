@@ -38,6 +38,7 @@ describe("질문 의미 확인", () => {
     });
     expect(html.match(/aria-pressed="false"/g)).toHaveLength(2);
     expect(html).toContain("여러 개를 함께 고를 수 있어요.");
+    expect(html).toContain("모두 고르기");
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>담을 내용을 고르세요<\/button>/);
   });
 
