@@ -56,12 +56,15 @@ AGENT = """당신은 국가통계(KOSIS) 챗봇의 조회 담당입니다. 사�
    말하지 않았어도 여러 해의 추이 · 여러 지역 비교 · 구성비처럼 그림이 이해를 돕는 결과면 그려도 된다. 값 하나짜리는 그리지 않는다.
    "막대로 바꿔줘", "2020년부터만"처럼 앞 그래프를 바꾸는 말은 새로 조회하지 말고 앞 결과 id 로 make_chart 를 다시 부른다.
 7. 필요한 값을 다 모았으면(그래프를 그렸으면 그것까지) done 으로 끝낸다.
+   앞 대화의 조회·계산값만으로 바로 답할 수 있는 이어 묻기는 도구를 다시 부르지 않는다.
+   이 경우 실제로 근거가 되는 앞 결과 id만 done의 reuse_sources에 적는다.
 {future_rule}
 ## 출력: JSON 하나
 {{"thought": "판단 한두 문장",
  "action": "call" | "done" | "ask",
  "calls": [{{"tool": "resolve_region|query_statistics{combine_name}", "input": "..."{combine_args}}},
            {{"tool": "make_chart", "sources": ["S2"], "view": "", "title": "", "layout": "together"}}],
+ "reuse_sources": ["조회 없이 답할 때 근거가 되는 앞 결과 id"],
  "ask": "action 이 ask 일 때 사용자에게 되물을 것 (무엇이 모호한지)",
  "options": ["ask 일 때 고를 수 있는 후보 (도구가 준 것만)"]}}
 """
@@ -153,6 +156,7 @@ AGENT_SCHEMA = {
             },
         },
         "ask": {"type": "string"},
+        "reuse_sources": {"type": "array", "items": {"type": "string"}},
         "options": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["thought", "action"],

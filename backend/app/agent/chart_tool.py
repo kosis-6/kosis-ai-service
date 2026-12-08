@@ -52,14 +52,21 @@ def _with_siblings(
         return chart
     side = first["from"] in raw
     names = [first["from"]]
+    regions = {c.get("region") for c in first.get("cells") or []}
+    if not regions or None in regions or "" in regions:
+        return chart
     for x in shown:
         if x is first or (x["from"] in raw) != side:
             continue
-        if (x.get("unit") or "") != (first.get("unit") or ""):
+        if (x.get("unit") or "") != (first.get("unit") or "") or x.get("kind") != first.get("kind"):
+            continue
+        siblings = {c.get("region") for c in x.get("cells") or []}
+        if not siblings or None in siblings or "" in siblings or regions & siblings:
             continue
         alone = respond._chart(shown, {"type": "line", "from": x["from"]})  # noqa: SLF001
         if _yearly_line(alone):
             names.append(x["from"])
+            regions |= siblings
     if len(names) < 2:
         return chart
     labels = [next(x.get("label") or x["from"] for x in shown if x["from"] == n) for n in names]
@@ -166,6 +173,7 @@ def make_chart(spec: dict[str, Any], results: dict[str, dict[str, Any]]) -> tupl
     end = end if isinstance(end, int) else None
     problems: list[str] = []
     notes: list[str] = []
+    used_sources: set[str] = set()
     parts: list[tuple[str, dict[str, Any]]] = []
     combined: dict[str, list[tuple[str, dict]]] = {}
     for rid in ids:
@@ -195,6 +203,7 @@ def make_chart(spec: dict[str, Any], results: dict[str, dict[str, Any]]) -> tupl
             problems.append(f"{rid}: {why}")
             continue
         parts.append((stored.get("label") or "", chart))
+        used_sources.add(rid)
     for group in combined.values():
         in_range = [result for _, result in group]
         if len(in_range) > 1:
@@ -207,6 +216,7 @@ def make_chart(spec: dict[str, Any], results: dict[str, dict[str, Any]]) -> tupl
             )
             if chart:
                 parts.append(("", chart))
+                used_sources.update(rid for rid, _ in group)
                 continue
         problems.append(
             f"{', '.join(rid for rid, _ in group)}: 같은 단위로 함께 그릴 계산 결과가 부족함"
@@ -214,7 +224,12 @@ def make_chart(spec: dict[str, Any], results: dict[str, dict[str, Any]]) -> tupl
     if len(combined) > 1 and parts:
         notes.append("단위가 다른 계산 결과는 같은 축에 그리지 않았습니다")
     if not parts:
-        return [], {"charts": [], "notes": [], "problems": problems or ["sources 가 비었습니다"]}
+        return [], {
+            "charts": [],
+            "notes": [],
+            "problems": problems or ["sources 가 비었습니다"],
+            "used_sources": [],
+        }
 
     title = (spec.get("title") or "").strip()
     built: list[dict[str, Any]] = []
@@ -265,5 +280,6 @@ def make_chart(spec: dict[str, Any], results: dict[str, dict[str, Any]]) -> tupl
         ],
         "notes": notes,
         "problems": problems,
+        "used_sources": list(dict.fromkeys(rid for rid in ids if rid in used_sources)),
     }
     return shown, observation

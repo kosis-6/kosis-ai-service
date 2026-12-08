@@ -439,7 +439,7 @@ async def _lookup(
             return None, observations, engine_states, steps
         steps.append(
             {"step": step, "model": model}
-            | {k: decision.get(k) for k in ("thought", "action", "calls", "ask")}
+            | {k: decision.get(k) for k in ("thought", "action", "calls", "ask", "reuse_sources")}
         )
         messages.append({"role": "assistant", "content": json.dumps(decision, ensure_ascii=False)})
         if decision.get("action") != "call":
@@ -608,7 +608,7 @@ async def _answer(
             if o.get("tool") == "query_statistics"
         ]
         evidence["observations"] = observations
-        reused = _reused(observations, state)
+        reused = _reused(observations, state, _history_sources(route, done, observations))
         if reused:
             evidence["earlier"] = reused
         if done and done.get("action") == "ask":
@@ -709,7 +709,10 @@ async def _answer(
         else "chart"
         if state["drawn"] and not lookups
         else _status(
-            route.route, lookups, observations, _from_history(route, done, checks, answer)
+            route.route,
+            lookups,
+            observations,
+            from_history=not observations and _from_history(checks, reused),
         ),
         "answer": answer,
         "full_answer": True,
@@ -757,7 +760,8 @@ async def _write_checked(
     if facts:
         checks = result_evidence.validate_draft(answer, facts)
         if not checks:
-            return result_evidence.render_draft(answer, facts), writer_model, []
+            refs = result_evidence.REFERENCE.findall(answer)
+            return result_evidence.render_draft(answer, facts), writer_model, [{"refs": refs}]
         revised, writer_model = await _write(user + "\n\n## 다시 작성할 이유\n" + "\n".join(checks))
         revised_errors = result_evidence.validate_draft(revised, facts)
         if revised_errors:
@@ -766,7 +770,12 @@ async def _write_checked(
                 writer_model,
                 [{"evidence": checks}, {"evidence": revised_errors, "fallback": True}],
             )
-        return result_evidence.render_draft(revised, facts), writer_model, [{"evidence": checks}]
+        refs = result_evidence.REFERENCE.findall(revised)
+        return (
+            result_evidence.render_draft(revised, facts),
+            writer_model,
+            [{"evidence": checks}, {"refs": refs}],
+        )
     bad = unsupported_numbers(answer, user)
     checks: list[dict[str, Any]] = []
     if bad:  # 숫자 대조: 이유를 붙여 한 번만 다시, 그래도면 엔진 결과로 만든 정형 문장
@@ -828,18 +837,17 @@ def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> 
     return out
 
 
-def _reused(observations: list[dict[str, Any]], state: dict[str, Any]) -> list[dict[str, Any]]:
-    """이번 턴에 차트(make_chart sources) · 계산(combine 입력 ref 'S6#3')으로 다시 쓴 앞 턴 결과의
-    관찰 (12/07 세진: '출생아 수랑 혼인 건수도 같이'에서 출생아 수는 앞 턴 결과로 그렸는데,
-    답 쓰기 근거에 그 값이 없어 보이지 못하고 출처에서도 앞 턴 표가 빠짐).
-    이번 턴에 낸 결과는 빼고, 이 대화에 남아 있는 결과만"""
+def _reused(
+    observations: list[dict[str, Any]], state: dict[str, Any], selected: list[str] | None = None
+) -> list[dict[str, Any]]:
+    """이어 묻기 답변, 차트, 계산에 쓰인 이 대화의 앞 턴 결과만 가져온다."""
     now = {o.get("id") for o in observations}
-    ids: list[str] = []
+    ids = list(selected or [])
     for o in observations:
         if o.get("error"):
             continue
         if o.get("tool") == "make_chart":
-            ids += [i for i in o.get("sources") or [] if isinstance(i, str)]
+            ids.extend(o.get("used_sources") or [])
         elif o.get("tool") == "combine":
             inputs = (o.get("calculation") or {}).get("inputs") or {}
             ids += [ref.split("#")[0] for ref in inputs]
@@ -851,21 +859,20 @@ def _reused(observations: list[dict[str, Any]], state: dict[str, Any]) -> list[d
     ]
 
 
-def _from_history(
-    route: router.Route, done: dict[str, Any] | None, checks: list[dict[str, Any]], answer: str
-) -> bool:
-    """이어 묻기에서 조회 · 계산 없이 앞 대화에 나온 값으로 답했는지 (12/07 세진: '둘 중 감소율이 더
-    큰 곳은?'이 답은 맞는데 failed). 조회 담당이 되묻지 않고 끝냈고, 답 쓰기의 숫자 대조를
-    통과했고(정형 문장으로 바꾸지 않음), 답에 값 숫자가 있을 때만 — 숫자는 앞 대화에 있던 것만
-    통과하므로, 값을 못 냈다는 말뿐인 답은 실패로 남는다"""
-    if route.relation not in ("followup", "clarify_reply"):
-        return False
+def _history_sources(route: router.Route, done: dict | None, observations: list[dict]) -> list[str]:
+    """조회 담당이 이어 묻기의 근거로 선택한 앞 조회 id를 읽는다."""
+    if observations or route.relation not in ("followup", "clarify_reply"):
+        return []
     if not done or done.get("action") != "done":
-        return False
-    if any(c.get("fallback") for c in checks):
-        return False
-    # 값 숫자만 센다 — 연도 · 나이 · 개수(숫자 대조와 같은 FREE_AFTER)는 값이 아니다
-    return any(not FREE_AFTER.match(answer[m.end() :]) for m in NUMBER.finditer(answer))
+        return []
+    ids = done.get("reuse_sources")
+    return [ref for ref in ids if isinstance(ref, str)] if isinstance(ids, list) else []
+
+
+def _from_history(checks: list[dict[str, Any]], reused: list[dict[str, Any]]) -> bool:
+    """검증을 통과한 답변의 참조가 앞 조회의 실제 결과와 연결될 때 성공으로 기록한다."""
+    refs = result_evidence.statements(reused)
+    return any(ref in refs for check in checks for ref in check.get("refs") or [])
 
 
 def _status(
