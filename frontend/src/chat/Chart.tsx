@@ -34,6 +34,7 @@ import {
   fitsLabel,
   formatValue,
   labelWidth,
+  mapBounds,
   mapName,
   mapScale,
   maxAbs,
@@ -774,19 +775,6 @@ function ScatterView({ chart }: { chart: Chart }) {
 }
 
 /** 지도의 경로에서 꼭짓점 범위를 읽는다 (한 시도 안 시군구만 있으면 그 시도로 확대) */
-function bounds(paths: string[]): [number, number, number, number] {
-  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
-  for (const d of paths) {
-    const nums = d.match(/-?\d+(?:\.\d+)?/g) ?? [];
-    for (let i = 0; i + 1 < nums.length; i += 2) {
-      const x = Number(nums[i]);
-      const y = Number(nums[i + 1]);
-      [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
-    }
-  }
-  return [x0, y0, x1, y1];
-}
-
 type MapHover = { name: string; value: number | null | undefined; x: number; y: number };
 
 function MapView({ chart }: { chart: Chart }) {
@@ -819,7 +807,7 @@ function MapView({ chart }: { chart: Chart }) {
       : shape.regions;
   let viewBox = shape.viewBox;
   if (regions.length !== shape.regions.length) {
-    const [x0, y0, x1, y1] = bounds(regions.map((r) => r.d));
+    const [x0, y0, x1, y1] = mapBounds(regions.map((r) => r.d));
     const pad = Math.max(x1 - x0, y1 - y0) * 0.04;
     viewBox = `${x0 - pad} ${y0 - pad} ${x1 - x0 + 2 * pad} ${y1 - y0 + 2 * pad}`;
   }

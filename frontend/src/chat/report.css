@@ -158,6 +158,12 @@ tbody tr:last-child td { border-bottom-color: var(--ink); }
 figure { margin: 8px 0 16px; break-inside: avoid; }
 figure h3 { margin-bottom: 2px; font-size: 14px; }
 figure > p { margin-bottom: 8px; color: var(--muted); font-size: 13px; }
+/* 지도 보기 그래프 (12/08): 범례 · 출처 */
+.map-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 4px; padding: 0; list-style: none; font-size: 12px; }
+.map-legend li { display: flex; align-items: center; gap: 6px; }
+.map-svg { display: block; width: 100%; max-width: 520px; height: auto; margin: 0 auto; }
+.map-key { width: 12px; height: 12px; flex: none; }
+figure > p.map-source { font-size: 11px; }
 svg { display: block; width: 100%; height: auto; }
 svg text:not([fill]) { fill: var(--muted); }
 svg text { font-family: var(--font); }

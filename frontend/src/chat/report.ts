@@ -1,6 +1,7 @@
 import type { Analysis, Applied, Chart, Source } from "../api/types";
 import { svgSrc } from "./Answer";
-import { DOWN, LINE_COLORS, UP, changeRows, changeUnit, chartViews, pairRows, shortRegion } from "./chartFormat";
+import { DOWN, LINE_COLORS, NO_DATA, UP, changeRows, changeUnit, chartViews, mapBounds, mapName, mapScale, pairRows, shortRegion } from "./chartFormat";
+import type { MapShape } from "./maps";
 import { safeUrl } from "./format";
 import type { Figure, InsightAnalysis, InsightBlock, Report, ReportLine, ReportResult } from "./reports";
 import reportCssUrl from "./report.css?url&no-inline";
@@ -127,8 +128,49 @@ const refValues = (chart: Chart) => (chart.refs ?? []).map((r) => r.value).filte
 const refNote = (chart: Chart) => chart.refs?.length
   ? `<p>${escape(`기준선: ${chart.refs.map((r) => `${r.label} ${unitFirst(chart.unit) ? `${chart.unit} ${value(r.value)}` : `${value(r.value)}${chart.unit}`}`).join(" · ")}`)}</p>` : "";
 
-export function chartSvg(chart: Chart): string {
+/** 보고서가 미리 불러 둔 지도 경계 (지도 보기 차트가 있을 때만) */
+export type ReportMaps = Partial<Record<MapShape["level"], MapShape>>;
+
+/** 보고서에서 지도 보기로 그릴 차트의 지도 단계 (미리보기가 이 경계만 불러 둔다) */
+export function mapLevels(report: Report): MapShape["level"][] {
+  const charts: Chart[] = [
+    ...report.items.flatMap((i) => i.snapshot?.charts?.length ? i.snapshot.charts : i.snapshot?.chart ? [i.snapshot.chart] : []),
+    ...(report.content?.items ?? []).flatMap((it) => it.chart ? [it.chart] : []),
+  ];
+  return [...new Set(charts.flatMap((c) => c.view === "map" && c.map ? [c.map.level] : []))];
+}
+
+/** 지도 보기: 화면 지도(Chart.tsx MapView)와 같은 색 단계 · 범례를 정적 SVG 로 (12/08) */
+function mapSvg(chart: Chart, shape: MapShape): string {
+  const map = chart.map!;
+  const values = new Map(map.rows.map((r) => [mapName(r.label), r.value]));
+  const known = map.rows.map((r) => r.value).filter(number);
+  if (!known.length) return "";
+  const scale = mapScale(known, chart.unit);
+  // 시군구가 모두 한 시도 안이면 그 시도만 그린다 (화면과 같게)
+  const sido = new Set([...values.keys()].map((n) => n.split(" ")[0]));
+  const regions = shape.level === "시군구" && sido.size === 1
+    ? shape.regions.filter((r) => r.name.split(" ")[0] === [...sido][0]) : shape.regions;
+  let viewBox = shape.viewBox;
+  if (regions.length !== shape.regions.length) {
+    const [x0, y0, x1, y1] = mapBounds(regions.map((r) => r.d));
+    const pad = Math.max(x1 - x0, y1 - y0) * 0.04;
+    viewBox = `${x0 - pad} ${y0 - pad} ${x1 - x0 + 2 * pad} ${y1 - y0 + 2 * pad}`;
+  }
+  const stroke = regions.length === shape.regions.length ? 0.6 : 0.6 * (Number(viewBox.split(" ")[2]) / 568);
+  const paths = regions.map((r) => {
+    const v = values.get(r.name);
+    return `<path d="${escape(r.d)}" fill="${scale.color(v)}" fill-rule="evenodd" stroke="#ffffff" stroke-width="${stroke}"><title>${escape(`${r.name}: ${v == null ? "자료 없음" : withUnit(v, chart.unit ?? "")}`)}</title></path>`;
+  }).join("");
+  const missing = regions.some((r) => !values.has(r.name));
+  const legend = [...scale.legend, ...(missing ? [{ color: NO_DATA, label: "자료 없음" }] : [])]
+    .map((l) => `<li><svg class="map-key" viewBox="0 0 12 12" aria-hidden="true"><rect width="12" height="12" rx="3" fill="${l.color}"/></svg>${escape(l.label)}</li>`).join("");
+  return `<figure class="report-map"><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" role="img" aria-label="${escape(chart.title)} 지도" class="map-svg">${paths}</svg><ul class="map-legend">${legend}</ul><p class="map-source">${escape(shape.source)}</p></figure>`;
+}
+
+export function chartSvg(chart: Chart, maps: ReportMaps = {}): string {
   const rows = chart.rows;
+  if (chart.view === "map" && chart.map && maps[chart.map.level]) return mapSvg(chart, maps[chart.map.level]!);
   if (!rows.length || chart.view === "table") return "";
   if (chart.type === "scatter") return scatterSvg(chart);
   if (chart.type === "group" || chart.type === "pyramid") return pairSvg(chart);
@@ -296,8 +338,20 @@ function insightAnalysis(items: InsightAnalysis[] | undefined): string {
   }).join("");
 }
 
-function insightBody(report: Report, at: Date): string {
+/** 담은 답마다 화면에 낸 그래프 (12/08: 인사이트 보고서에 그래프가 빠져 있었다).
+ *  답 하나에 그래프가 여럿이면(charts) 모두, 아니면 chart 하나. 표 보기로 고른 것은 그리지 않는다 */
+function insightCharts(report: Report, maps: ReportMaps): string {
+  return report.items.map((item) => {
+    const snap = item.snapshot ?? {};
+    const list = snap.charts?.length ? snap.charts : snap.chart ? [snap.chart] : [];
+    const figs = list.map((ch) => chartSvg(ch, maps)).join("");
+    return figs ? `<section class="result">${snap.question ? `<h3>${escape(snap.question)}</h3>` : ""}${figs}</section>` : "";
+  }).join("");
+}
+
+function insightBody(report: Report, at: Date, maps: ReportMaps = {}): string {
   const c = report.content ?? {};
+  const charts = insightCharts(report, maps);
   const tests = insightAnalysis((c as unknown as { analysis?: InsightAnalysis[] }).analysis);
   // 12/07 전 보고서(blocks 없음)는 인사이트 문장만 차례로
   const blocks: InsightBlock[] = c.blocks ?? (c.insights ?? []).map((x, i) => ({ type: "insight", n: i + 1, id: x.id, statement: x.statement }));
@@ -324,11 +378,11 @@ function insightBody(report: Report, at: Date): string {
   const sources = (c.sources ?? []).map((s) => `<li>${escape(s)}</li>`).join("");
   const notes = [c.notice, ...(c.limits ?? []), ...(c.warnings ?? [])].filter((n): n is string => !!n).map((n) => `<li>${escape(n)}</li>`).join("");
   const when = at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "long", timeStyle: "short" });
-  return `${MASTHEAD}<h1>${escape(c.title || c.topic || report.title)}</h1><p class="meta">${escape(when)} 작성 (한국 시간)</p>${body}${missing}${tests ? `<h2>예측 · 검정 결과</h2>${tests}` : ""}<h2>근거 자료</h2>${data}${sources ? `<ul class="sources">${sources}</ul>` : ""}${notes ? `<h2>유의할 점</h2><ul class="notes">${notes}</ul>` : ""}<footer>대화에서 고른 답의 조회 결과로 작성했습니다. 인사이트의 숫자 근거는 조회 값으로 코드가 계산해 그대로 넣었고, 보고서를 만들며 자료를 다시 조회하거나 의견 · 원인 · 전망을 덧붙이지 않았습니다.</footer>`;
+  return `${MASTHEAD}<h1>${escape(c.title || c.topic || report.title)}</h1><p class="meta">${escape(when)} 작성 (한국 시간)</p>${body}${charts ? `<h2>그래프</h2>${charts}` : ""}${missing}${tests ? `<h2>예측 · 검정 결과</h2>${tests}` : ""}<h2>근거 자료</h2>${data}${sources ? `<ul class="sources">${sources}</ul>` : ""}${notes ? `<h2>유의할 점</h2><ul class="notes">${notes}</ul>` : ""}<footer>대화에서 고른 답의 조회 결과로 작성했습니다. 인사이트의 숫자 근거는 조회 값으로 코드가 계산해 그대로 넣었고, 보고서를 만들며 자료를 다시 조회하거나 의견 · 원인 · 전망을 덧붙이지 않았습니다.</footer>`;
 }
 
-export function bundleBody(report: Report, at: Date): string {
-  if (report.content?.kind === "insight") return insightBody(report, at);
+export function bundleBody(report: Report, at: Date, maps: ReportMaps = {}): string {
+  if (report.content?.kind === "insight") return insightBody(report, at, maps);
   const c = report.content ?? {};
   const items = c.items ?? [];
   const snaps = new Map(report.items.map((i) => [i.turn_id, i.snapshot ?? {}]));
@@ -351,7 +405,7 @@ export function bundleBody(report: Report, at: Date): string {
       const caption = group.length > 1 ? `<h4>${escape(fig?.label || g.label || "")}</h4>` : "";
       return caption + figureTable(fig, g.value_text);
     }).join("");
-    return `<section class="result"><h3>${escape(it.question || it.label || "")}</h3>${conditionList(snaps.get(it.turn_id)?.applied ?? [])}${tables}${it.chart ? chartSvg(it.chart) : ""}${analysisBlock(snaps.get(it.turn_id)?.analysis)}${it.sources?.length ? `<ul class="sources">${sourceList(it.sources)}</ul>` : ""}</section>`;
+    return `<section class="result"><h3>${escape(it.question || it.label || "")}</h3>${conditionList(snaps.get(it.turn_id)?.applied ?? [])}${tables}${it.chart ? chartSvg(it.chart, maps) : ""}${analysisBlock(snaps.get(it.turn_id)?.analysis)}${it.sources?.length ? `<ul class="sources">${sourceList(it.sources)}</ul>` : ""}</section>`;
   }).join("");
   const notes = [...(c.limits ?? []), ...(c.warnings ?? [])].map((n) => `<li>${escape(n)}</li>`).join("");
   const when = at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "long", timeStyle: "short" });
@@ -369,7 +423,7 @@ export function pdfName(report: Report, at = new Date()): string {
 /** 앱 안 미리보기(iframe srcdoc)이자 인쇄 · PDF로 저장하는 문서.
  *  페이지 보안 정책(CSP)이 문서 안 스타일 · 스크립트를 막아 스타일은 파일로 불러오고, 스크립트는 두지 않는다.
  *  출처 링크는 미리보기 안이 아니라 새 탭에서 연다 */
-export function reportDocument(report: Report, at = new Date(), cssUrl: string = reportCssUrl): string {
+export function reportDocument(report: Report, at = new Date(), cssUrl: string = reportCssUrl, maps: ReportMaps = {}): string {
   const head = `<base target="_blank"><link rel="stylesheet" href="${escape(FONTS)}"><link rel="stylesheet" href="${escape(cssUrl)}">`;
-  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(pdfName(report, at))}</title>${head}</head><body>${bundleBody(report, at)}</body></html>`;
+  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(pdfName(report, at))}</title>${head}</head><body>${bundleBody(report, at, maps)}</body></html>`;
 }

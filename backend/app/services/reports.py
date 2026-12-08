@@ -24,6 +24,7 @@ SNAPSHOT_KEYS = (
     "figures",
     "sources",
     "chart",
+    "charts",  # 그래프가 여럿인 통합판 답 (12/08: 첫 그래프만 담기던 것)
     "summary",
     "notice",
     "applied",
@@ -76,7 +77,17 @@ def snapshot_of(turn: dict) -> dict[str, Any]:
     snap = {k: response[k] for k in SNAPSHOT_KEYS if response.get(k) is not None}
     snap["question"] = turn.get("question")
     snap["turn_created_at"] = str(turn.get("created_at") or "")
+    _same_first(snap)
     return snap
+
+
+def _same_first(snap: dict[str, Any]) -> None:
+    """그래프가 여럿인 답: 화면에서 고른 보기는 chart(= 첫 그래프)에만 남는다 → charts[0] 에도"""
+    chart, many = snap.get("chart"), snap.get("charts")
+    if isinstance(chart, dict) and isinstance(many, list) and many:
+        first = many[0]
+        if isinstance(first, dict) and first.get("title") == chart.get("title"):
+            snap["charts"] = [chart, *many[1:]]
 
 
 async def _report(conn, user_id: int, report_id: int, lock: bool = False) -> dict | None:
@@ -161,6 +172,7 @@ async def _add(
     snapshot = snapshot_of(turn)
     if chart_view and (chart := snapshot.get("chart")) and charts.view_fits(chart, chart_view):
         snapshot["chart"] = {**chart, "view": chart_view}
+        _same_first(snapshot)
     await conn.execute(
         text(
             "insert into app.report_items (report_id, turn_id, sort_order, snapshot)"

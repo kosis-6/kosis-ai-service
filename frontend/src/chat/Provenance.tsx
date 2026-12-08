@@ -7,6 +7,7 @@ import { safeUrl } from "./format";
  *  왼쪽: 값을 읽은 표 전부 (번호 · 이름 · 기관 · KOSIS). 오른쪽: 읽은 값 → 계산 → 결과.
  *  모두 서버 코드가 남긴 기록 그대로이고, 계획 LLM이 정한 목표 이름만 'LLM'으로 따로 표시한다.
  *  처음에는 높이를 고정해 넘치는 아래는 흐리게 자르고, 자세히 보기로 전부 펼친다.
+ *  (12/08 세진: 펼쳤을 때 아래 조회별 상세(S1 · 조회 …)와 'LLM 목표' 표시는 뺐다 — 위 요약과 같은 내용)
  *  계산은 단계마다 한 줄 식으로 써서 단계가 많거나 길어도 줄이 자연스럽게 넘어간다. */
 export function SourceRibbon({
   items,
@@ -34,8 +35,6 @@ export function SourceRibbon({
   const combines = usedItems.filter((p) => p.kind === "combine");
   const tables = tablesOf(values.map(({ v }) => v), extra, onlyIfEmpty);
   const tableNo = new Map(tables.map((t, i) => [t.id, i + 1]));
-  const last = steps[steps.length - 1];
-  const goal = last?.s.goal ?? (steps.length === 0 && values.length === 1 ? values[0].v.goal : undefined);
   const notes = [
     ...changedNotes(numbered),
     ...values.flatMap(({ v, mark }) => ((v.dropped?.length ?? 0) > 0 ? [`${mark} 계산에서 뺀 칸: ${v.dropped!.join(" · ")}`] : [])),
@@ -71,12 +70,6 @@ export function SourceRibbon({
         <section className="ribbon-calc">
           <div className="ribbon-head">
             <span className="ribbon-title">이렇게 구했어요</span>
-            {goal && (
-              <span className="ribbon-goal">
-                <span className="ribbon-llm">LLM 목표</span>
-                {goal}
-              </span>
-            )}
           </div>
           <ul className="ribbon-values">
             {values.map(({ v, mark }) => (
@@ -107,13 +100,6 @@ export function SourceRibbon({
           )}
         </section>
       </div>
-      {open && (
-        <div className="ribbon-detail">
-          {numbered.map((p) => (
-            <LookupDetail key={p.item.id} p={p} />
-          ))}
-        </div>
-      )}
       {unused.length > 0 && (
         <div className="ribbon-unused">
           <button type="button" className="cell-more" aria-expanded={showUnused} onClick={() => setShowUnused((x) => !x)}>

@@ -249,6 +249,20 @@ const RENAMED: [RegExp, string][] = [
   [/^경상북도 군위군$/, "대구광역시 군위군"],
 ];
 
+/** 지도 경로들(SVG d)이 차지하는 범위 [x0, y0, x1, y1] — 한 시도만 그릴 때 그 시도에 맞춰 확대 */
+export function mapBounds(paths: string[]): [number, number, number, number] {
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const d of paths) {
+    const nums = d.match(/-?\d+(?:\.\d+)?/g) ?? [];
+    for (let i = 0; i + 1 < nums.length; i += 2) {
+      const x = Number(nums[i]);
+      const y = Number(nums[i + 1]);
+      [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
+    }
+  }
+  return [x0, y0, x1, y1];
+}
+
 export function mapName(label: string): string {
   return RENAMED.reduce((name, [from, to]) => name.replace(from, to), label);
 }

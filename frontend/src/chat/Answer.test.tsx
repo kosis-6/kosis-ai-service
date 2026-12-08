@@ -247,7 +247,7 @@ describe("출처 + 이렇게 구했어요 한 카드 (통합판 provenance)", ()
     expect(html).toContain("찾지 못함");
     expect(html).toContain("① ÷ ② × 100");
     expect(html).toContain("27.29%");
-    expect(html).toContain("고령인구 비율");
+    expect(html).not.toContain("LLM 목표"); // 12/08 세진: LLM 목표 표시는 뺐다
     expect(html).toContain("② 최신 달 202611 값이 없어 연간 최신 2025년 값");
     expect(html).toContain("자세히 보기");
     expect(html).not.toContain("함께 쓴 통계표");

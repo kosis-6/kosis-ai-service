@@ -645,3 +645,17 @@ def test_unreportable_answer_tells_why(db):
         run(r.add_item(db.a, rep["id"], db.t["half"]))
     assert e.value.code == "not_reportable"
     assert e.value.message.startswith("함께 물은 지표 중 답하지 못한 것이 있어")
+
+
+def test_snapshot_keeps_every_chart_with_the_chosen_view():
+    """통합판 답은 그래프가 여럿일 수 있다(charts): 모두 담고,
+    화면에서 고른 보기는 첫 그래프에도 (12/08)"""
+    first = {"type": "bar", "title": "A", "rows": [], "view": "map"}
+    second = {"type": "line", "title": "B", "rows": []}
+    turn = {
+        "question": "q",
+        "response": {"chart": first, "charts": [{**first, "view": None}, second]},
+    }
+    snap = r.snapshot_of(turn)
+    assert snap["charts"] == [first, second]
+    assert snap["chart"] == first

@@ -277,3 +277,45 @@ describe("인사이트 보고서 블록 (사용자가 원한 모양)", () => {
     expect(html).toContain("A가 늘었습니다.");
   });
 });
+
+describe("인사이트 보고서 그래프 (12/08)", () => {
+  const chart = (over: Record<string, unknown> = {}) => ({
+    type: "bar", title: "시도별 인구", category: "지역", unit: "명",
+    rows: [{ label: "서울특별시", value: 10 }, { label: "부산광역시", value: 5 }], ...over,
+  }) as never;
+  const insight = (items: Report["items"]): Report => ({
+    id: 1, session_id: "A_1", title: "t", purpose: null, status: "ready", items,
+    content: { kind: "insight", title: "제목", blocks: [], insights: [], data: [] } as never,
+  });
+
+  it("담은 답마다 그래프를 질문과 함께 그리고, 여러 그래프 · 표 보기도 처리한다", () => {
+    const html = bundleBody(insight([
+      { turn_id: 1, snapshot: { question: "시도별 인구는?", chart: chart() } },
+      { turn_id: 2, snapshot: { question: "두 그래프", chart: chart({ title: "첫째" }), charts: [chart({ title: "첫째" }), chart({ title: "둘째" })] } },
+      { turn_id: 3, snapshot: { question: "표로 본 답", chart: chart({ view: "table" }) } },
+    ]), new Date("2026-12-08T00:00:00Z"));
+    expect(html).toContain("<h2>그래프</h2>");
+    expect(html).toContain("시도별 인구는?");
+    expect(html).toContain("첫째");
+    expect(html).toContain("둘째");
+    expect(html).not.toContain("표로 본 답");
+  });
+
+  it("그래프가 없으면 그래프 절을 두지 않는다", () => {
+    expect(bundleBody(insight([{ turn_id: 1, snapshot: { question: "q" } }]), new Date())).not.toContain("<h2>그래프</h2>");
+  });
+
+  it("지도 보기는 불러 둔 경계로 지도를 그리고, 없으면 막대로 대신한다", () => {
+    const shape = { level: "시도", viewBox: "0 0 10 10", source: "출처 SGIS", regions: [
+      { code: "11", name: "서울특별시", d: "M0 0L1 1Z" }, { code: "21", name: "부산광역시", d: "M2 2L3 3Z" }, { code: "29", name: "광주광역시", d: "M4 4L5 5Z" },
+    ] } as never;
+    const map = chart({ view: "map", map: { level: "시도", rows: [{ label: "서울특별시", value: 10 }, { label: "부산광역시", value: 5 }] } });
+    const drawn = chartSvg(map, { 시도: shape });
+    expect(drawn).toContain('class="report-map"');
+    expect(drawn.match(/<path /g)?.length).toBe(3);
+    expect(drawn).toContain("자료 없음"); // 광주는 값이 없어 범례에 '자료 없음'
+    expect(drawn).toContain("출처 SGIS");
+    expect(drawn).not.toContain("style=");
+    expect(chartSvg(map)).toContain("지도 대신 지역별 막대");
+  });
+});

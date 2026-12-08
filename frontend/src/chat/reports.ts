@@ -79,7 +79,15 @@ export type Figure = {
   operands?: { label: string; value: number | null; unit: string }[];
 };
 // 담을 때 복사한 답 화면 내용 중 보고서가 쓰는 것
-export type ReportSnapshot = { applied?: Applied[]; figure?: Figure | null; figures?: Figure[] | null; analysis?: Analysis[] | null };
+export type ReportSnapshot = {
+  applied?: Applied[];
+  figure?: Figure | null;
+  figures?: Figure[] | null;
+  analysis?: Analysis[] | null;
+  question?: string | null;
+  chart?: Chart | null; // 답 화면의 그래프 (담을 때 고른 보기 view 포함)
+  charts?: Chart[] | null; // 그래프가 여럿인 통합판 답
+};
 export type Report = {
   id: number;
   session_id: string | null;

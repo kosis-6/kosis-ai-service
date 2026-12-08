@@ -1,7 +1,8 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AskResponse } from "../api/types";
 import { Icon } from "../components/Icon";
-import { pdfName, reportDocument } from "./report";
+import { loadMap } from "./maps";
+import { mapLevels, pdfName, reportDocument, type ReportMaps } from "./report";
 import { createReport, MAX_ITEMS, pickable, type Report } from "./reports";
 import { Sheet } from "./Sheet";
 
@@ -11,7 +12,20 @@ type Props = { sessionId: string | null; answers: AskResponse[]; onClose: () => 
 export function ReportPreview({ report, onBack }: { report: Report; onBack: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [at] = useState(() => new Date());
-  const doc = useMemo(() => reportDocument(report, at), [report, at]);
+  // 지도 보기로 담은 그래프가 있으면 그 경계를 불러 둔다 (불러오기 전 · 실패하면 지역별 막대로 그린다)
+  const [maps, setMaps] = useState<ReportMaps>({});
+  useEffect(() => {
+    let live = true;
+    for (const level of mapLevels(report)) {
+      loadMap(level)
+        .then((shape) => live && setMaps((m) => ({ ...m, [level]: shape })))
+        .catch(() => undefined);
+    }
+    return () => {
+      live = false;
+    };
+  }, [report]);
+  const doc = useMemo(() => reportDocument(report, at, undefined, maps), [report, at, maps]);
 
   function save() {
     const win = frame.current?.contentWindow;
