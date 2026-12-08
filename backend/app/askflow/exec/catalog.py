@@ -124,7 +124,25 @@ def units(tbl_id: str) -> dict[str, str]:
         return {}
     items = got[0]["items"]
     items = items if isinstance(items, list) else json.loads(items or "[]")
-    return {i["name"]: i.get("unit") or "" for i in items}
+    out = {i["name"]: i.get("unit") or "" for i in items}
+    if not all(out.values()):  # 항목 목록에 단위가 빈 표가 많다 (2,585개 중 1,742개, 12/08)
+        if fill := _raw_unit(tbl_id):
+            out = {name: unit or fill for name, unit in out.items()}
+    return out
+
+
+def _raw_unit(tbl_id: str) -> str:
+    """값 자체에 붙은 단위. 표 전체가 한 단위일 때만 쓴다 (여럿이면 어느 항목 것인지 몰라 비워 둠)"""
+    key = tbl_key(tbl_id)
+    if key is None:
+        return ""
+    got = rows(
+        "select u.name from (select distinct unit_key from raw.stat_value where tbl_key = ?) v"
+        " join catalog.stat_unit u using (unit_key)",
+        (key,),
+    )
+    names = {r["name"] for r in got if r.get("name")}
+    return names.pop() if len(names) == 1 else ""
 
 
 @lru_cache(maxsize=1024)
