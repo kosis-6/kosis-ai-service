@@ -106,20 +106,81 @@ def statements(observations: list[dict]) -> dict[str, str]:
     }
 
 
-def validate_draft(answer: str, facts: dict[str, str]) -> list[str]:
+def values(observations: list[dict]) -> dict[str, str]:
+    """문장 안에 넣을 짧은 꼴: 값과 단위만 ('2,997,522가구'). 긴 꼴은 statements (12/08 세진 A안)"""
+    return {
+        c["ref"]: c["text"]
+        for o in observations
+        for r in o.get("results") or []
+        for c in r.get("cells") or []
+        if c.get("ref") and c.get("text") and c["text"] != "못 냄"
+    }
+
+
+def meanings(observations: list[dict]) -> dict[str, str]:
+    """답 쓰기에 알려 줄 참조의 뜻 (숫자 값은 빼고 이름 · 지역 · 시점 · 계산 결과인지 재료인지).
+    Sonnet 이 참조를 다른 뜻으로 소개하지 않게 (12/08)"""
+    out = {}
+    for o in observations:
+        calculation = o.get("calculation") or {}
+        steps = {s.get("id") for s in calculation.get("steps") or []}
+        inputs = set(calculation.get("inputs") or {})
+        for r in o.get("results") or []:
+            if o.get("tool") == "combine" or (steps and r.get("from") in steps):
+                role = "계산 결과"
+            elif steps and r.get("from") in inputs:
+                role = "계산 재료"
+            else:
+                role = ""
+            for c in r.get("cells") or []:
+                if not (c.get("ref") and c.get("text") and c["text"] != "못 냄"):
+                    continue
+                name = " · ".join(dict.fromkeys(filter(None, (r.get("label"), c.get("where")))))
+                out[c["ref"]] = f"{name} ({role})" if role else name
+        if o.get("tool") == "combine":  # combine 의 입력 참조는 앞 조회의 값 → 계산 재료
+            for ref in inputs:
+                if ref in out and not out[ref].endswith(")"):
+                    out[ref] += " (계산 재료)"
+    return out
+
+
+# 글에 써도 되는 숫자: 연도 · 시점, 나이, 참조의 뜻(이름 · 지역 · 시점)이나 질문에 있는 숫자
+# ('1인 가구', '65세 이상', '최근 5년') — 통계 값 자체는 여전히 참조로만 (12/08)
+AGE_SUFFIX = re.compile(r"\s*(?:세(?!대)|살)")
+
+
+def _free_numbers(text: str) -> set[str]:
+    return {m.group().replace(",", "") for m in NUMBER.finditer(text or "")}
+
+
+def validate_draft(answer: str, facts: dict[str, str], allowed_text: str = "") -> list[str]:
+    """참조는 문장 안에도, 한 줄에 혼자도 쓸 수 있다 (12/08: 한 줄 하나 규칙이 글을 딱딱하게 하고
+    자주 걸려 비상 답으로 떨어졌다). 없는 참조 · 직접 쓴 통계 수치는 그대로 막는다"""
     refs = REFERENCE.findall(answer)
-    lines = [REFERENCE_LINE.fullmatch(line) for line in answer.splitlines()]
     errors = [f"없는 결과 참조 {ref}" for ref in dict.fromkeys(refs) if ref not in facts]
-    if not refs or len(refs) != sum(match is not None for match in lines):
-        errors.append("통계 결과 참조를 독립된 줄에 표시해야 함")
+    if not refs:
+        errors.append("통계 결과는 참조([[S1#1]] 같은 표시)로 넣어야 함")
     prose = REFERENCE.sub("", answer)
-    if any(not TIME_SUFFIX.match(prose[m.end() :]) for m in NUMBER.finditer(prose)):
+    free = _free_numbers(allowed_text)
+    for m in NUMBER.finditer(prose):
+        rest = prose[m.end() :]
+        if TIME_SUFFIX.match(rest) or AGE_SUFFIX.match(rest) or m.group().replace(",", "") in free:
+            continue
         errors.append("통계 수치와 계산식은 코드가 넣으므로 직접 적을 수 없음")
+        break
     return errors
 
 
-def render_draft(answer: str, facts: dict[str, str]) -> str:
-    return REFERENCE.sub(lambda m: facts[m[1]], answer)
+def render_draft(answer: str, facts: dict[str, str], short: dict[str, str] | None = None) -> str:
+    """한 줄에 혼자 있는 참조는 긴 꼴(이름 · 지역 시점: 값), 문장 안의 참조는 값만"""
+    short = short or {}
+    lines = []
+    for line in answer.splitlines():
+        if REFERENCE_LINE.fullmatch(line):
+            lines.append(REFERENCE.sub(lambda m: facts[m[1]], line))
+        else:
+            lines.append(REFERENCE.sub(lambda m: short.get(m[1]) or facts[m[1]], line))
+    return "\n".join(lines)
 
 
 def calculation_notes(observations: list[dict]) -> list[str]:
