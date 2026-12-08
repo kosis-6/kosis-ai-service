@@ -1,6 +1,3 @@
-"""항목 축의 칸 여럿을 따로 읽기
-(12/07: 종교별 · 이혼 사유별 · 교통수단별 순위가 '1위' 하나로 나옴 — 항목을 하나만 읽었다)"""
-
 from app.askflow.exec import catalog, fetch, ops_rank
 from app.askflow.exec.catalog import Axis, Code
 from app.askflow.exec.fetch import CellSpec, Fetched

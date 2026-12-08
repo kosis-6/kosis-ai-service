@@ -1,5 +1,3 @@
-"""'이렇게 구했어요' 기록 (askflow/provenance.py, 12/07): 엔진 상태를 고치지 않고 그대로 옮긴다"""
-
 from app.askflow import provenance, tables
 from app.askflow.exec import catalog
 from app.askflow.exec.catalog import Axis, Code
@@ -70,12 +68,10 @@ def test_build_keeps_engine_record_without_llm_text(monkeypatch):
     assert old["item"] == "인구"
     region, age = old["axes"]
     assert region == {"axis": "행정구역", "cells": ["전라남도"]}
-    # 칸이 많으면 앞 8개 + 개수, 모두 더한 축(each 빈 집합)은 '따로' 표시 없음
     assert age["cells"][-1] == "외 2개" and "each" not in age
     assert old["read_periods"] == ["2025년"] and old["cells"] == ["전라남도 · 2025년 = 485,330명"]
     assert "not_found" not in old
     assert whole["not_found"] and whole["asked_period"] == "2025년" and whole["table"] is None
-    # LLM 이 쓴 설명(이유 · 가정 · 바꾼 조건)은 없고, 목표(값 · 결과 이름)만 goal 로 따로 있다
     text = str(got)
     for llm in ("65세 이상 칸 합", "법 정의", "LLM이 쓴"):
         assert llm not in text

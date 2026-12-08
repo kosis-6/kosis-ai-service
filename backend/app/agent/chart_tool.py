@@ -1,11 +1,3 @@
-"""차트 도구 (make_chart). exp/conversation-agent-1205 에서 옮김 (통합판 exp/integrated-1206).
-
-무엇을 · 어떤 모양으로 그릴지는 조회 담당 LLM 이 정하고, 값은 엔진 결과(facts.shown)에서만 가져온다.
-엔진 결과 → 화면 차트 모양은 askflow respond._chart, 모양 바꾸기 · 보기 목록은 기존 차트 코드
-(charts.views, chart_views.reshape)를 그대로 쓴다.
-여러 조회 결과는 연도별 꺾은선끼리, 단위가 같을 때만 한 그래프로 합친다. 못 그리면 이유를 돌려준다.
-"""
-
 from __future__ import annotations
 
 import re
@@ -20,12 +12,14 @@ MAX_TOGETHER = charts.MAX_LINES
 
 
 def _engine_chart(stored: dict[str, Any]) -> dict[str, Any] | None:
-    """엔진 결과 하나 → 화면 차트. 계산한 결과(계획의 steps)를 표에서 꺼낸 값보다 먼저,
-    각각은 계획이 보여 준 순서대로 꺾은선 · 막대 순으로 그린다.
+    """엔진 결과 하나로 화면 차트를 만든다.
 
-    순위 · 상위 N 처럼 조회값과 계산 결과가 함께 오면 계산 결과(상위 5곳)를 그린다. 계산 결과가
-    값 하나라 못 그리면(증감률 하나 등) 표에서 꺼낸 값으로 넘어간다 (12/06: 칸 많은 순으로 고르다
-    상위 5곳 대신 전체 시도를 그린 문제. 계획의 show 순서는 규칙이 없어 순서로 가리지 않는다).
+    계산한 결과(계획의 steps)를 표에서 꺼낸 값보다 먼저 보고, 각각은 계획이 보여 준 순서대로 꺾은선
+    · 막대 순으로 그린다.
+
+    순위 · 상위 N 처럼 조회값과 계산 결과가 함께 오면 계산 결과(상위 5곳)를 그린다. 계산 결과가 값
+    하나라 못 그리면(증감률 하나 등) 표에서 꺼낸 값으로 넘어간다. 계획의 show 순서에는 규칙이 없어
+    순서로 가리지 않는다.
     """
     shown = _ranked_as_inputs(stored.get("shown") or [], stored.get("ranks") or {})
     raw = set(stored.get("raw") or [])
@@ -38,7 +32,7 @@ def _engine_chart(stored: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def rank_inputs(steps: list | None) -> dict[str, str]:
-    """계획의 순위(rank) 단계 id → 그 입력 id. 순위 결과의 칸 값은 순위 숫자(단위 '위')다"""
+    """계획의 순위(rank) 단계 id → 그 입력 id. 순위 결과의 칸 값은 순위 숫자(단위 '위')다."""
     return {
         s["id"]: s["in"][0]
         for s in steps or []
@@ -47,10 +41,11 @@ def rank_inputs(steps: list | None) -> dict[str, str]:
 
 
 def _ranked_as_inputs(shown: list[dict[str, Any]], ranks: dict[str, str]) -> list[dict[str, Any]]:
-    """순위 결과는 그리지 않고, 그 입력 값을 순위 순서로 놓는다 (12/07 세진: '아파트 가구 비율이
-    높은 지역'에서 그래프가 비율 대신 순위 숫자를 그려, 17위 제주가 맨 위 막대로 보임).
-    값은 엔진이 낸 입력 그대로 — 순서만 순위를 따른다.
-    입력이 보여 줄 결과에 없으면 순위 결과만 뺀다"""
+    """순위 결과 대신 그 입력 값을 순위 순서로 놓는다.
+
+    순위 결과의 칸 값은 순위 숫자라 그대로 그리면 가장 낮은 순위가 가장 긴 막대가 된다. 값은 엔진이
+    낸 입력 그대로 두고 순서만 순위를 따른다. 입력이 보여 줄 결과에 없으면 순위 결과만 뺀다.
+    """
     if not ranks:
         return shown
     by_from = {x["from"]: x for x in shown}
@@ -71,7 +66,6 @@ def _ranked_as_inputs(shown: list[dict[str, Any]], ranks: dict[str, str]) -> lis
         def at(c: dict[str, Any], order: dict = order) -> tuple:
             return (c.get("period") or 0, order[(c.get("region"), c.get("period"), c.get("label"))])
 
-        # 순위가 뺀 칸(전국 · 동부 · 읍부 등 계획의 exclude)은 그래프에서도 뺀다
         ranked = [
             c
             for c in base.get("cells") or []
@@ -88,10 +82,12 @@ def _yearly_line(chart: dict[str, Any] | None) -> bool:
 def _with_siblings(
     shown: list[dict[str, Any]], raw: set, first: dict[str, Any], chart: dict[str, Any]
 ) -> dict[str, Any]:
-    """연도별 꺾은선이면, 같은 조회 결과 안에서 따로 그려도 연도별 꺾은선이 되는 같은 종류
-    (표에서 꺼낸 값끼리 · 계산 결과끼리) · 같은 단위의 값을 한 그래프의 선으로 함께 그린다
-    (12/07 세진: 엔진이 마포구 · 용산구 출생아 수를 지역마다 따로 낸 결과에서 첫 값만 그려,
-    '마포구·용산구' 제목에 마포구 선 하나만 나옴). 값 하나짜리 요약 · 다른 단위는 묶지 않는다"""
+    """연도별 꺾은선이면 같은 종류 · 같은 단위의 값을 한 그래프에 함께 그린다.
+
+    같은 조회 결과 안에서 따로 그려도 연도별 꺾은선이 되는 값(표에서 꺼낸 값끼리 · 계산 결과끼리)을
+    한 그래프의 선으로 묶는다. 엔진이 지역마다 따로 낸 결과에서 첫 값만 그리지 않게 하려는 것이다.
+    값 하나짜리 요약 · 다른 단위는 묶지 않는다.
+    """
     if not _yearly_line(chart):
         return chart
     side = first["from"] in raw
@@ -121,8 +117,11 @@ def _with_siblings(
 
 
 def _common_title(labels: list[str]) -> str:
-    """선 이름(지역)이 따로 붙으니 제목은 라벨들의 공통 끝말('마포구 출생아 수' · '용산구 출생아 수'
-    → '출생아 수'). 공통 끝말이 없으면 라벨을 잇는다"""
+    """여러 선을 함께 그린 그래프의 제목을 정한다.
+
+    선 이름(지역)이 따로 붙으니 제목은 라벨들의 공통 끝말로 한다('마포구 출생아 수' · '용산구 출생아
+    수' → '출생아 수'). 공통 끝말이 없으면 라벨을 잇는다.
+    """
     words = [label.split() for label in labels]
     common: list[str] = []
     while (
@@ -278,7 +277,6 @@ def make_chart(spec: dict[str, Any], results: dict[str, dict[str, Any]]) -> tupl
     title = (spec.get("title") or "").strip()
     built: list[dict[str, Any]] = []
     if len(parts) > 1 and spec.get("layout") != "separate":
-        # 연도별 꺾은선은 단위가 같은 것끼리 한 그래프로 묶고, 나머지는 따로 그린다
         groups: dict[str, list[tuple[str, dict[str, Any]]]] = {}
         alone: list[tuple[str, dict[str, Any]]] = []
         for name, chart in parts:

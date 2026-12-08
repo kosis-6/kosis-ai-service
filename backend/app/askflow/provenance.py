@@ -1,19 +1,3 @@
-"""답을 어떻게 구했는지의 기록 (12/07 세진: '이렇게 구했어요' 칸).
-
-LLM 판단이 틀릴 때마다 코드로 보정하지 않고, 엔진이 실제로 한 일 — 읽은 표와 칸 · 읽은 값 ·
-수행한 연산 — 을 엔진 상태에서 그대로 꺼내 화면이 보여 준다. 새로 판단하거나 고치지 않는다
-(칸 번호를 DB 의 칸 이름으로 바꾸고 시점 꼴을 글로 옮기는 것뿐).
-
-값은 실제로 읽은 칸으로 부른다. LLM 이 쓴 설명(고른 이유, 가정, 칸 고르기의 '바꾼 조건')은 넣지
-않는다 (12/07 세진: LLM 글을 보이면 실제 칸과 어긋나도 그 주장을 믿게 된다).
-예외 둘 — 'goal'(계획 LLM 이 정한 목표: 값 · 계산 결과에 붙인 이름)과 'input'(엔진에 넘긴 문장).
-무엇을 구하려 했는지가 보여야 실제 칸 · 연산과 어긋나는지 알 수 있어서 남긴다
-(12/07 세진: '뭘 구하려고 ①~⑥을 더했는지 안 보임'). 화면은 'LLM이 정한 목표'로 따로 표시한다.
-
-읽은 칸 · 연산은 공용 근거 기록(calculation_evidence.collect)에서 꺼낸다 (12/08: 근거 기록을
-하나로 — 답 쓰기 · 보고서 · 로그와 화면이 같은 기록을 보고, 화면은 칸을 더 많이 · 이름을 붙일 뿐).
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -23,10 +7,9 @@ from app.askflow.calculation_evidence import collect
 from app.askflow.exec import catalog
 from app.askflow.nodes.answer import OP_KO
 
-MAX_CELLS = 400  # 값마다 · 연산마다 기록할 칸 (화면은 처음 몇 칸 + 더보기)
-MAX_CODES = 8  # 축마다 보여 줄 칸 이름 (시군구 전부 등은 앞 몇 개 + 개수)
+MAX_CELLS = 400
+MAX_CODES = 8
 
-# 답 쓰기 노드의 OP_KO 에 없는 연산 이름 (화면 기록용). 모르는 연산은 연산 이름 그대로
 MORE_OP_KO = {
     "yoy_change": "전년 대비 증감률", "moving_average": "이동평균", "cumulative": "누적 합",
     "index": "지수(기준=100)", "count": "개수", "max": "최댓값", "min": "최솟값",
@@ -53,7 +36,7 @@ PERIOD_KO = {
 
 
 def period_text(p: Any) -> str:
-    """계획의 시점 꼴 → 글. 모르는 꼴은 꼴 이름 그대로 (지어내지 않음)"""
+    """계획의 시점 꼴 → 글. 모르는 꼴은 꼴 이름 그대로 (지어내지 않음)."""
     if isinstance(p, list):
         return " · ".join(period_text(x) for x in p)
     if not isinstance(p, dict):
@@ -105,11 +88,14 @@ def _names(codes: list[int], by_key: dict[int, Any]) -> list[str]:
 
 
 def _picked(read: dict[str, Any]) -> dict[str, Any]:
-    """칸 고르기가 고른 항목 · 축별 칸 → 이름 (번호는 표의 실제 칸 코드).
-    read: 공용 근거 기록의 값 하나 (table · item · items · filters · each)"""
+    """칸 고르기가 고른 항목 · 축별 칸을 이름으로 바꾼다 (번호는 표의 실제 칸 코드).
+
+    Args:
+        read: 공용 근거 기록의 값 하나 (table · item · items · filters · each).
+    """
     try:
         axes = {a.dim: a for a in catalog.axes(read["table"])}
-    except Exception:  # 표 정보를 못 읽어도 나머지 기록은 보여 준다
+    except Exception:
         axes = {}
     item_axis = axes.get(0)
     item_codes = {c.key: c for c in item_axis.codes} if item_axis else {}
@@ -127,14 +113,22 @@ def _picked(read: dict[str, Any]) -> dict[str, Any]:
             }
         )
     items = read.get("items") or []
-    if len(items) > 1:  # 항목 여럿 (항목마다 따로 읽음) — 이름을 모두 (많으면 앞 몇 개 + 개수)
+    if len(items) > 1:
         return {"item": ", ".join(_names(list(items), item_codes)), "axes": picks}
     return {"item": item.name if item else str(read.get("item")), "axes": picks}
 
 
 def build(state: dict[str, Any]) -> dict[str, Any] | None:
-    """엔진 상태 하나 → 기록. 계획이 없으면(표 안내 · 되묻기 등) None.
-    연산 입력은 {kind: value|step, n: 몇 번째} — 화면이 ① · 계산 1 처럼 부른다"""
+    """엔진 상태 하나를 '이렇게 구했어요' 기록으로 바꾼다.
+
+    엔진이 실제로 한 일(읽은 표와 칸 · 읽은 값 · 수행한 연산)을 엔진 상태에서 그대로 꺼낸다. 새로
+    판단하거나 고치지 않고, 칸 번호를 DB 의 칸 이름으로 바꾸고 시점 꼴을 글로 옮길 뿐이다. LLM 이 쓴
+    설명(고른 이유 · 가정 · 바꾼 조건)은 넣지 않는다. 무엇을 구하려 했는지 보이도록 계획 LLM 이 정한
+    목표(goal)와 엔진에 넘긴 문장(input)만 남긴다.
+
+    계획이 없으면(표 안내 · 되묻기 등) None. 연산 입력은 {kind: value|step, n: 몇 번째}로 적어
+    화면이 ① · 계산 1처럼 부르게 한다.
+    """
     plan = state.get("plan") or {}
     if not plan.get("values"):
         return None
@@ -142,7 +136,7 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
     cells = state.get("cells") or {}
     found = cells.get("found") or {}
     missing = set(cells.get("missing") or [])
-    calc = collect(state, max_cells=MAX_CELLS)  # 공용 근거 기록 (화면은 칸을 더 많이)
+    calc = collect(state, max_cells=MAX_CELLS)
     read = calc.get("inputs") or {}
     values = []
     for v in plan.get("values") or []:
@@ -158,11 +152,8 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
         values.append(
             {
                 "id": vid,
-                # LLM 이 정한 목표 (계획의 measure) — 실제 칸 이름과 따로 보인다
                 **({"goal": v["measure"]} if v.get("measure") else {}),
-                # 계획이 정한 시점 꼴을 코드가 글로 (실제로 읽은 시점과 나란히 보인다)
                 "asked_period": period_text(v.get("period")),
-                # 출처 칸(화면)이 표마다 기관 · 조사 · KOSIS 주소를 보인다
                 "table": {
                     "id": tbl,
                     **{k: (meta or {}).get(k) for k in ("name", "org", "survey", "url")},
@@ -170,7 +161,6 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
                 if tbl
                 else None,
                 **(_picked(r) if r.get("table") and r.get("item") is not None else {}),
-                # 읽은 시점은 칸 한도와 상관없이 읽은 칸 전부에서
                 "read_periods": sorted(
                     {_when(c.get("period")) for c in all_cells if c.get("period")}
                 ),
@@ -180,7 +170,7 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
             }
         )
     ref = {x["id"]: {"kind": "value", "n": i} for i, x in enumerate(values, 1)}
-    goals = {  # 계산 결과에 계획 LLM 이 붙인 이름 (보여 줄 결과만 있음)
+    goals = {
         x["from"]: x["label"]
         for x in (plan.get("output") or {}).get("show") or []
         if isinstance(x, dict) and x.get("from") and x.get("label")
@@ -189,7 +179,7 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
     for n, s in enumerate(calc.get("steps") or [], 1):
         args = {k: v for k, v in (s.get("args") or {}).items() if v not in (None, [], {})}
         result = list(s.get("result") or [])
-        if s.get("op") == "rank":  # 순위는 1위부터 (표 순서대로 두면 '17위'가 먼저 보임)
+        if s.get("op") == "rank":
             result.sort(key=lambda c: (c.get("value") is None, c.get("value") or 0))
         steps.append(
             {
@@ -202,13 +192,11 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
                 **({"args": args} if args else {}),
                 "result": [_cell_line(c) for c in result],
                 "more": max(0, (s.get("cells_total") or s.get("cells") or 0) - len(result)),
-                # 입력에는 있는데 이 연산 결과에서 빠진 칸 (순위 · 거르기가 뺀 전국 · 동부 등)
                 **({"dropped": s["dropped"]} if s.get("dropped") else {}),
                 **({"missing": s["missing"]} if s.get("missing") else {}),
             }
         )
         ref[s.get("id")] = {"kind": "step", "n": n}
-    # 값마다 '읽었지만 계산에서 뺀 칸' — 그 값을 바로 입력으로 받은 연산이 뺀 칸
     for v in values:
         dropped = sorted(
             {
@@ -220,7 +208,6 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
         )
         if dropped:
             v["dropped"] = dropped
-    # 칸 고르기 LLM 이 쓴 '바꾼 조건' 글은 빼고, 코드가 읽으며 바꾼 것(옛 지역 코드 · 직전 시점)만
     llm_said = {f"{vid}: {f['changed']}" for vid, f in found.items() if f.get("changed")}
     return {
         "input": (state.get("route") or {}).get("question_full") or state.get("question"),

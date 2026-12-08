@@ -1,26 +1,3 @@
-"""인사이트 후보 계산 (보고서 · 통합판 exp/integrated-1206)
-
-대화에서 조회한 엔진 칸(지역 · 시점 · 항목 · 값)을 모아, 사람이 표만 봐서는 놓치기 쉬운 발견을
-코드가 계산하고 문장까지 쓴다. LLM 은 이 후보 중 주제에 맞는 것을 고르고 순서만 정한다
-(숫자를 쓰지 않는다). 의견 · 원인 · 전망은 만들지 않는다: 값끼리의 비교만.
-
-  facts_of(lookups)     조회 결과(엔진 result 모양) → 칸 목록 (지표 이름 · 지역 · 시점 · 항목 · 값)
-  candidates(facts)     칸 목록 → 인사이트 후보 [{id, kind, statement, refs, score, ...}]
-
-후보 종류
-  change        한 계열의 처음 → 끝 변화 (꾸준히 같은 방향이면 함께 적음)
-  cagr          연평균 증감률 (연 단위 시점 3개 이상)
-  peak          가장 높았던 시점이 끝이 아님 (정점 이후 줄어듦)
-  biggest_step  전년 대비 가장 많이 늘거나 준 시점 (구간 3개 이상)
-  gap           같은 시점 두 지역의 차이 · 배수
-  rank          같은 시점 세 지역 이상의 가장 높은 · 낮은 곳
-  benchmark     전국 대비 (개수는 전국 중 비중, 비율 지표는 차이 · 배수)
-  share         항목 구성비 (합계 항목이 있을 때)
-  growth_rank   같은 지표 · 같은 기간 지역별 증감률 비교
-  divergence    같은 지역 · 같은 기간 두 지표가 반대 방향
-  rate_compare  같은 지역 · 같은 기간 두 지표가 같은 방향, 증감률 비교
-"""
-
 from __future__ import annotations
 
 import re
@@ -29,7 +6,6 @@ from typing import Any
 
 from app.services.language.josa import josa, ro
 
-# 개수 단위: 합 · 비중을 말할 수 있다. 돈(원)은 평균일 수 있어 넣지 않는다
 COUNT_UNITS = (
     "명",
     "가구",
@@ -43,11 +19,8 @@ COUNT_UNITS = (
 )
 TOTAL_ITEMS = ("계", "합계", "전체", "총계", "소계", "총")
 NATIONAL = ("전국",)
-# 지역 비교에서 빼는 칸 (지역이 아님)
-# 지역이 아닌 칸: 읍부 · 면부 · 동부는 시도 안의 행정 구역 종류 (지역 순위에 섞지 않는다)
 NOT_REGION = ("국외", "미상", "기타", "해외", "불명", "읍부", "면부", "동부")
 YEAR = re.compile(r"(19|20)\d{2}")
-# 결과 이름에서 뗄 시도 이름 (시군구는 칸의 지역 이름과 맞을 때만 뗀다: '1인가구' · '고령인구' 보호)
 PROVINCE_WORD = re.compile(
     r"^(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충청북|충청남|전라북|전라남|경상북|경상남"
     r"|충북|충남|전북|전남|경북|경남|제주)(?:특별시|광역시|특별자치시|특별자치도|도)?$|^전국$"
@@ -69,16 +42,13 @@ SCORE = {
 MAX_VALUE_CANDIDATES = 12
 
 
-# ---------------------------------------------------------------- 칸 모으기
-
-
 def _num(text: str | None) -> float | None:
     m = re.search(r"-?\d[\d,]*(?:\.\d+)?", text or "")
     return float(m[0].replace(",", "")) if m else None
 
 
 def indicator_name(label: str, regions: set[str]) -> str:
-    """결과 이름에서 지역 · 연도를 뗀 지표 이름
+    """결과 이름에서 지역 · 연도를 뗀 지표 이름.
 
     '경상남도 김해시 등록외국인 수' → '등록외국인 수'
     """
@@ -96,7 +66,7 @@ def indicator_name(label: str, regions: set[str]) -> str:
 
 
 def facts_of(lookups: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """조회 결과들 → 칸 목록. lookup: {id, results: [{label, unit, cells: [...]}], sources}
+    """조회 결과들 → 칸 목록. lookup: {id, results: [{label, unit, cells: [...]}], sources}.
 
     칸에 value · region · period · label 이 있으면 그대로, 없으면(대화 계층에 보여 준 모양)
     text 의 숫자와 where 의 첫 말을 쓴다.
@@ -104,13 +74,12 @@ def facts_of(lookups: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for lk in lookups:
         for r in lk.get("results") or []:
-            # 검정 · 예측 결과(p값 · 예측값)는 관측값이 아니다 — 보고서의 따로 된 절로 (12/07)
             if r.get("method"):
                 continue
             cells = r.get("cells") or []
             has_keys = any("region" in c or "period" in c for c in cells)
             regions = {str(c.get("region")) for c in cells if c.get("region")}
-            if not has_keys:  # 대화 계층에 보여 준 모양(ref · where · text)만 있을 때
+            if not has_keys:
                 regions = {(c.get("where") or "").split()[0] for c in cells if c.get("where")}
             name = indicator_name(r.get("label") or "", regions)
             for i, c in enumerate(cells, 1):
@@ -120,7 +89,7 @@ def facts_of(lookups: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if value is None:
                     continue
                 where = (c.get("where") or "").split()
-                if has_keys:  # 엔진 칸: 빈 지역("")은 지역 축이 없는 표 · 지역을 합친 결과
+                if has_keys:
                     region, period, item = c.get("region"), c.get("period"), c.get("label")
                 else:
                     region = where[0] if where else None
@@ -138,15 +107,10 @@ def facts_of(lookups: list[dict[str, Any]]) -> list[dict[str, Any]]:
                         "value": float(value),
                         "text": c.get("text"),
                         "sources": lk.get("sources") or [],
-                        # 결과의 칸이 일부만 담겼다 (엔진이 engine.cell_limit 칸만 보여 줌):
-                        # 순위의 '가장 낮은 곳' · 전국보다 높은 곳의 수는 말할 수 없다
                         "partial": bool(r.get("more")),
                     }
                 )
     return out
-
-
-# ---------------------------------------------------------------- 숫자 · 말
 
 
 RANK_UNITS = ("위", "순위", "등")
@@ -154,12 +118,12 @@ COUNT_NAME = re.compile(r"(수|건수|인구|인구수|가구|출생아|사망�
 
 
 def _is_count(unit: str, name: str = "") -> bool:
-    """개수인가 (단위가 없으면 지표 이름 끝으로: '출생아 수')"""
+    """개수인가 (단위가 없으면 지표 이름 끝으로: '출생아 수')."""
     return unit in COUNT_UNITS or (not unit and bool(COUNT_NAME.search(name.strip())))
 
 
 def _ro(text: str) -> str:
-    """숫자 · 단위 뒤 '으로/로' ('%p' · '%' 는 '퍼센트(포인트)로' 로 읽는다)"""
+    """숫자 · 단위 뒤 '으로/로' ('%p' · '%' 는 '퍼센트(포인트)로' 로 읽는다)."""
     if text.endswith(("%", "%p", "‰")):
         return text + "로"
     return ro(text)
@@ -204,7 +168,7 @@ def _period_key(p: str | None) -> tuple:
 
 
 def _shape(p: str | None) -> str:
-    """시점 모양: 연 · 월 · 분기 · 기타 (모양이 다른 시점은 한 계열로 잇지 않는다)"""
+    """시점 모양: 연 · 월 · 분기 · 기타 (모양이 다른 시점은 한 계열로 잇지 않는다)."""
     p = (p or "").strip()
     if re.fullmatch(r"(19|20)\d{2}(?:년)?", p):
         return "year"
@@ -232,18 +196,15 @@ def _more(count: bool) -> str:
 
 
 def _subject(f: dict) -> str:
-    """'김해시 등록외국인 수' (항목이 합계가 아니면 항목도)"""
+    """'김해시 등록외국인 수' (항목이 합계가 아니면 항목도)."""
     parts = [f.get("region"), f["indicator"]]
     if f.get("item") and f["item"] not in TOTAL_ITEMS:
         parts.append(f"({f['item']})")
     return " ".join(p for p in parts if p)
 
 
-# ---------------------------------------------------------------- 계열 · 단면
-
-
 def _series(facts: list[dict]) -> dict[tuple, list[dict]]:
-    """(지표, 단위, 지역, 항목) → 시점 순 칸 (시점 2개 이상만)"""
+    """(지표, 단위, 지역, 항목) → 시점 순 칸 (시점 2개 이상만)."""
     groups: dict[tuple, dict[str, dict]] = {}
     for f in facts:
         if not f.get("period"):
@@ -260,7 +221,7 @@ def _series(facts: list[dict]) -> dict[tuple, list[dict]]:
 
 
 def _sections(facts: list[dict]) -> dict[tuple, list[dict]]:
-    """(지표, 단위, 시점, 항목) → 지역별 칸 (지역 2개 이상만)"""
+    """(지표, 단위, 시점, 항목) → 지역별 칸 (지역 2개 이상만)."""
     groups: dict[tuple, dict[str, dict]] = {}
     for f in facts:
         if not f.get("region") or f["region"] in NOT_REGION or f["unit"] in RANK_UNITS:
@@ -289,9 +250,6 @@ def _change(rows: list[dict]) -> dict[str, Any]:
         "steps": steps,
     }
     return out
-
-
-# ---------------------------------------------------------------- 후보 만들기
 
 
 def _end(text: str) -> str:
@@ -403,7 +361,7 @@ def _section_insights(cells: list[dict]) -> list[dict]:
     nat = [c for c in cells if c["region"] in NATIONAL]
     local = [c for c in cells if c["region"] not in NATIONAL]
     if partial and len(local) > 3:
-        nat = []  # 일부 칸만으로 '전국보다 높은 곳 N곳'을 세지 않는다
+        nat = []
     if nat and len(local) > 3 and nat[0]["value"] and not count:
         base = nat[0]
         above = sorted((c for c in local if c["value"] > base["value"]), key=lambda c: -c["value"])
@@ -478,7 +436,7 @@ def _section_insights(cells: list[dict]) -> list[dict]:
 
 
 def _share_insights(facts: list[dict]) -> list[dict]:
-    """같은 지표 · 지역 · 시점에서 합계 항목이 있으면 각 항목의 비중 (개수 단위만)"""
+    """같은 지표 · 지역 · 시점에서 합계 항목이 있으면 각 항목의 비중 (개수 단위만)."""
     groups: dict[tuple, list[dict]] = {}
     for f in facts:
         if f.get("item") and _is_count(f["unit"], f["indicator"]):
@@ -507,7 +465,7 @@ def _share_insights(facts: list[dict]) -> list[dict]:
 
 
 def _cross_insights(series: dict[tuple, list[dict]]) -> list[dict]:
-    """계열끼리: 같은 지표 · 기간 지역별 증감률 비교, 같은 지역 · 기간 지표끼리 방향 · 증감률"""
+    """계열끼리: 같은 지표 · 기간 지역별 증감률 비교, 같은 지역 · 기간 지표끼리 방향 · 증감률."""
     changes = []
     for (name, unit, region, item, _), rows in series.items():
         ch = _change(rows)
@@ -518,7 +476,6 @@ def _cross_insights(series: dict[tuple, list[dict]]) -> list[dict]:
         changes.append({"name": name, "unit": unit, "region": region, "item": item,
                         "span": (rows[0]["period"], rows[-1]["period"]), **ch})  # fmt: skip
     out = []
-    # 같은 지표 · 같은 기간, 지역 여럿
     by_ind: dict[tuple, list[dict]] = {}
     for c in changes:
         by_ind.setdefault((c["name"], c["unit"], c["item"], c["span"]), []).append(c)
@@ -546,7 +503,6 @@ def _cross_insights(series: dict[tuple, list[dict]]) -> list[dict]:
                 "refs": [r for c in ranked for r in (c["from"]["ref"], c["to"]["ref"])],
             }
         )
-    # 같은 지역 · 같은 기간, 지표 둘
     by_reg: dict[tuple, list[dict]] = {}
     for c in changes:
         by_reg.setdefault((c["region"], c["span"]), []).append(c)
@@ -594,7 +550,7 @@ def _value_insight(f: dict) -> dict:
 
 
 def candidates(facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """인사이트 후보. 점수(score) 높은 순, id 는 i1, i2 …"""
+    """인사이트 후보. 점수(score) 높은 순, id 는 i1, i2 …."""
     series = _series(facts)
     found: list[dict] = []
     for rows in series.values():
@@ -603,7 +559,7 @@ def candidates(facts: list[dict[str, Any]]) -> list[dict[str, Any]]:
         found += _section_insights(cells)
     found += _share_insights(facts)
     found += _cross_insights(series)
-    if not found:  # 비교할 것이 없는 답(값 하나 · 서로 다른 지표 하나씩): 값 소개만
+    if not found:
         found = [_value_insight(f) for f in facts[:MAX_VALUE_CANDIDATES]]
     seen, out = set(), []
     for c in sorted(found, key=lambda c: -SCORE.get(c["kind"], 0)):

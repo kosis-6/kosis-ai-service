@@ -1,5 +1,3 @@
-"""병렬 · async 손질 (12/07): 사전 끄기는 요청마다 · HTTP 클라이언트는 루프마다 · 항목 순서"""
-
 import asyncio
 
 from app.askflow import llm
@@ -18,12 +16,11 @@ def test_synonym_expansion_off_only_inside_rule(monkeypatch):
     with search_rules.disabled(("dictionary", "synonym_expansion")):
         off = synonyms.keyword_text("강아지 키우는 집")
     assert "반려동물" in on and "반려동물" not in off
-    # 규칙 밖(다른 요청 · 옛 경로)은 그대로 펼친다
     assert "반려동물" in synonyms.keyword_text("강아지 키우는 집")
 
 
 def test_rule_reaches_worker_thread():
-    """검색 점수 계산을 스레드로 넘겨도 요청의 규칙(ContextVar)이 따라간다"""
+    """검색 점수 계산을 스레드로 넘겨도 요청의 규칙(ContextVar)이 따라간다."""
 
     async def main():
         with search_rules.disabled(("synonym_expansion",)):
