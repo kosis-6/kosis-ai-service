@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AskResponse } from "../../api/types";
-import { Answer, answerParts, splitNotes, withoutCalculationNotes } from "./Answer";
+import { Answer, answerParts, splitNotes } from "./Answer";
 
 function render(data: AskResponse, busy = false) {
   return renderToStaticMarkup(
@@ -298,24 +298,5 @@ describe("출처 + 이렇게 구했어요 한 카드 (통합판 provenance)", ()
     });
     expect(html).not.toContain("ribbon");
     expect(html).toContain("이 수치의 통계표");
-  });
-  const withNotes = "고령인구 비율은 27.29%입니다.\n\n**계산 기준**\n- 고령인구 비율: 65세 이상 인구 ÷ 총인구 × 100\n\n※ 인구총조사 기준입니다.";
-  it("카드가 계산을 보여 주면 답 끝의 계산 기준은 화면에서 뺀다 (※ 안내는 그대로)", () => {
-    const html = ok({ answer: withNotes, full_answer: true });
-    expect(html).not.toContain("계산 기준");
-    expect(html).not.toContain("65세 이상 인구 ÷ 총인구");
-    expect(html).toContain("27.29%");
-    expect(html).toContain("인구총조사 기준입니다.");
-  });
-  it("카드가 없거나 카드에 계산이 없으면 계산 기준을 그대로 보인다", () => {
-    const plain = render({ status: "ok", answer: withNotes, full_answer: true, parsed: {}, result: {}, sources: [] });
-    expect(plain).toContain("계산 기준");
-    const lookupOnly = ok({ answer: withNotes, full_answer: true, provenance: [{ ...prov, steps: [] }] });
-    expect(lookupOnly).toContain("계산 기준");
-  });
-  it("계산 기준 묶음만 떼고 앞뒤 글은 그대로 둔다", () => {
-    expect(withoutCalculationNotes(withNotes)).toBe("고령인구 비율은 27.29%입니다.\n\n※ 인구총조사 기준입니다.");
-    expect(withoutCalculationNotes("27.29%입니다.\n\n**계산 기준**\n- 비율: ① ÷ ②")).toBe("27.29%입니다.");
-    expect(withoutCalculationNotes("27.29%입니다.")).toBe("27.29%입니다.");
   });
 });

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import type { Analysis, Applied, AskResponse, ChartView, Parsed, Provenance, Recommendation, Reflection, ReflectJob, SearchResponse } from "../../api/types";
+import type { Analysis, Applied, AskResponse, ChartView, Parsed, Recommendation, Reflection, ReflectJob, SearchResponse } from "../../api/types";
 import { askReflect } from "../api";
 import { Icon } from "../../components/Icon";
 import { safeUrl, splitLinks } from "./format";
@@ -31,25 +31,6 @@ export function splitNotes(text: string): { body: string; notes: string[] } {
     } else body.push(line);
   }
   return { body: body.join("\n").trim(), notes };
-}
-
-const CALCULATION_HEAD = "**계산 기준**";
-
-export function showsCalculation(items: Provenance[] | null | undefined): boolean {
-  return (items ?? []).some((p) => p.used !== false && (p.kind === "combine" || (p.steps?.length ?? 0) > 0));
-}
-
-export function withoutCalculationNotes(text: string): string {
-  const lines = text.split("\n");
-  const at = lines.findIndex((line) => line.trim() === CALCULATION_HEAD);
-  if (at < 0) return text;
-  let end = at + 1;
-  while (end < lines.length && lines[end].startsWith("- ")) end++;
-  const before = lines.slice(0, at);
-  while (before.length && !before[before.length - 1].trim()) before.pop();
-  const after = lines.slice(end);
-  while (after.length && !after[0].trim()) after.shift();
-  return [...before, ...(after.length ? ["", ...after] : [])].join("\n");
 }
 
 function Linked({ text }: { text: string }) {
@@ -463,8 +444,7 @@ export function Answer(allProps: Props) {
   }
 
   const whole = Boolean(data.talk_summary) || Boolean(data.full_answer);
-  const text = showsCalculation(data.provenance) ? withoutCalculationNotes(data.answer) : data.answer;
-  const { lead, detail } = whole ? { lead: text, detail: "" } : splitAnswer(text);
+  const { lead, detail } = whole ? { lead: data.answer, detail: "" } : splitAnswer(data.answer);
   const drawn = data.charts?.length ? data.charts : data.chart ? [data.chart] : [];
   const cards = tables?.recommendations ?? [];
   const carded = new Set(cards.map((c) => c.tbl_id));

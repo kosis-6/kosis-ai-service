@@ -678,9 +678,6 @@ async def _answer(
     answer, writer_model, checks = await _write_checked(
         user, grounds, verify_facts=not asked, qwen_first=route.route == "chat"
     )
-    if not asked and (notes := result_evidence.calculation_notes(observations)):
-        answer = answer.rstrip() + "\n\n**계산 기준**\n" + "\n".join(f"- {note}" for note in notes)
-
     if card:
         answer = answer.rstrip() + "\n\n" + card
 
