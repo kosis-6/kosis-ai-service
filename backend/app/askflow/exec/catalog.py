@@ -112,20 +112,27 @@ def region_names(tbl_id: str) -> dict[int, str]:
 
 @lru_cache(maxsize=512)
 def units(tbl_id: str) -> dict[str, str]:
+    """표의 항목마다 단위.
+
+    항목 목록(table_meta.items)에 단위가 빈 표가 많아, 비어 있으면 값 데이터의 단위로 채운다.
+    """
     got = rows("select items from catalog.table_meta where tbl_id = ?", (tbl_id,))
     if not got:
         return {}
     items = got[0]["items"]
     items = items if isinstance(items, list) else json.loads(items or "[]")
     out = {i["name"]: i.get("unit") or "" for i in items}
-    if not all(out.values()):  # 항목 목록에 단위가 빈 표가 많다 (2,585개 중 1,742개, 12/08)
+    if not all(out.values()):
         if fill := _raw_unit(tbl_id):
             out = {name: unit or fill for name, unit in out.items()}
     return out
 
 
 def _raw_unit(tbl_id: str) -> str:
-    """값 자체에 붙은 단위. 표 전체가 한 단위일 때만 쓴다 (여럿이면 어느 항목 것인지 몰라 비워 둠)"""
+    """값 자체에 붙은 단위.
+
+    표 전체가 한 단위일 때만 쓰고, 여럿이면 어느 항목 것인지 몰라 비워 둔다.
+    """
     key = tbl_key(tbl_id)
     if key is None:
         return ""
