@@ -4,6 +4,7 @@ import { askReflect } from "../api";
 import { Icon } from "../../components/Icon";
 import { safeUrl, splitLinks } from "./format";
 import { Inline, Markdown } from "../Markdown";
+import { SourceRibbon } from "./Provenance";
 import { Reply, TopCard, type Send } from "./Reply";
 import { getReport, type Report } from "../reports/reports";
 
@@ -384,8 +385,13 @@ export function Answer(allProps: Props) {
           <AnswerText text={data.answer} markdown={Boolean(data.full_answer)} />
         </div>
         {reportButton}
-        {/* 답하지 못했어도 고른 표 · 후보는 안내한다 (새 흐름, 세진 12/05 "표 안내는 항상") */}
-        {(tables?.recommendations?.length ?? 0) > 0 && <TopCard r={tables!.recommendations[0]} badge="관련 통계표" />}
+        {/* 답하지 못했어도 고른 표 · 후보는 안내한다 (새 흐름, 세진 12/05 "표 안내는 항상").
+            찾은 것 · 못 찾은 것의 기록이 있으면 옆에 (12/07 세진) */}
+        {(data.provenance?.length ?? 0) > 0 ? (
+          <SourceRibbon items={data.provenance!} badge="관련 통계표" extra={tables?.recommendations?.slice(0, 1)} onlyIfEmpty />
+        ) : (
+          (tables?.recommendations?.length ?? 0) > 0 && <TopCard r={tables!.recommendations[0]} badge="관련 통계표" />
+        )}
         {(tables?.recommendations?.length ?? 0) > 1 && (
           <button type="button" className="btn secondary card-link" onClick={() => onOthers(tables!.recommendations.slice(1), {})}>
             {`다른 통계표 ${tables!.recommendations.length - 1}개 더 보기`}
@@ -445,8 +451,13 @@ export function Answer(allProps: Props) {
           </div>
         </details>
       )}
-      {cards.length > 0 && <TopCard r={cards[0]} badge="이 수치의 통계표" />}
-      {cards.length > 1 && (
+      {/* 출처 + 이렇게 구했어요를 한 카드로 (12/07 세진, 초안 D). 쓴 표는 카드 안에 모두 */}
+      {(data.provenance?.length ?? 0) > 0 ? (
+        <SourceRibbon items={data.provenance!} extra={cards} />
+      ) : (
+        cards.length > 0 && <TopCard r={cards[0]} badge="이 수치의 통계표" />
+      )}
+      {cards.length > 1 && !(data.provenance?.length ?? 0) && (
         <button type="button" className="btn secondary card-link" onClick={() => onOthers(cards.slice(1), {})}>
           {`함께 쓴 통계표 ${cards.length - 1}개 더 보기`}
           <Icon name="chevronDown" />

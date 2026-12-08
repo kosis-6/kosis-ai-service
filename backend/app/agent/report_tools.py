@@ -5,6 +5,7 @@ import math
 import re
 from importlib import import_module
 
+from app.agent import report_router
 from app.agent.report import report_tool_context, report_tool_edits
 from app.askflow.llm import LLMBadOutput, LLMRequestError, LLMUnavailable
 from app.services.llm.hcx_client import HcxError
@@ -217,6 +218,32 @@ TOOLS = {
 
 ENDINGS = {"finish", "ask_user", "refuse"}
 
+# 조건 없이 '보고서 만들어줘'만 한 말: 이 낱말들과 조사 · 어미뿐이다
+# (12/08 세진: 그러면 지금까지 대화의 답을 모두 담아 만든다).
+# '서울 · 1인 가구 · 짧게 · 다시'처럼 다른 말이 하나라도 있으면 아니다
+_BARE_WORDS = (
+    r"(?:보고서|리포트|레포트|pdf|지금까지|여태까지|여태|이제까지|여기까지|지금|대화|내용|전체|전부"
+    r"|모두|다|한번|좀|위|앞|답|결과|기존|이번|합쳐|합치|모아|묶어|만들|작성|정리|생성|써|쓰|뽑|해|하"
+    r"|파일)"
+)
+BARE_TOKEN = re.compile(
+    rf"(?:{_BARE_WORDS}+(?:들)?(?:으로|로|를|을|은|는|이|가|에서|에|의|도|까지)?"
+    r"(?:어|아|어서|아서|서|고)?)?(?:줘|줘요|주세요|줄래|줄래요|봐|요)?[.!?~]*",
+    re.I,
+)
+
+
+def bare_write(question: str) -> bool:
+    """조건 없이 보고서를 만들어 달라는 말인가
+    ('보고서 만들어줘' · '지금까지 대화로 보고서 써줘')"""
+    tokens = question.replace(",", " ").split()
+    return (
+        report_router.says_report(question)
+        and bool(tokens)
+        and all(BARE_TOKEN.fullmatch(t) for t in tokens)
+    )
+
+
 _MOVED = {
     "MAX_VALUE_ROWS": "app.agent.report.report_tool_context",
     "_values": "app.agent.report.report_tool_context",
@@ -227,6 +254,7 @@ _MOVED = {
     "describe": "app.agent.report.report_tool_context",
     "kept_words": "app.agent.report.report_tool_edits",
     "report_view": "app.agent.report.report_tool_context",
+    "reportable_turns": "app.agent.report.report_tool_context",
     "session_turns": "app.agent.report.report_tool_context",
     "write_report": "app.agent.report.report_tool_edits",
 }

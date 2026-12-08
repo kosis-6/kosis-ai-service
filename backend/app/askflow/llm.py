@@ -18,6 +18,7 @@ import importlib.util
 import json
 import logging
 import os
+import weakref
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,6 +35,25 @@ HCX_MODEL = "HCX-007"
 RETRIES = 2
 RETRY_WAIT = 2.0  # 초, 다시 부를 때마다 늘어남
 TIMEOUT = httpx.Timeout(180.0, connect=5.0)
+_clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def http_client() -> httpx.AsyncClient:
+    """이벤트 루프마다 하나인 공용 HTTP 클라이언트 (12/07: 호출마다 연결을 새로 맺던 것).
+    연결을 다시 써서 한 질문의 LLM · 임베딩 호출 십여 번마다 드는 연결 시간을 줄인다.
+    시간 제한은 호출마다 넘긴다. 루프가 끝나면(테스트 · 시험 스크립트의 asyncio.run) 함께 버린다"""
+    loop = asyncio.get_running_loop()
+    client = _clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=16)
+        )
+        _clients[loop] = client
+    return client
+
+
 REPEAT_PENALTY = 1.05  # JSON이 아닌 출력을 한 번 다시 부를 때만
 MAX_TOKENS_CAP = 24000  # 잘린 출력을 다시 부를 때 늘리는 한도 (Qwen 서버 최대 길이 32k)
 
@@ -117,8 +137,9 @@ async def _call_primary(
         if attempt:
             await asyncio.sleep(RETRY_WAIT * attempt)
         try:
-            async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-                r = await client.post(f"{base}/chat/completions", json=body, headers=headers)
+            r = await http_client().post(
+                f"{base}/chat/completions", json=body, headers=headers, timeout=TIMEOUT
+            )
         except httpx.TransportError as e:
             last = e
             continue

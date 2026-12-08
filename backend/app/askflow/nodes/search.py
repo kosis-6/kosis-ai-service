@@ -182,20 +182,27 @@ def _dense_extra(tables: list[dict], dense: list[float], have: set[str]) -> list
 
 async def search(state: AskState) -> dict[str, Any]:
     question = state["route"]["question_full"]
-    if SLOT_MODE == "legacy":
-        slots, res = await _legacy_slots(question)
-    else:
-        system, schema = slots_prompt(INGREDIENT, DICT)
-        res = await chat_json(system, question, schema, effort="off")
-        slots = slot_parser.normalize(question, res.data)
-        slots["exclude"] = list(slots.get("llm_exclude") or [])
-        slots["fixes"] = []
-        if res.data.get("spouse") in ("외국인 아내", "외국인 남편"):  # 검색 조건 검사가 읽는 칸
-            slots["spouse"] = res.data["spouse"]
+    # 질문 임베딩은 검색어 LLM 결과가 필요 없으므로 LLM 과 동시에 (12/07)
+    asked = asyncio.create_task(_embed(question))
+    try:
+        if SLOT_MODE == "legacy":
+            slots, res = await _legacy_slots(question)
+        else:
+            system, schema = slots_prompt(INGREDIENT, DICT)
+            res = await chat_json(system, question, schema, effort="off")
+            slots = slot_parser.normalize(question, res.data)
+            slots["exclude"] = list(slots.get("llm_exclude") or [])
+            slots["fixes"] = []
+            if res.data.get("spouse") in ("외국인 아내", "외국인 남편"):  # 검색 조건 검사가 읽는 칸
+                slots["spouse"] = res.data["spouse"]
+    except BaseException:
+        asked.cancel()
+        raise
     rewrite = (slots.get("search_query") or "").strip()
 
-    texts = [question] + ([rewrite] if rewrite and rewrite != question else [])
-    got = [await _embed(t) for t in texts]
+    got = [await asked]
+    if rewrite and rewrite != question:
+        got.append(await _embed(rewrite))
     vecs = [v for v, _ in got]
     embedded_by = sorted({w for _, w in got})
     tables = await core.load_tables()
@@ -206,8 +213,15 @@ async def search(state: AskState) -> dict[str, Any]:
         dense = [sum(col) / len(scored) for col in zip(*scored, strict=True)]
     degraded = dense is None
 
-    with search_rules.disabled((*RULES_OFF, "dictionary", "synonym_expansion")):
-        found = core.find(tables, copy.deepcopy(slots), False, dense, scope_by_llm=True)
+    def _find() -> dict[str, Any]:
+        # 사전은 끈다: 검색어 동의어 펼치기 · 검사의 사전 통과 (요청마다 끄는 규칙 — 다른 요청 ·
+        # 옛 경로에는 영향 없음). 검색 점수 계산은 1초 넘게 걸리는 동기 계산이라 스레드에서 —
+        # 이벤트 루프를 막아 다른 사용자 요청까지 멈추던 것 (12/07 세진). 예전에는 synonyms.load 를
+        # 프로세스 전체에서 바꿔치기해 루프 안에서만 돌릴 수 있었다
+        with search_rules.disabled((*RULES_OFF, "dictionary", "synonym_expansion")):
+            return core.find(tables, copy.deepcopy(slots), False, dense, scope_by_llm=True)
+
+    found = await asyncio.to_thread(_find)
 
     candidates = [
         {k: c[k] for k in ("tbl_id", "table_name", "score", "keyword", "dense")}

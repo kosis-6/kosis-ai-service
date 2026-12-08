@@ -58,7 +58,10 @@ async def _turn(conn, user_id: int, turn_id: int) -> dict:
             reports.NOT_FOUND, "그 답을 찾지 못했습니다. 30일이 지났거나 지운 대화입니다."
         )
     response = turn["response"] or {}
-    if not response.get("reportable") or not figure.figures(response):
+    # 통합판 답은 그래프 대신 조회 결과(report_data)로 담는다 (인사이트 보고서)
+    if not response.get("reportable") or not (
+        figure.figures(response) or response.get("report_data")
+    ):
         raise reports.ReportError(
             reports.NOT_REPORTABLE,
             reports.UNREPORTABLE.get(response.get("unreportable"), reports.NO_FIGURE),
@@ -98,6 +101,7 @@ async def _add(
     chart_view = await _redrawn_view(conn, user_id, turn) or chart_view
     if chart_view and (chart := snapshot.get("chart")) and charts.view_fits(chart, chart_view):
         snapshot["chart"] = {**chart, "view": chart_view}
+        reports.same_first(snapshot)
     await conn.execute(
         text(
             "insert into app.report_items (report_id, turn_id, sort_order, snapshot)"

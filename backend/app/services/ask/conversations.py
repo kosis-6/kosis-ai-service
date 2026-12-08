@@ -27,6 +27,7 @@ REPLAY_KEYS = (
     "sources",
     "reflection",
     "analysis",
+    "provenance",  # 통합판 '이렇게 구했어요' — 다시 연 대화에서도 보이게
 )
 
 

@@ -37,7 +37,7 @@ import httpx
 
 from app.agent import basis, chart_tool, easter, regions, result_evidence, router
 from app.agent import combine as combine_tool
-from app.askflow import engine, follow, llm
+from app.askflow import engine, follow, llm, provenance
 from app.askflow.calculation_evidence import for_result
 from app.askflow.nodes import plan as askflow_plan
 from app.prompts import integrated as prompt
@@ -131,11 +131,25 @@ def _observe_lookup(rid: str, text: str, b: dict[str, Any], state: dict) -> dict
 
 
 def _keep_result(
-    state: dict, rid: str, label: str, shown: list[dict], raw: list[str], obs: dict | None = None
+    state: dict,
+    rid: str,
+    label: str,
+    shown: list[dict],
+    raw: list[str],
+    obs: dict | None = None,
+    *,
+    ranks: dict[str, str] | None = None,
+    record: dict | None = None,
 ) -> None:
-    """obs: 도구 관찰 — 다음 턴에 차트 · 계산으로 다시 쓰면 답 근거 · 출처에 넣는다 (_reused)"""
+    """obs: 도구 관찰 — 다음 턴에 차트 · 계산으로 다시 쓰면 답 근거 · 출처에 넣는다 (_reused).
+    ranks: 순위 결과 → 그 입력 (그래프는 순위 숫자 대신 입력 값을 순위 순서로, chart_tool).
+    record: '이렇게 구했어요' 기록 — 다음 턴에 이 결과를 다시 쓰면 그 턴에도 보인다 (_provenance)"""
     kept = state["results"]
     kept[rid] = {"shown": shown, "label": label, "raw": raw, "obs": obs}
+    if ranks:
+        kept[rid]["ranks"] = ranks
+    if record:
+        kept[rid]["provenance"] = record
     if len(kept) > RESULTS_KEPT:
         kept.pop(next(iter(kept)))
 
@@ -230,7 +244,16 @@ async def _run_tool(
             shown = (st.get("facts") or {}).get("shown") or []
             if shown:
                 raw = list(((st.get("facts") or {}).get("values") or {}).keys())
-                _keep_result(state, rid, obs.get("restated") or text, shown, raw, obs)
+                _keep_result(
+                    state,
+                    rid,
+                    obs.get("restated") or text,
+                    shown,
+                    raw,
+                    obs,
+                    ranks=chart_tool.rank_inputs((st.get("plan") or {}).get("steps")),
+                    record=provenance.build(st),
+                )
                 obs["chartable"] = chart_tool._engine_chart(state["results"][rid]) is not None
             return obs, st
         if tool == "find_tables":
@@ -291,8 +314,18 @@ async def _agent_step(messages: list[dict[str, Any]]) -> tuple[dict[str, Any] | 
     return None, ""
 
 
-async def _write(user: str) -> tuple[str, str]:
-    """답 쓰기(Sonnet). Sonnet 이 안 되면 Qwen 으로 쓰고 모델 이름에 남긴다."""
+async def _write(user: str, qwen_first: bool = False) -> tuple[str, str]:
+    """답 쓰기(Sonnet). Sonnet 이 안 되면 Qwen 으로 쓰고 모델 이름에 남긴다.
+    qwen_first: 잡담은 Qwen 이 먼저 쓰고, Qwen 이 안 되면 Sonnet (12/08 세진)"""
+    if qwen_first:
+        try:
+            res = await llm.chat_json(
+                prompt.writer_system(), user, prompt.WRITER_SCHEMA, max_tokens=WRITER_TOKENS
+            )
+            if answer := str(res.data.get("answer") or ""):
+                return answer, f"{res.model} (잡담)"
+        except Exception as e:  # noqa: BLE001 — Qwen 못 씀 → Sonnet
+            logger.warning("잡담 Qwen 실패 → Sonnet: %s", e)
     if llm._claude_ready():  # noqa: SLF001
         try:
             text = await llm._call_claude(  # noqa: SLF001
@@ -647,7 +680,9 @@ async def _answer(
     user = _writer_input(question, route, state, evidence)
     # 앞 턴 결과도 이번 답의 근거 — 결과 참조(facts) · 출처 · 보고서 조회 결과에 함께
     grounds = [*observations, *reused]
-    answer, writer_model, checks = await _write_checked(user, grounds, verify_facts=not asked)
+    answer, writer_model, checks = await _write_checked(
+        user, grounds, verify_facts=not asked, qwen_first=route.route == "chat"
+    )
     if not asked and (notes := result_evidence.calculation_notes(observations)):
         answer = answer.rstrip() + "\n\n**계산 기준**\n" + "\n".join(f"- {note}" for note in notes)
 
@@ -744,17 +779,25 @@ async def _answer(
         out["engine_states"] = engine_states
         out["ask"] = evidence.get("ask")
         out["lookups"] = full_lookups
+        out["provenance"] = _mark_used(
+            _provenance(observations, engine_states, reused, state), observations, answer
+        )
     return out, turn
 
 
 async def _write_checked(
-    user: str, observations: list[dict[str, Any]], *, verify_facts: bool = True
+    user: str,
+    observations: list[dict[str, Any]],
+    *,
+    verify_facts: bool = True,
+    qwen_first: bool = False,
 ) -> tuple[str, str, list[dict[str, Any]]]:
     """같은 조회 근거로 문장을 한 번 다시 쓰고, 실패하면 코드 답변을 쓴다."""
     facts = result_evidence.statements(observations) if verify_facts else {}
     if facts:
         user += prompt.RESULT_REFERENCES.format(refs=", ".join(f"[[{ref}]]" for ref in facts))
-    answer, writer_model = await _write(user)
+    # 잡담은 Qwen 이 먼저 쓴다 (_write). 가짜 _write(user) 를 깨지 않게 잡담일 때만 넘긴다
+    answer, writer_model = await (_write(user, qwen_first=True) if qwen_first else _write(user))
     if not answer.strip():
         return _fallback(observations), writer_model, [{"empty_answer": True, "fallback": True}]
     if facts:
@@ -835,6 +878,87 @@ def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> 
             }
         )
     return out
+
+
+def _provenance(
+    observations: list[dict[str, Any]],
+    engine_states: dict[str, Any],
+    reused: list[dict[str, Any]],
+    state: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """'이렇게 구했어요' 칸 (12/07 세진): 조회마다 엔진이 필요하다고 본 값 · 고른 표와 칸 · 연산,
+    대화 계층의 계산(combine), 이번 턴에 다시 쓴 앞 턴 결과. 모두 코드가 남긴 기록 그대로.
+    reused: _reused 가 준 앞 턴 조회의 관찰 — 기록은 결과 보관 칸(state['results'])에 있다"""
+    refs = state.get("refs") or {}
+    out = []
+    for o in observations:
+        if o.get("error"):
+            continue
+        if o.get("tool") == "query_statistics" and (st := engine_states.get(o["id"])):
+            if got := provenance.build(st):
+                out.append({"id": o["id"], "kind": "lookup", **got})
+        elif o.get("tool") == "combine" and o.get("text"):
+            # 입력은 결과 이름(LLM) 없이 칸의 지역 · 시점 · 값으로 (refs 는 엔진이 낸 칸)
+            inputs = (o.get("calculation") or {}).get("inputs") or {}
+            out.append(
+                {
+                    "id": o["id"],
+                    "kind": "combine",
+                    "op_ko": combine_tool.OPS.get(o.get("op"), o.get("op")),
+                    "inputs": [_ref_line(r, refs.get(r)) for r in inputs],
+                    "text": o["text"],
+                }
+            )
+    kept = state.get("results") or {}
+    for o in reused:
+        if record := (kept.get(o.get("id")) or {}).get("provenance"):
+            out.append({"id": o["id"], "kind": "earlier", **record})
+    return out
+
+
+def _mark_used(
+    items: list[dict[str, Any]], observations: list[dict[str, Any]], answer: str
+) -> list[dict[str, Any]]:
+    """조회마다 답에 썼는지 (12/08 세진: 최종 답에 쓴 값만 보이게, 헛돈 조회는 접어 둔다).
+    코드만 본다 — 결과 칸의 숫자가 답 글에 나오거나, 그래프 · 결과끼리 계산이 그 조회를 썼으면
+    '썼음'. 답에 숫자가 하나도 맞지 않으면(반올림해 쓴 답 등) 아무것도 접지 않는다"""
+    said = _numbers_in(answer)
+    cited: set[str] = set()
+    numbers: dict[str, set[str]] = {}
+    for o in observations:
+        if o.get("tool") == "make_chart":
+            cited |= {i for i in o.get("used_sources") or [] if isinstance(i, str)}
+        elif o.get("tool") == "combine":
+            inputs = (o.get("calculation") or {}).get("inputs") or {}
+            cited |= {i.split("#")[0] for i in inputs}
+        elif o.get("tool") == "query_statistics":
+            texts = [
+                c.get("text") or "" for r in o.get("results") or [] for c in r.get("cells") or []
+            ]
+            # 한 자리 정수(순위 · 개수)는 우연히 맞기 쉬워 뺀다
+            numbers[o["id"]] = {
+                n for n in _numbers_in(" ".join(texts)) if not (n.isdigit() and int(n) < 10)
+            }
+    lookups = [p for p in items if p.get("kind") == "lookup"]
+    used = {p["id"] for p in lookups if p["id"] in cited or numbers.get(p["id"], set()) & said}
+    if not used:
+        return items
+    return [{**p, "used": p["id"] in used} if p.get("kind") == "lookup" else p for p in items]
+
+
+def _ref_line(ref: str, cell: dict[str, Any] | None) -> str:
+    if not cell:
+        return ref
+    period = cell.get("period")
+    when = (
+        f"{period // 100}년 {period % 100}월"
+        if isinstance(period, int) and period > 9999
+        else f"{period}년"
+        if period
+        else ""
+    )
+    where = " · ".join(str(x) for x in (cell.get("region"), when) if x)
+    return f"{ref} ({where} = {cell.get('text')})" if where else f"{ref} ({cell.get('text')})"
 
 
 def _reused(

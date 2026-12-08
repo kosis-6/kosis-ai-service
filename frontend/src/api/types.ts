@@ -23,6 +23,28 @@ export type AskResponse = Omit<Schemas["AskResponse"], "tables"> & {
   reflect_id?: string | null;
   /** 새 흐름 검정 · 예측 결과 (askflow ASKFLOW_STATS). svg 는 서버가 만든 그림 글 */
   analysis?: Analysis[] | null;
+  /** 통합판 '이렇게 구했어요': 필요한 값 · 고른 표와 칸 · 연산 기록 (서버 코드가 남긴 그대로) */
+  provenance?: Provenance[] | null;
+};
+export type ProvenanceValue = {
+  id: string; asked_period: string; goal?: string;
+  table?: { id?: string | null; name?: string | null; org?: string | null; survey?: string | null; url?: string | null } | null;
+  item?: string; axes?: { axis: string; cells: string[]; each?: boolean }[];
+  read_periods: string[]; cells: string[]; more: number; not_found?: boolean; dropped?: string[];
+};
+export type ProvenanceRef = { kind: "value" | "step" | "other"; n?: number; id?: string };
+export type ProvenanceStep = {
+  id: string; n: number; op: string; op_ko: string; in: ProvenanceRef[]; goal?: string;
+  args?: Record<string, unknown>; result: string[]; more: number; missing?: string[]; dropped?: string[];
+};
+/** 조회(lookup) · 앞 턴 조회를 다시 씀(earlier) · 결과끼리 계산(combine). LLM 글은 goal(목표)만 */
+export type Provenance = {
+  id: string; kind: "lookup" | "earlier" | "combine";
+  input?: string | null; values?: ProvenanceValue[]; steps?: ProvenanceStep[];
+  changed?: string[]; missing?: string[];
+  op_ko?: string; inputs?: string[]; text?: string;
+  /** 조회를 답에 썼는지 (서버 코드가 숫자 대조 · 그래프 · 계산 입력으로 판단). false 면 접어 둔다 */
+  used?: boolean;
 };
 export type ReflectJob = {
   status: "checking" | "rechecking" | "same" | "kept" | "revised" | "error";

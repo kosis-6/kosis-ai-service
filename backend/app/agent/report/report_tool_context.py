@@ -31,6 +31,7 @@ class Ctx:
         self.ask_where: dict | None = None
         self.written = False
         self.added_now: list[int] = []
+        self.lead_note = ""  # 보고서 글 앞에 덧붙일 코드의 말 (대화 전체로 만들 때 빠진 답)
         self.code_rules: list[dict] = []
         self.write_args: dict | None = None
         pending = saved.get("pending") or {}
@@ -157,6 +158,32 @@ async def session_turns(ctx: Ctx, limit: int = 20) -> list[dict]:
         out = [_turn_row(dict(r)) for r in rows.mappings().all()][::-1]
     ctx.session_ids = {t["turn_id"] for t in out}
     return out
+
+
+async def reportable_turns(ctx: Ctx, limit: int = 50) -> list[tuple[int, int]]:
+    """이 대화에서 보고서에 담을 수 있는 답 (turn_id, 차지하는 수치 수), 오래된 것부터.
+
+    담을 수 있는 조건 · 수치 수는 report_records._turn · _add 와 같다.
+    """
+    from app.core.db import engine
+
+    async with engine.begin() as conn:
+        rows = await conn.execute(
+            text(
+                "select id, response from app.chat_turns"
+                " where session_id = :sid and user_id = :uid"
+                " and coalesce(request_type, '') <> 'report'"
+                " order by turn_no desc, id desc limit :limit"
+            ),
+            {"sid": ctx.sid, "uid": ctx.user_id, "limit": limit},
+        )
+        out = []
+        for r in rows.mappings().all():
+            resp = r["response"] or {}
+            figs = figure.figures(resp)
+            if resp.get("reportable") and (figs or resp.get("report_data")):
+                out.append((r["id"], max(1, len(figs))))
+    return out[::-1]
 
 
 async def describe(ctx: Ctx, turn_ids: list[int]) -> list[dict]:

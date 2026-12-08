@@ -26,6 +26,7 @@ SNAPSHOT_KEYS = (
     "figures",
     "sources",
     "chart",
+    "charts",  # 그래프가 여럿인 통합판 답 (12/08: 첫 그래프만 담기던 것)
     "summary",
     "notice",
     "applied",
@@ -94,11 +95,21 @@ def clean_purpose(purpose: str | None) -> str | None:
     return words[:PURPOSE_MAX] or None
 
 
+def same_first(snap: dict[str, Any]) -> None:
+    """그래프가 여럿인 답: 화면에서 고른 보기는 chart(= 첫 그래프)에만 남는다 → charts[0] 에도"""
+    chart, many = snap.get("chart"), snap.get("charts")
+    if isinstance(chart, dict) and isinstance(many, list) and many:
+        first = many[0]
+        if isinstance(first, dict) and first.get("title") == chart.get("title"):
+            snap["charts"] = [chart, *many[1:]]
+
+
 def snapshot_of(turn: dict) -> dict[str, Any]:
     response = turn.get("response") or {}
     snap = {k: response[k] for k in SNAPSHOT_KEYS if response.get(k) is not None}
     snap["question"] = turn.get("question")
     snap["turn_created_at"] = str(turn.get("created_at") or "")
+    same_first(snap)
     return snap
 
 

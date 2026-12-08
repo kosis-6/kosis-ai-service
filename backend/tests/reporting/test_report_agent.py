@@ -1398,3 +1398,62 @@ def test_outside_topic_in_the_request_is_said_to_be_left_out(db, monkeypatch):
     assert res["clarification"]["prompt"] == res["answer"]
     assert ra._outside_note("서울 인구 보고서 만들어줘", "") is None
     assert ra._outside_note("임금도 넣어줘", "임금은 범위 밖이에요") is None
+    assert ra._outside_note("임금도 넣어줘", "임금은 범위 밖이에요") is None  # 이미 말함
+
+
+# ---- 조건 없는 '보고서 만들어줘' = 이 대화 전체로 (12/08) ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("q", "bare"),
+    [
+        ("보고서 만들어줘", True),
+        ("보고서 만들어 주세요", True),
+        ("지금까지 대화로 보고서 만들어 주세요", True),
+        ("다 합쳐서 보고서 만들어줘", True),
+        ("보고서로 정리해줘", True),
+        ("PDF로 뽑아줘", True),
+        ("서울 보고서 만들어줘", False),
+        ("이혼 보고서 만들어줘", False),
+        ("1인 가구 보고서 만들어줘", False),
+        ("보고서 짧게 만들어줘", False),
+        ("보고서 다시 만들어줘", False),
+        ("이거 보고서에 담아줘", False),
+        ("보고서 만들지 마", False),
+        ("만들어줘", False),  # 보고서라는 말이 없으면 (제안에 대한 답 등) 에이전트가 받는다
+    ],
+)
+def test_bare_write_words(q, bare):
+    assert tools.bare_write(q) is bare
+
+
+def test_bare_write_adds_every_reportable_turn_and_writes(db, monkeypatch):
+    sid, uid, (t1, t2, _) = db
+    calls: list = []
+    _fake_generate(monkeypatch, calls)
+    seen = script(monkeypatch, [])  # LLM 을 부르지 않는다
+    res = run(ra.run("보고서 만들어줘", sid, {"turn_no": 4}, uid))
+    assert seen == []
+    assert [i["turn_id"] for i in res["report"]["items"]] == [t1, t2]  # 담을 수 없는 답은 빼고
+    assert res["answer"].startswith(ra.WROTE) and calls == [None]
+    rules = res["trace"]["report_agent"]["code_rules"]
+    assert rules == [{"rule": "write_all", "added": [t1, t2], "skipped": 0}]
+
+
+def test_bare_write_keeps_the_latest_within_the_limit(db, monkeypatch):
+    sid, uid, (t1, t2, _) = db
+    _fake_generate(monkeypatch, [])
+    script(monkeypatch, [])
+    monkeypatch.setattr(reports, "MAX_ITEMS", 1)
+    res = run(ra.run("지금까지 대화로 보고서 써줘", sid, {"turn_no": 4}, uid))
+    assert [i["turn_id"] for i in res["report"]["items"]] == [t2]  # 최근 답부터
+    assert "앞의 답 1개는 빠졌어요" in res["answer"]
+
+
+def test_bare_write_leaves_a_filled_report_to_the_agent(db, monkeypatch):
+    sid, uid, (t1, _, _) = db
+    run(reports.add_to_draft(uid, t1, sid))
+    seen = script(monkeypatch, [act("finish", message="확인했어요.")])
+    res = run(ra.run("보고서 만들어줘", sid, {"turn_no": 4}, uid))
+    assert seen  # 이미 담긴 보고서가 있으면 지금처럼 에이전트가 처리
+    assert not any(r["rule"] == "write_all" for r in res["trace"]["report_agent"]["code_rules"])

@@ -130,13 +130,18 @@ def units(tbl_id: str) -> dict[str, str]:
 @lru_cache(maxsize=1024)
 def cells_with_values(tbl_id: str, item: int, dim: int) -> frozenset[int]:
     """그 항목의 가장 최근 시점에 실제로 값이 있는 축 칸 (c1~c5). 소계 칸이 비어 있고 아래 칸에만
-    값이 있는 표(예: 국적별 '귀화')를 칸 고르기에 알려 주려고 (12/05). 값을 고치지 않는다"""
+    값이 있는 표(예: 국적별 '귀화')를 칸 고르기에 알려 주려고 (12/05). 값을 고치지 않는다.
+
+    최근 시점은 주기(연간 · 월 · 분기 …)마다 따로 본다 (12/07 세진): 표 전체의 최근 시점 하나로
+    보면, 주민등록 표의 '전라남도'처럼 2026년 7월 광주와 통합돼 월 칸이 6월에 끝난 지역이
+    '값 없는 칸'으로 거절됐다 (연간 2025년 값은 있음)"""
     key = tbl_key(tbl_id)
     if key is None or not 1 <= dim <= 5:
         return frozenset()
     got = rows(
         f"select distinct c{dim} as k from raw.stat_value where tbl_key = ? and item_key = ? "
-        "and period = (select max(period) from raw.stat_value where tbl_key = ? and item_key = ?)",
+        "and (prd_se, period) in (select prd_se, max(period) from raw.stat_value"
+        " where tbl_key = ? and item_key = ? group by prd_se)",
         (key, item, key, item),
     )
     return frozenset(r["k"] for r in got if r["k"] is not None)

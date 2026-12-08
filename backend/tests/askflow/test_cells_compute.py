@@ -110,8 +110,9 @@ def test_level_token_expands_and_item_list(fake_catalog):
     ans = {"item": "인구", "axes": {"행정구역별": ["@시군구:라도"], "성별": ["계"]}}
     spec, _ = cells_node.to_spec("T", ans, VALUE)
     assert spec.axes[1] == [15]
+    # 항목 목록은 받는다 (12/07: 항목마다 따로 읽음). 목록에 없는 항목 이름은 알린다
     _, errs = cells_node.to_spec("T", {"item": ["인구", "x"], "axes": {}}, VALUE)
-    assert any("하나만" in e for e in errs)
+    assert any("'x'" in e for e in errs)
 
 
 def test_period_gap_marks_nearest_as_tentative(fake_catalog, monkeypatch):

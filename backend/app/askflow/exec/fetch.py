@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import itertools
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import date
 
@@ -39,6 +40,9 @@ class CellSpec:
     # 표 메타에 단위가 없을 때 칸 고르기 LLM 이 항목 · 칸 이름에서 읽은 단위 (12/07, 코드가 이름을
     # 잘라 읽지 않음). 메타에 단위가 있으면 메타가 먼저
     unit: str | None = None
+    # 항목 축의 칸 여럿을 따로 볼 때(종교별 · 이혼 사유별처럼 분류가 항목 축에 있는 표)의 항목
+    # code_key 들. item 은 첫 항목 (12/07 세진: 항목 하나만 읽어 순위가 '1위' 하나로 나옴)
+    items: tuple[int, ...] = ()
 
 
 @dataclass
@@ -49,7 +53,10 @@ class Fetched:
 
 
 def check(spec: CellSpec) -> list[str]:
-    """실행 전에 칸 지정을 본다 (값은 안 읽고, 칸에 값이 있는지만 본다)"""
+    """실행 전에 칸 지정을 본다 (값은 안 읽고, 칸에 값이 있는지만 본다).
+    항목이 여럿이면 항목마다 본다"""
+    if len(spec.items) > 1:
+        return list(dict.fromkeys(e for one in _per_item(spec) for e in check(one)))
     ax = {a.dim: a for a in catalog.axes(spec.table)}
     if not ax:
         return [f"표 {spec.table}: 적재되지 않았거나 칸 정보 없음"]
@@ -99,10 +106,70 @@ def _each(spec: CellSpec, ax: dict) -> set[int]:
     return {d for d, a in ax.items() if a.is_region}
 
 
+ITEM_READERS = 4  # 항목 여럿을 동시에 읽는 스레드 수 (DB 연결 풀 안)
 LATEST_FALLBACK_STEPS = 3  # 최신 시점 값이 비었을 때 거슬러 올라갈 시점 수
 
 
+def _per_item(spec: CellSpec) -> list[CellSpec]:
+    return [replace(spec, item=k, items=()) for k in dict.fromkeys(spec.items)]
+
+
 def fetch(spec: CellSpec, today: date | None = None) -> Fetched:
+    """칸 값을 읽는다. 항목이 여럿이면 항목마다 읽어 칸 이름에 항목 이름을 붙여 합친다"""
+    if len(spec.items) > 1:
+        return _fetch_items(spec, today)
+    return _fetch_latest(spec, today)
+
+
+def _fetch_items(spec: CellSpec, today: date | None) -> Fetched:
+    """항목마다 따로 읽은 값을 한 Frame 으로 (12/07 세진). 값은 고치지 않는다 — 칸 이름에 항목
+    이름을 붙여 순위 · 합 같은 연산이 항목끼리 계산하게 할 뿐. 단위가 다른 항목은 합치지 않는다"""
+    ax = {a.dim: a for a in catalog.axes(spec.table)}
+    names = {c.key: c.name for c in ax[0].codes} if 0 in ax else {}
+    one = _per_item(spec)
+    # 항목마다 DB 읽기를 동시에 (이미 작업 스레드 안이라 작은 스레드 묶음으로). 순서는 항목 순서
+    with ThreadPoolExecutor(max_workers=min(ITEM_READERS, len(one))) as pool:
+        read = list(pool.map(lambda k: _fetch_latest(k, today), one))
+    parts = [(k.item, got) for k, got in zip(one, read, strict=True)]
+    base = parts[0][1]
+    cells: dict[Key, float | None] = {}
+    missing: list[str] = []
+    source: list[str] = []
+    changed: list[str] = []
+    for item, got in parts:
+        name = names.get(item, str(item))
+        if got.frame.unit != base.frame.unit:
+            missing.append(
+                f"{name}: 단위({got.frame.unit})가 다른 항목({base.frame.unit})과 달라 뺌"
+            )
+            continue
+        for k, v in got.frame.cells.items():
+            cells[Key(k.region, k.period, " · ".join(x for x in (k.label, name) if x))] = v
+        missing += [f"{name}: {m}" for m in got.frame.missing]
+        source += [x for x in got.frame.source if x not in source]
+        if got.resolved.changed:
+            changed.append(f"{name}: {got.resolved.changed}")
+    frame = Frame(
+        cells,
+        kind=base.frame.kind,
+        unit=base.frame.unit,
+        digits=max(g.frame.digits or 0 for _, g in parts),
+        roles=base.frame.roles,
+        missing=missing,
+        source=source,
+    )
+    periods = sorted({k.period for k in cells})
+    resolved = P.Resolved(
+        base.resolved.grain,
+        periods or base.resolved.periods,
+        missing=base.resolved.missing,
+        note=base.resolved.note,
+        changed=" / ".join(dict.fromkeys(changed)) or None,
+    )
+    return Fetched(frame, resolved, base.prd_se)
+
+
+def _fetch_latest(spec: CellSpec, today: date | None = None) -> Fetched:
     """칸 값을 읽는다. '최신'(latest)을 물었는데 최신 시점 값이 모두 비어 있으면
     (아직 공표 전 '-' · 비공개 · 줄 없음) 직전 시점으로 내려가 다시 읽고 changed 에 밝힌다 (12/06).
     사용자가 지정한 시점의 자료가 없으면 그 사실을 알린다.
@@ -120,6 +187,17 @@ def fetch(spec: CellSpec, today: date | None = None) -> Fetched:
             )
             older.resolved.missing = [first]
             return older
+    # 월 값이 몇 달째 비어 있으면(예: 주민등록 '전라남도'는 2026년 7월 광주와 통합돼 6월에 끝남)
+    # 연간 최신 값으로 한 번 더 (12/07 세진). 바꾼 것은 changed 에 밝힌다
+    if got.resolved.grain == "month":
+        annual = _fetch_once(replace(spec, period={"kind": "latest", "grain": "year"}), today)
+        if annual.resolved.grain == "year" and _has_value(annual):
+            year = annual.resolved.periods[0] if annual.resolved.periods else None
+            annual.resolved.changed = (
+                f"최신 달 {first} 값이 없어(해당 없음 · 비공개 · 미공표) 연간 최신 {year}년 값"
+            )
+            annual.resolved.missing = [first]
+            return annual
     return got
 
 

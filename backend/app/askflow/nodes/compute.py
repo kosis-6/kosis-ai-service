@@ -96,6 +96,22 @@ def _period_mismatch(values: dict[str, Frame]) -> list[str]:
     return []
 
 
+STEP_CELLS = 400  # 연산마다 기록할 결과 칸 (화면은 처음 몇 칸 + 더보기)
+
+
+def _dropped(env: dict[str, Frame], entry: dict, out: Frame) -> list[str]:
+    """입력 하나인 연산에서 입력에는 있는데 결과에 없는 칸 이름 (순위 · 거르기가 뺀 전국 · 동부 등).
+    코드가 두 칸 목록을 비교만 한다 (12/07 세진: 읽었지만 계산에 안 쓴 칸이 보이게)"""
+    ins = entry.get("in") or []
+    if len(ins) != 1 or (src := env.get(ins[0])) is None or not src.cells:
+        return []
+    kept = {(k.region, k.label) for k in out.cells}
+    if not kept or not kept <= {(k.region, k.label) for k in src.cells}:
+        return []  # 결과 칸이 입력 칸의 일부가 아니면(계산으로 새 칸을 만든 연산) 비교하지 않음
+    names = {(k.region, k.label) for k in src.cells} - kept
+    return sorted(" · ".join(x for x in n if x) for n in names)
+
+
 async def compute(state: AskState) -> dict[str, Any]:
     plan = state["plan"]
     found = state["cells"]["found"]
@@ -104,8 +120,9 @@ async def compute(state: AskState) -> dict[str, Any]:
     values: dict[str, Frame] = {}
     changed: list[str] = []
     missing = [f"{vid}: 맞는 표 · 칸을 찾지 못함" for vid in state["cells"]["missing"]]
-    for vid, cell in found.items():
-        frame, ch = await read_value(cell, by_id[vid], today)
+    # 값마다 DB 읽기는 서로 기다릴 필요가 없어 동시에 (12/07). 합치는 것은 값 순서대로
+    reads = await asyncio.gather(*(read_value(c, by_id[v], today) for v, c in found.items()))
+    for (vid, cell), (frame, ch) in zip(found.items(), reads, strict=True):
         if cell.get("changed"):
             changed.append(f"{vid}: {cell['changed']}")
         changed += ch if frame is not None else []
@@ -116,6 +133,13 @@ async def compute(state: AskState) -> dict[str, Any]:
     changed += _period_mismatch(values)
     env, log = run_steps(values, plan.get("steps") or [], today)
     digits = (plan.get("output") or {}).get("user_digits")
+    # 연산마다 결과 칸 — '이렇게 구했어요'(provenance)가 중간 결과까지 보이게 (12/07)
+    for entry in log:
+        if (f := env.get(entry["id"])) is not None and f.cells:
+            entry["result"] = show(f, digits)[:STEP_CELLS]
+            entry["cells_total"] = len(f.cells)
+            if dropped := _dropped(env, entry, f):
+                entry["dropped"] = dropped
     step_of = {s.get("id"): s for s in plan.get("steps") or [] if isinstance(s, dict)}
     shown = []
     for item in (plan.get("output") or {}).get("show") or []:

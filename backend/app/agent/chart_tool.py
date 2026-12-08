@@ -27,7 +27,7 @@ def _engine_chart(stored: dict[str, Any]) -> dict[str, Any] | None:
     값 하나라 못 그리면(증감률 하나 등) 표에서 꺼낸 값으로 넘어간다 (12/06: 칸 많은 순으로 고르다
     상위 5곳 대신 전체 시도를 그린 문제. 계획의 show 순서는 규칙이 없어 순서로 가리지 않는다).
     """
-    shown = stored.get("shown") or []
+    shown = _ranked_as_inputs(stored.get("shown") or [], stored.get("ranks") or {})
     raw = set(stored.get("raw") or [])
     for s in sorted(shown, key=lambda x: x["from"] in raw):
         for kind in ("line", "bar"):
@@ -35,6 +35,50 @@ def _engine_chart(stored: dict[str, Any]) -> dict[str, Any] | None:
             if chart:
                 return _with_siblings(shown, raw, s, chart)
     return None
+
+
+def rank_inputs(steps: list | None) -> dict[str, str]:
+    """계획의 순위(rank) 단계 id → 그 입력 id. 순위 결과의 칸 값은 순위 숫자(단위 '위')다"""
+    return {
+        s["id"]: s["in"][0]
+        for s in steps or []
+        if isinstance(s, dict) and s.get("op") == "rank" and s.get("id") and s.get("in")
+    }
+
+
+def _ranked_as_inputs(shown: list[dict[str, Any]], ranks: dict[str, str]) -> list[dict[str, Any]]:
+    """순위 결과는 그리지 않고, 그 입력 값을 순위 순서로 놓는다 (12/07 세진: '아파트 가구 비율이
+    높은 지역'에서 그래프가 비율 대신 순위 숫자를 그려, 17위 제주가 맨 위 막대로 보임).
+    값은 엔진이 낸 입력 그대로 — 순서만 순위를 따른다.
+    입력이 보여 줄 결과에 없으면 순위 결과만 뺀다"""
+    if not ranks:
+        return shown
+    by_from = {x["from"]: x for x in shown}
+    out: dict[str, dict[str, Any]] = {}
+    for x in shown:
+        src = ranks.get(x["from"])
+        if src is None:
+            out.setdefault(x["from"], x)
+            continue
+        base = by_from.get(src)
+        if base is None:
+            continue
+        order = {
+            (c.get("region"), c.get("period"), c.get("label")): c.get("value")
+            for c in x.get("cells") or []
+        }
+
+        def at(c: dict[str, Any], order: dict = order) -> tuple:
+            return (c.get("period") or 0, order[(c.get("region"), c.get("period"), c.get("label"))])
+
+        # 순위가 뺀 칸(전국 · 동부 · 읍부 등 계획의 exclude)은 그래프에서도 뺀다
+        ranked = [
+            c
+            for c in base.get("cells") or []
+            if order.get((c.get("region"), c.get("period"), c.get("label"))) is not None
+        ]
+        out[src] = {**base, "cells": sorted(ranked, key=at)}
+    return list(out.values())
 
 
 def _yearly_line(chart: dict[str, Any] | None) -> bool:
