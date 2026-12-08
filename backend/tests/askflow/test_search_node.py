@@ -1,4 +1,5 @@
 import asyncio
+import threading
 
 from app.askflow import llm
 from app.askflow.nodes import search as node
@@ -34,8 +35,10 @@ def setup(monkeypatch, embed_ok=True):
             dense=dense,
             rules_on=[r for r in search_rules.RULES if search_rules.on(r)],
             keyword=synonyms.keyword_text("외국인 주민"),
+            dictionary=search_rules.on("dictionary") or search_rules.on("synonym_expansion"),
+            thread=threading.current_thread() is not threading.main_thread(),
         )
-        slots["conditions"]["classes"].append("바뀜")  # find 가 제자리에서 고쳐도
+        slots["conditions"]["classes"].append("바뀜")
         return {
             "status": "ok",
             "candidates": [
@@ -46,7 +49,7 @@ def setup(monkeypatch, embed_ok=True):
     monkeypatch.setattr(synonyms, "load", lambda: {"외국인 주민": "회귀검증어"})
     monkeypatch.setattr(node, "chat_json", chat_json)
     monkeypatch.setattr(node.vector_search, "embed_query", embed)
-    monkeypatch.setattr(node.embed, "bge", no_bge)  # bge-m3 서버 없음 → HCX 경로를 시험
+    monkeypatch.setattr(node.embed, "bge", no_bge)
     monkeypatch.setattr(node.vector_search, "scores", lambda m, v: [0.2, 0.8])
     monkeypatch.setattr(node.core, "load_tables", load_tables)
     monkeypatch.setattr(node.core, "_vectors", [[0], [0]])
@@ -66,15 +69,18 @@ def test_search_node_wiring(monkeypatch):
     seen = setup(monkeypatch)
     out = asyncio.run(node.search(dict(STATE)))
     s = out["search"]
-    assert seen["exclude"] == ["유학생"]  # llm_exclude → exclude
+    assert seen["exclude"] == ["유학생"]
     assert seen["allow_clarify"] is False
-    assert seen["rules_on"] == [rule for rule in search_rules.RULES if rule != "dictionary"]
     assert "회귀검증어" not in seen["keyword"]
     assert "회귀검증어" in synonyms.keyword_text("외국인 주민")
+    off = ("dictionary", "synonym_expansion")
+    assert seen["rules_on"] == [r for r in search_rules.RULES if r not in off]
+    assert seen["dictionary"] is False
+    assert seen["thread"]
     assert seen["dense"] == [0.2, 0.8]
     assert s["candidates"][0]["tbl_id"] == "B" and not s["degraded"]
-    assert s["slots"]["conditions"]["classes"] == []  # 복사본을 넘겨 원본은 그대로
-    assert all(search_rules.on(r) for r in search_rules.RULES)  # 끝나면 규칙 원래대로
+    assert s["slots"]["conditions"]["classes"] == []
+    assert all(search_rules.on(r) for r in search_rules.RULES)
 
 
 def test_embedding_failure_is_not_silent(monkeypatch):
@@ -92,7 +98,7 @@ def test_dense_extra_adds_missing_top_tables(monkeypatch):
     tables = [{"tbl_id": t, "table_name": t} for t in ("A", "B", "C", "D")]
     dense = [0.1, 0.9, 0.8, 0.2]
     got = node._dense_extra(tables, dense, have={"B"})
-    assert [c["tbl_id"] for c in got] == ["C"]  # 임베딩 상위 2개(B · C) 중 없는 것만
+    assert [c["tbl_id"] for c in got] == ["C"]
     assert got[0]["via"] == "dense" and got[0]["score"] is None
 
 

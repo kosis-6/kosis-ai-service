@@ -1,15 +1,3 @@
-"""갈래 고르기 (통합 실험 exp/integrated-1206, 12/06 구조 바꿈).
-
-대화 계층에 들어가기 전에 한 번 갈래를 고른다:
-  chat(인사 · 잡담) · refuse(범위 밖 · 원인 · 전망) · tables(표 안내) ·
-  concept(개념 · 정의) · numeric(통계 수치)
-앞 대화가 있으면 이어 묻기 관계(new · followup · clarify_reply)도 함께 고른다 — askflow follow.py 의
-질문(RELATION_Q · CRITERIA)을 그대로 쓴다.
-
-Jev(결정 모델)가 고르고, Jev 를 못 쓰면(키 없음 · 실패) 같은 질문을 Qwen 이 고른다
-(기록에 by 로 남김).
-"""
-
 from __future__ import annotations
 
 import logging
@@ -24,8 +12,8 @@ logger = logging.getLogger(__name__)
 
 ROUTES = {
     "chat": (
-        "Greeting, thanks, small talk, or asking what this chatbot can do. "
-        "Not a statistics request."
+        "Greeting, thanks, small talk, asking what this chatbot can do, or asking about "
+        "the team or people who made this chatbot. Not a statistics request."
     ),
     "refuse": (
         "Cannot be answered with statistics values: asks why a trend happened "
@@ -55,7 +43,7 @@ ROUTES = {
         "answered by computing each factor's change, so it is not a cause question."
     ),
 }
-if STATS:  # 검정 · 예측 (ASKFLOW_STATS, askflow route_stats.md 와 같은 뜻, 12/07 세진)
+if STATS:
     ROUTES["refuse"] = (
         "Cannot be answered with statistics values: asks why a trend happened "
         "('왜 줄었어', '무엇 때문이야'), asks an opinion or judgement ('좋아질까', '살기 좋아?'), "
@@ -75,8 +63,6 @@ ROUTE_Q = (
 )
 RELATIONS = ("new", "followup", "clarify_reply")
 
-# 섞인 질문 (12/06 세진 결정 A): 원인 · 의견 · 범위 밖 물음에 통계 값 물음이 함께 있으면 통째로
-# 거절하지 않고 수치 갈래로 — 답할 수 있는 부분은 답하고, 못 하는 부분만 답에서 밝힌다
 ANSWERABLE_Q = (
     "Leave aside any part of the new message that cannot be answered with statistics values "
     "(a cause or reason, an opinion or judgement, or something that is not a statistic such "
@@ -95,16 +81,17 @@ ANSWERABLE = {
 @dataclass
 class Route:
     route: str
-    relation: str  # new · followup · clarify_reply (앞 대화가 없으면 new)
-    by: str  # jev · llm
+    relation: str
+    by: str
     trace: dict[str, Any] = field(default_factory=dict)
 
 
 def state_text(history: list[dict[str, Any]], question: str) -> str:
-    """앞 대화를 Jev · LLM 이 읽을 글로 (askflow follow.history_text 와 같은 모양, 12/06).
+    """앞 대화를 Jev · LLM 이 읽을 글로 바꾼다 (askflow follow.history_text 와 같은 모양).
 
-    사용자 말만이 아니라 그 턴에 엔진에 넘긴 질문 · 보여 준 값 · 쓴 표를 함께 준다 — "0~12세는?"
-    처럼 짧은 말이 앞 턴을 잇는지 판단할 재료. 고르거나 지우지 않고 모양만 바꾼다."""
+    사용자 말만이 아니라 그 턴에 엔진에 넘긴 질문 · 보여 준 값 · 쓴 표를 함께 준다. "0~12세는?"처럼
+    짧은 말이 앞 턴을 잇는지 판단할 재료다. 고르거나 지우지 않고 모양만 바꾼다.
+    """
     lines = []
     for k, t in enumerate(history[-follow.MAX_TURNS :], 1):
         lines.append(f"[turn {k}] user said: {t['user']}")
@@ -159,15 +146,18 @@ async def choose(question: str, history: list[dict[str, Any]]) -> Route:
 
 
 def _mixed(r: Route) -> Route:
-    """거절 갈래인데 통계 값 물음도 있다(answerable yes) → 수치 갈래로, 못 하는 부분은 declined 로
-    표시해 조회 담당 · 답 쓰기가 밝히게 한다 (12/06 결정 A). 고르기는 Jev, 코드는 옮기기만"""
+    """거절 갈래인데 통계 값 물음도 있으면(answerable yes) 수치 갈래로 바꾼다.
+
+    못 하는 부분은 declined 로 표시해 조회 담당 · 답 쓰기가 밝히게 한다. 고르기는 Jev 가 하고 코드는
+    옮기기만 한다.
+    """
     if r.route == "refuse" and r.trace.get("answerable") == "yes":
         return Route("numeric", r.relation, r.by, r.trace | {"declined": True})
     return r
 
 
 async def _by_llm(state: str, qs: dict[str, dict[str, Any]], why: str) -> Route:
-    """Jev 와 같은 질문 · 같은 선택지를 LLM 에 묻는다 (고르기만, 다시 쓰기 없음)"""
+    """Jev 와 같은 질문 · 같은 선택지를 LLM 에 묻는다 (고르기만, 다시 쓰기 없음)."""
     parts, props = [], {}
     for qid, q in qs.items():
         opts = "\n".join(f"  - {k}: {v}" for k, v in q["criteria"].items())

@@ -1,26 +1,3 @@
-"""통합 대화 계층 (exp/integrated-1206): 대화 계층 + askflow 엔진(갈래 나누기 없음).
-
-한 턴의 흐름 (12/06 구조 바꿈):
-1. 갈래 고르기(router): Jev 가 인사 · 잡담 / 거절 / 표 안내 / 개념 · 정의 / 통계 수치와,
-   앞 대화가 있으면
-   새 질문 · 이어 묻기 · 되묻기 답을 고른다. Jev 를 못 쓰면 같은 질문을 Qwen 이 고른다.
-2. 통계 수치 갈래만 조회 담당(Qwen)이 지역 확인(resolve_region) · 질문 정리 · 엔진 호출 ·
-   combine 을 한다.
-   조회 담당은 답을 쓰지 않고 done(다 모음) · ask(되물을 것)로 끝낸다.
-   개념 · 정의는 지표 사전(코드), 표 안내는 엔진의 검색 · 표 고르기까지만.
-3. 답 쓰기(Sonnet)가 사용자 말 · 정리한 질문 · 엔진 결과 · combine 결과를 받아
-   모든 갈래의 답을 쓴다.
-   숫자 대조(코드): 근거에 없는 숫자가 있으면 이유를 붙여 한 번 다시,
-   그래도면 엔진 결과로 만든 정형 문장.
-
-숫자는 엔진(계산 노드)과 combine(코드)에서만 나온다. 지역 이름은 resolve_region 이 준 공식 이름만
-엔진에 넘긴다 (지역 대조).
-
-복합 질문은 나눈다 (12/06 결정, 통째로 넘기는 방식과 비교 실험 뒤): 조회 담당이 통계
-하나씩 엔진을 부르고, 결과끼리 계산은 combine(코드)으로,
-앞 결과가 다음 질문을 정하면 단계를 이어 간다.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -37,7 +14,7 @@ import httpx
 
 from app.agent import basis, chart_tool, easter, regions, result_evidence, router
 from app.agent import combine as combine_tool
-from app.askflow import engine, follow, llm
+from app.askflow import engine, follow, llm, provenance
 from app.askflow.calculation_evidence import for_result
 from app.askflow.nodes import plan as askflow_plan
 from app.prompts import integrated as prompt
@@ -55,8 +32,8 @@ HISTORY_TURNS = 6
 ANSWER_CHARS = 600
 MAX_TOKENS = 2000
 SESSIONS_MAX = 256
-RESULTS_KEPT = 24  # make_chart 가 id 로 다시 그릴 수 있게 남기는 조회 결과 수
-RATE_WAITS = (5.0, 15.0, 30.0, 60.0, None)  # 마지막 None: 더 기다리지 않고 실패
+RESULTS_KEPT = 24
+RATE_WAITS = (5.0, 15.0, 30.0, 60.0, None)
 
 _sessions: dict[str, dict[str, Any]] = {}
 
@@ -75,8 +52,8 @@ def _session(session_id: str | None) -> tuple[str, dict[str, Any]]:
         "next_id": 0,
         "regions": set(),
         "refs": {},
-        "results": {},  # 조회 결과 id → {shown, label} (make_chart 용)
-        "drawn": [],  # 이번 턴에 그린 차트
+        "results": {},
+        "drawn": [],
     }
     return sid, _sessions[sid]
 
@@ -94,9 +71,6 @@ def _history_text(state: dict[str, Any]) -> str:
                 lines.append(f"  (계산 {result['id']}: {result['label']} {result['text']})")
         lines.append(f"챗봇: {turn['answer'][:ANSWER_CHARS]}")
     return "\n".join(lines) or "(첫 질문)"
-
-
-# ── 도구 ──────────────────────────────────────────────────────────────
 
 
 def _observe_lookup(rid: str, text: str, b: dict[str, Any], state: dict) -> dict[str, Any]:
@@ -131,11 +105,38 @@ def _observe_lookup(rid: str, text: str, b: dict[str, Any], state: dict) -> dict
 
 
 def _keep_result(
-    state: dict, rid: str, label: str, shown: list[dict], raw: list[str], obs: dict | None = None
+    state: dict,
+    rid: str,
+    label: str,
+    shown: list[dict],
+    raw: list[str],
+    obs: dict | None = None,
+    *,
+    ranks: dict[str, str] | None = None,
+    record: dict | None = None,
 ) -> None:
-    """obs: 도구 관찰 — 다음 턴에 차트 · 계산으로 다시 쓰면 답 근거 · 출처에 넣는다 (_reused)"""
+    """조회 결과를 다음 턴에서 다시 쓸 수 있게 대화 상태에 보관한다.
+
+    오래된 결과부터 버려 RESULTS_KEPT 개까지만 둔다.
+
+    Args:
+        state: 대화 상태.
+        rid: 결과 id.
+        label: 결과 이름.
+        shown: 엔진이 보여 준 결과.
+        raw: 표에서 꺼낸 값의 id (계산 결과와 구분).
+        obs: 도구 관찰. 다음 턴에 차트 · 계산으로 다시 쓰면 답 근거 · 출처에 넣는다 (_reused).
+        ranks: 순위 결과 → 그 입력. 그래프는 순위 숫자 대신 입력 값을 순위 순서로 그린다
+            (chart_tool).
+        record: '이렇게 구했어요' 기록. 다음 턴에 이 결과를 다시 쓰면 그 턴에도 보인다
+            (_provenance).
+    """
     kept = state["results"]
     kept[rid] = {"shown": shown, "label": label, "raw": raw, "obs": obs}
+    if ranks:
+        kept[rid]["ranks"] = ranks
+    if record:
+        kept[rid]["provenance"] = record
     if len(kept) > RESULTS_KEPT:
         kept.pop(next(iter(kept)))
 
@@ -163,7 +164,7 @@ def _definitions(term: str) -> list[dict[str, Any]]:
             }
     try:
         dict_rows = rows("select name, unit, method, aliases, note from mart.indicator_dict")
-    except Exception:  # 사전을 못 읽어도 코드 정의로 답한다
+    except Exception:
         logger.exception("지표 사전 읽기 실패")
         dict_rows = []
     for row in dict_rows:
@@ -179,7 +180,7 @@ def _definitions(term: str) -> list[dict[str, Any]]:
 async def _run_tool(
     call: dict[str, Any], rid: str, state: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """도구 하나. (LLM 에 보여 줄 관찰, 엔진 상태 또는 None)"""
+    """도구 하나. (LLM 에 보여 줄 관찰, 엔진 상태 또는 None)."""
     tool, text = call.get("tool"), (call.get("input") or "").strip()
     try:
         if tool == "make_chart":
@@ -230,7 +231,16 @@ async def _run_tool(
             shown = (st.get("facts") or {}).get("shown") or []
             if shown:
                 raw = list(((st.get("facts") or {}).get("values") or {}).keys())
-                _keep_result(state, rid, obs.get("restated") or text, shown, raw, obs)
+                _keep_result(
+                    state,
+                    rid,
+                    obs.get("restated") or text,
+                    shown,
+                    raw,
+                    obs,
+                    ranks=chart_tool.rank_inputs((st.get("plan") or {}).get("steps")),
+                    record=provenance.build(st),
+                )
                 obs["chartable"] = chart_tool._engine_chart(state["results"][rid]) is not None
             return obs, st
         if tool == "find_tables":
@@ -245,15 +255,18 @@ async def _run_tool(
         if tool == "lookup_definition":
             defs = await asyncio.to_thread(_definitions, text)
             return {"id": rid, "tool": tool, "input": text, "found": defs}, None
-    except Exception as e:  # 한 도구가 실패해도 나머지로 답한다
+    except Exception as e:
         logger.exception("도구 실패: %s", tool)
         return {"id": rid, "tool": tool, "input": text, "error": type(e).__name__}, None
     return {"id": rid, "tool": tool, "error": "모르는 도구"}, None
 
 
 def _with_years(listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """표 안내에 수록 기간 · 장래추계 표인지를 붙인다 — 미래 값 볼 방법을 물을 때
-    '[표]로 [끝]년까지 볼 수 있다'를 쓰게 (원칙 8, 12/07 세진). 기간 · 추계 여부는 DB 에서 코드가"""
+    """표 안내에 수록 기간 · 장래추계 표인지를 붙인다.
+
+    미래 값을 볼 방법을 물을 때 '[표]로 [끝]년까지 볼 수 있다'를 쓰게 한다 (원칙 8). 기간 · 추계
+    여부는 코드가 DB 에서 읽는다.
+    """
     out = []
     for t in listed:
         span = askflow_plan._span(t["tbl_id"])  # noqa: SLF001
@@ -267,9 +280,6 @@ def _with_years(listed: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-# ── LLM ───────────────────────────────────────────────────────────────
-
-
 async def _agent_step(messages: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str]:
     """조회 담당(Qwen) 한 걸음. Qwen 이 안 되면 HCX 로 넘기고 그렇다고 기록한다."""
     schema = prompt.AGENT_SCHEMA
@@ -280,7 +290,7 @@ async def _agent_step(messages: list[dict[str, Any]]) -> tuple[dict[str, Any] | 
         logger.warning("조회 담당 Qwen 실패 → HCX: %s", e)
     from app.services.llm.hcx_client import HcxError
 
-    for wait in RATE_WAITS:  # HCX 요청 한도(429): 기다렸다가 다시
+    for wait in RATE_WAITS:
         try:
             text = await llm._call_hcx(messages, schema, MAX_TOKENS)  # noqa: SLF001
             return llm_json.loads(text)[0], f"{llm.HCX_MODEL} (Qwen 실패)"
@@ -291,15 +301,29 @@ async def _agent_step(messages: list[dict[str, Any]]) -> tuple[dict[str, Any] | 
     return None, ""
 
 
-async def _write(user: str) -> tuple[str, str]:
-    """답 쓰기(Sonnet). Sonnet 이 안 되면 Qwen 으로 쓰고 모델 이름에 남긴다."""
+async def _write(user: str, qwen_first: bool = False) -> tuple[str, str]:
+    """답 쓰기(Sonnet). Sonnet 이 안 되면 Qwen 으로 쓰고 모델 이름에 남긴다.
+
+    Args:
+        user: 답 쓰기에 넘길 글 (질문 · 근거).
+        qwen_first: 잡담이면 Qwen 이 먼저 쓰고, Qwen 이 안 되면 Sonnet 으로 쓴다.
+    """
+    if qwen_first:
+        try:
+            res = await llm.chat_json(
+                prompt.writer_system(), user, prompt.WRITER_SCHEMA, max_tokens=WRITER_TOKENS
+            )
+            if answer := str(res.data.get("answer") or ""):
+                return answer, f"{res.model} (잡담)"
+        except Exception as e:  # noqa: BLE001
+            logger.warning("잡담 Qwen 실패 → Sonnet: %s", e)
     if llm._claude_ready():  # noqa: SLF001
         try:
             text = await llm._call_claude(  # noqa: SLF001
                 prompt.writer_system(), user, prompt.WRITER_SCHEMA, "low", WRITER_TOKENS
             )
             return str(llm.parse_json(text).get("answer") or ""), WRITER_MODEL
-        except Exception as e:  # noqa: BLE001 — 연결 · 거절 · JSON 아님 모두 Qwen 으로
+        except Exception as e:  # noqa: BLE001
             logger.warning("답 쓰기 Sonnet 실패 → Qwen: %s", e)
     res = await llm.chat_json(
         prompt.writer_system(), user, prompt.WRITER_SCHEMA, max_tokens=WRITER_TOKENS
@@ -327,14 +351,15 @@ def unsupported_numbers(answer: str, allowed_text: str) -> list[str]:
     return bad
 
 
-# ── 앞 대화 정보 · 표 안내 ─────────────────────────────────────────────
-
 PREV_TABLES = 3
 
 
 def _context(state: dict[str, Any], relation: str) -> dict[str, Any] | None:
-    """이어 묻기 · 되묻기 답 턴: 앞 턴 조회가 쓴 표 · 계획 조건을 엔진에 참고로 넘긴다
-    (askflow 에서 고친 구조 C · 조건 기억을 통합 경로에도, 12/06). 새 질문이면 넘기지 않는다."""
+    """이어 묻기 · 되묻기 답 턴이면 앞 턴 조회가 쓴 표 · 계획 조건을 엔진에 넘긴다.
+
+    askflow 의 구조 C · 조건 기억을 통합 경로에도 쓴다. 엔진에는 참고로만 넘기고, 새 질문이면 넘기지
+    않는다.
+    """
     if relation not in ("followup", "clarify_reply"):
         return None
     for turn in reversed(state["history"]):
@@ -359,9 +384,12 @@ def _context(state: dict[str, Any], relation: str) -> dict[str, Any] | None:
 
 
 async def _table_query(question: str, route: router.Route, state: dict[str, Any]) -> str:
-    """표 안내 갈래의 검색 문장. 이어 묻기 · 되묻기 답이면 앞 대화로 혼자 읽히는 문장을 LLM 이 쓴다
-    (12/07: '아니야 표 있어 찾아봐'를 그대로 검색해 반려동물 대신 인구 · 가구 표를 안내함).
-    새 질문이거나 다시 쓰기에 실패하면 사용자 말 그대로"""
+    """표 안내 갈래의 검색 문장을 정한다.
+
+    이어 묻기 · 되묻기 답이면 앞 대화 없이도 혼자 읽히는 문장을 LLM 이 쓴다. '아니야 표 있어 찾아봐'
+    같은 말을 그대로 검색하면 엉뚱한 표가 나오기 때문이다. 새 질문이거나 다시 쓰기에 실패하면 사용자
+    말 그대로 쓴다.
+    """
     if route.relation == "new" or not state["history"]:
         return question
     try:
@@ -371,14 +399,17 @@ async def _table_query(question: str, route: router.Route, state: dict[str, Any]
             prompt.TABLE_QUERY_SCHEMA,
             max_tokens=300,
         )
-    except Exception as e:  # noqa: BLE001 — 다시 쓰기는 보조: 실패하면 사용자 말 그대로
+    except Exception as e:  # noqa: BLE001
         logger.warning("표 안내 검색 문장 다시 쓰기 실패: %s", e)
         return question
     return str(res.data.get("query") or "").strip() or question
 
 
 async def _tables_for(engine_states: dict[str, Any]) -> list[dict[str, Any]]:
-    """표 안내는 항상 (세진 12/05): 이번 턴 조회들이 고른 표 + 다음 후보, 겹치지 않게 최대 6개"""
+    """이번 턴 조회들이 고른 표와 다음 후보를 겹치지 않게 최대 6개 모은다.
+
+    답을 냈든 못 냈든 표 안내는 항상 한다.
+    """
     out: list[dict[str, Any]] = []
     for st in engine_states.values():
         for t in await engine.table_list(st):
@@ -386,8 +417,6 @@ async def _tables_for(engine_states: dict[str, Any]) -> list[dict[str, Any]]:
                 out.append(t)
     return out[:6]
 
-
-# ── 한 턴 ─────────────────────────────────────────────────────────────
 
 ROUTE_KO = {
     "chat": "인사 · 잡담",
@@ -449,7 +478,6 @@ async def _lookup(
             messages.append({"role": "user", "content": prompt.AGENT_LAST})
             continue
         used += len(batch)
-        # combine 은 같은 묶음의 조회가 끝난 뒤 (방금 받은 ref 를 쓸 수 있게)
         later = ("combine", "make_chart")
         first = [c for c in batch if c.get("tool") not in later]
         after = [c for c in batch if c.get("tool") in later]
@@ -512,18 +540,24 @@ def _writer_input(
 async def handle(
     session_id: str | None, question: str, user_id: int | None = None, screen: bool = False
 ) -> dict[str, Any]:
-    """screen: 화면(/ask)용. 출처를 답 글에 붙이지 않고(화면이 출처 목록으로 그림)
-    엔진 상태(engine_states)를 함께 돌려준다 — integrated_screen 이 표 카드 · 조건 칩을 만든다"""
+    """통합 대화 계층에서 질문 한 턴을 처리한다.
+
+    Args:
+        session_id: 대화 id. 없으면 새 대화.
+        question: 사용자 말.
+        user_id: 로그인한 사용자 id.
+        screen: 화면(/ask)용. 출처를 답 글에 붙이지 않고(화면이 출처 목록으로 그림) 엔진
+            상태(engine_states)를 함께 돌려준다. integrated_screen 이 이것으로 표 카드 · 조건 칩을
+            만든다.
+    """
     start = time.perf_counter()
     sid, state = _session(session_id)
     progress.now("질문 이해")
-    # 장난 질문 (EASTER_EGG=1 일 때만): 정규식에 걸리면 Jev 가 판단, 아니면 아래 흐름 그대로
     hit, egg = await easter.asks_prettiest(question)
     if hit:
         out, turn = easter.reply(sid, question, egg, start, screen)
         state["history"].append(turn)
         return out
-    # 갈래 고르기와 용어 고르기(기준 묶음)는 서로 기다리지 않고 동시에 (둘 다 Jev)
     route, pick = await asyncio.gather(
         router.choose(question, state["history"]),
         basis.choose(router.state_text(state["history"], question)),
@@ -531,12 +565,6 @@ async def handle(
     route = _picked_option(route, question, state["history"])
     state["context"] = _context(state, route.relation)
     if pick.clarify:
-        # 기준을 정하지 못했어도(unclear · 확신 낮음) 엔진보다 먼저 되묻지 않는다
-        # (세진 12/07: 자료가 있는지 · 무엇으로 셀지는 표를 찾아보고 정한다).
-        # 기준은 정하지 않고 엔진으로 — 이어 묻기면 표 고르기가 앞 턴 표를 먼저 보고,
-        # 엔진이 부족하다고(needs) 하면 그때 되묻는다. 값이 나온 조사의 셈 기준은
-        # 답 끝 안내(basis.note)가 밝힌다. '원주는?'(0.44) · '개만 기르는 가구'(0.34)가
-        # 표를 찾아보지도 않고 되묻던 것
         pick = basis.Pick(
             group=pick.group,
             trace=pick.trace
@@ -550,9 +578,11 @@ async def handle(
 def _picked_option(
     route: router.Route, question: str, history: list[dict[str, Any]]
 ) -> router.Route:
-    """앞 턴이 되물었고 지금 말이 그 보기 글과 같으면(버튼을 누름) 되묻기 답이다 (12/07 세진).
-    버튼은 정의상 앞 질문의 답이라 Jev 에 맡기지 않는다 — '공식 추계 보기 — [표]'를 새 질문으로
-    보고 서울 · 2030년을 빼고 조회한 일 (8003). 되묻기는 수치 갈래에서만 하므로 갈래도 수치"""
+    """앞 턴이 되물었고 지금 말이 그 보기 글과 같으면 되묻기 답으로 본다.
+
+    보기 버튼을 누른 말은 정의상 앞 질문의 답이라 Jev 에 맡기지 않는다. 새 질문으로 보면 앞 질문의
+    지역 · 시점 조건이 빠지기 때문이다. 되묻기는 수치 갈래에서만 하므로 갈래도 수치로 둔다.
+    """
     if not history or not history[-1].get("asked"):
         return route
     if question.strip() not in {o.strip() for o in history[-1].get("options") or []}:
@@ -583,7 +613,7 @@ async def _answer(
     steps: list[dict[str, Any]] = []
     asked = False
     done: dict[str, Any] | None = None
-    reused: list[dict[str, Any]] = []  # 이번 턴에 차트 · 계산으로 다시 쓴 앞 턴 결과 (_reused)
+    reused: list[dict[str, Any]] = []
     tables_seen: list[dict[str, Any]] = []
     basis_record: dict[str, Any] = {}
     answered = False
@@ -596,7 +626,7 @@ async def _answer(
                 "셈": pick.option["how"],
             }
         fixed = pick.fixed_text()
-        if route.trace.get("declined"):  # 섞인 질문 (결정 A): 답할 수 있는 물음만 조회
+        if route.trace.get("declined"):
             evidence["declined"] = prompt.DECLINED_WRITER
             fixed = "\n\n".join(x for x in (fixed, prompt.DECLINED_LOOKUP) if x)
         done, observations, engine_states, steps = await _lookup(
@@ -620,7 +650,7 @@ async def _answer(
             for o in observations
             if o.get("tool") == "query_statistics"
         )
-        if tables_seen and not answered and not asked:  # 못 냈으면 볼 수 있는 표를 안내
+        if tables_seen and not answered and not asked:
             evidence["tables"] = tables_seen
     elif route.route == "concept":
         evidence["definitions"] = await asyncio.to_thread(_definitions, question) or [
@@ -634,7 +664,6 @@ async def _answer(
 
     card = None
     if route.route == "numeric" and not asked and answered:
-        # 값을 낸 답에는 사용한 조사 기준과 다른 집계 기준을 안내한다.
         card, basis_record = await basis.note(pick, engine_states)
         if basis_record.get("mismatch") and evidence.get("basis"):
             surveys = ", ".join(basis_record["surveys"])
@@ -645,12 +674,10 @@ async def _answer(
 
     progress.now("답변 정리")
     user = _writer_input(question, route, state, evidence)
-    # 앞 턴 결과도 이번 답의 근거 — 결과 참조(facts) · 출처 · 보고서 조회 결과에 함께
     grounds = [*observations, *reused]
-    answer, writer_model, checks = await _write_checked(user, grounds, verify_facts=not asked)
-    if not asked and (notes := result_evidence.calculation_notes(observations)):
-        answer = answer.rstrip() + "\n\n**계산 기준**\n" + "\n".join(f"- {note}" for note in notes)
-
+    answer, writer_model, checks = await _write_checked(
+        user, grounds, verify_facts=not asked, qwen_first=route.route == "chat"
+    )
     if card:
         answer = answer.rstrip() + "\n\n" + card
 
@@ -669,7 +696,6 @@ async def _answer(
         "user": question,
         "answer": answer,
         "asked": asked,
-        # 되물은 보기 — 다음 턴에 사용자가 그 보기를 골랐는지 코드가 본다 (_picked_option)
         "options": [str(o) for o in (evidence.get("ask") or {}).get("options") or []]
         if asked
         else [],
@@ -684,12 +710,10 @@ async def _answer(
                 "input": o.get("input"),
                 "status": o.get("status"),
                 "restated": o.get("restated"),
-                # 다음 이어 묻기 턴에 엔진으로 넘길 표 · 계획 조건 (_context)
                 "tables": [t]
                 if (t := ((engine_states.get(o["id"]) or {}).get("pick") or {}).get("tbl_id"))
                 else [],
                 "conditions": follow._conditions(engine_states.get(o["id"])),  # noqa: SLF001
-                # 갈래 고르기가 다음 턴에 읽을 '보여 준 값' (router.state_text)
                 "values": [
                     f"{c['where']} {c['text']}"
                     for r in (o.get("results") or [])[:2]
@@ -744,17 +768,24 @@ async def _answer(
         out["engine_states"] = engine_states
         out["ask"] = evidence.get("ask")
         out["lookups"] = full_lookups
+        out["provenance"] = _mark_used(
+            _provenance(observations, engine_states, reused, state), observations, answer
+        )
     return out, turn
 
 
 async def _write_checked(
-    user: str, observations: list[dict[str, Any]], *, verify_facts: bool = True
+    user: str,
+    observations: list[dict[str, Any]],
+    *,
+    verify_facts: bool = True,
+    qwen_first: bool = False,
 ) -> tuple[str, str, list[dict[str, Any]]]:
     """같은 조회 근거로 문장을 한 번 다시 쓰고, 실패하면 코드 답변을 쓴다."""
     facts = result_evidence.statements(observations) if verify_facts else {}
     if facts:
         user += prompt.RESULT_REFERENCES.format(refs=", ".join(f"[[{ref}]]" for ref in facts))
-    answer, writer_model = await _write(user)
+    answer, writer_model = await (_write(user, qwen_first=True) if qwen_first else _write(user))
     if not answer.strip():
         return _fallback(observations), writer_model, [{"empty_answer": True, "fallback": True}]
     if facts:
@@ -778,7 +809,7 @@ async def _write_checked(
         )
     bad = unsupported_numbers(answer, user)
     checks: list[dict[str, Any]] = []
-    if bad:  # 숫자 대조: 이유를 붙여 한 번만 다시, 그래도면 엔진 결과로 만든 정형 문장
+    if bad:
         checks.append({"unsupported_numbers": bad})
         answer2, writer_model = await _write(
             user + prompt.NUMBER_FIX.format(answer=answer, numbers=", ".join(bad))
@@ -792,14 +823,14 @@ async def _write_checked(
 
 
 def with_sources(answer: str, sources: list[str], asked: bool, screen: bool) -> str:
-    """화면이 아니면(시험 · 평가) 출처를 답 글 끝에 붙인다. 화면은 출처 목록으로 그림"""
+    """화면이 아니면(시험 · 평가) 출처를 답 글 끝에 붙인다. 화면은 출처 목록으로 그림."""
     if sources and not asked and not screen:
         return answer.rstrip() + "\n\n" + "\n".join(f"출처: {s}" for s in sources)
     return answer
 
 
 def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> list[dict]:
-    """보고서에 담을 조회 결과: 칸마다 값 · 지역 · 시점 · 항목까지
+    """보고서에 담을 조회 결과: 칸마다 값 · 지역 · 시점 · 항목까지.
 
     LLM 에 보여 준 칸은 ref · 글만이라, 값은 state["refs"] 에 남긴 칸에서 채운다.
     """
@@ -820,7 +851,6 @@ def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> 
                         **{k: full.get(k) for k in ("value", "period", "region", "label")},
                     }
                 )
-            # method: 검정 · 예측 결과 표시 — 보고서 인사이트가 관측값으로 쓰지 않게 (12/07)
             keep = ("from", "label", "unit", "more", "method")
             results.append({k: r[k] for k in keep if k in r} | {"cells": cells})
         out.append(
@@ -835,6 +865,96 @@ def _full_lookups(observations: list[dict[str, Any]], state: dict[str, Any]) -> 
             }
         )
     return out
+
+
+def _provenance(
+    observations: list[dict[str, Any]],
+    engine_states: dict[str, Any],
+    reused: list[dict[str, Any]],
+    state: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """'이렇게 구했어요' 칸에 보일 기록을 모은다.
+
+    조회마다 엔진이 필요하다고 본 값 · 고른 표와 칸 · 연산, 대화 계층의 계산(combine), 이번 턴에
+    다시 쓴 앞 턴 결과를 모두 코드가 남긴 기록 그대로 넣는다.
+
+    Args:
+        observations: 이번 턴 도구 관찰.
+        engine_states: 조회 id → 엔진 상태.
+        reused: _reused 가 준 앞 턴 조회의 관찰. 기록은 결과 보관 칸(state['results'])에 있다.
+        state: 대화 상태.
+    """
+    refs = state.get("refs") or {}
+    out = []
+    for o in observations:
+        if o.get("error"):
+            continue
+        if o.get("tool") == "query_statistics" and (st := engine_states.get(o["id"])):
+            if got := provenance.build(st):
+                out.append({"id": o["id"], "kind": "lookup", **got})
+        elif o.get("tool") == "combine" and o.get("text"):
+            inputs = (o.get("calculation") or {}).get("inputs") or {}
+            out.append(
+                {
+                    "id": o["id"],
+                    "kind": "combine",
+                    "op_ko": combine_tool.OPS.get(o.get("op"), o.get("op")),
+                    "inputs": [_ref_line(r, refs.get(r)) for r in inputs],
+                    "text": o["text"],
+                }
+            )
+    kept = state.get("results") or {}
+    for o in reused:
+        if record := (kept.get(o.get("id")) or {}).get("provenance"):
+            out.append({"id": o["id"], "kind": "earlier", **record})
+    return out
+
+
+def _mark_used(
+    items: list[dict[str, Any]], observations: list[dict[str, Any]], answer: str
+) -> list[dict[str, Any]]:
+    """조회마다 답에 썼는지 표시한다.
+
+    최종 답에 쓴 조회만 보이고 쓰지 않은 조회는 접어 두게 한다. 코드만 본다: 결과 칸의 숫자가 답
+    글에 나오거나, 그래프 · 결과끼리 계산이 그 조회를 썼으면 '썼음'. 답에 숫자가 하나도 맞지
+    않으면(반올림해 쓴 답 등) 아무것도 접지 않는다.
+    """
+    said = _numbers_in(answer)
+    cited: set[str] = set()
+    numbers: dict[str, set[str]] = {}
+    for o in observations:
+        if o.get("tool") == "make_chart":
+            cited |= {i for i in o.get("used_sources") or [] if isinstance(i, str)}
+        elif o.get("tool") == "combine":
+            inputs = (o.get("calculation") or {}).get("inputs") or {}
+            cited |= {i.split("#")[0] for i in inputs}
+        elif o.get("tool") == "query_statistics":
+            texts = [
+                c.get("text") or "" for r in o.get("results") or [] for c in r.get("cells") or []
+            ]
+            numbers[o["id"]] = {
+                n for n in _numbers_in(" ".join(texts)) if not (n.isdigit() and int(n) < 10)
+            }
+    lookups = [p for p in items if p.get("kind") == "lookup"]
+    used = {p["id"] for p in lookups if p["id"] in cited or numbers.get(p["id"], set()) & said}
+    if not used:
+        return items
+    return [{**p, "used": p["id"] in used} if p.get("kind") == "lookup" else p for p in items]
+
+
+def _ref_line(ref: str, cell: dict[str, Any] | None) -> str:
+    if not cell:
+        return ref
+    period = cell.get("period")
+    when = (
+        f"{period // 100}년 {period % 100}월"
+        if isinstance(period, int) and period > 9999
+        else f"{period}년"
+        if period
+        else ""
+    )
+    where = " · ".join(str(x) for x in (cell.get("region"), when) if x)
+    return f"{ref} ({where} = {cell.get('text')})" if where else f"{ref} ({cell.get('text')})"
 
 
 def _reused(
@@ -887,8 +1007,6 @@ def _status(
         return "ok"
     if not lookups and from_history:
         return "ok"
-    # 이번 턴에 조회 없이 앞 턴 값으로 계산(combine)만 해서 결과가 나왔으면 성공
-    # (12/07: 자연증가 이어 묻기가 답은 맞는데 failed 로 보임)
     if not lookups and any(
         o.get("tool") == "combine" and o.get("text") and not o.get("error")
         for o in observations or []
@@ -898,7 +1016,7 @@ def _status(
 
 
 def _fallback(observations: list[dict[str, Any]]) -> str:
-    """LLM 답이 없거나 숫자 대조에 두 번 걸림: 엔진 결과를 정형 문장으로 (지어내지 않음)"""
+    """LLM 답이 없거나 숫자 대조에 두 번 걸림: 엔진 결과를 정형 문장으로 (지어내지 않음)."""
     lines = []
     for o in observations:
         if o.get("tool") == "query_statistics":

@@ -1,15 +1,3 @@
-"""통합판(agent/integrated.py) → 지금 화면의 /ask 응답 (exp/integrated-1206).
-
-askflow/legacy.py 의 handle 과 같은 일을 통합판에 대해 한다:
-- 세션 잠금 · 로그인 주인 확인 · 보고서 말은 기존 보고서 에이전트로
-- 기다리는 동안 처리 단계(progress) · 관리 화면 처리 흐름(flow) · LLM 호출 기록
-- 응답을 화면 모양으로: 상태 · 되묻기 선택지 · 조건 칩 · 통계표 카드 · 출처 · 차트
-- 대화 기록 저장 (로그인 사용자의 대화 목록 · 턴)
-
-통합판의 대화 기억(앞 턴 · 조회 결과)은 integrated 안(메모리)에 있다. 서버를 다시 켜면 앞
-대화는 새로 시작한 것처럼 된다 (화면의 대화 기록은 DB 에 남는다).
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -23,8 +11,6 @@ from app.askflow import session as askflow_session
 
 logger = logging.getLogger(__name__)
 
-# 통합판 상태 → 화면 상태. 화면은 ok(수치 답 · 차트) · tables(표 안내)만 따로 그리고,
-# 나머지는 답 말풍선 + 선택지 · 관련 표로 그린다
 STATUS = {
     "ok": "ok",
     "chart": "ok",
@@ -44,8 +30,15 @@ OPTION_MARK = re.compile(r"^\s*(?:[-*•·]|\d+[.)])\s+")
 async def handle(
     session_id: str | None, question: str, user_id: int | None, *, listed: bool = True
 ) -> dict[str, Any]:
-    """listed=False: 보고서 에이전트가 따로 조회할 때 (ask_stat). 보고서 말로 넘기지 않고,
-    지난 대화 목록에 남기지 않는다."""
+    """통합판 답을 /ask 화면 응답 모양으로 돌려준다.
+
+    Args:
+        session_id: 대화 id. 없으면 새 대화.
+        question: 사용자 말.
+        user_id: 로그인한 사용자 id.
+        listed: False 면 보고서 에이전트가 따로 조회할 때(ask_stat)다. 보고서 말로 넘기지 않고, 지난
+            대화 목록에 남기지 않는다.
+    """
     from app.agent import integrated, report_offer, report_router
     from app.services.ask import ask_session
     from app.services.ask.turns import turn_state
@@ -61,7 +54,6 @@ async def handle(
         moved = legacy is not None and not ask_session.same_owner(legacy, user_id)
         if moved:
             sid, legacy, expired = askflow_session.new_id(), None, False
-        # 보고서 말은 기존 보고서 에이전트로 (askflow/legacy.py 와 같은 판단)
         if listed and report_router.wants(question, legacy):
             standalone_stat = bool(
                 report_router.STAT_REQUEST.search(question)
@@ -74,7 +66,7 @@ async def handle(
 
         got = await integrated.handle(sid, question, user_id, screen=True)
         res = await asyncio.to_thread(to_screen, got)
-        for stage, result, detail in _flow_lines(got):  # 관리 화면 처리 흐름 (디버깅)
+        for stage, result, detail in _flow_lines(got):
             flow.add(stage, result, detail)
 
         notes = [res.get("notice")]
@@ -101,7 +93,7 @@ async def handle(
 
 
 def to_screen(got: dict[str, Any]) -> dict[str, Any]:
-    """integrated.handle(screen=True) 결과 → AskResponse 모양"""
+    """integrated.handle(screen=True) 결과 → AskResponse 모양."""
     states: dict[str, Any] = got.get("engine_states") or {}
     status = STATUS.get(got["status"], "failed")
     sources: list[dict[str, Any]] = list(got.get("source_cards") or [])
@@ -127,7 +119,7 @@ def to_screen(got: dict[str, Any]) -> dict[str, Any]:
         "question": got["question"],
         "status": status,
         "answer": answer,
-        "full_answer": True,  # 답 쓰기(Sonnet)가 쓴 글을 나누지 않고 그대로 (표 · 목록 포함)
+        "full_answer": True,
         "parsed": {},
         "result": {"status": status, "flow": "integrated", "route": got.get("route")},
         "sources": sources if status == "ok" else [],
@@ -137,19 +129,20 @@ def to_screen(got: dict[str, Any]) -> dict[str, Any]:
         if got["status"] == "chart"
         else REQUEST_TYPE.get(got.get("relation") or "new", "new"),
         "applied": _applied(states) if status == "ok" else [],
-        # 검정 · 예측 결과 그림(정규분포 곡선 등). 옛 경로 answer.analysis 와 같은 모양
         "analysis": _analysis(states) if status == "ok" else None,
+        "provenance": got.get("provenance") or None,
         "tables": _tables(status, states, sources, got),
         "clarification": clarification,
         "trace": {"integrated": got.get("trace") or {}},
-        # 보고서(인사이트 보고서, services/insight_report)에 담을 조회 결과. 수치로 답했을 때만
         **_report_data(status, got),
     }
 
 
 def _analysis(states: dict[str, Any]) -> list[dict[str, Any]] | None:
     """조회마다 엔진이 낸 검정 · 예측 결과(facts.shown[].meta)를 그림 묶음으로 모은다.
-    그림(svg)은 엔진 쪽 stat_viz 가 그리고, 여기서는 모으기만 한다"""
+
+    그림(svg)은 엔진 쪽 stat_viz 가 그리고, 여기서는 모으기만 한다.
+    """
     from app.askflow import stat_viz
 
     found: list[dict[str, Any]] = []
@@ -172,7 +165,7 @@ def _report_data(status: str, got: dict[str, Any]) -> dict[str, Any]:
 
 
 def _drop_option_lines(answer: str, options: list[str]) -> str:
-    """되묻기 선택지는 화면이 버튼으로 그린다. 답 글에 같은 선택지를 목록으로 다시 쓴 줄은 뺀다"""
+    """되묻기 선택지는 화면이 버튼으로 그린다. 답 글에 같은 선택지를 목록으로 다시 쓴 줄은 뺀다."""
     picked = {o.strip() for o in options}
     kept = [
         line
@@ -183,14 +176,14 @@ def _drop_option_lines(answer: str, options: list[str]) -> str:
 
 
 def _applied(states: dict[str, Any]) -> list[dict[str, Any]]:
-    """조회마다 계획이 적은 조건 칩(지역 · 기간 · 성별)을 모아 이름별로 합친다"""
+    """조회마다 계획이 적은 조건 칩(지역 · 기간 · 성별)을 모아 이름별로 합친다."""
     merged: dict[str, dict[str, Any]] = {}
     for st in states.values():
         if not (st.get("facts") or {}).get("shown"):
             continue
         try:
             chips = askflow_legacy.applied(st)
-        except Exception:  # 칩 때문에 답이 깨지지 않게
+        except Exception:
             logger.exception("조건 칩 만들기 실패")
             continue
         for chip in chips:
@@ -207,8 +200,11 @@ def _applied(states: dict[str, Any]) -> list[dict[str, Any]]:
 def _tables(
     status: str, states: dict[str, Any], sources: list[dict[str, Any]], got: dict[str, Any]
 ) -> dict[str, Any] | None:
-    """화면의 통계표 카드. 수치 답: 답에 쓴 표 + 나머지 후보는 관련 표.
-    표 안내 · 답하지 못함: 고른 표와 후보"""
+    """화면의 통계표 카드를 만든다.
+
+    수치 답이면 답에 쓴 표를 두고 나머지 후보는 관련 표로 둔다. 표 안내 · 답하지 못함이면 고른 표와
+    후보를 둔다.
+    """
     candidates: list[str] = []
     for st in states.values():
         pick = st.get("pick") or {}
@@ -238,7 +234,7 @@ def _tables(
 
 
 def _flow_lines(got: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """관리 화면 처리 흐름에 남길 한 줄씩: 갈래 · 조회 담당 도구 · 답 쓰기"""
+    """관리 화면 처리 흐름에 남길 한 줄씩: 갈래 · 조회 담당 도구 · 답 쓰기."""
     trace = got.get("trace") or {}
     route = trace.get("route") or {}
     lines = [

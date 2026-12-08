@@ -100,6 +100,7 @@ async def _add(
     chart_view = await _redrawn_view(conn, user_id, turn) or chart_view
     if chart_view and (chart := snapshot.get("chart")) and charts.view_fits(chart, chart_view):
         snapshot["chart"] = {**chart, "view": chart_view}
+        reports.same_first(snapshot)
     await conn.execute(
         text(
             "insert into app.report_items (report_id, turn_id, sort_order, snapshot)"
