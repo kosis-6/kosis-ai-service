@@ -9,6 +9,9 @@ LLM 판단이 틀릴 때마다 코드로 보정하지 않고, 엔진이 실제�
 예외 둘 — 'goal'(계획 LLM 이 정한 목표: 값 · 계산 결과에 붙인 이름)과 'input'(엔진에 넘긴 문장).
 무엇을 구하려 했는지가 보여야 실제 칸 · 연산과 어긋나는지 알 수 있어서 남긴다
 (12/07 세진: '뭘 구하려고 ①~⑥을 더했는지 안 보임'). 화면은 'LLM이 정한 목표'로 따로 표시한다.
+
+읽은 칸 · 연산은 공용 근거 기록(calculation_evidence.collect)에서 꺼낸다 (12/08: 근거 기록을
+하나로 — 답 쓰기 · 보고서 · 로그와 화면이 같은 기록을 보고, 화면은 칸을 더 많이 · 이름을 붙일 뿐).
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.askflow import tables
+from app.askflow.calculation_evidence import collect
 from app.askflow.exec import catalog
 from app.askflow.nodes.answer import OP_KO
 
@@ -100,29 +104,32 @@ def _names(codes: list[int], by_key: dict[int, Any]) -> list[str]:
     return out
 
 
-def _picked(spec: Any) -> dict[str, Any]:
-    """칸 고르기가 고른 항목 · 축별 칸 → 이름 (번호는 표의 실제 칸 코드)"""
+def _picked(read: dict[str, Any]) -> dict[str, Any]:
+    """칸 고르기가 고른 항목 · 축별 칸 → 이름 (번호는 표의 실제 칸 코드).
+    read: 공용 근거 기록의 값 하나 (table · item · items · filters · each)"""
     try:
-        axes = {a.dim: a for a in catalog.axes(spec.table)}
+        axes = {a.dim: a for a in catalog.axes(read["table"])}
     except Exception:  # 표 정보를 못 읽어도 나머지 기록은 보여 준다
         axes = {}
     item_axis = axes.get(0)
     item_codes = {c.key: c for c in item_axis.codes} if item_axis else {}
-    item = item_codes.get(spec.item)
+    item = item_codes.get(read.get("item"))
+    each = read.get("each")
     picks = []
-    for dim, codes in sorted((spec.axes or {}).items()):
+    for dim, codes in sorted((int(k), v) for k, v in (read.get("filters") or {}).items()):
         axis = axes.get(dim)
         by_key = {c.key: c for c in axis.codes} if axis else {}
         picks.append(
             {
                 "axis": axis.name if axis else f"축 {dim}",
                 "cells": _names(list(codes), by_key),
-                **({"each": True} if spec.each is not None and dim in spec.each else {}),
+                **({"each": True} if each is not None and dim in each else {}),
             }
         )
-    if len(spec.items) > 1:  # 항목 여럿 (항목마다 따로 읽음) — 이름을 모두 (많으면 앞 몇 개 + 개수)
-        return {"item": ", ".join(_names(list(spec.items), item_codes)), "axes": picks}
-    return {"item": item.name if item else str(spec.item), "axes": picks}
+    items = read.get("items") or []
+    if len(items) > 1:  # 항목 여럿 (항목마다 따로 읽음) — 이름을 모두 (많으면 앞 몇 개 + 개수)
+        return {"item": ", ".join(_names(list(items), item_codes)), "axes": picks}
+    return {"item": item.name if item else str(read.get("item")), "axes": picks}
 
 
 def build(state: dict[str, Any]) -> dict[str, Any] | None:
@@ -135,17 +142,19 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
     cells = state.get("cells") or {}
     found = cells.get("found") or {}
     missing = set(cells.get("missing") or [])
-    read = facts.get("values") or {}
+    calc = collect(state, max_cells=MAX_CELLS)  # 공용 근거 기록 (화면은 칸을 더 많이)
+    read = calc.get("inputs") or {}
     values = []
     for v in plan.get("values") or []:
         if not isinstance(v, dict) or not v.get("id"):
             continue
         vid = v["id"]
         f = found.get(vid) or {}
-        spec = f.get("spec")
-        tbl = (spec.table if spec else None) or f.get("table")
+        r = read.get(vid) or {}
+        tbl = r.get("table") or f.get("table")
         meta = tables.meta(tbl) if tbl else None
-        got = (read.get(vid) or {}).get("cells") or []
+        got = r.get("cells") or []
+        all_cells = ((facts.get("values") or {}).get(vid) or {}).get("cells") or []
         values.append(
             {
                 "id": vid,
@@ -160,10 +169,13 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
                 }
                 if tbl
                 else None,
-                **(_picked(spec) if spec else {}),
-                "read_periods": sorted({_when(c.get("period")) for c in got if c.get("period")}),
-                "cells": [_cell_line(c) for c in got[:MAX_CELLS]],
-                "more": max(0, len(got) - MAX_CELLS),
+                **(_picked(r) if r.get("table") and r.get("item") is not None else {}),
+                # 읽은 시점은 칸 한도와 상관없이 읽은 칸 전부에서
+                "read_periods": sorted(
+                    {_when(c.get("period")) for c in all_cells if c.get("period")}
+                ),
+                "cells": [_cell_line(c) for c in got],
+                "more": r.get("omitted") or 0,
                 **({"not_found": True} if vid in missing or (not f and not got) else {}),
             }
         )
@@ -174,7 +186,7 @@ def build(state: dict[str, Any]) -> dict[str, Any] | None:
         if isinstance(x, dict) and x.get("from") and x.get("label")
     }
     steps = []
-    for n, s in enumerate(facts.get("steps") or [], 1):
+    for n, s in enumerate(calc.get("steps") or [], 1):
         args = {k: v for k, v in (s.get("args") or {}).items() if v not in (None, [], {})}
         result = list(s.get("result") or [])
         if s.get("op") == "rank":  # 순위는 1위부터 (표 순서대로 두면 '17위'가 먼저 보임)
