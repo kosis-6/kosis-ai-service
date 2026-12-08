@@ -9,7 +9,7 @@ from typing import Any
 
 from app.agent import report_tools as tools  # noqa: F401
 from app.agent.plan import NOT_POPULATION
-from app.agent.report import report_agent_loop, report_agent_results
+from app.agent.report import report_agent_loop, report_agent_results, report_picks
 from app.agent.report_router import agent_state
 from app.services.llm import llm_calls, llm_json, search_llm
 from app.services.reporting import reports
@@ -204,57 +204,6 @@ def _ask_to_keep(ctx: tools.Ctx) -> dict | None:
 OUTSIDE_PART = re.compile(rf"(?:[가-힣]+\s+)?[가-힣]*(?:{NOT_POPULATION.pattern})")
 
 
-async def _write_all(ctx: tools.Ctx, saved: dict) -> dict[str, Any] | None:
-    """조건 없이 '보고서 만들어줘'면 코드가 이 대화의 답을 모두 담아 바로 만든다 (12/08 세진).
-
-    주제를 되묻거나 '하나로 만들까요, 나눌까요?'를 묻지 않는다. 한도(수치 MAX_ITEMS 개)를 넘으면
-    최근 답부터 채우고 빠진 수를 알린다. 되묻는 중 · 제안에 답하는 중 · 이미 담긴 보고서가 있으면
-    None (에이전트가 지금처럼 처리).
-    """
-    if saved.get("pending") or not ctx.wants_write or ctx.declined:
-        return None
-    if not tools.bare_write(ctx.question):
-        return None
-    if saved.get("offer_topic") and saved.get("offer_turn") == ctx.turn_no:
-        return None
-    current = await tools.current_report(ctx)
-    if current is not None and current.get("items"):
-        return None
-    turns = await tools.reportable_turns(ctx)
-    if not turns:
-        return None
-    picked, used = [], 0
-    for tid, size in reversed(turns):  # 최근 답부터 한도까지
-        if used + size > reports.MAX_ITEMS:
-            continue
-        picked.append(tid)
-        used += size
-    picked.reverse()  # 담는 순서는 대화 순서대로
-    for tid in picked:
-        try:
-            current = await tools.current_report(ctx)
-            if current is not None:
-                ctx.report = await reports.add_item(ctx.user_id, current["id"], tid)
-            else:
-                ctx.report = await reports.add_to_draft(ctx.user_id, tid, ctx.sid)
-            ctx.added_now.append(tid)
-        except reports.ReportError as e:
-            logger.warning("대화 전체 보고서: %s 담기 실패 — %s", tid, e.message)
-    if not ctx.added_now:
-        return None
-    skipped = len(turns) - len(ctx.added_now)
-    report_agent_results._rule(ctx, "write_all", added=list(ctx.added_now), skipped=skipped)
-    got = await tools.write_report(ctx)
-    if got.get("error"):
-        return {"end": "finish", "message": "", "error": str(got["error"])}
-    if skipped:
-        ctx.lead_note = (
-            f"보고서에는 수치를 {reports.MAX_ITEMS}개까지 담을 수 있어 최근 답부터 담았어요."
-            f" 앞의 답 {skipped}개는 빠졌어요."
-        )
-    return {"end": "finish", "message": report_agent_loop.WROTE}
-
-
 async def run(question: str, sid: str, state: dict | None, user_id: int | None) -> dict[str, Any]:
     """보고서 경로의 응답 (AskResponse 모양) + res["report_agent_state"] (다음 요청에 넘길 것)."""
     saved = agent_state(state)
@@ -278,13 +227,17 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     started = time.monotonic()
     where = (saved.get("pending") or {}).get("where")
     choice = tools.where_choice(question) if where else None
+    picks = (saved.get("pending") or {}).get("picks")
+    picked = report_picks.chosen(question, picks) if picks else []
     try:
         if where and choice:
             end = await asyncio.wait_for(_resolve_where(ctx, where, choice, trace), timeout=TIMEOUT)
+        elif picked:
+            end = await asyncio.wait_for(report_picks.make(ctx, picked, trace), timeout=TIMEOUT)
+        elif asked := await report_picks.ask(ctx, saved):
+            end = asked
         else:
-            end = await asyncio.wait_for(_write_all(ctx, saved), timeout=TIMEOUT)
-            if end is None:
-                end = await asyncio.wait_for(report_agent_loop._loop(ctx, trace), timeout=TIMEOUT)
+            end = await asyncio.wait_for(report_agent_loop._loop(ctx, trace), timeout=TIMEOUT)
     except TimeoutError:
         end = {"end": "finish", "message": "", "limit": "time"}
     except Exception as e:
@@ -297,6 +250,10 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     if end.get("limit") and (keep := _ask_to_keep(ctx)):
         end = {**keep, "limit": end["limit"]}
     answer, clar = report_agent_results._reply(ctx, end, report_agent_results._changed(trace))
+    if clar and end.get("picks"):
+        clar = {**clar, "options": [p["option"] for p in end["picks"]], "multiple": True}
+    elif clar and clar.get("options"):
+        clar = report_agent_results.multiple_choice(ctx, clar, await tools.session_turns(ctx))
     if end.get("end") in ("ask_user", "finish") and (
         note := report_agent_results._outside_note(question, answer)
     ):
@@ -311,8 +268,6 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
         from app.services.ask.ask_session import report_text
 
         lead = answer if answer in report_agent_loop.CODE_LEADS else report_agent_loop.WROTE
-        if ctx.lead_note:  # 대화 전체로 만들며 한도로 빠진 답 (_write_all)
-            lead = f"{lead} {ctx.lead_note}"
         answer = lead + "\n\n" + report_text(ctx.report["content"])
     pending = None
     candidates: list[int] = []
@@ -323,6 +278,7 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
             "question": answer,
             "options": (clar or {}).get("options") or [],
             **({"where": ctx.ask_where} if ctx.ask_where else {}),
+            **({"picks": end["picks"]} if end.get("picks") else {}),
         }
         candidates = sorted(set(ctx.new_candidates) | ctx.confirmable)
     report = ctx.report

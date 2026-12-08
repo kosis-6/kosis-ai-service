@@ -46,6 +46,11 @@ def wants(question: str, state: dict | None, *, standalone_stat: bool = False) -
     turn_no = (state or {}).get("turn_no") or 0
     if says_report(q) or PUT_IN.search(q) or POINTED_PUT.search(q):
         return True
+    if picks := (mine.get("pending") or {}).get("picks"):
+        from app.agent.report import report_picks
+
+        if report_picks.chosen(q, picks):
+            return True
     if standalone_stat:
         return False
     if mine.get("pending"):

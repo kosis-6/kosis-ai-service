@@ -58,7 +58,6 @@ async def _turn(conn, user_id: int, turn_id: int) -> dict:
             reports.NOT_FOUND, "그 답을 찾지 못했습니다. 30일이 지났거나 지운 대화입니다."
         )
     response = turn["response"] or {}
-    # 통합판 답은 그래프 대신 조회 결과(report_data)로 담는다 (인사이트 보고서)
     if not response.get("reportable") or not (
         figure.figures(response) or response.get("report_data")
     ):
@@ -92,7 +91,7 @@ async def _add(
         text("select snapshot from app.report_items where report_id = :rid"), {"rid": report_id}
     )
     counted = sum(max(1, len(figure.figures(s))) for (s,) in held.all())
-    if counted + len(figure.figures(turn["response"])) > reports.MAX_ITEMS:
+    if counted + max(1, len(figure.figures(turn["response"]))) > reports.MAX_ITEMS:
         raise reports.ReportError(
             reports.FULL, f"보고서에는 수치를 {reports.MAX_ITEMS}개까지 담을 수 있습니다."
         )

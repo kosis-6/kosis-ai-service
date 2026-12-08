@@ -15,6 +15,10 @@ from app.services.reporting import reports as r
 from app.services.reporting.reports import ReportError
 
 FIG = {"label": "2020년 서울 1인가구", "value": 1, "unit": "가구", "kind": "value"}
+INTEGRATED_DATA = {
+    "kind": "integrated",
+    "lookups": [{"results": [{"label": "서울 고령인구 비율", "cells": [{"text": "20.1%"}]}]}],
+}
 ASK_STORAGE = {
     name: getattr(ask_session, name) for name in ("load", "save", "log_turn", "turn_writer")
 }
@@ -85,6 +89,16 @@ async def _setup():
                 "talk2",
                 users[0],
                 {"status": "ok", "answer": "다른 대화 답", "figure": FIG, "reportable": True},
+            ),
+            (
+                "integrated",
+                users[0],
+                {
+                    "status": "ok",
+                    "answer": "통합 답",
+                    "reportable": True,
+                    "report_data": INTEGRATED_DATA,
+                },
             ),
         ]
         for i, (key, uid, response) in enumerate(rows):
@@ -252,6 +266,21 @@ def test_cannot_add_unreportable_or_others_turn(db, key, code):
         run(r.add_item(db.a, rep["id"], db.t[key]))
     assert e.value.code == code
     assert run(r.detail(db.a, rep["id"]))["items"] == []
+
+
+def test_integrated_answer_is_added_by_its_lookups(db):
+    """통합 경로 답은 대표 수치(figure)가 없어도 조회 결과(report_data)로 담는다."""
+    rep = run(r.create(db.a, None, None, [db.t["ok1"], db.t["integrated"]]))
+    assert [i["turn_id"] for i in rep["items"]] == [db.t["ok1"], db.t["integrated"]]
+    assert rep["items"][1]["snapshot"]["report_data"] == INTEGRATED_DATA
+
+
+def test_integrated_answer_counts_as_one_figure(db, monkeypatch):
+    monkeypatch.setattr(r, "MAX_ITEMS", 2)
+    rep = run(r.create(db.a, None, None, [db.t["pair"]]))
+    with pytest.raises(ReportError) as e:
+        run(r.add_item(db.a, rep["id"], db.t["integrated"]))
+    assert e.value.code == "full"
 
 
 def test_create_with_bad_turn_leaves_nothing(db):
