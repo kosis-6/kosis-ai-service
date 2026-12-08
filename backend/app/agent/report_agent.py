@@ -9,7 +9,7 @@ from typing import Any
 
 from app.agent import report_tools as tools  # noqa: F401
 from app.agent.plan import NOT_POPULATION
-from app.agent.report import report_agent_loop, report_agent_results
+from app.agent.report import report_agent_loop, report_agent_results, report_picks
 from app.agent.report_router import agent_state
 from app.services.llm import llm_calls, llm_json, search_llm
 from app.services.reporting import reports
@@ -227,9 +227,15 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     started = time.monotonic()
     where = (saved.get("pending") or {}).get("where")
     choice = tools.where_choice(question) if where else None
+    picks = (saved.get("pending") or {}).get("picks")
+    picked = report_picks.chosen(question, picks) if picks else []
     try:
         if where and choice:
             end = await asyncio.wait_for(_resolve_where(ctx, where, choice, trace), timeout=TIMEOUT)
+        elif picked:
+            end = await asyncio.wait_for(report_picks.make(ctx, picked, trace), timeout=TIMEOUT)
+        elif asked := await report_picks.ask(ctx, saved):
+            end = asked
         else:
             end = await asyncio.wait_for(report_agent_loop._loop(ctx, trace), timeout=TIMEOUT)
     except TimeoutError:
@@ -244,6 +250,10 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
     if end.get("limit") and (keep := _ask_to_keep(ctx)):
         end = {**keep, "limit": end["limit"]}
     answer, clar = report_agent_results._reply(ctx, end, report_agent_results._changed(trace))
+    if clar and end.get("picks"):
+        clar = {**clar, "options": [p["option"] for p in end["picks"]], "multiple": True}
+    elif clar and clar.get("options"):
+        clar = report_agent_results.multiple_choice(ctx, clar, await tools.session_turns(ctx))
     if end.get("end") in ("ask_user", "finish") and (
         note := report_agent_results._outside_note(question, answer)
     ):
@@ -268,6 +278,7 @@ async def run(question: str, sid: str, state: dict | None, user_id: int | None) 
             "question": answer,
             "options": (clar or {}).get("options") or [],
             **({"where": ctx.ask_where} if ctx.ask_where else {}),
+            **({"picks": end["picks"]} if end.get("picks") else {}),
         }
         candidates = sorted(set(ctx.new_candidates) | ctx.confirmable)
     report = ctx.report

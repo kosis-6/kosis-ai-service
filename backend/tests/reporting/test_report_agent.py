@@ -8,7 +8,7 @@ from sqlalchemy import text
 from app.agent import report_agent as ra
 from app.agent import report_router as router
 from app.agent import report_tools as tools
-from app.agent.report import report_tool_context
+from app.agent.report import report_agent_results, report_picks, report_tool_context
 from app.services.reporting import reports
 
 FIG = {
@@ -1169,6 +1169,130 @@ def test_pending_add_accepts_an_existing_turn_selection(db, monkeypatch):
     assert [item["turn_id"] for item in result["report"]["items"]] == [t1]
     assert result["report"]["status"] == "draft"
     assert seen == []
+
+
+def test_turn_choices_can_be_picked_together(db, monkeypatch):
+    """이 대화의 답을 가리키는 선택지는 여러 개 골라 보낼 수 있고, 고른 답을 모두 담는다."""
+    sid, uid, (t1, t2, _) = db
+    labels = ["2020년 서울특별시 1인가구", "2020년 부산광역시 1인가구"]
+    script(monkeypatch, [act("ask_user", question="어떤 결과를 담을까요?", options=labels)])
+    first = run(ra.run("보고서에 담아줘", sid, {"turn_no": 3}, uid))
+    assert first["clarification"]["multiple"] is True
+    state = {"turn_no": 4, "report_agent": first["report_agent_state"]}
+
+    script(monkeypatch, [act("finish", message="담았어요.")])
+    result = run(ra.run(", ".join(labels), sid, state, uid))
+    steps = result["trace"]["report_agent"]["steps"]
+    assert steps[0]["action"] == "add_item" and steps[0]["args"] == {"turn_ids": [t1, t2]}
+    assert [item["turn_id"] for item in result["report"]["items"]] == [t1, t2]
+
+
+def test_choices_that_are_not_turns_stay_single(db, monkeypatch):
+    sid, uid, _ = db
+    script(monkeypatch, [act("ask_user", question="담을까요?", options=["담기", "그만두기"])])
+    res = run(ra.run("서울 1인 가구 보고서 만들어줘", sid, {"turn_no": 3}, uid))
+    assert res["clarification"]["options"] == ["담기", "그만두기"]
+    assert not res["clarification"].get("multiple")
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("서울부산", ["서울", "부산"]),
+        ("부산이랑서울", ["서울", "부산"]),
+        ("서울과부산", ["서울", "부산"]),
+        ("서울말고부산", []),
+        ("대구", []),
+    ],
+)
+def test_named_options_allow_only_joining_words(reply, expected):
+    assert report_agent_results._named_options(reply, ["서울", "부산"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("question", "bare"),
+    [
+        ("보고서 만들어줘", True),
+        ("보고서로 만들어줘봐", True),
+        ("리포트 작성해 주세요", True),
+        ("PDF로 뽑아줘", True),
+        ("이거 보고서로 만들어줘", False),
+        ("서울 1인 가구 보고서 만들어줘", False),
+        ("더 짧게 써줘", False),
+    ],
+)
+def test_bare_write(question, bare):
+    assert report_picks.bare_write(question) is bare
+
+
+PICKS = [
+    {"option": "2020년 서울특별시 1인가구", "turn_id": 1},
+    {"option": "2020년 부산광역시 1인가구", "turn_id": 2},
+    {"option": "2024년 대구 고령인구 비율", "turn_id": 3},
+]
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("2020년 부산광역시 1인가구", [2]),
+        ("2024년 대구 고령인구 비율, 2020년 서울특별시 1인가구", [1, 3]),
+        ("2020년 부산광역시 1인가구 담아줘", [2]),
+        ("전부", [1, 2, 3]),
+        ("다 넣어줘", [1, 2, 3]),
+        ("부산 말고 서울", []),
+        ("아니 괜찮아", []),
+    ],
+)
+def test_picked_turns_are_read_from_the_reply(reply, expected):
+    assert report_picks.chosen(reply, PICKS) == expected
+
+
+def test_bare_write_asks_every_reportable_turn_then_makes_the_picks(db, monkeypatch):
+    """주제 없는 '보고서 만들어줘'는 코드가 이 대화의 답을 선택지로 묻고, 고른 답으로 만든다."""
+    sid, uid, (t1, t2, _) = db
+    calls = []
+    _fake_generate(monkeypatch, calls)
+    seen = script(monkeypatch, [])
+    first = run(ra.run("보고서로 만들어줘봐", sid, {"turn_no": 3}, uid))
+    clar = first["clarification"]
+    assert clar["multiple"] is True
+    assert clar["options"] == ["2020년 서울특별시 1인가구", "2020년 부산광역시 1인가구"]
+    state = first["report_agent_state"]
+    assert [p["turn_id"] for p in state["pending"]["picks"]] == [t1, t2]
+    assert state["wants_write"] is True
+    assert router.wants(", ".join(clar["options"]), {"turn_no": 4, "report_agent": state})
+
+    reply = ", ".join(clar["options"])
+    second = run(ra.run(reply, sid, {"turn_no": 4, "report_agent": state}, uid))
+    assert [item["turn_id"] for item in second["report"]["items"]] == [t1, t2]
+    assert second["report"]["status"] == "ready" and calls == [None]
+    assert second["answer"].startswith(ra.WROTE)
+    assert second["report_agent_state"]["pending"] is None
+    assert seen == []
+
+
+def test_joined_label_uses_the_question_unless_it_is_a_short_followup():
+    joined = "서울특별시 2024년 출생아 수(명) · 부산광역시 2024년 출생아 수(명)"
+    turns = [
+        {"turn_id": 1, "label": joined, "question": "2024년 서울 부산 출생아 수 알려줘"},
+        {"turn_id": 2, "label": "2024년 서울특별시 출생아 수(남자) · 부산", "question": "남자는?"},
+    ]
+    assert [p["option"] for p in report_picks._picks(turns)] == [
+        "2024년 서울 부산 출생아 수 알려줘",
+        "2024년 서울특별시 출생아 수(남자) · 부산",
+    ]
+
+
+def test_same_labels_get_their_questions_to_tell_apart():
+    turns = [
+        {"turn_id": 1, "label": "2025년 전국 통근 인구", "question": "2025년 전국 통근 인구"},
+        {"turn_id": 2, "label": "2025년 전국 통근 인구", "question": "남자는?"},
+    ]
+    assert [p["option"] for p in report_picks._picks(turns)] == [
+        "2025년 전국 통근 인구",
+        "2025년 전국 통근 인구 · 남자는?",
+    ]
 
 
 def test_pending_add_uses_explicit_selection_when_write_is_deferred(db, monkeypatch):
