@@ -16,6 +16,35 @@ const value = (v: unknown) => v == null || (typeof v === "number" && !Number.isF
 // 화면 차트(Chart.tsx)와 같은 색: 선 · 막대 하나는 SERIES, 여러 선 · 구성비 조각은 LINE_COLORS
 const SERIES = "#245941";
 const colors = LINE_COLORS;
+// 화면 차트와 같은 바탕 · 격자 (12/08 세진). 바탕은 SVG 안에 그려 'PDF로 저장'에서 배경 그래픽을 꺼도 남는다
+const PANEL = "#f7faf5";
+const PANEL_LINE = "#e1e9df";
+const GRID = "#e1e9df";
+// 둥근 모서리 판 (막대 rect 와 섞이지 않게 path 로)
+const panel = (w: number, h: number, r = 10) =>
+  `<path class="chart-panel" d="M${r + 0.5} 0.5H${w - r - 0.5}A${r} ${r} 0 0 1 ${w - 0.5} ${r + 0.5}V${h - r - 0.5}A${r} ${r} 0 0 1 ${w - r - 0.5} ${h - 0.5}H${r + 0.5}A${r} ${r} 0 0 1 0.5 ${h - r - 0.5}V${r + 0.5}A${r} ${r} 0 0 1 ${r + 0.5} 0.5Z" fill="${PANEL}" stroke="${PANEL_LINE}"/>`;
+
+/** lo ~ hi 를 바깥에서 덮는 보기 좋은 눈금 (1 · 2 · 2.5 · 5 × 10^k 간격). 축은 첫 · 끝 눈금까지 그린다 */
+export function niceTicks(lo: number, hi: number, count = 5): number[] {
+  if (!(hi > lo)) return [lo];
+  const raw = (hi - lo) / count;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((m) => m >= raw) ?? 10 * mag;
+  const out: number[] = [];
+  const end = Math.ceil(hi / step - 1e-9) * step;
+  for (let t = Math.floor(lo / step + 1e-9) * step; t <= end + step * 1e-9; t += step) out.push(Number(t.toPrecision(12)));
+  return out;
+}
+
+/** 세로 격자선 (가로 막대 · 증감 · 남녀 막대): 값 n 의 x 위치마다 선 + 아래 눈금 */
+function vGrid(ticks: number[], x: (n: number) => number, top: number, bottom: number, label = (n: number) => value(n)): string {
+  return ticks.map((t) => `<line x1="${x(t)}" y1="${top}" x2="${x(t)}" y2="${bottom}" stroke="${GRID}"/><text x="${x(t)}" y="${bottom + 14}" text-anchor="middle" font-size="11">${escape(label(t))}</text>`).join("");
+}
+
+/** 가로 격자선 (추이 · 산점도 세로축): 값 n 의 y 위치마다 선 + 왼쪽 눈금 */
+function hGrid(ticks: number[], y: (n: number) => number, left: number, right: number): string {
+  return ticks.map((t) => `<line x1="${left}" y1="${y(t)}" x2="${right}" y2="${y(t)}" stroke="${GRID}"/><text x="${left - 8}" y="${y(t) + 4}" text-anchor="end" font-size="11">${escape(value(t))}</text>`).join("");
+}
 
 function gridSvg(chart: Chart): string {
   const cells = (chart.series ?? []).map((name, j) => {
@@ -28,7 +57,7 @@ function gridSvg(chart: Chart): string {
     const y = (v: number) => 70 - ((v - lo) / span) * 56;
     const line = pts.map((p) => `${x(p.i)},${y(p.v)}`).join(" ");
     const lastPt = pts[pts.length - 1];
-    return `<div class="report-cell"><h4>${escape(name)}</h4><p>${escape(`${chart.rows[lastPt.i].label}년 ${value(lastPt.v)} ${chart.unit}`)}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 78" role="img" aria-label="${escape(name)}"><polyline points="${line}" fill="none" stroke="#245941" stroke-width="2"/></svg></div>`;
+    return `<div class="report-cell"><h4>${escape(name)}</h4><p>${escape(`${chart.rows[lastPt.i].label}년 ${value(lastPt.v)} ${chart.unit}`)}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 78" role="img" aria-label="${escape(name)}">${panel(220, 78)}<polyline points="${line}" fill="none" stroke="#245941" stroke-width="2"/></svg></div>`;
   }).join("");
   return `<figure><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)} · 지역이 많아 지역마다 따로 그렸습니다. 세로축은 지역마다 다릅니다</p><div class="report-grid">${cells}</div></figure>`;
 }
@@ -49,15 +78,16 @@ function scatterSvg(chart: Chart): string {
   const [y0, y1] = span(pts.map((p) => p.y));
   const x = (v: number) => 90 + (v - x0) / (x1 - x0) * 620;
   const y = (v: number) => 300 - (v - y0) / (y1 - y0) * 260;
-  let marks = `<line x1="90" y1="300" x2="710" y2="300" stroke="#c2c2c2"/><line x1="90" y1="40" x2="90" y2="300" stroke="#c2c2c2"/>`;
-  marks += `<text x="90" y="318" text-anchor="middle">${escape(value(Number(x0.toPrecision(3))))}</text><text x="710" y="318" text-anchor="middle">${escape(value(Number(x1.toPrecision(3))))}</text>`;
-  marks += `<text x="84" y="304" text-anchor="end">${escape(value(Number(y0.toPrecision(3))))}</text><text x="84" y="44" text-anchor="end">${escape(value(Number(y1.toPrecision(3))))}</text>`;
+  let marks = panel(780, 360)
+    + hGrid(niceTicks(y0, y1).filter((t) => t >= y0 && t <= y1), y, 90, 710)
+    + vGrid(niceTicks(x0, x1).filter((t) => t >= x0 && t <= x1), x, 40, 300);
+  marks += `<line x1="90" y1="300" x2="710" y2="300" stroke="#c2c2c2"/><line x1="90" y1="40" x2="90" y2="300" stroke="#c2c2c2"/>`;
   pts.forEach((p) => {
     const title = escape(`${p.label}: ${xName} ${value(p.x)}${xUnit} · ${yName} ${value(p.y)}${yUnit}`);
     marks += `<circle cx="${x(p.x)}" cy="${y(p.y)}" r="4" fill="${SERIES}"><title>${title}</title></circle>`;
     if (pts.length <= 20) marks += `<text x="${x(p.x) + 7}" y="${y(p.y) + 4}">${escape(shortRegion(p.label))}</text>`;
   });
-  marks += `<text x="400" y="345" text-anchor="middle">${escape(`${xName}${xUnit ? ` (${xUnit})` : ""}`)} →</text><text x="20" y="30">↑ ${escape(`${yName}${yUnit ? ` (${yUnit})` : ""}`)}</text>`;
+  marks += `<text x="400" y="348" text-anchor="middle">${escape(`${xName}${xUnit ? ` (${xUnit})` : ""}`)} →</text><text x="20" y="30">↑ ${escape(`${yName}${yUnit ? ` (${yUnit})` : ""}`)}</text>`;
   return `<figure><h3>${escape(chart.title)}</h3><p>점 하나가 지역 하나 · 가로: ${escape(xName)} · 세로: ${escape(yName)}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 360" role="img" aria-label="${escape(chart.title)}" font-family="sans-serif" font-size="12">${marks}</svg>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}</figure>`;
 }
 
@@ -68,9 +98,11 @@ function changeSvg(chart: Chart): string {
   if (!all.length) return "";
   const width = 780, left = 150, right = 730;
   const height = Math.max(140, rows.length * 32 + 65);
-  const lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
+  const ticks = niceTicks(Math.min(0, ...all), Math.max(0, ...all));
+  const lo = ticks[0], hi = ticks[ticks.length - 1], span = hi - lo || 1;
   const x = (n: number) => left + (n - lo) / span * (right - left - 80);
-  let marks = `<line x1="${x(0)}" y1="15" x2="${x(0)}" y2="${height - 35}" stroke="#777"/>`;
+  let marks = panel(width, height) + vGrid(ticks, x, 15, height - 35);
+  marks += `<line x1="${x(0)}" y1="15" x2="${x(0)}" y2="${height - 35}" stroke="#777"/>`;
   rows.forEach((r, i) => {
     const n = r.value, y = 25 + i * 32;
     marks += `<text x="140" y="${y + 15}" text-anchor="end">${escape(chart.series?.length ? r.label : `${r.label}년`)}</text>`;
@@ -90,14 +122,19 @@ function pairSvg(chart: Chart): string {
   if (!all.length) return "";
   const left = 150, right = 640;
   const pitch = pyramid ? 20 : stacked ? 28 : 40;
-  const height = rows.length * pitch + 55;
-  const most = Math.max(0, ...(stacked ? rows.map((r) => r.total ?? 0) : all));
+  const height = rows.length * pitch + 75;
+  const gridTicks = niceTicks(0, Math.max(0, ...(stacked ? rows.map((r) => r.total ?? 0) : all)) || 1);
+  const most = gridTicks[gridTicks.length - 1];
   const zero = pyramid ? (left + 85 + right) / 2 : left;
   const width = (n: number) => Math.abs(n) / (most || 1) * (pyramid ? (right - left - 85) / 2 : right - left);
   const rect = (x: number, y: number, n: number, h: number, i: number, label: string) =>
     `<rect x="${x}" y="${y}" width="${width(n)}" height="${h}" fill="${colors[i]}"><title>${escape(`${label} ${names[i] ?? ""}: ${value(n)} ${chart.unit}`)}</title></rect>`;
   const text = (x: number, y: number, n: number, end = false) => `<text x="${x}" y="${y}"${end ? ' text-anchor="end"' : ""}>${escape(value(n))}</text>`;
-  let marks = names.map((name, i) => `<rect x="${left + i * 90}" y="8" width="10" height="10" fill="${colors[i]}"/><text x="${left + 15 + i * 90}" y="17">${escape(name)}</text>`).join("");
+  const gridBottom = height - 30;
+  let marks = panel(780, height)
+    + vGrid(gridTicks, (n) => zero + width(n), 30, gridBottom)
+    + (pyramid ? vGrid(gridTicks.filter((t) => t > 0), (n) => zero - width(n), 30, gridBottom) : "");
+  marks += names.map((name, i) => `<rect x="${left + i * 90}" y="8" width="10" height="10" fill="${colors[i]}"/><text x="${left + 15 + i * 90}" y="17">${escape(name)}</text>`).join("");
   rows.forEach((r, i) => {
     const y = 34 + i * pitch;
     marks += `<text x="140" y="${y + pitch / 2 + 1}" text-anchor="end">${escape(r.label)}</text>`;
@@ -185,17 +222,20 @@ export function chartSvg(chart: Chart, maps: ReportMaps = {}): string {
     const all = rows.flatMap((_, i) => series.map((_, j) => get(i, j))).filter(number);
     if (!all.length) return "";
     all.push(...refValues(chart));
-    const lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
+    const ticks = niceTicks(Math.min(0, ...all), Math.max(0, ...all), 4);
+    const lo = ticks[0], hi = ticks[ticks.length - 1], span = hi - lo || 1;
+    const bar = chart.view === "bar";
     const years = rows.map((r) => Number(r.label));
     const numeric = years.every(Number.isFinite) && Math.max(...years) > Math.min(...years);
+    // 막대 보기는 축 안쪽에서 시작 (첫 막대가 눈금 숫자를 가리지 않게)
+    const [x0, x1] = bar ? [left + 40, right - 30] : [left, right];
     const x = (i: number) => numeric
-      ? left + (years[i] - Math.min(...years)) / (Math.max(...years) - Math.min(...years)) * (right - left)
-      : left + i / Math.max(1, rows.length - 1) * (right - left);
+      ? x0 + (years[i] - Math.min(...years)) / (Math.max(...years) - Math.min(...years)) * (x1 - x0)
+      : x0 + i / Math.max(1, rows.length - 1) * (x1 - x0);
     const y = (n: number) => 220 - (n - lo) / span * 170;
-    const bar = chart.view === "bar";
     const spacing = Math.min(...rows.slice(1).map((_, i) => Math.abs(x(i + 1) - x(i))).filter(n => n > 0), 60);
     const barWidth = spacing * .8 / series.length;
-    marks += `<text x="10" y="45">${escape(value(hi))}</text><text x="10" y="225">${escape(value(lo))}</text>`;
+    marks += panel(width, height) + hGrid(ticks, y, left, right);
     const tone = (j: number) => chart.series?.length ? colors[j % colors.length] : SERIES;
     series.forEach((name, j) => {
       let segment: string[] = [];
@@ -226,8 +266,10 @@ export function chartSvg(chart: Chart, maps: ReportMaps = {}): string {
     const all = [...rows.map((r) => r.value).filter(number), ...refValues(chart)];
     // 화면과 같이: 부호가 섞인 막대는 늘어남 빨강 · 줄어듦 파랑
     const signed = all.some((n) => n < 0);
-    const lo = Math.min(0, ...all), hi = Math.max(0, ...all), span = hi - lo || 1;
+    const ticks = niceTicks(Math.min(0, ...all), Math.max(0, ...all), 4);
+    const lo = ticks[0], hi = ticks[ticks.length - 1], span = hi - lo || 1;
     const x = (n: number) => left + (n - lo) / span * (right - left - 80);
+    marks += panel(width, height) + vGrid(ticks, x, 15, height - 35);
     marks += `<line x1="${x(0)}" y1="15" x2="${x(0)}" y2="${height - 35}" stroke="#777"/>`;
     rows.forEach((r, i) => {
       const n = r.value, y = 25 + i * 32;
@@ -235,7 +277,7 @@ export function chartSvg(chart: Chart, maps: ReportMaps = {}): string {
       if (number(n)) marks += `<rect x="${Math.min(x(0), x(n))}" y="${y}" width="${Math.abs(x(n) - x(0))}" height="20" fill="${chart.type === "parts" ? colors[i % colors.length] : signed ? (n < 0 ? DOWN : UP) : SERIES}"/><text x="${Math.max(x(n), x(0)) + 8}" y="${y + 15}">${escape(value(n))}</text>`;
     });
     for (const [i, r] of (chart.refs ?? []).entries()) {
-      marks += `<line x1="${x(r.value)}" y1="15" x2="${x(r.value)}" y2="${height - 35}" stroke="${REF}" stroke-dasharray="5 4"/><text x="${x(r.value) + (i % 2 ? 4 : -4)}" y="${height - 20}" text-anchor="${i % 2 ? "start" : "end"}" fill="${REF}">${escape(r.label)}</text>`;
+      marks += `<line x1="${x(r.value)}" y1="15" x2="${x(r.value)}" y2="${height - 35}" stroke="${REF}" stroke-dasharray="5 4"/><text x="${x(r.value) + (i % 2 ? 4 : -4)}" y="${height - 6}" text-anchor="${i % 2 ? "start" : "end"}" fill="${REF}">${escape(r.label)}</text>`;
     }
   }
   const shown = chart.type === "parts" ? " · 보고서에서는 항목별 막대로 표시" : chart.view === "map" ? " · 보고서에서는 지도 대신 지역별 막대로 표시" : "";

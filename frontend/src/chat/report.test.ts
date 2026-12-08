@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bundleBody, chartSvg } from "./report";
+import { bundleBody, chartSvg, niceTicks } from "./report";
 import type { Report } from "./reports";
 
 const report = (over: Partial<NonNullable<Report["content"]>> = {}): Report => ({
@@ -317,5 +317,22 @@ describe("인사이트 보고서 그래프 (12/08)", () => {
     expect(drawn).toContain("출처 SGIS");
     expect(drawn).not.toContain("style=");
     expect(chartSvg(map)).toContain("지도 대신 지역별 막대");
+  });
+});
+
+describe("보고서 그래프 바탕 · 격자 (12/08)", () => {
+  it("막대 · 추이 그래프에 화면처럼 바탕 판과 보기 좋은 눈금의 격자선을 그린다", () => {
+    const bar = chartSvg({ type: "bar", title: "인구", category: "지역", unit: "명", rows: [{ label: "서울", value: 940 }, { label: "부산", value: 330 }] } as never);
+    expect(bar).toContain('class="chart-panel"');
+    expect(bar).toContain('stroke="#e1e9df"');
+    expect(bar).toContain(">500<");
+    const line = chartSvg({ type: "line", title: "추이", category: "연도", unit: "명", rows: [{ label: "2020", value: 10 }, { label: "2024", value: 40 }] } as never);
+    expect(line).toContain('class="chart-panel"');
+    expect(line).toContain(">20<");
+  });
+
+  it("눈금은 1 · 2 · 2.5 · 5 간격으로 값 범위를 바깥에서 덮는다", () => {
+    expect(niceTicks(0, 940)).toEqual([0, 200, 400, 600, 800, 1000]);
+    expect(niceTicks(-30, 50)).toEqual([-40, -20, 0, 20, 40, 60]);
   });
 });
