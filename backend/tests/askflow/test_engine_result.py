@@ -1,10 +1,8 @@
-"""엔진 → 대화 계층 결과 (engine.result)"""
-
 from app.askflow import engine
 
 
 def test_result_carries_compared_span(monkeypatch):
-    """증감 결과가 비교한 두 시점을 대화 계층에도 넘긴다 (12/07: 5년 증감을 '전년 대비'로 씀)"""
+    """증감 결과가 비교한 두 시점을 대화 계층에도 넘긴다 (5년 증감을 '전년 대비'로 쓰지 않게)."""
     state = {
         "route": {"route": "numeric", "question_full": "q"},
         "pick": {"tbl_id": "T"},
@@ -25,7 +23,7 @@ def test_result_carries_compared_span(monkeypatch):
 
 
 def test_result_carries_test_and_forecast_method(monkeypatch):
-    """검정 · 예측의 기법 · 귀무가설 · p값 · 주의를 대화 계층에 넘긴다 (12/07)"""
+    """검정 · 예측의 기법 · 귀무가설 · p값 · 주의를 대화 계층에 넘긴다."""
     cell = [{"region": "전국", "period": 2030, "value": 1.0, "text": "예측 1건"}]
     trend = {
         "test": "trend",
@@ -72,8 +70,10 @@ def test_result_carries_test_and_forecast_method(monkeypatch):
 
 
 def test_result_over_limit_says_cut_not_missing(monkeypatch):
-    """칸이 한도(120)를 넘으면 처음 시점 + 최근 시점 120칸 + '한 번에 120개까지만' 글
-    (12/06: 2005 이후를 '근거에 없다'고 씀 / 12/08: 앞에서부터 잘라 추계값이 다 빠짐)"""
+    """칸이 한도(120)를 넘으면 처음 · 최근 시점 120칸과 한도 안내 글을 넘긴다.
+
+    빠진 칸을 '근거에 없다'고 쓰지 않고, 앞에서부터 잘라 최근 · 추계 값이 빠지지 않게 한다.
+    """
     cells = [
         {"region": "서울특별시", "period": y, "value": 1.0, "text": "1명"}
         for y in range(1901, 2026)
@@ -97,7 +97,7 @@ def test_result_over_limit_says_cut_not_missing(monkeypatch):
 
 
 def test_cut_keeps_first_and_recent_periods_for_every_region():
-    """시점마다 칸이 여럿(지역 × 연도)이어도 시점 단위로 남긴다: 처음 해 + 최근 해부터"""
+    """시점마다 칸이 여럿(지역 × 연도)이어도 시점 단위로 남긴다: 처음 해 + 최근 해부터."""
     cells = [
         {"region": r, "period": y, "value": 1.0}
         for y in range(1970, 2073)
@@ -107,8 +107,8 @@ def test_cut_keeps_first_and_recent_periods_for_every_region():
     years = sorted({c["period"] for c in kept})
     assert len(kept) == 120 and len(rest) == len(cells) - 120
     assert years[0] == 1970 and years[-1] == 2072 and 2014 in years and 2013 not in years
-    assert all(sum(c["period"] == y for c in kept) == 2 for y in years)  # 한 해의 두 지역이 함께
-    assert kept == [c for c in cells if c in kept]  # 원래 순서
+    assert all(sum(c["period"] == y for c in kept) == 2 for y in years)
+    assert kept == [c for c in cells if c in kept]
 
 
 def test_cut_one_period_too_big_keeps_front():
@@ -118,13 +118,11 @@ def test_cut_one_period_too_big_keeps_front():
         for i in range(130)
     ]
     kept, rest = engine.split_cells(cells)
-    # 처음 시점(130칸)만으로 한도를 넘으면 처음 시점은 빼고 최근 시점부터 채움
-    # — 최근 시점도 넘치면 앞부터
     assert len(kept) == 120 and kept == cells[:120]
 
 
 def test_one_period_result_passes_up_to_120(monkeypatch):
-    """시점 하나짜리 결과는 120칸까지 (12/08: 1세 단위 나이 61칸이 40칸에서 잘림)"""
+    """시점 하나짜리 결과는 120칸까지 넘긴다 (1세 단위 나이 61칸 등)."""
     ages = [
         {"region": "대구광역시", "period": 2025, "label": f"{a}세", "value": 1.0, "text": "1건"}
         for a in range(15, 145)

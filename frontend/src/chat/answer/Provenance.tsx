@@ -3,12 +3,6 @@ import type { Provenance, ProvenanceRef, ProvenanceStep, ProvenanceValue, Recomm
 import { Icon } from "../../components/Icon";
 import { safeUrl } from "./format";
 
-/** 출처 + '이렇게 구했어요'를 한 카드로 (12/07 세진, 디자인 초안 D 통합 리본).
- *  왼쪽: 값을 읽은 표 전부 (번호 · 이름 · 기관 · KOSIS). 오른쪽: 읽은 값 → 계산 → 결과.
- *  모두 서버 코드가 남긴 기록 그대로이고, 계획 LLM이 정한 목표 이름만 'LLM'으로 따로 표시한다.
- *  처음에는 높이를 고정해 넘치는 아래는 흐리게 자르고, 자세히 보기로 전부 펼친다.
- *  (12/08 세진: 펼쳤을 때 아래 조회별 상세(S1 · 조회 …)와 'LLM 목표' 표시는 뺐다 — 위 요약과 같은 내용)
- *  계산은 단계마다 한 줄 식으로 써서 단계가 많거나 길어도 줄이 자연스럽게 넘어간다. */
 export function SourceRibbon({
   items,
   badge = "이 수치의 통계표",
@@ -17,14 +11,11 @@ export function SourceRibbon({
 }: {
   items: Provenance[];
   badge?: string;
-  /** 화면의 통계표 카드 정보(쓴 표 · 고른 표) — 기록에 없는 표를 뒤에 더한다 (onlyIfEmpty: 기록에 표가 없을 때만) */
   extra?: Recommendation[];
   onlyIfEmpty?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [showUnused, setShowUnused] = useState(false);
-  // 답에 쓰지 않은 조회(used === false)는 요약에서 빼고 맨 아래에 접어 둔다 (12/08 세진).
-  // 번호는 쓴 조회부터 매겨, 접힌 조회는 그 뒤 번호를 이어 받는다
   const usedItems = items.filter((p) => p.used !== false);
   const unusedItems = items.filter((p) => p.used === false);
   const all = number([...usedItems, ...unusedItems]);
@@ -138,7 +129,6 @@ type NumberedLookup = {
   steps: { s: ProvenanceStep; name: string; refs: string[] }[];
 };
 
-/** 여러 조회의 값 · 연산을 하나로 이어 번호를 붙인다 (조회마다 번호가 겹치지 않게) */
 function number(items: Provenance[]): NumberedLookup[] {
   let v = 0;
   let s = 0;
@@ -160,7 +150,6 @@ function number(items: Provenance[]): NumberedLookup[] {
     });
 }
 
-/** 계산 한 줄: 산수는 식으로 (① ÷ ② × 100), 그 밖은 연산 이름(입력) */
 export function expr(s: ProvenanceStep, refs: string[]): string {
   const scale = Number((s.args as { scale?: number } | undefined)?.scale ?? 100);
   switch (s.op) {
@@ -187,7 +176,6 @@ function stepFailed(s: ProvenanceStep): boolean {
 
 type HeadParts = { value: string; extra: number };
 
-/** 요약의 값 상자: '외 N칸'이면 눌러서 읽은 칸 전부를 상자 안에 펼친다 (카드도 함께 펼침) */
 function ValueBox({ v, mark, tableNo, onExpand }: { v: ProvenanceValue; mark: string; tableNo?: number; onExpand: () => void }) {
   const [cellsOpen, setCellsOpen] = useState(false);
   const head = headValue(v);
@@ -223,7 +211,6 @@ function ValueBox({ v, mark, tableNo, onExpand }: { v: ProvenanceValue; mark: st
   );
 }
 
-/** 요약의 계산 한 줄: 결과가 여러 칸이면 '외 N칸'을 눌러 줄 아래에 전부 펼친다 */
 function StepRow({ s, name, refs, final, onExpand }: { s: ProvenanceStep; name: string; refs: string[]; final: boolean; onExpand: () => void }) {
   const [cellsOpen, setCellsOpen] = useState(false);
   const failed = stepFailed(s);
@@ -269,7 +256,6 @@ function headValue(v: ProvenanceValue): HeadParts {
   return { value: tail(v.cells[0]), extra: v.cells.length - 1 + v.more };
 }
 
-/** 코드가 읽으며 바꾼 것 ('total: 최신 달 … 연간 2025년 값') → 값 번호로 */
 function changedNotes(numbered: NumberedLookup[]): string[] {
   const out: string[] = [];
   for (const p of numbered) {
@@ -356,7 +342,6 @@ function ValueBlock({ v, mark }: { v: ProvenanceValue; mark: string }) {
   );
 }
 
-/** 값의 이름 = 실제로 읽은 항목 · 축별 칸 (축마다 앞 두 개 + 개수) */
 export function cellName(v: ProvenanceValue): string {
   const parts = [v.item, ...(v.axes ?? []).map((a) => compact(a.cells))].filter(Boolean);
   return parts.length ? parts.join(" · ") : v.table?.name ?? v.id;
@@ -388,7 +373,6 @@ function circled(n: number): string {
   return n >= 1 && n <= 20 ? String.fromCharCode(0x2460 + n - 1) : `(${n})`;
 }
 
-/** 연이은 동그라미 번호는 범위로 (①, ②, ③, ④ → ①~④) */
 function joinRefs(refs: string[]): string {
   const code = (r: string) => (r.length === 1 && r >= "①" && r <= "⑳" ? r.charCodeAt(0) : null);
   const out: string[] = [];
@@ -404,8 +388,6 @@ function joinRefs(refs: string[]): string {
 
 const PREVIEW = 6;
 
-/** 칸 목록: 처음 몇 칸만 보이고 '더보기'로 전부 (서버가 남긴 칸 그대로, 최대 400칸).
- *  계산에서 뺀 칸(dropped: '지역 · 항목' 이름)은 흐리게 표시한다 */
 function CellList({ lines, more = 0, dropped = [] }: { lines: string[]; more?: number; dropped?: string[] }) {
   const [all, setAll] = useState(false);
   const shown = all ? lines : lines.slice(0, PREVIEW);

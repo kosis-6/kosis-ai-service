@@ -31,14 +31,11 @@ const colors = LINE_COLORS;
 const PANEL = "#f7faf5";
 const GRID = "#e1e9df";
 
-/** 그림 영역의 바탕 판 (12/08 세진: 보고서 그래프도 화면처럼 바탕과 격자).
- *  rect 가 아니라 path — 막대(rect) 수로 그래프를 읽는 곳과 섞이지 않게 */
 function panel(x: number, y: number, w: number, h: number, r = 8): string {
   const [iw, ih] = [w - 2 * r, h - 2 * r];
   return `<path class="chart-panel" d="M${x + r} ${y}h${iw}a${r} ${r} 0 0 1 ${r} ${r}v${ih}a${r} ${r} 0 0 1 ${-r} ${r}h${-iw}a${r} ${r} 0 0 1 ${-r} ${-r}v${-ih}a${r} ${r} 0 0 1 ${r} ${-r}z" fill="${PANEL}"/>`;
 }
 
-/** 값이 가로로 가는 그래프의 세로 격자: lo~hi 안의 눈금마다 선, 아래에 눈금 글 (막대 위치는 그대로) */
 function vGrid(lo: number, hi: number, x: (n: number) => number, top: number, bottom: number, labels = true): string {
   const most = Math.max(Math.abs(lo), Math.abs(hi));
   return axisTicks([lo, hi], false)
@@ -87,7 +84,6 @@ function scatterSvg(chart: Chart): string {
     .map((t) => `<line x1="90" y1="${y(t)}" x2="710" y2="${y(t)}" stroke="${GRID}"/><text x="84" y="${y(t) + 4}" text-anchor="end">${escape(axisTick(t, yMost))}</text>`).join("");
   marks += `<line x1="90" y1="300" x2="710" y2="300" stroke="#c2c2c2"/><line x1="90" y1="40" x2="90" y2="300" stroke="#c2c2c2"/>`;
   marks += `<text x="90" y="318" text-anchor="middle">${escape(value(Number(x0.toPrecision(3))))}</text><text x="710" y="318" text-anchor="middle">${escape(value(Number(x1.toPrecision(3))))}</text>`;
-  // 세로 눈금 글이 있으면 끝값은 겹치므로 뺀다
   if (yTicks.length < 2) marks += `<text x="84" y="304" text-anchor="end">${escape(value(Number(y0.toPrecision(3))))}</text><text x="84" y="44" text-anchor="end">${escape(value(Number(y1.toPrecision(3))))}</text>`;
   pts.forEach((p) => {
     const title = escape(`${p.label}: ${xName} ${value(p.x)}${xUnit} · ${yName} ${value(p.y)}${yUnit}`);

@@ -185,7 +185,6 @@ class QuestionClarification(BaseModel):
         "table_cell",
         "alternative",
         "report_choice",
-        # 새 흐름(askflow, ASK_FLOW=askflow)의 되묻기: 지표 정의 제안 · 칸 고르기 · 지역 · 갈래
         "metric_definition",
         "pick_cell",
         "region",

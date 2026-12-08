@@ -220,7 +220,7 @@ describe("자기 점검 · 검정 그림 (새 흐름)", () => {
     expect(html).toContain("p &lt; 0.001");
     expect(html).toContain("귀무가설: 추세 없음");
     expect(html).toContain('<img class="analysis-svg"');
-    expect(html).not.toContain("<script>");  // 서버 그림 속 글은 img 안에서만 (스크립트로 돌지 않음)
+    expect(html).not.toContain("<script>");
     expect(html).toContain("전수 자료라 p값은 참고");
   });
 });
@@ -235,7 +235,6 @@ it("예/아니요 결론 문장은 숫자가 없어도 핵심 문장으로 (작�
   expect(parts.preface).toEqual([]);
   expect(parts.lead).toBe("아니요, 두 지역 모두 출생아 수는 줄었지만 혼인 건수는 늘었습니다.");
   expect(parts.points).toEqual(["춘천시는 출생아 수가 26명 줄었습니다."]);
-  // 앞 안내는 그대로: 숫자 앞 조건 설명 문장
   expect(answerParts("표에 해당 구간이 없어 가까운 구간으로 답합니다. 인구는 10명입니다.").preface).toHaveLength(1);
 });
 
@@ -270,7 +269,7 @@ describe("출처 + 이렇게 구했어요 한 카드 (통합판 provenance)", ()
     expect(html).toContain("찾지 못함");
     expect(html).toContain("① ÷ ② × 100");
     expect(html).toContain("27.29%");
-    expect(html).not.toContain("LLM 목표"); // 12/08 세진: LLM 목표 표시는 뺐다
+    expect(html).not.toContain("LLM 목표");
     expect(html).toContain("② 최신 달 202611 값이 없어 연간 최신 2025년 값");
     expect(html).toContain("자세히 보기");
     expect(html).not.toContain("함께 쓴 통계표");

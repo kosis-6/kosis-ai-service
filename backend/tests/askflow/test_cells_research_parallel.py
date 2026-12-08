@@ -1,5 +1,3 @@
-"""칸 고르기 c단계(값마다 다시 검색)는 값끼리 동시에, 결과는 값 순서대로 (12/07)"""
-
 import asyncio
 import time
 
@@ -27,7 +25,7 @@ def test_research_runs_values_together_and_keeps_order(monkeypatch):
         return llm.LLMResult({"query": user}, "fake", [])
 
     async def search(sub):
-        await asyncio.sleep(WAIT)  # 값마다 검색이 오래 걸려도 서로 기다리지 않는다
+        await asyncio.sleep(WAIT)
         return {"search": {"candidates": [{"tbl_id": "T1"}]}}
 
     async def pick(sub):
@@ -35,7 +33,7 @@ def test_research_runs_values_together_and_keeps_order(monkeypatch):
 
     async def ask_table(question, t, values, calc):
         if t == "T0":
-            return {}, []  # a 단계: 못 찾음 → 두 값 모두 c 단계로
+            return {}, []
         vid = values[0]["id"]
         return {vid: {"table": t, "spec": None, "tentative": None, "changed": None}}, []
 
@@ -50,9 +48,9 @@ def test_research_runs_values_together_and_keeps_order(monkeypatch):
     t0 = time.perf_counter()
     out = asyncio.run(cells.cells(_state()))
     took = time.perf_counter() - t0
-    assert took < WAIT * 1.8  # 차례로였다면 2 × WAIT 이상
+    assert took < WAIT * 1.8
     c_rounds = [e for e in out["cells"]["log"] if e["round"] == "c"]
-    assert [e["value"] for e in c_rounds] == ["a", "b"]  # 값 순서대로 합침
+    assert [e["value"] for e in c_rounds] == ["a", "b"]
     assert (
         out["cells"]["found"]["a"]["table"] == "T1" and out["cells"]["found"]["b"]["table"] == "T2"
     )

@@ -1,5 +1,3 @@
-"""'이렇게 구했어요': 계산에서 뺀 칸 · 순위 결과는 1위부터 (12/07)"""
-
 from app.askflow import provenance, tables
 from app.askflow.exec.frame import Frame, Key
 from app.askflow.nodes import compute
@@ -14,7 +12,6 @@ def test_dropped_cells_of_one_input_step():
     out = _frame({"서울": 1.0, "부산": 2.0})
     env = {"v": src, "s1": out}
     assert compute._dropped(env, {"id": "s1", "in": ["v"]}, out) == ["동부", "전국"]
-    # 새 칸을 만든 연산(입력에 없던 칸)이나 입력 둘인 연산은 비교하지 않는다
     assert compute._dropped(env, {"id": "s1", "in": ["v"]}, _frame({"합": 1.0})) == []
     assert compute._dropped(env, {"id": "s1", "in": ["v", "v"]}, out) == []
 

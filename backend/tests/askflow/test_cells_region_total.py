@@ -1,11 +1,3 @@
-"""한 단계 전체를 펼칠 때 같은 줄의 '전국' 같은 합계 칸은 합계로 표시한다 (12/08 세진).
-
-시도/합계출산율처럼 '전국'이 시도와 같은 깊이에 있는 표에서 '@시도'를 펼치면 전국이 딸려 오고,
-LLM 이 roles 표시를 빠뜨리면 시도별 정규성 · 상관 검정과 순위에 전국이 섞였다(10번 중 6 · 10번).
-- 전국이 빠져야 하는 경우: 시도 전체를 펼쳐 검정 · 순위 · 비교
-- 전국이 남아야 하는 경우: 전국을 이름으로 고름(전국 vs 서울, 전국 하나), 전국이 시도의 부모인 표
-"""
-
 import pytest
 
 from app.askflow.exec import catalog
@@ -17,7 +9,6 @@ from app.askflow.nodes import cells as cells_node
 
 stats = pytest.importorskip("scipy.stats")
 
-# 2025년 시도별 합계출산율 (DT_1B81A21 실제 값) — 전국 0.799 는 시도와 같은 줄
 TFR = {
     "전국": 0.799, "서울특별시": 0.632, "부산광역시": 0.739, "대구광역시": 0.806,
     "인천광역시": 0.818, "광주광역시": 0.759, "대전광역시": 0.830, "울산광역시": 0.919,
@@ -28,11 +19,11 @@ TFR = {
 }  # fmt: skip
 SIDO = [n for n in TFR if n != "전국"]
 
-FLAT = (  # 전국이 시도와 같은 깊이 (경로 깊이 1)
+FLAT = (
     Axis(0, "항목", False, (Code(1, "합계출산율", "합계출산율", 1),)),
     Axis(1, "시도별", True, tuple(Code(100 + i, n, n, 1) for i, n in enumerate(TFR))),
 )
-NESTED = (  # 주민등록 표 모양: 전국 · 시도는 같은 줄, 시군구는 '서울특별시 > 종로구'
+NESTED = (
     Axis(0, "항목", False, (Code(1, "인구", "인구", 1),)),
     Axis(
         1,
@@ -73,16 +64,13 @@ def key_of(name: str) -> int:
     return next(c.key for c in FLAT[1].codes if c.name == name)
 
 
-# ── 빠져야 하는 경우 ────────────────────────────────────────────────────────────
-
-
 def test_expanding_sido_marks_national_as_total(flat):
     spec, errs = cells_node.to_spec(
         "T", {"item": "합계출산율", "axes": {"시도별": ["@시도"]}}, VALUE
     )
     assert not errs
-    assert key_of("전국") in spec.axes[1]  # 칸은 남는다 (답 표에 참고로)
-    assert spec.roles == {key_of("전국"): "total"}  # LLM 이 roles 를 안 적어도
+    assert key_of("전국") in spec.axes[1]
+    assert spec.roles == {key_of("전국"): "total"}
 
 
 def test_expanding_leaves_marks_national_as_total(flat):
@@ -112,9 +100,9 @@ def sido_frame(with_role: bool) -> Frame:
 
 def test_normality_uses_17_sido_without_national():
     got = I.OPS["normality"]([sido_frame(True)], {})
-    assert got.meta["p"] == pytest.approx(stats.shapiro([TFR[n] for n in SIDO]).pvalue)  # 0.870
+    assert got.meta["p"] == pytest.approx(stats.shapiro([TFR[n] for n in SIDO]).pvalue)
     assert got.meta["p"] == pytest.approx(0.8698, abs=1e-4)
-    before = I.OPS["normality"]([sido_frame(False)], {})  # 고치기 전: 전국까지 18개 → 0.844
+    before = I.OPS["normality"]([sido_frame(False)], {})
     assert before.meta["p"] == pytest.approx(0.8441, abs=1e-4)
 
 
@@ -131,13 +119,10 @@ def test_ranking_skips_national():
     assert len(got.cells) == 17
 
 
-# ── 남아야 하는 경우 ────────────────────────────────────────────────────────────
-
-
 def test_named_national_vs_city_is_not_marked(flat):
     ans = {"item": "합계출산율", "axes": {"시도별": ["전국", "서울특별시"]}}
     spec, _ = cells_node.to_spec("T", ans, VALUE)
-    assert spec.roles == {}  # 사용자가 고른 비교 대상
+    assert spec.roles == {}
 
 
 def test_national_alone_is_not_marked(flat):
@@ -160,7 +145,7 @@ def test_sido_level_in_registration_table_marks_national(nested):
 def test_named_total_on_other_axis_is_not_marked(nested):
     ans = {"item": "인구", "axes": {"행정구역별": ["전국"], "성별": ["계", "남자", "여자"]}}
     spec, _ = cells_node.to_spec("T", ans, {**VALUE, "measure": "인구"})
-    assert spec.roles == {}  # 이름으로 고른 '계'는 그대로 (지금까지와 같음)
+    assert spec.roles == {}
 
 
 def test_national_vs_city_comparison_keeps_both():

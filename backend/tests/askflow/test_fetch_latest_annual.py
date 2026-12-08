@@ -1,6 +1,3 @@
-"""'최신' 월 값이 몇 달째 비면 연간 최신 값으로 (12/07: 주민등록 '전라남도'는 2026년 7월 통합으로
-월 칸이 6월에 끝나 '최신 2026년 11월'이 비었다), 칸 검사는 주기마다 최신 시점을 본다"""
-
 from app.askflow.exec import catalog, fetch
 from app.askflow.exec.fetch import CellSpec, Fetched
 from app.askflow.exec.frame import Frame, Key
@@ -33,7 +30,7 @@ def test_monthly_empty_falls_back_to_annual(monkeypatch):
 
 
 def test_recent_month_still_wins(monkeypatch):
-    """바로 앞 달에 값이 있으면 지금처럼 그 달 (연간으로 가지 않음)"""
+    """바로 앞 달에 값이 있으면 지금처럼 그 달 (연간으로 가지 않음)."""
     months = (*MONTHS[:-1], 202611)
 
     def fake(spec, today=None):

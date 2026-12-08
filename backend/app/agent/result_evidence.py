@@ -7,23 +7,6 @@ REFERENCE = re.compile(r"\[\[([SC]\d+(?:#\d+)?)\]\]")
 REFERENCE_LINE = re.compile(r"\s*(?:[-*]\s+)?\[\[([SC]\d+(?:#\d+)?)\]\]\s*")
 NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 TIME_SUFFIX = re.compile(r"\s*(?:년|월|일|분기|반기)")
-OP_LABELS = {
-    "add": "합계",
-    "sum": "합계",
-    "subtract": "차이",
-    "diff": "차이",
-    "ratio": "비율",
-    "percent": "비율",
-    "pct_change": "증감률",
-}
-OPERATORS = {
-    "add": " + ",
-    "sum": " + ",
-    "subtract": " − ",
-    "diff": " − ",
-    "ratio": " ÷ ",
-    "percent": " ÷ ",
-}
 
 
 def source_cards(records: list[dict]) -> list[dict]:
@@ -181,37 +164,3 @@ def render_draft(answer: str, facts: dict[str, str], short: dict[str, str] | Non
         else:
             lines.append(REFERENCE.sub(lambda m: short.get(m[1]) or facts[m[1]], line))
     return "\n".join(lines)
-
-
-def calculation_notes(observations: list[dict]) -> list[str]:
-    notes = []
-    for o in observations:
-        calculation = o.get("calculation") or {}
-        if o.get("tool") == "combine" and calculation:
-            notes.append(f"{o['label']}: {o['how']}")
-        elif calculation.get("steps") and o.get("status") == "answered":
-            labels = {}
-            for rid, item in calculation["inputs"].items():
-                rows = item.get("cells") or []
-                label = item.get("label") or rid
-                labels[rid] = (
-                    f"{label} ({rows[0]['text']})"
-                    if len(rows) == 1 and not item.get("omitted") and rows[0].get("text")
-                    else label
-                )
-            labels.update(
-                {r["from"]: r["label"] for r in o.get("results") or [] if r["from"] not in labels}
-            )
-            for step in calculation["steps"]:
-                op = step["op"]
-                if op not in OP_LABELS or not step.get("in") or not step.get("has_value"):
-                    continue
-                names = OPERATORS.get(op, " · ").join(labels.get(rid, rid) for rid in step["in"])
-                if (
-                    op == "ratio"
-                    and (scale := (step.get("resolved_args") or {}).get("scale", 100)) != 1
-                ):
-                    names += f" × {scale}"
-                label = labels.setdefault(step["id"], f"{OP_LABELS[op]} 결과")
-                notes.append(f"{label}: {names}")
-    return list(dict.fromkeys(notes))

@@ -71,7 +71,6 @@ function overviewText(lines: ReportLine[] = []): string {
   return paragraphs.length ? `<h2>전체 요약</h2><div class="overview">${paragraphs.join("")}</div>` : "";
 }
 
-/** 답마다 담을 때 저장한 그래프 (통합판 답은 그래프가 여럿일 수 있음) */
 function snapCharts(report: Report): { question: string; charts: Chart[] }[] {
   return report.items.map((i) => {
     const snap = i.snapshot ?? {};
@@ -80,13 +79,11 @@ function snapCharts(report: Report): { question: string; charts: Chart[] }[] {
 }
 
 export function mapLevels(report: Report): ("시도" | "시군구")[] {
-  // 인사이트 보고서는 담긴 답의 그래프를 그린다 (insightCharts) — 그 지도도 미리 불러온다
   const shown = report.content?.kind === "insight" ? snapCharts(report).flatMap((x) => x.charts) : [];
   const charts = [...(report.content?.charts ?? []), ...(report.content?.items ?? []).map((i) => i.chart), ...shown];
   return [...new Set(charts.flatMap((c) => (c?.view === "map" && c.map ? [c.map.level] : [])))];
 }
 
-/** 검정 · 예측 결과 (새 흐름): 화면과 같은 그림 · p값 · 주의. 그림은 img 로 (스크립트로 돌지 않게) */
 function analysisBlock(items: Analysis[] | null | undefined): string {
   return (items ?? []).map((a) => {
     const p = a.p == null ? "" : ` · ${a.p < 0.001 ? "p < 0.001" : `p = ${a.p.toFixed(3)}`}${a.alpha != null ? ` (유의수준 ${a.alpha})` : ""}`;
@@ -98,19 +95,14 @@ function analysisBlock(items: Analysis[] | null | undefined): string {
   }).join("");
 }
 
-/** 인사이트 보고서 (통합판 답): 사용자가 원한 모양의 블록(문단 · 목록 · 인사이트) → 근거 자료 → 유의할 점.
- *  인사이트는 뜻(LLM, 숫자 없음) 아래 숫자 근거(서버 코드가 계산한 문장) */
-// 예측 값은 실제 관측값이 아님을 제목 옆에 밝힌다 (12/07 세진 결정)
 const FORECAST_MARK = "실제 값 아님 — 지난 추세로 예측";
 
-/** 인사이트 보고서의 '예측 · 검정 결과' 절: 제목 · 표(항목 | 값 | 뜻) · 그림 · 주의 */
 function insightAnalysis(items: InsightAnalysis[] | undefined): string {
   return (items ?? []).map((a) => {
     const mark = a.kind === "forecast" ? ` <span class="forecast-mark">${escape(FORECAST_MARK)}</span>` : "";
     const label = a.label ? `<span class="analysis-label">${escape(a.label)}</span> ` : "";
     const head = `<h3>${label}${escape(a.title ?? "")}${mark}</h3>${a.question ? `<p class="meta">${escape(a.question)}</p>` : ""}`;
     const rows = (a.rows ?? []).map((r) =>
-      // 값 칸에 글(귀무가설 · 예측 방법)도 오므로 왼쪽 정렬
       `<tr><td>${escape(r[0] ?? "")}</td><td>${escape(r[1] ?? "")}</td><td>${escape(r[2] ?? "")}</td></tr>`).join("");
     const table = rows ? `<table><thead><tr><th>항목</th><th>값</th><th>뜻</th></tr></thead><tbody>${rows}</tbody></table>` : "";
     const svg = a.svg ? `<img class="analysis-svg" style="width:100%;height:auto" alt="${escape(a.title ?? "분석 그림")}" src="${escape(svgSrc(a.svg))}">` : "";
@@ -119,8 +111,6 @@ function insightAnalysis(items: InsightAnalysis[] | undefined): string {
   }).join("");
 }
 
-/** 인사이트 보고서의 '그래프' 절 (12/08 세진: 인사이트 보고서에 그래프가 빠져 있었음).
- *  답마다 화면에서 보던 그래프 그대로 (담을 때 고른 보기 포함) */
 function insightCharts(report: Report, maps: Maps): string {
   return snapCharts(report).map(({ question, charts }) => {
     const drawn = charts.map((c) => chartSvg(c, maps)).join("");
@@ -131,7 +121,6 @@ function insightCharts(report: Report, maps: Maps): string {
 function insightBody(report: Report, at: Date, maps: Maps = {}): string {
   const c = report.content ?? {};
   const tests = insightAnalysis((c as unknown as { analysis?: InsightAnalysis[] }).analysis);
-  // 12/07 전 보고서(blocks 없음)는 인사이트 문장만 차례로
   const blocks: InsightBlock[] = c.blocks ?? (c.insights ?? []).map((x, i) => ({ type: "insight", n: i + 1, id: x.id, statement: x.statement }));
   const byId = new Map(blocks.filter((b) => b.type === "insight").map((b) => [b.id, b.n]));
   const cite = (refs: string[] = []) => {
@@ -142,7 +131,6 @@ function insightBody(report: Report, at: Date, maps: Maps = {}): string {
     if (b.type === "heading") return `<h2>${escape(b.text ?? "")}</h2>`;
     if (b.type === "text") return `<p class="lead">${escape(b.text ?? "")}${cite(b.refs)}</p>`;
     if (b.type === "list") return `<ul class="lines">${(b.items ?? []).map((x) => `<li>${escape(x.text)}${cite(x.refs)}</li>`).join("")}</ul>`;
-    // 인사이트: 뜻(LLM, 숫자 없음)이 제목, 그 아래 숫자 근거(코드가 계산한 문장)
     const head = b.headline || b.statement || "";
     const proof = b.headline && b.statement ? `<p class="evidence">근거 · ${escape(b.statement)}</p>` : "";
     return `<section class="insight-card"><h3><span class="insight-no">인사이트 ${b.n ?? ""}</span> ${escape(head)}</h3>${proof}</section>`;

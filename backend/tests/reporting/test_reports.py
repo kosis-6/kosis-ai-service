@@ -658,8 +658,7 @@ def test_unreportable_answer_tells_why(db):
 
 
 def test_snapshot_keeps_every_chart_with_the_chosen_view():
-    """통합판 답은 그래프가 여럿일 수 있다(charts): 모두 담고,
-    화면에서 고른 보기는 첫 그래프에도 (12/08)"""
+    """통합판 답의 그래프(charts)를 모두 담고, 화면에서 고른 보기는 첫 그래프에도 넣는다."""
     first = {"type": "bar", "title": "A", "rows": [], "view": "map"}
     second = {"type": "line", "title": "B", "rows": []}
     turn = {

@@ -128,7 +128,7 @@ describe("보고서의 새 보기", () => {
 
   it("지도 경계를 불러오지 못하면 지역별 막대로 그린다", () => {
     const svg = chartSvg(mapped);
-    expect(svg).not.toContain("<path d="); // 지역 모양 없음 (바탕 판은 <path class="chart-panel">)
+    expect(svg).not.toContain("<path d=");
     expect(svg.match(/<rect /g)).toHaveLength(2);
   });
 
@@ -257,7 +257,6 @@ describe("기준선 (chart.refs: 평균 · 중앙값 등)", () => {
     expect(svg).toContain("기준선: 평균 20% · 중앙값 21%");
   });
   it("기준선 값이 막대보다 크면 축을 늘린다 (선이 그림 밖으로 나가지 않음)", () => {
-    // 막대 축: x(n) = 150 + n / 최댓값 × 500. 기준선 60이 최댓값이 되어 축 끝(650)에 놓인다
     const svg = chartSvg({ ...bar, refs: [{ label: "목표", value: 60 }] });
     expect(svg).toContain('<line x1="650" y1="15" x2="650"');
   });

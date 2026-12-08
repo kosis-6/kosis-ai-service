@@ -1,5 +1,3 @@
-"""'이렇게 구했어요': 답에 쓴 조회만 요약에, 헛돈 조회는 접어 둔다 (12/08)"""
-
 from app.agent import integrated
 
 
@@ -39,7 +37,7 @@ def test_chart_and_combine_inputs_count_as_used():
 
 
 def test_nothing_folded_when_no_number_matches():
-    """반올림해 쓴 답 등 아무 조회도 맞지 않으면 접지 않는다"""
+    """반올림해 쓴 답 등 아무 조회도 맞지 않으면 접지 않는다."""
     obs = [_lookup("S1", "38,276명"), _lookup("S2", "63,394명"), _lookup("S3", "7명")]
     got = integrated._mark_used(ITEMS, obs, "약 3만 8천 명입니다.")
     assert all("used" not in p for p in got)
@@ -52,7 +50,7 @@ def test_single_digit_numbers_do_not_mark_used():
 
 
 def test_chat_writes_with_qwen_first(monkeypatch):
-    """잡담은 Qwen 이 먼저 쓴다 (12/08). Sonnet 은 부르지 않는다"""
+    """잡담은 Qwen 이 먼저 쓰고 Sonnet 은 부르지 않는다."""
     import asyncio
 
     from app.askflow import llm
