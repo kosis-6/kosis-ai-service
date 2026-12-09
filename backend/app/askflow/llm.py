@@ -179,13 +179,8 @@ async def _call_claude(system: str, user: str, schema: dict, effort: str, max_to
     r = await client.messages.create(
         model=model,
         max_tokens=max(max_tokens, 16000),
-        system=[
-            {
-                "type": "text",
-                "text": system + CLAUDE_JSON_RULE + json.dumps(schema, ensure_ascii=False),
-                "cache_control": {"type": "ephemeral", "ttl": "1h"},
-            }
-        ],
+        # 프롬프트 캐시는 쓰지 않는다 (12/09 세진: 호출이 드물어 캐시 쓰기 추가 비용이 더 큼)
+        system=system + CLAUDE_JSON_RULE + json.dumps(schema, ensure_ascii=False),
         output_config={"effort": "low" if effort in ("off", "low") else effort},
         messages=[{"role": "user", "content": user}],
     )
