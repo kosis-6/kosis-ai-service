@@ -181,6 +181,17 @@ def _resolve(
         return _one("year", today.year - 1, years, "작년")
     if kind == "years_ago":
         return _one("year", today.year - spec["n"], years, f"{spec['n']}년 전")
+    if kind in ("year", "range") and not years and months:
+        # 연간 값이 없고 달별 값만 있는 표 (12/09: 법무부 1993~2009 월별 입국자 S005 — '1997년'이
+        # 연간(A)으로만 풀려 값 0개였음). 그 해들의 달을 모두 준다.
+        # 더할지(흐름) 끝 달을 볼지(재고)는
+        # 계획의 연산이 정한다.
+        lo, hi = (spec["year"], spec["year"]) if kind == "year" else (spec["from"], spec["to"])
+        got = _pick("month", [m for m in months if lo <= m // 100 <= hi], months)
+        if not got.periods:
+            return Resolved("month", [], missing=list(range(lo, hi + 1)), note="자료 없음")
+        got.note = "연간 값이 없는 표라 그 해의 달별 값"
+        return got
     if kind == "year":
         return _one("year", spec["year"], years, f"{spec['year']}년")
     if kind in ("month", "month_of"):

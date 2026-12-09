@@ -156,10 +156,14 @@ def cells_with_values(tbl_id: str, item: int, dim: int) -> frozenset[int]:
     key = tbl_key(tbl_id)
     if key is None or not 1 <= dim <= 5:
         return frozenset()
+    # 최근 시점을 먼저 따로 구한다 (materialized): 통계가 낡은 파티션에서 'in (부분 질의)' 꼴은
+    # 중첩 반복으로 짜여 10만 줄 표에서 멈췄다 (12/09 S005). 이 꼴은 0.2초
     got = rows(
-        f"select distinct c{dim} as k from raw.stat_value where tbl_key = ? and item_key = ? "
-        "and (prd_se, period) in (select prd_se, max(period) from raw.stat_value"
-        " where tbl_key = ? and item_key = ? group by prd_se)",
+        "with last as materialized (select prd_se, max(period) as p from raw.stat_value"
+        " where tbl_key = ? and item_key = ? group by prd_se)"
+        f" select distinct v.c{dim} as k from raw.stat_value v"
+        " join last on v.prd_se = last.prd_se and v.period = last.p"
+        " where v.tbl_key = ? and v.item_key = ?",
         (key, item, key, item),
     )
     return frozenset(r["k"] for r in got if r["k"] is not None)

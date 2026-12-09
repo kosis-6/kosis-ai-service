@@ -15,10 +15,12 @@ from __future__ import annotations
 import logging
 import os
 
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.askflow import table_detail, tables
 from app.askflow.exec import catalog
+from app.core.db import SessionLocal
 from app.services import load_queue, table_cache
 
 logger = logging.getLogger(__name__)
@@ -45,6 +47,32 @@ def clear_caches() -> None:
         fn.cache_clear()
 
 
+async def analyze(tbl_id: str) -> None:
+    """받은 표가 들어간 파티션의 통계를 새로 만든다 (12/09).
+
+    작은 표는 raw.stat_value_small 의 하위 파티션에 들어가는데 적재 뒤 통계를 다시 만들지 않는다.
+    통계가 '1줄'인 채로 남으면 그 표를 읽는 질의가 중첩 반복으로 짜여 멈춘다 (S005 10만 줄:
+    cells_with_values 가 10분 넘게 끝나지 않아 T-057 · T-073 이 시간 초과).
+    """
+    try:
+        async with SessionLocal() as s:
+            part = (
+                await s.execute(
+                    text(
+                        "select v.tableoid::regclass::text from raw.stat_value v"
+                        " join catalog.stat_table t on t.tbl_key = v.tbl_key"
+                        " where t.tbl_id = :t limit 1"
+                    ),
+                    {"t": tbl_id},
+                )
+            ).scalar()
+            if part:
+                await s.execute(text(f"ANALYZE {part}"))
+                await s.commit()
+    except Exception as e:  # noqa: BLE001 — 통계를 못 만들어도 값은 적재돼 있다
+        logger.warning("%s: 적재 뒤 통계 갱신 실패: %s", tbl_id, type(e).__name__)
+
+
 async def ensure_loaded(tbl_id: str) -> str | None:
     """표 값이 DB에 없으면 KOSIS 에서 받아 적재한다.
 
@@ -67,6 +95,7 @@ async def ensure_loaded(tbl_id: str) -> str | None:
     outcome = await table_cache.fetch_now(tbl_id, info["org_id"], step)
     if outcome == "loaded":
         _loaded.add(tbl_id)
+        await analyze(tbl_id)
         clear_caches()
         logger.info("%s: 값이 없던 표를 KOSIS 에서 받아 적재 (%s ms)", tbl_id, step.get("fetch_ms"))
         return f"{tbl_id}: 값이 적재되지 않은 표라 KOSIS 에서 받아 적재함"

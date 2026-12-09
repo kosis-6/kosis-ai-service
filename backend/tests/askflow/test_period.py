@@ -140,3 +140,22 @@ def test_table_based_periods_stop_at_today():
     months = {"M": [202610, 202611, 202612, 202701]}
     assert resolve({"kind": "latest"}, months, today).periods == [202612]
     assert spec_errors({"kind": "latest", "future": "yes"})
+
+
+MONTHLY_ONLY = {"M": [199612, 199701, 199702, 199711, 199712, 199801]}
+
+
+def test_year_on_monthly_only_table_gives_that_years_months():
+    """12/09 ㄷ: 연간 값이 없는 표(법무부 월별 입국자)의 '1997년'은 그 해의 달 (값 0개였음)."""
+    r = resolve({"kind": "year", "year": 1997}, MONTHLY_ONLY, TODAY)
+    assert r.grain == "month" and r.periods == [199701, 199702, 199711, 199712]
+    assert r.changed is None and "달별" in (r.note or "")
+    r = resolve({"kind": "range", "from": 1996, "to": 1997}, MONTHLY_ONLY, TODAY)
+    assert r.periods == [199612, 199701, 199702, 199711, 199712]
+    r = resolve({"kind": "year", "year": 1990}, MONTHLY_ONLY, TODAY)
+    assert r.periods == [] and r.missing == [1990]
+
+
+def test_year_with_annual_values_unchanged():
+    both = {"A": [1997], **MONTHLY_ONLY}
+    assert resolve({"kind": "year", "year": 1997}, both, TODAY).periods == [1997]
