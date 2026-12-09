@@ -35,6 +35,7 @@ HCX_MODEL = "HCX-007"
 RETRIES = 2
 RETRY_WAIT = 2.0  # 초, 다시 부를 때마다 늘어남
 TIMEOUT = httpx.Timeout(180.0, connect=5.0)
+SEED = int(os.environ.get("ASKFLOW_LLM_SEED", "1210"))  # Qwen 요청마다 고정 (답 흔들림 줄이기)
 _clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = (
     weakref.WeakKeyDictionary()
 )
@@ -122,6 +123,7 @@ async def _call_primary(
         "model": model,
         "messages": messages,
         "temperature": 0,
+        "seed": SEED,
         "max_tokens": max_tokens,
         "chat_template_kwargs": _thinking(_effort(effort)),
         "response_format": {
@@ -173,8 +175,36 @@ def _claude_nodes() -> set[str]:
     }
 
 
+def _via_cli() -> bool:
+    """시험 서버 전용: PC 의 Claude Code 중계 서버(claude_cli_bridge)로 부른다 (12/07 세진, 미커밋)"""
+    return os.environ.get("ASKFLOW_CLAUDE_VIA") == "cli"
+
+
+async def _call_claude_cli(system: str, user: str, schema: dict, effort: str) -> str:
+    url = os.environ.get("ASKFLOW_CLAUDE_CLI_URL", "").rstrip("/")
+    token = os.environ.get("ASKFLOW_CLAUDE_CLI_TOKEN", "")
+    body = {
+        "system": system,
+        "user": user,
+        "schema": schema,
+        "model": os.environ.get("ASKFLOW_CLAUDE_CLI_MODEL") or "sonnet",
+        "effort": "low" if effort in ("off", "low") else effort,
+    }
+    async with httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=5.0)) as client:
+        r = await client.post(url + "/", json=body, headers={"X-Bridge-Token": token})
+    if r.status_code != 200:
+        raise RuntimeError(f"중계 서버 {r.status_code}: {r.text[:300]}")
+    got = r.json()
+    logger.info("Claude Code 중계: %s", got.get("model"))
+    return str(got.get("text") or "")
+
+
 def _claude_ready() -> bool:
     """키와 패키지가 모두 있어야 Claude 를 부른다. 없으면 설정 문제라 주의 문구 없이 Qwen (12/05)"""
+    if _via_cli():
+        return bool(
+            os.environ.get("ASKFLOW_CLAUDE_CLI_URL") and os.environ.get("ASKFLOW_CLAUDE_CLI_TOKEN")
+        )
     if not os.environ.get("ANTHROPIC_API_KEY"):
         return False
     if importlib.util.find_spec("anthropic") is None:
@@ -184,6 +214,8 @@ def _claude_ready() -> bool:
 
 
 async def _call_claude(system: str, user: str, schema: dict, effort: str, max_tokens: int) -> str:
+    if _via_cli():
+        return await _call_claude_cli(system, user, schema, effort)
     import anthropic  # 비교 실험에서만 필요
 
     model = os.environ.get("ASKFLOW_CLAUDE_MODEL") or CLAUDE_MODEL
