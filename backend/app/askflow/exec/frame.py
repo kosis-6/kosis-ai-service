@@ -42,6 +42,8 @@ class Frame:
     text: dict[Key, str] = field(default_factory=dict)  # label · labels · bool 결과의 글
     # 검정 · 예측 결과의 구조화 정보 (ops_infer, 12/06 실험) — 답 쓰기 안내 · 차트 · 보고서용
     meta: dict[str, Any] = field(default_factory=dict)
+    # 12/09: 여러 시점을 원했는데 이 시점 하나만 읽힌 값 — 짝짓기에서 다른 시점에 나눠 쓰지 않는다
+    short_period: int | None = None
 
     def keys(self) -> list[Key]:
         return sorted(self.cells)
@@ -69,7 +71,13 @@ class Frame:
 
     def derive(self, cells: dict[Key, float | None], **kw: Any) -> Frame:
         """같은 출처 · 표시를 이어받은 새 Frame (계산 결과는 공표 자릿수를 버림)"""
-        base = {"digits": None, "missing": list(self.missing), "text": {}, "meta": {}}
+        base = {
+            "digits": None,
+            "missing": list(self.missing),
+            "text": {},
+            "meta": {},
+            "short_period": None,
+        }
         return replace(self, cells=cells, **{**base, **kw})
 
 

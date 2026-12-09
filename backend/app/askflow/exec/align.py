@@ -13,8 +13,33 @@ from app.askflow.exec.frame import Frame, Key
 Pair = tuple[Key, float | None, float | None]
 
 
+def _year(p: int | None) -> int | None:
+    return p // 100 if p and p > 9999 else p
+
+
+def _same_period_only(many: Frame, lone: Frame, lone_first: bool) -> tuple[list[Pair], list[str]]:
+    """12/09: 여러 시점을 원했는데 한 시점만 읽힌 값(lone)은 같은 해 칸에만 짝짓는다
+    (2025년 65세 이상 ÷ 2021~2025년 총인구 → 2025년만, 나머지 해는 못 냄)"""
+    lone_year = _year(lone.short_period)
+    out: list[Pair] = []
+    missing: list[str] = []
+    for k, v in sorted(many.cells.items()):
+        match = [lk for lk in lone.cells if _year(k.period) == lone_year and (
+            not lk.region or not k.region or lk.region == k.region)]
+        lv = lone.cells[match[0]] if len(match) == 1 else None
+        out.append((k, lv, v) if lone_first else (k, v, lv))
+        if lv is None:
+            missing.append(f"{_name(k)}: 짝이 되는 값은 {lone.short_period} 한 시점뿐이라 계산하지 않음")
+    return out, missing
+
+
 def pairs(a: Frame, b: Frame) -> tuple[list[Pair], list[str]]:
     missing: list[str] = []
+    ka, kb = {k.period for k in a.cells}, {k.period for k in b.cells}
+    if b.short_period and len(ka) > 1:
+        return _same_period_only(a, b, lone_first=False)
+    if a.short_period and len(kb) > 1:
+        return _same_period_only(b, a, lone_first=True)
     if len(b.cells) == 1:
         (bv,) = b.cells.values()
         return [(k, v, bv) for k, v in sorted(a.cells.items())], missing

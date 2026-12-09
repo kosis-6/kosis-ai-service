@@ -166,6 +166,10 @@ def check(state: AskState) -> dict[str, Any]:
         blocked += [t for t in new if t not in blocked]
     if not errors:
         errors = forecast_base_errors(state["plan"])
+    if not errors and state.get("plan_attempts", 0) <= 1:
+        # 12/09: 첫 계획에서만 한 번 묻는다 — 다시 쓴 계획이 여전히 다른 표면 한 표에 모두
+        # 없다고 본 것이라 통과 (같은 표에 없을 수도 있다 — 세진)
+        errors = mixed_table_errors(state["plan"])
     out: dict[str, Any] = {
         "plan_errors": errors,
         "trace": [*state.get("trace", []), {"node": "check", "errors": errors}],
@@ -336,6 +340,33 @@ def offer_projection(state: AskState, has_value: bool) -> dict[str, Any]:
     if has_value or not blocked or not (got := projection_choice(blocked)):
         return {}
     return {"plan": {**(state.get("plan") or {}), "status": "clarify", "clarify": got}}
+
+
+def mixed_table_errors(plan: dict) -> list[str]:
+    """같은 지표(measure · unit_kind 같음)를 지역 · 시점 · 나눔만 달리 읽는 값들이 서로 다른 표를 쓰는지
+    (12/09 GCP: '서울 · 대구 고령인구 비율 비교'에서 서울은 주민등록 표, 대구는 읍면동 인구 표).
+    고치기는 계획 LLM 이 한다 — 한 표에 모두 있으면 맞추고, 없으면 그대로 두고 assumptions 에 밝힌다"""
+    if not isinstance(plan, dict) or plan.get("status") != "ready":
+        return []
+    groups: dict[tuple, list[dict]] = {}
+    for v in plan.get("values") or []:
+        if not isinstance(v, dict) or not v.get("table") or not v.get("measure"):
+            continue
+        key = (re.sub(r"\s+", "", str(v["measure"])), v.get("unit_kind"), bool(v.get("projection")))
+        groups.setdefault(key, []).append(v)
+    errors = []
+    for (measure, _, _), vs in groups.items():
+        used = list(dict.fromkeys(v["table"] for v in vs))
+        if len(vs) < 2 or len(used) < 2:
+            continue
+        where = ", ".join(f"{v.get('id')}→{v['table']}" for v in vs)
+        errors.append(
+            f"같은 지표 '{measure}'를 지역 · 시점만 달리 읽는 값들이 서로 다른 표를 씀 ({where}). "
+            "고른 표 · 다음 후보 표 중 한 표에 그 지역 · 시점이 모두 있으면 그 표 하나로 values[].table 을"
+            " 맞춘다. 한 표에 모두 없으면 표를 그대로 두고, 어느 값이 어느 표인지와 두 표의 기준 차이를"
+            " assumptions 에 적는다"
+        )
+    return errors
 
 
 def forecast_base_errors(plan: dict) -> list[str]:

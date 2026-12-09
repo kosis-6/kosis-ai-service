@@ -32,7 +32,8 @@ ROUTES = {
         "('왜 줄었어', '무엇 때문이야'), asks a forecast or opinion ('오를까', '좋아질까'), "
         "or asks something that is not a statistic at all (weather, stock prices, "
         "administrative procedures like where to get a document). Do not refuse because of the "
-        "subject: whether a table exists is decided later by searching the tables (12/07)."
+        "subject: whether a table exists is decided later by searching the tables (12/07). "
+        "Do not refuse a request to draw or show statistics values as a graph."
     ),
     "tables": (
         "Asks which statistics tables or data exist or where to find them, not a value "
@@ -52,7 +53,10 @@ ROUTES = {
         "'서울 인구', '외국인 비율 어디가 높아'). Also a follow-up that changes conditions of an "
         "earlier statistics question. Also compares how much factors contributed to a change "
         "('출생보다 사망이 인구 변화에 더 영향을 줬어?', '전입과 출생 중 어느 쪽이 더 컸어?') — "
-        "answered by computing each factor's change, so it is not a cause question."
+        "answered by computing each factor's change, so it is not a cause question. "
+        "Also asks to draw, redraw or change a graph, chart or table of statistics values, "
+        "including values shown earlier in the conversation ('그래프도 그려줘', '막대로 보여줘', "
+        "'셋 다 그래프로', '왜 10대만 그렸어? 다시 그려줘') — later steps draw them."
     ),
 }
 if STATS:  # 검정 · 예측 (ASKFLOW_STATS, askflow route_stats.md 와 같은 뜻, 12/07 세진)
@@ -61,7 +65,8 @@ if STATS:  # 검정 · 예측 (ASKFLOW_STATS, askflow route_stats.md 와 같은 
         "('왜 줄었어', '무엇 때문이야'), asks an opinion or judgement ('좋아질까', '살기 좋아?'), "
         "or asks something that is not a statistic at all (weather, stock prices, "
         "administrative procedures like where to get a document). Do not refuse because of the "
-        "subject: whether a table exists is decided later by searching the tables (12/07)."
+        "subject: whether a table exists is decided later by searching the tables (12/07). "
+        "Do not refuse a request to draw or show statistics values as a graph."
     )
     ROUTES["numeric"] += (
         " Also asks a future value ('2030년 인구는?', '5년 뒤 혼인 건수', '앞으로 어떻게 될까',"

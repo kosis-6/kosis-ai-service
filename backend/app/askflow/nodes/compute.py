@@ -13,6 +13,7 @@ from app.askflow.exec import units
 from app.askflow.exec.fetch import FetchError, fetch
 from app.askflow.exec.frame import Frame
 from app.askflow.exec.run import run_steps
+from app.askflow.nodes.cells import wants_many
 from app.askflow.nodes.plan import offer_projection
 from app.askflow.state import AskState
 
@@ -130,6 +131,11 @@ async def compute(state: AskState) -> dict[str, Any]:
             missing += ch
             continue
         values[vid] = frame
+        # 12/09: 여러 시점을 원했는데 한 시점만 읽힌 값은 표시해 두고, 계산이 다른 시점에 나눠 쓰지 않게
+        periods = {k.period for k in frame.cells if k.period}
+        if len(periods) == 1 and wants_many(by_id[vid].get("period")):
+            frame.short_period = next(iter(periods))
+            changed.append(f"{vid}: 여러 해를 원했지만 {frame.short_period} 한 시점만 있음")
     changed += _period_mismatch(values)
     env, log = run_steps(values, plan.get("steps") or [], today)
     digits = (plan.get("output") or {}).get("user_digits")

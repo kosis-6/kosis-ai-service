@@ -88,8 +88,24 @@ def _history_text(state: dict[str, Any]) -> str:
             lines.append(
                 f"  (조회 {ev['id']}: {ev['input']} → {ev.get('restated') or ev['status']})"
             )
+            lines += _earlier_refs(state, ev["id"])
         lines.append(f"챗봇: {turn['answer'][:ANSWER_CHARS]}")
     return "\n".join(lines) or "(첫 질문)"
+
+
+EARLIER_REFS = 24  # 앞 조회 결과마다 조회 담당에게 보여 줄 칸 수
+
+
+def _earlier_refs(state: dict[str, Any], rid: str) -> list[str]:
+    """12/09: 앞 턴 조회 결과의 칸 ref · 값 — 앞에서 보인 값끼리 비교 · 차이를 다시 조회하지 않고
+    combine · make_chart 로 쓰게 (GCP '두 값을 비교해줘'가 새로 조회해 서울만 다른 표로 바뀐 일)"""
+    refs = [(k, v) for k, v in (state.get("refs") or {}).items() if k.split("#")[0] == rid]
+    if not refs:
+        return []
+    shown = [f"{k} {v.get('where', '')} = {v.get('text', '')}".strip() for k, v in refs[:EARLIER_REFS]]
+    more = f" 외 {len(refs) - EARLIER_REFS}칸" if len(refs) > EARLIER_REFS else ""
+    chartable = rid in (state.get("results") or {})
+    return [f"    값({'그래프 가능' if chartable else '그래프 불가'}): " + "; ".join(shown) + more]
 
 
 # ── 도구 ──────────────────────────────────────────────────────────────
@@ -149,6 +165,47 @@ def _definitions(term: str) -> list[dict[str, Any]]:
     return list(found.values())[:4]
 
 
+# 12/10: 사람 집단 낱말의 정해진 나이 (askflow/prompts/plan.md 기본 정의와 같게 — 세진 12/07 · 12/10)
+GROUP_AGES: dict[str, tuple[int, int | None]] = {
+    "어린이": (0, 12), "아이": (0, 12), "아동": (0, 12),
+    "영유아": (0, 5), "청소년": (9, 24), "청년": (19, 34),
+    "노인": (65, None), "고령자": (65, None), "어르신": (65, None),
+}  # fmt: skip
+SAID_AGE = re.compile(r"\d+\s*(세|살|대)")
+AGE_SPANS = (
+    (re.compile(r"(\d+)\s*[~\-]\s*(\d+)\s*세"), lambda m: (int(m[1]), int(m[2]))),
+    (re.compile(r"(\d+)\s*세\s*이상"), lambda m: (int(m[1]), None)),
+    (re.compile(r"(\d+)\s*세\s*이하"), lambda m: (0, int(m[1]))),
+    (re.compile(r"(\d+)\s*세\s*미만"), lambda m: (0, int(m[1]) - 1)),
+)
+SWAPPED_GROUPS = ("유소년", "생산연령")  # 사용자가 안 한 통계 용어로 바꿔 넣는 일이 있던 이름
+
+
+def group_age_check(text: str, said: str) -> list[str]:
+    """엔진에 넘기는 문장의 사람 집단 대조 (12/07 GCP: '아이 비율'을 조회 담당이 '유소년 인구, 0~14세'로
+    바꿔 넘김). 사용자가 나이를 말하지 않고 집단 낱말만 말했을 때, 문장의 나이가 정해진 정의와 다르거나
+    사용자가 안 한 집단 이름(유소년 등)을 붙였으면 이유를 돌려준다. 고치기는 조회 담당이 한다"""
+    if not said or SAID_AGE.search(said):
+        return []
+    groups = [g for g in GROUP_AGES if g in said]
+    if not groups:
+        return []
+    allowed = {GROUP_AGES[g] for g in groups}
+    spans = [(m[0], conv(m)) for pat, conv in AGE_SPANS for m in pat.finditer(text)]
+    problems = [
+        f"'{raw}'는 사용자가 말하지 않은 나이 — '{'·'.join(groups)}'는 사용자 말 그대로 넣는다"
+        " (원칙 4: 나이 정의는 엔진이 정한다)"
+        for raw, span in spans
+        if span not in allowed
+    ]
+    problems += [
+        f"'{w}'는 사용자가 하지 않은 말 — '{'·'.join(groups)}'를 다른 집단으로 바꾸지 않는다 (원칙 4)"
+        for w in SWAPPED_GROUPS
+        if w in text and w not in said
+    ]
+    return problems
+
+
 async def _run_tool(
     call: dict[str, Any], rid: str, state: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
@@ -196,6 +253,14 @@ async def _run_tool(
                     "tool": tool,
                     "input": text,
                     "error": "지역 대조",
+                    "problems": problems,
+                }, None
+            if problems := group_age_check(text, state.get("said") or ""):
+                return {
+                    "id": rid,
+                    "tool": tool,
+                    "input": text,
+                    "error": "사람 집단 대조",
                     "problems": problems,
                 }, None
             st = await engine.lookup(text, state.get("context"))
@@ -427,6 +492,8 @@ async def _lookup(
     observations: list[dict[str, Any]] = []
     engine_states: dict[str, Any] = {}
     steps: list[dict[str, Any]] = []
+    # 12/10: 사람 집단 대조용 — 이 대화에서 사용자가 한 말 (앞 턴 '우리 동네 아이 비율' + 지금 '강원도')
+    state["said"] = " ".join([*(t.get("user") or "" for t in state["history"]), question])
     gate = asyncio.Semaphore(TOOL_CONCURRENCY)
     used = 0
 

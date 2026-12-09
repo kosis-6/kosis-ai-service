@@ -152,7 +152,8 @@ async def _call_primary(
             raise LLMRequestError(f"{r.status_code}: {r.text[:300]}")
         choice = r.json()["choices"][0]
         if choice.get("finish_reason") == "length":  # 생각 · 출력이 한도에서 잘림 (빈 출력 포함)
-            raise LLMTruncated(f"출력 한도 {max_tokens}에서 잘림")
+            tail = (choice["message"].get("content") or "")[-150:]  # 어디서 끝없이 쓰는지 (12/10)
+            raise LLMTruncated(f"출력 한도 {max_tokens}에서 잘림 | 끝: {tail!r}")
         return choice["message"]["content"] or "", model
     raise last or RuntimeError("기본 LLM 실패")
 
@@ -286,7 +287,9 @@ async def chat_json(
             text, model = await _call_primary(messages, schema, effort, max_tokens)
         except LLMTruncated:
             text, model = await _call_primary(
-                messages, schema, effort, min(max_tokens * 2, MAX_TOKENS_CAP)
+                # 12/10: 잘린 출력은 답이 비고 한도를 생각(추론)에 다 쓴 것이었다 (표 설명이 큰 칸 고르기).
+                # 한도를 올려도 생각만 길어지므로 다시 부를 때는 생각을 끈다
+                messages, schema, "off", min(max_tokens * 2, MAX_TOKENS_CAP)
             )
         try:
             return LLMResult(parse_json(text), model)
