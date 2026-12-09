@@ -786,17 +786,27 @@ async def _write_checked(
     qwen_first: bool = False,
     question: str = "",
 ) -> tuple[str, str, list[dict[str, Any]]]:
-    """같은 조회 근거로 문장을 한 번 다시 쓰고, 실패하면 코드 답변을 쓴다."""
+    """같은 조회 근거로 문장을 한 번 다시 쓰고, 실패하면 코드 답변을 쓴다.
+
+    Args:
+        user: 답 쓰기에 넘길 글 (질문 · 근거).
+        observations: 조회 · 계산 도구 결과.
+        verify_facts: 결과 참조 검사를 할지 여부. 되묻는 답이면 끈다.
+        qwen_first: 잡담이면 Qwen 이 먼저 쓴다.
+        question: 지금 질문. 질문과 참조의 뜻에 나온 숫자는 같은 단위로 쓸 때만 답에
+            직접 쓸 수 있다.
+
+    Returns:
+        답, 답 쓰기 모델 이름, 검사 기록.
+    """
     facts = result_evidence.statements(observations) if verify_facts else {}
     short = result_evidence.values(observations) if facts else {}
     meant = result_evidence.meanings(observations) if facts else {}
-    # 글에 써도 되는 숫자: 질문과 참조의 뜻에 있는 것 ('1인 가구', '최근 5년')
     allowed = "\n".join([question, *meant.values()])
     if facts:
         user += prompt.RESULT_REFERENCES.format(
             refs="\n".join(f"- [[{ref}]] = {meant.get(ref) or ref}" for ref in facts)
         )
-    # 잡담은 Qwen 이 먼저 쓴다 (_write). 가짜 _write(user) 를 깨지 않게 잡담일 때만 넘긴다
     answer, writer_model = await (_write(user, qwen_first=True) if qwen_first else _write(user))
     if not answer.strip():
         return _fallback(observations), writer_model, [{"empty_answer": True, "fallback": True}]
@@ -1056,7 +1066,14 @@ _NOTE_ID = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.+)$")
 
 
 def _value_names(o: dict[str, Any]) -> dict[str, str]:
-    """계획의 값 이름(dog_only 같은 내부 id) → 사람이 읽을 이름 (결과 이름 · 계산 재료 이름)"""
+    """계획의 값 이름(내부 id)을 사람이 읽을 이름으로 잇는다.
+
+    Args:
+        o: 조회 도구 결과.
+
+    Returns:
+        'dog_only' 같은 값 이름 → 결과 이름 또는 계산 재료 이름.
+    """
     names = {
         k: v.get("label")
         for k, v in ((o.get("calculation") or {}).get("inputs") or {}).items()
@@ -1069,8 +1086,18 @@ def _value_names(o: dict[str, Any]) -> dict[str, str]:
 
 
 def _readable_notes(notes: list[str], names: dict[str, str]) -> list[str]:
-    """비상 답의 조건 변경 · 누락 글에서 내부 id 를 숨긴다 (12/08: 'dog_only: …'가 화면에 나옴).
-    같은 내용이 값마다 되풀이되면 한 번만"""
+    """비상 답의 조건 변경 · 누락 글에서 내부 id 를 숨긴다.
+
+    'dog_only: …'처럼 값 이름이 앞에 붙은 글은 사람이 읽을 이름으로 바꾼다. 한 값에만 해당하면
+    그 값 이름을 붙이고, 여러 값에 같은 내용이면 내용만 한 번 쓴다.
+
+    Args:
+        notes: 엔진이 남긴 조건 변경 · 누락 글.
+        names: ``_value_names`` 결과.
+
+    Returns:
+        화면에 보일 글 목록.
+    """
     by_text: dict[str, list[str]] = {}
     for note in notes:
         m = _NOTE_ID.match(note)
@@ -1081,6 +1108,5 @@ def _readable_notes(notes: list[str], names: dict[str, str]) -> list[str]:
     out = []
     for text, who in by_text.items():
         who = [w for w in dict.fromkeys(who) if w]
-        # 한 값에만 해당하면 그 값 이름을 붙이고, 여러 값에 같은 내용이면 내용만 한 번
         out.append(f"{text} ({who[0]})" if len(who) == 1 else text)
     return out

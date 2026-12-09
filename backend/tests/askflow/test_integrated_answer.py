@@ -164,7 +164,6 @@ def test_calculation_flows_to_answer_report_chart_and_request_log(monkeypatch, t
     assert (source["table"], source["item"], source["filters"]) == ("DT_PETS", 2, {"1": [5]})
 
 
-# ── 12/08 A안: 참조를 문장 안에 · 참조의 뜻 · 비상 답의 내부 id 숨기기 ─────────────────────
 _PETS = [
     {
         "tool": "query_statistics",
@@ -223,7 +222,21 @@ def test_written_statistics_still_rejected_but_label_question_and_age_numbers_al
     allowed = "서울 1인 가구 비율\n65세 이상 · 최근 5년"
     ok = "1인 가구와 65세 이상, 최근 5년을 보면 [[S1#3]]입니다."
     assert result_evidence.validate_draft(ok, facts, allowed) == []
-    assert result_evidence.validate_draft("숫자만 씀", facts)  # 참조가 하나도 없으면 다시
+    assert result_evidence.validate_draft("숫자만 씀", facts)
+
+
+def test_question_number_is_allowed_only_with_the_same_unit():
+    facts = result_evidence.statements(_PETS)
+    allowed = "2024년 서울 1인 가구 비율은?\n하위 3곳"
+    assert result_evidence.validate_draft("서울 1인 가구는 [[S1#3]]입니다.", facts, allowed) == []
+    assert result_evidence.validate_draft("하위 3곳은 [[S1#3]]입니다.", facts, allowed) == []
+    invented = [
+        "[[S1#3]]로, 1년 전보다 1%p 늘었습니다.",
+        "[[S1#3]]이고 1인 가구는 2,024만 명입니다.",
+        "[[S1#3]], 3 %입니다.",
+    ]
+    for draft in invented:
+        assert result_evidence.validate_draft(draft, facts, allowed), draft
 
 
 def test_fallback_hides_internal_value_ids_and_merges_repeated_notes():
