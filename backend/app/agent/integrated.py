@@ -653,8 +653,13 @@ async def _answer(
 
     progress.now("답변 정리")
     user = _writer_input(question, route, state, evidence)
+    chosen = done.get("reuse_sources") if done and done.get("action") == "done" else None
     answer, writer_model, checks = await _write_checked(
-        user, user, observations, qwen_first=route.route == "chat"
+        user,
+        user,
+        observations,
+        qwen_first=route.route == "chat",
+        keep=chosen if isinstance(chosen, list) else None,
     )
 
     if card:
@@ -759,10 +764,15 @@ async def _answer(
 
 
 async def _write_checked(
-    user: str, allowed: str, observations: list[dict[str, Any]], qwen_first: bool = False
+    user: str,
+    allowed: str,
+    observations: list[dict[str, Any]],
+    qwen_first: bool = False,
+    keep: list[str] | None = None,
 ) -> tuple[str, str, list[dict[str, Any]]]:
     """답 쓰기 + 숫자 대조 → (답, 쓴 모델, 검사 기록).
-    allowed: 답에 나와도 되는 숫자가 든 글 (답 쓰기 입력 — 점검이 붙인 문제 글은 빼고)"""
+    allowed: 답에 나와도 되는 숫자가 든 글 (답 쓰기 입력 — 점검이 붙인 문제 글은 빼고)
+    keep: 조회 담당이 끝낼 때 고른 근거 id (reuse_sources). 정형 문장은 그것만 나열한다"""
     answer, writer_model = await _write(user, qwen_first)
     bad = unsupported_numbers(answer, allowed)
     checks: list[dict[str, Any]] = []
@@ -780,7 +790,7 @@ async def _write_checked(
             )
         elif bad:
             checks.append({"unsupported_numbers": bad, "fallback": True})
-            answer2 = _fallback(observations)
+            answer2 = _fallback(observations, keep)
         answer = answer2
     return answer, writer_model, checks
 
@@ -964,10 +974,15 @@ def _status(
     return (lookups[-1].get("status") if lookups else None) or "failed"
 
 
-def _fallback(observations: list[dict[str, Any]]) -> str:
-    """LLM 답이 없거나 숫자 대조에 두 번 걸림: 엔진 결과를 정형 문장으로 (지어내지 않음)"""
+def _fallback(observations: list[dict[str, Any]], keep: list[str] | None = None) -> str:
+    """LLM 답이 없거나 숫자 대조에 두 번 걸림: 엔진 결과를 정형 문장으로 (지어내지 않음).
+    keep 이 근거 id 를 하나라도 가리키면 그것만 나열한다 (12/09: 서울 노령화지수 — 조회 담당이
+    버린 '천 명당' 계산까지 답에 나열됐음)"""
+    ids = set(keep or []) & {o.get("id") for o in observations}
     lines = []
     for o in observations:
+        if ids and o.get("id") not in ids:
+            continue
         if o.get("tool") == "query_statistics" and o.get("results"):
             for r in o["results"]:
                 cells = "; ".join(f"{c['where']} {c['text']}" for c in r["cells"][:8])
