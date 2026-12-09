@@ -173,3 +173,11 @@ def no_answer_judge(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.core.config import get_settings
 
     monkeypatch.setattr(get_settings(), "answer_judge", False)
+
+
+@pytest.fixture(autouse=True)
+def no_kosis_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """askflow 의 KOSIS 바로 받기는 끄고 시작한다 (DB · KOSIS 를 부르지 않게)."""
+    from app.askflow.exec import ondemand
+
+    monkeypatch.setattr(ondemand, "ENABLED", False)
