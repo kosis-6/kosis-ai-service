@@ -5,7 +5,7 @@ from datetime import date
 from typing import Any
 
 from app.askflow import prompts, table_detail
-from app.askflow.exec import catalog
+from app.askflow.exec import catalog, ondemand
 from app.askflow.exec.fetch import CellSpec, check
 from app.askflow.llm import chat_json
 from app.askflow.plan import period as P
@@ -440,9 +440,10 @@ async def ask_table(
     question: str, tbl_id: str, values: list[dict], calc: str = ""
 ) -> tuple[dict[str, dict], list[str]]:
     """표 하나에 값 여러 개를 묻는다 → ({값 id: {spec, changed, why, table}}, 못 찾은 이유)."""
+    fetched = await ondemand.ensure_loaded(tbl_id)
     desc = await asyncio.to_thread(table_detail.detail, tbl_id)
     if not desc:
-        return {}, [f"{tbl_id}: 표 정보 없음"]
+        return {}, [f"{tbl_id}: 표 정보 없음", *([fetched] if fetched else [])]
     extra = await asyncio.to_thread(focus_lines, tbl_id, values)
     if extra:
         desc += "\n" + "\n".join(extra)
@@ -501,7 +502,7 @@ async def ask_table(
             notes.append(f"{vid}: 답에 없음")
     if notices:
         notes.append("주의: " + " / ".join(sorted(set(notices))))
-    return found, notes + problems
+    return found, ([fetched] if fetched else []) + notes + problems
 
 
 async def cells(state: AskState) -> dict[str, Any]:
