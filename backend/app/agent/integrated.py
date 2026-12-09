@@ -676,7 +676,11 @@ async def _answer(
     user = _writer_input(question, route, state, evidence)
     grounds = [*observations, *reused]
     answer, writer_model, checks = await _write_checked(
-        user, grounds, verify_facts=not asked, qwen_first=route.route == "chat"
+        user,
+        grounds,
+        verify_facts=not asked,
+        qwen_first=route.route == "chat",
+        question=question,
     )
     if card:
         answer = answer.rstrip() + "\n\n" + card
@@ -780,21 +784,43 @@ async def _write_checked(
     *,
     verify_facts: bool = True,
     qwen_first: bool = False,
+    question: str = "",
 ) -> tuple[str, str, list[dict[str, Any]]]:
-    """같은 조회 근거로 문장을 한 번 다시 쓰고, 실패하면 코드 답변을 쓴다."""
+    """같은 조회 근거로 문장을 한 번 다시 쓰고, 실패하면 코드 답변을 쓴다.
+
+    Args:
+        user: 답 쓰기에 넘길 글 (질문 · 근거).
+        observations: 조회 · 계산 도구 결과.
+        verify_facts: 결과 참조 검사를 할지 여부. 되묻는 답이면 끈다.
+        qwen_first: 잡담이면 Qwen 이 먼저 쓴다.
+        question: 지금 질문. 질문과 참조의 뜻에 나온 숫자는 같은 단위로 쓸 때만 답에
+            직접 쓸 수 있다.
+
+    Returns:
+        답, 답 쓰기 모델 이름, 검사 기록.
+    """
     facts = result_evidence.statements(observations) if verify_facts else {}
+    short = result_evidence.values(observations) if facts else {}
+    meant = result_evidence.meanings(observations) if facts else {}
+    allowed = "\n".join([question, *meant.values()])
     if facts:
-        user += prompt.RESULT_REFERENCES.format(refs=", ".join(f"[[{ref}]]" for ref in facts))
+        user += prompt.RESULT_REFERENCES.format(
+            refs="\n".join(f"- [[{ref}]] = {meant.get(ref) or ref}" for ref in facts)
+        )
     answer, writer_model = await (_write(user, qwen_first=True) if qwen_first else _write(user))
     if not answer.strip():
         return _fallback(observations), writer_model, [{"empty_answer": True, "fallback": True}]
     if facts:
-        checks = result_evidence.validate_draft(answer, facts)
+        checks = result_evidence.validate_draft(answer, facts, allowed)
         if not checks:
             refs = result_evidence.REFERENCE.findall(answer)
-            return result_evidence.render_draft(answer, facts), writer_model, [{"refs": refs}]
+            return (
+                result_evidence.render_draft(answer, facts, short),
+                writer_model,
+                [{"refs": refs}],
+            )
         revised, writer_model = await _write(user + "\n\n## 다시 작성할 이유\n" + "\n".join(checks))
-        revised_errors = result_evidence.validate_draft(revised, facts)
+        revised_errors = result_evidence.validate_draft(revised, facts, allowed)
         if revised_errors:
             return (
                 _fallback(observations),
@@ -803,7 +829,7 @@ async def _write_checked(
             )
         refs = result_evidence.REFERENCE.findall(revised)
         return (
-            result_evidence.render_draft(revised, facts),
+            result_evidence.render_draft(revised, facts, short),
             writer_model,
             [{"evidence": checks}, {"refs": refs}],
         )
@@ -1026,10 +1052,61 @@ def _fallback(observations: list[dict[str, Any]]) -> str:
                 if cells:
                     lines.append(f"{result['label']}: {cells}")
                 missing.extend(result.get("missing") or [])
-            if changes := o.get("changed"):
-                lines.append("적용 조건 변경: " + " · ".join(changes))
-            if missing:
-                lines.append("누락: " + " · ".join(dict.fromkeys(missing)))
+            names = _value_names(o)
+            if changes := _readable_notes(o.get("changed") or [], names):
+                lines.append("조건을 바꾼 점: " + " · ".join(changes))
+            if missing := _readable_notes(missing, names):
+                lines.append("구하지 못한 값: " + " · ".join(missing))
         if o.get("tool") == "combine" and o.get("text"):
             lines.append(f"{o.get('label') or '계산'}: {o['text']} ({o.get('how')})")
     return "\n".join(lines) or "죄송합니다. 이 질문은 지금 답하지 못했습니다."
+
+
+_NOTE_ID = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):\s*(.+)$")
+
+
+def _value_names(o: dict[str, Any]) -> dict[str, str]:
+    """계획의 값 이름(내부 id)을 사람이 읽을 이름으로 잇는다.
+
+    Args:
+        o: 조회 도구 결과.
+
+    Returns:
+        'dog_only' 같은 값 이름 → 결과 이름 또는 계산 재료 이름.
+    """
+    names = {
+        k: v.get("label")
+        for k, v in ((o.get("calculation") or {}).get("inputs") or {}).items()
+        if isinstance(v, dict) and v.get("label")
+    }
+    names.update(
+        {r["from"]: r["label"] for r in o.get("results") or [] if r.get("from") and r.get("label")}
+    )
+    return names
+
+
+def _readable_notes(notes: list[str], names: dict[str, str]) -> list[str]:
+    """비상 답의 조건 변경 · 누락 글에서 내부 id 를 숨긴다.
+
+    'dog_only: …'처럼 값 이름이 앞에 붙은 글은 사람이 읽을 이름으로 바꾼다. 한 값에만 해당하면
+    그 값 이름을 붙이고, 여러 값에 같은 내용이면 내용만 한 번 쓴다.
+
+    Args:
+        notes: 엔진이 남긴 조건 변경 · 누락 글.
+        names: ``_value_names`` 결과.
+
+    Returns:
+        화면에 보일 글 목록.
+    """
+    by_text: dict[str, list[str]] = {}
+    for note in notes:
+        m = _NOTE_ID.match(note)
+        if m and (m[1] in names or m[1].islower()):
+            by_text.setdefault(m[2], []).append(names.get(m[1]) or "")
+        else:
+            by_text.setdefault(note, [])
+    out = []
+    for text, who in by_text.items():
+        who = [w for w in dict.fromkeys(who) if w]
+        out.append(f"{text} ({who[0]})" if len(who) == 1 else text)
+    return out
