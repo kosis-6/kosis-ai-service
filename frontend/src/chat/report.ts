@@ -205,9 +205,38 @@ function mapSvg(chart: Chart, shape: MapShape): string {
   return `<figure class="report-map"><h3>${escape(chart.title)}</h3><p>단위: ${escape(chart.unit)}</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" role="img" aria-label="${escape(chart.title)} 지도" class="map-svg">${paths}</svg><ul class="map-legend">${legend}</ul><p class="map-source">${escape(shape.source)}</p></figure>`;
 }
 
-export function chartSvg(chart: Chart, maps: ReportMaps = {}): string {
+/** 보고서 미리보기가 채팅 화면 차트를 그려 떠 둔 것 (12/10: 보고서 그림이 화면과 달라 범례가 겹치던 것) */
+export type ReportShots = Map<Chart, string>;
+
+/** 화면 차트로 그려 떠 둘 차트 — 지도 · 표 보기는 빼고 (지도는 mapSvg, 표는 그리지 않음) */
+export function shotCharts(report: Report): Chart[] {
+  const charts: Chart[] = [
+    ...report.items.flatMap((i) => i.snapshot?.charts?.length ? i.snapshot.charts : i.snapshot?.chart ? [i.snapshot.chart] : []),
+    ...(report.content?.items ?? []).flatMap((it) => it.chart ? [it.chart] : []),
+  ];
+  // 구성비(parts)는 화면에서 style 로 칠한 상자라 보고서에서는 지금 그림(SVG)으로
+  return [...new Set(charts)].filter((c) => c.rows?.length && c.type !== "parts" && c.view !== "map" && c.view !== "table");
+}
+
+/** 화면 밖에 그린 채팅 차트의 HTML 을 보고서에 넣을 모양으로. 보고서 문서는 style 속성이 막히므로(CSP)
+ *  범례 색 표시(line-key · parts-key, style 로 칠함)는 SVG 색 막대로 바꾸고, 말풍선 자리 · 나머지 style 은 지운다 */
+export function stillHtml(html: string): string {
+  return html
+    .replace(/<div class="recharts-tooltip-wrapper[^"]*"[^>]*>[\s\S]*?<\/div>/g, "")
+    .replace(/<span class="(line-key|parts-key)[^"]*" style="[^"]*?background(?:-color)?:\s*([^;"]+)[^"]*"><\/span>/g, (_, kind: string, color: string) => {
+      const [w, h, r] = kind === "line-key" ? [16, 3, 1.5] : [10, 10, 2];
+      return `<svg class="key-svg ${kind === "line-key" ? "key-line" : "key-box"}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><rect width="${w}" height="${h}" rx="${r}" fill="${escape(color.trim())}"/></svg>`;
+    })
+    .replace(/\sstyle="[^"]*"/g, "");
+}
+
+export function chartSvg(chart: Chart, maps: ReportMaps = {}, shots?: ReportShots): string {
   const rows = chart.rows;
   if (chart.view === "map" && chart.map && maps[chart.map.level]) return mapSvg(chart, maps[chart.map.level]!);
+  const shot = shots?.get(chart);
+  if (shot && chart.view !== "table") {
+    return `<figure><h3>${escape(chart.title)}</h3>${chart.unit ? `<p>단위: ${escape(chart.unit)}</p>` : ""}<div class="chart-shot">${shot}</div>${chart.note ? `<p>${escape(chart.note)}</p>` : ""}${refNote(chart)}</figure>`;
+  }
   if (!rows.length || chart.view === "table") return "";
   if (chart.type === "scatter") return scatterSvg(chart);
   if (chart.type === "group" || chart.type === "pyramid") return pairSvg(chart);
@@ -382,18 +411,18 @@ function insightAnalysis(items: InsightAnalysis[] | undefined): string {
 
 /** 담은 답마다 화면에 낸 그래프 (12/08: 인사이트 보고서에 그래프가 빠져 있었다).
  *  답 하나에 그래프가 여럿이면(charts) 모두, 아니면 chart 하나. 표 보기로 고른 것은 그리지 않는다 */
-function insightCharts(report: Report, maps: ReportMaps): string {
+function insightCharts(report: Report, maps: ReportMaps, shots?: ReportShots): string {
   return report.items.map((item) => {
     const snap = item.snapshot ?? {};
     const list = snap.charts?.length ? snap.charts : snap.chart ? [snap.chart] : [];
-    const figs = list.map((ch) => chartSvg(ch, maps)).join("");
+    const figs = list.map((ch) => chartSvg(ch, maps, shots)).join("");
     return figs ? `<section class="result">${snap.question ? `<h3>${escape(snap.question)}</h3>` : ""}${figs}</section>` : "";
   }).join("");
 }
 
-function insightBody(report: Report, at: Date, maps: ReportMaps = {}): string {
+function insightBody(report: Report, at: Date, maps: ReportMaps = {}, shots?: ReportShots): string {
   const c = report.content ?? {};
-  const charts = insightCharts(report, maps);
+  const charts = insightCharts(report, maps, shots);
   const tests = insightAnalysis((c as unknown as { analysis?: InsightAnalysis[] }).analysis);
   // 12/07 전 보고서(blocks 없음)는 인사이트 문장만 차례로
   const blocks: InsightBlock[] = c.blocks ?? (c.insights ?? []).map((x, i) => ({ type: "insight", n: i + 1, id: x.id, statement: x.statement }));
@@ -423,8 +452,8 @@ function insightBody(report: Report, at: Date, maps: ReportMaps = {}): string {
   return `${MASTHEAD}<h1>${escape(c.title || c.topic || report.title)}</h1><p class="meta">${escape(when)} 작성 (한국 시간)</p>${body}${charts ? `<h2>그래프</h2>${charts}` : ""}${missing}${tests ? `<h2>예측 · 검정 결과</h2>${tests}` : ""}<h2>근거 자료</h2>${data}${sources ? `<ul class="sources">${sources}</ul>` : ""}${notes ? `<h2>유의할 점</h2><ul class="notes">${notes}</ul>` : ""}<footer>대화에서 고른 답의 조회 결과로 작성했습니다. 인사이트의 숫자 근거는 조회 값으로 코드가 계산해 그대로 넣었고, 보고서를 만들며 자료를 다시 조회하거나 의견 · 원인 · 전망을 덧붙이지 않았습니다.</footer>`;
 }
 
-export function bundleBody(report: Report, at: Date, maps: ReportMaps = {}): string {
-  if (report.content?.kind === "insight") return insightBody(report, at, maps);
+export function bundleBody(report: Report, at: Date, maps: ReportMaps = {}, shots?: ReportShots): string {
+  if (report.content?.kind === "insight") return insightBody(report, at, maps, shots);
   const c = report.content ?? {};
   const items = c.items ?? [];
   const snaps = new Map(report.items.map((i) => [i.turn_id, i.snapshot ?? {}]));
@@ -447,7 +476,7 @@ export function bundleBody(report: Report, at: Date, maps: ReportMaps = {}): str
       const caption = group.length > 1 ? `<h4>${escape(fig?.label || g.label || "")}</h4>` : "";
       return caption + figureTable(fig, g.value_text);
     }).join("");
-    return `<section class="result"><h3>${escape(it.question || it.label || "")}</h3>${conditionList(snaps.get(it.turn_id)?.applied ?? [])}${tables}${it.chart ? chartSvg(it.chart, maps) : ""}${analysisBlock(snaps.get(it.turn_id)?.analysis)}${it.sources?.length ? `<ul class="sources">${sourceList(it.sources)}</ul>` : ""}</section>`;
+    return `<section class="result"><h3>${escape(it.question || it.label || "")}</h3>${conditionList(snaps.get(it.turn_id)?.applied ?? [])}${tables}${it.chart ? chartSvg(it.chart, maps, shots) : ""}${analysisBlock(snaps.get(it.turn_id)?.analysis)}${it.sources?.length ? `<ul class="sources">${sourceList(it.sources)}</ul>` : ""}</section>`;
   }).join("");
   const notes = [...(c.limits ?? []), ...(c.warnings ?? [])].map((n) => `<li>${escape(n)}</li>`).join("");
   const when = at.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "long", timeStyle: "short" });
@@ -465,7 +494,7 @@ export function pdfName(report: Report, at = new Date()): string {
 /** 앱 안 미리보기(iframe srcdoc)이자 인쇄 · PDF로 저장하는 문서.
  *  페이지 보안 정책(CSP)이 문서 안 스타일 · 스크립트를 막아 스타일은 파일로 불러오고, 스크립트는 두지 않는다.
  *  출처 링크는 미리보기 안이 아니라 새 탭에서 연다 */
-export function reportDocument(report: Report, at = new Date(), cssUrl: string = reportCssUrl, maps: ReportMaps = {}): string {
+export function reportDocument(report: Report, at = new Date(), cssUrl: string = reportCssUrl, maps: ReportMaps = {}, shots?: ReportShots): string {
   const head = `<base target="_blank"><link rel="stylesheet" href="${escape(FONTS)}"><link rel="stylesheet" href="${escape(cssUrl)}">`;
-  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(pdfName(report, at))}</title>${head}</head><body>${bundleBody(report, at, maps)}</body></html>`;
+  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(pdfName(report, at))}</title>${head}</head><body>${bundleBody(report, at, maps, shots)}</body></html>`;
 }

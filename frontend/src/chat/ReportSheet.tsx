@@ -2,11 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AskResponse } from "../api/types";
 import { Icon } from "../components/Icon";
 import { loadMap } from "./maps";
-import { mapLevels, pdfName, reportDocument, type ReportMaps } from "./report";
+import { ChartStill } from "./Chart";
+import { mapLevels, pdfName, reportDocument, shotCharts, stillHtml, type ReportMaps, type ReportShots } from "./report";
 import { createReport, MAX_ITEMS, pickable, type Report } from "./reports";
 import { Sheet } from "./Sheet";
 
 type Props = { sessionId: string | null; answers: AskResponse[]; onClose: () => void };
+
+const STILL_WAIT_MS = 1200; // 채팅 차트가 그려지는 움직임(0.7초)이 끝난 뒤 뜬다
 
 /** 만든 보고서를 앱 안에서 먼저 보여 준다. [PDF로 저장]은 이 문서만 인쇄 창으로 보낸다 (대화 화면은 찍히지 않는다) */
 export function ReportPreview({ report, onBack }: { report: Report; onBack: () => void }) {
@@ -25,7 +28,24 @@ export function ReportPreview({ report, onBack }: { report: Report; onBack: () =
       live = false;
     };
   }, [report]);
-  const doc = useMemo(() => reportDocument(report, at, undefined, maps), [report, at, maps]);
+  // 채팅 화면과 같은 그래프 (12/10): 화면 밖에 채팅 차트를 그려 두고, 그려지는 움직임이 끝나면 떠서 보고서에 넣는다.
+  // 뜨기 전 · 실패하면 보고서 자체 그림(SVG)으로 보인다
+  const stills = useMemo(() => shotCharts(report), [report]);
+  const hold = useRef<HTMLDivElement>(null);
+  const [shots, setShots] = useState<ReportShots>(new Map());
+  useEffect(() => {
+    if (!stills.length) return;
+    const timer = window.setTimeout(() => {
+      const got: ReportShots = new Map();
+      hold.current?.querySelectorAll<HTMLElement>("[data-still]").forEach((el) => {
+        const chart = stills[Number(el.dataset.still)];
+        if (chart && el.querySelector("svg")) got.set(chart, stillHtml(el.innerHTML));
+      });
+      if (got.size) setShots(got);
+    }, STILL_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [stills]);
+  const doc = useMemo(() => reportDocument(report, at, undefined, maps, shots), [report, at, maps, shots]);
 
   function save() {
     const win = frame.current?.contentWindow;
@@ -52,6 +72,13 @@ export function ReportPreview({ report, onBack }: { report: Report; onBack: () =
         <button type="button" className="btn primary" onClick={save}>
           PDF로 저장
         </button>
+      </div>
+      <div ref={hold} className="report-stills" aria-hidden="true">
+        {stills.map((chart, i) => (
+          <div key={i} data-still={i} className="report-still">
+            <ChartStill chart={chart} />
+          </div>
+        ))}
       </div>
       {/* 스크립트는 돌지 않게 막고, 인쇄 창과 출처 링크(새 탭)만 허용한다 */}
       <iframe

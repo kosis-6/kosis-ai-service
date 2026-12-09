@@ -156,6 +156,21 @@ tbody tr:last-child td { border-bottom-color: var(--ink); }
 
 /* 차트 */
 figure { margin: 8px 0 16px; break-inside: avoid; }
+/* 채팅 화면 차트를 뜬 것 (12/10): 화면과 같은 바탕 · 범례 */
+.chart-shot { padding: 12px 8px 4px; border: 1px solid #e1e9df; border-radius: 10px; background: #ffffff; }
+.chart-shot svg { max-width: 100%; height: auto; }
+.chart-shot .recharts-wrapper { position: relative; }
+.chart-shot .parts-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 8px; padding: 0 8px; list-style: none; font-size: 12px; line-height: 18px; color: #173b2e; }
+.chart-shot .parts-legend li { display: flex; align-items: center; gap: 8px; }
+.chart-shot svg.key-svg { flex: none; max-width: none; }
+.chart-shot svg.key-line { width: 16px; height: 3px; }
+.chart-shot svg.key-box { width: 10px; height: 10px; }
+.chart-shot .parts-legend li { white-space: nowrap; }
+.chart-shot .chart-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.chart-shot .chart-cell { padding: 10px 10px 6px; border: 1px solid #e1e9df; border-radius: 10px; background: #f7faf5; }
+.chart-shot .chart-cell-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.chart-shot .chart-cell h4 { margin: 0; font-size: 13px; font-weight: 600; color: #173b2e; }
+.chart-shot .chart-cell-change, .chart-shot .chart-cell-value { margin: 0; font-size: 12px; color: #5f7265; }
 figure h3 { margin-bottom: 2px; font-size: 14px; }
 figure > p { margin-bottom: 8px; color: var(--muted); font-size: 13px; }
 /* 지도 보기 그래프 (12/08): 범례 · 출처 */

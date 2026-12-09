@@ -763,6 +763,9 @@ button.pill:active { transform: scale(0.97); }
 .report-view-bar .sheet-text { flex: 1; min-width: 180px; text-align: right; }
 .report-view-bar .text-btn { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; line-height: 20px; }
 .report-frame { flex: 1; min-height: 0; width: 100%; border: 0; border-radius: 16px; background: var(--panel); }
+/* 보고서에 넣을 채팅 차트를 화면 밖에 그려 둔다 (12/10) — 보고서 본문 폭과 같게 */
+.report-stills { position: fixed; left: -10000px; top: 0; width: 720px; pointer-events: none; }
+.report-still { width: 720px; }
 
 @media (min-width: 861px) and (max-height: 960px) {
   .head { min-height: 72px; padding: 12px 32px; }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -63,6 +63,10 @@ const TICK = { fontSize: 11, fill: MUTED };
 
 const MOTION = typeof window !== "undefined" && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const DRAW = { isAnimationActive: MOTION, animationDuration: 700, animationEasing: "ease-out" } as const;
+// 보고서용으로 그릴 때(ChartStill)는 움직임 없이 — 다 그려진 모양 · 값 숫자(움직임이 끝나야 나옴)를 바로 뜨려고 (12/10)
+const STILL = { ...DRAW, isAnimationActive: false } as const;
+const StillContext = createContext(false);
+const useDraw = () => (useContext(StillContext) ? STILL : DRAW);
 
 type TipProps = { active?: boolean; payload?: readonly { value?: unknown }[]; label?: unknown };
 
@@ -104,6 +108,7 @@ function Tip({ active, payload, label, chart }: TipProps & { chart: Chart }) {
 }
 
 function LineView({ chart }: { chart: Chart }) {
+  const draw = useDraw();
   const rows = chart.rows.map((r) => ({ ...r, year: Number(r.label) }));
   const last = rows.length - 1;
   const top = maxAbs(rows);
@@ -142,7 +147,7 @@ function LineView({ chart }: { chart: Chart }) {
           strokeLinejoin="round"
           dot={rows.length <= 24 ? { r: 4, fill: SERIES, stroke: SURFACE, strokeWidth: 2 } : false}
           activeDot={{ r: 6, fill: SERIES, stroke: SURFACE, strokeWidth: 2 }}
-          {...DRAW}
+          {...draw}
         >
           <LabelList
             dataKey="value"
@@ -168,6 +173,7 @@ function LineView({ chart }: { chart: Chart }) {
 }
 
 function ColumnView({ chart }: { chart: Chart }) {
+  const draw = useDraw();
   const top = maxAbs(chart.rows);
   return (
     <ResponsiveContainer width="100%" height={248}>
@@ -177,7 +183,7 @@ function ColumnView({ chart }: { chart: Chart }) {
         <YAxis width={48} tickLine={false} axisLine={false} tick={TICK} tickFormatter={(v: number) => axisTick(v, top)} />
         <Tooltip cursor={{ fill: HOVER }} content={(p) => <Tip {...p} chart={chart} />} />
         {refLines(chart, "y")}
-        <Bar dataKey="value" fill={SERIES} maxBarSize={24} radius={[4, 4, 0, 0]} {...DRAW} />
+        <Bar dataKey="value" fill={SERIES} maxBarSize={24} radius={[4, 4, 0, 0]} {...draw} />
       </BarChart>
     </ResponsiveContainer>
   );
@@ -225,6 +231,7 @@ function SeriesLegend({ chart }: { chart: Chart }) {
 }
 
 function MultiLineView({ chart }: { chart: Chart }) {
+  const draw = useDraw();
   const rows = seriesRows(chart);
   const top = seriesMax(chart);
   const names = chart.series ?? [];
@@ -268,7 +275,7 @@ function MultiLineView({ chart }: { chart: Chart }) {
               strokeLinejoin="round"
               dot={rows.length <= 24 ? { r: 4, fill: LINE_COLORS[i], stroke: SURFACE, strokeWidth: 2 } : false}
               activeDot={{ r: 6, fill: LINE_COLORS[i], stroke: SURFACE, strokeWidth: 2 }}
-              {...DRAW}
+              {...draw}
             />
           ))}
         </LineChart>
@@ -291,6 +298,7 @@ function PointTip({ active, payload, label, unit }: PointTipProps & { unit: stri
 }
 
 function GridView({ chart }: { chart: Chart }) {
+  const draw = useDraw();
   const all = panels(chart);
   const years = chart.rows.map((r) => Number(r.label));
   const span = years.length ? `${years[0]}~${years[years.length - 1]}년` : "";
@@ -325,7 +333,7 @@ function GridView({ chart }: { chart: Chart }) {
                       dot={false}
                       activeDot={{ r: 5, fill: SERIES, stroke: SURFACE, strokeWidth: 2 }}
                       connectNulls={false}
-                      {...DRAW}
+                      {...draw}
                     />
                   </LineChart>
                 </ResponsiveContainer>
@@ -339,6 +347,7 @@ function GridView({ chart }: { chart: Chart }) {
 }
 
 function MultiColumnView({ chart }: { chart: Chart }) {
+  const draw = useDraw();
   const rows = seriesRows(chart);
   const top = seriesMax(chart);
   const names = chart.series ?? [];
@@ -359,7 +368,7 @@ function MultiColumnView({ chart }: { chart: Chart }) {
               fill={LINE_COLORS[i]}
               maxBarSize={16}
               radius={[4, 4, 0, 0]}
-              {...DRAW}
+              {...draw}
             />
           ))}
         </BarChart>
@@ -416,6 +425,7 @@ const PAIR_LABEL_ROWS = 17;
 
 /** 남녀 막대: 나란히 놓거나(묶음) 쌓는다(누적. 막대 끝의 수는 남녀 합) */
 function PairBarView({ chart, stacked }: { chart: Chart; stacked: boolean }) {
+  const draw = useDraw();
   const rows = pairRows(chart);
   const labeled = rows.length <= PAIR_LABEL_ROWS;
   const top = stacked ? Math.max(0, ...rows.map((r) => r.total ?? 0)) : seriesMax(chart);
@@ -441,14 +451,14 @@ function PairBarView({ chart, stacked }: { chart: Chart; stacked: boolean }) {
             <Tooltip cursor={{ fill: HOVER }} content={(p) => <PairTip {...p} chart={chart} />} />
             {stacked ? (
               <>
-                <Bar dataKey="s0" stackId="sexes" fill={LINE_COLORS[0]} stroke={SURFACE} strokeWidth={1} maxBarSize={20} {...DRAW} />
-                <Bar dataKey="s1" stackId="sexes" fill={LINE_COLORS[1]} stroke={SURFACE} strokeWidth={1} maxBarSize={20} radius={[0, 4, 4, 0]} {...DRAW}>
+                <Bar dataKey="s0" stackId="sexes" fill={LINE_COLORS[0]} stroke={SURFACE} strokeWidth={1} maxBarSize={20} {...draw} />
+                <Bar dataKey="s1" stackId="sexes" fill={LINE_COLORS[1]} stroke={SURFACE} strokeWidth={1} maxBarSize={20} radius={[0, 4, 4, 0]} {...draw}>
                   {labeled && <LabelList dataKey="total" position="right" {...tip} formatter={shown} />}
                 </Bar>
               </>
             ) : (
               (["s0", "s1"] as const).map((key, i) => (
-                <Bar key={key} dataKey={key} fill={LINE_COLORS[i]} maxBarSize={16} radius={[0, 4, 4, 0]} {...DRAW}>
+                <Bar key={key} dataKey={key} fill={LINE_COLORS[i]} maxBarSize={16} radius={[0, 4, 4, 0]} {...draw}>
                   {labeled && <LabelList dataKey={key} position="right" {...tip} formatter={shown} />}
                 </Bar>
               ))
@@ -462,6 +472,7 @@ function PairBarView({ chart, stacked }: { chart: Chart; stacked: boolean }) {
 
 /** 인구 피라미드: 연령대마다 남자는 왼쪽, 여자는 오른쪽. 나이가 많은 쪽이 위 */
 function PyramidView({ chart }: { chart: Chart }) {
+  const draw = useDraw();
   const rows = pyramidRows(chart);
   const step = pyramidStep(seriesMax(chart));
   return (
@@ -482,8 +493,8 @@ function PyramidView({ chart }: { chart: Chart }) {
             />
             <YAxis type="category" dataKey="label" width={labelWidth(rows)} tickLine={false} axisLine={false} tick={TICK} interval={0} />
             <Tooltip cursor={{ fill: HOVER }} content={(p) => <PairTip {...p} chart={chart} />} />
-            <Bar dataKey="s0" stackId="sexes" fill={LINE_COLORS[0]} radius={[0, 4, 4, 0]} {...DRAW} />
-            <Bar dataKey="s1" stackId="sexes" fill={LINE_COLORS[1]} radius={[0, 4, 4, 0]} {...DRAW} />
+            <Bar dataKey="s0" stackId="sexes" fill={LINE_COLORS[0]} radius={[0, 4, 4, 0]} {...draw} />
+            <Bar dataKey="s1" stackId="sexes" fill={LINE_COLORS[1]} radius={[0, 4, 4, 0]} {...draw} />
             <ReferenceLine x={0} stroke={SURFACE} strokeWidth={2} />
           </BarChart>
         </ResponsiveContainer>
@@ -513,6 +524,7 @@ function signedLabel(format: (value: number) => string) {
 }
 
 function BarView({ chart }: { chart: Chart }) {
+  const draw = useDraw();
   const rows = chart.rows;
   const negative = rows.some((r) => (r.value ?? 0) < 0);
   return (
@@ -531,7 +543,7 @@ function BarView({ chart }: { chart: Chart }) {
         <Tooltip cursor={{ fill: HOVER }} content={(p) => <Tip {...p} chart={chart} />} />
         {negative && <ReferenceLine x={0} stroke={MUTED} />}
         {refLines(chart, "x")}
-        <Bar dataKey="value" fill={SERIES} maxBarSize={20} radius={[0, 4, 4, 0]} {...DRAW}>
+        <Bar dataKey="value" fill={SERIES} maxBarSize={20} radius={[0, 4, 4, 0]} {...draw}>
           {negative && rows.map((r) => <Cell key={r.label} fill={signColor(r.value)} />)}
           <LabelList dataKey="value" content={signedLabel((v) => withUnit(v, chart.unit))} />
         </Bar>
@@ -586,6 +598,7 @@ type SliceLabel = {
 };
 
 function PieView({ chart }: { chart: Chart }) {
+  const draw = useDraw();
   const rows = chart.rows.filter((r) => r.value != null && r.value > 0);
   const describe = (i: number) => {
     const r = rows[i];
@@ -620,7 +633,7 @@ function PieView({ chart }: { chart: Chart }) {
               strokeWidth={2}
               label={label}
               labelLine={false}
-              isAnimationActive={MOTION}
+              isAnimationActive={draw.isAnimationActive}
             >
               {rows.map((r, i) => (
                 <Cell key={r.label} fill={PART_COLORS[i].fill} />
@@ -671,6 +684,7 @@ function ChangeTip({ active, payload, unit }: { active?: boolean; payload?: read
 /** 증감 막대: 0을 기준으로 늘어난 값은 위(오른쪽) 빨강, 줄어든 값은 아래(왼쪽) 파랑.
  *  꺾은선 하나는 해마다 앞 해 대비, 지역별 꺾은선은 지역마다 처음 대비 마지막 해 */
 function ChangeView({ chart }: { chart: Chart }) {
+  const draw = useDraw();
   const rows = changeRows(chart);
   const unit = changeUnit(chart.unit);
   const top = maxAbs(rows);
@@ -684,7 +698,7 @@ function ChangeView({ chart }: { chart: Chart }) {
           <YAxis width={48} tickLine={false} axisLine={false} tick={TICK} tickFormatter={(v: number) => axisTick(v, top)} />
           <ReferenceLine y={0} stroke={MUTED} />
           <Tooltip cursor={{ fill: HOVER }} content={(p) => <ChangeTip {...p} unit={unit} />} />
-          <Bar dataKey="value" maxBarSize={24} radius={4} {...DRAW}>
+          <Bar dataKey="value" maxBarSize={24} radius={4} {...draw}>
             {rows.map(fill)}
             {rows.length <= 12 && (
               <LabelList dataKey="value" position="top" fontSize={11} fill={INK} formatter={(v: unknown) => (typeof v === "number" ? signed(v, "") : "")} />
@@ -701,7 +715,7 @@ function ChangeView({ chart }: { chart: Chart }) {
         <YAxis type="category" dataKey="label" width={labelWidth(rows)} tickLine={false} axisLine={false} tick={{ fontSize: 12, fill: INK }} interval={0} />
         <ReferenceLine x={0} stroke={MUTED} />
         <Tooltip cursor={{ fill: HOVER }} content={(p) => <ChangeTip {...p} unit={unit} />} />
-        <Bar dataKey="value" maxBarSize={20} radius={4} {...DRAW}>
+        <Bar dataKey="value" maxBarSize={20} radius={4} {...draw}>
           {rows.map(fill)}
           <LabelList dataKey="value" content={signedLabel((v) => signed(v, unit))} />
         </Bar>
@@ -713,6 +727,7 @@ function ChangeView({ chart }: { chart: Chart }) {
 type Point = { label: string; short: string; x: number; y: number };
 
 function ScatterView({ chart }: { chart: Chart }) {
+  const draw = useDraw();
   const [xName, yName] = chart.series ?? ["", ""];
   const [xUnit, yUnit] = chart.units ?? ["", ""];
   const points: Point[] = chart.rows.flatMap((r) => {
@@ -766,7 +781,7 @@ function ScatterView({ chart }: { chart: Chart }) {
             ) : null;
           }}
         />
-        <Scatter data={points} fill={SERIES} stroke={SURFACE} strokeWidth={2} {...DRAW}>
+        <Scatter data={points} fill={SERIES} stroke={SURFACE} strokeWidth={2} {...draw}>
           {points.length <= 20 && <LabelList dataKey="short" position="right" offset={8} fontSize={11} fill={INK} />}
         </Scatter>
       </ScatterChart>
@@ -951,6 +966,19 @@ function ChartBody({ chart, view, crowded }: { chart: Chart; view: ChartView; cr
   if (crowded) return <GridView chart={chart} />;
   if (chart.series?.length) return view === "bar" ? <MultiColumnView chart={chart} /> : <MultiLineView chart={chart} />;
   return view === "bar" ? <ColumnView chart={chart} /> : <LineView chart={chart} />;
+}
+
+/** 보고서용 (12/10): 채팅 화면과 같은 차트 본문을 보기 버튼 없이. 고른 보기(chart.view)를 따른다.
+ *  보고서 미리보기가 화면 밖에 그려 두고 다 그려진 SVG · 범례를 떠서 보고서 문서에 넣는다 */
+export function ChartStill({ chart }: { chart: Chart }) {
+  const crowded = chart.crowded ?? (chart.series?.length ?? 0) > MAX_OVERLAP;
+  const views = chartViews(chart);
+  const view = views.find((key) => key === chart.view) ?? views[0];
+  return (
+    <StillContext.Provider value={true}>
+      <ChartBody chart={chart} view={view} crowded={crowded} />
+    </StillContext.Provider>
+  );
 }
 
 export default function ChartCard({ chart, onViewChange }: { chart: Chart; onViewChange?: (view: ChartView) => void }) {
