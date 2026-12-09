@@ -4,8 +4,8 @@ import re
 from datetime import date
 from typing import Any
 
-from app.askflow import prompts, table_detail
-from app.askflow.exec import catalog
+from app.askflow import prompts, table_detail, tables
+from app.askflow.exec import catalog, ondemand
 from app.askflow.exec.fetch import CellSpec, check
 from app.askflow.llm import chat_json
 from app.askflow.plan import period as P
@@ -342,29 +342,91 @@ def partners(pairs: list[tuple[str, str]], vid: str) -> list[str]:
     return [b if a == vid else a for a, b in pairs if vid in (a, b) and a != b]
 
 
-def same_table_pairs(
+def split_pairs(
     pairs: list[tuple[str, str]], found: dict[str, dict], seen: dict[str, dict[str, dict]]
+) -> dict[str, list[tuple[str, str]]]:
+    """분자 · 분모를 다른 표에서 읽었고, 둘 다 (시점 그대로) 읽은 표도 없는 짝 → 다시 물을 표.
+
+    두 표 각각에 짝의 두 값을 다 묻는다 (12/09: 제주 노인 비율이 65세 이상은 인구총조사 표,
+    총인구는 주민등록 표에서 와 기준이 섞였음 — 한 표에서 둘 다 읽을 수 있는지 물어본 적이 없었다).
+    이미 그 표에 둘 다 물어본 짝은 다시 묻지 않는다. {표: [짝, ...]}
+    """
+    out: dict[str, list[tuple[str, str]]] = {}
+    for n, d in pairs:
+        cn, cd = found.get(n), found.get(d)
+        if not (cn and cd) or cn.get("table") == cd.get("table"):
+            continue
+        if any(
+            n in g and d in g and not (g[n].get("tentative") or g[d].get("tentative"))
+            for g in seen.values()
+        ):
+            continue
+        for t in (cd.get("table"), cn.get("table")):
+            if t and not (n in seen.get(t, {}) and d in seen.get(t, {})):
+                out.setdefault(t, []).append((n, d))
+    return out
+
+
+def named_survey(question: str, seen: dict[str, dict[str, dict]]) -> list[str]:
+    """질문(엔진에 넘긴 문장)이 이름으로 말한 조사의 표 — 짝을 맞출 표를 고를 때 먼저 본다.
+
+    셈 기준이 '주민등록인구 기준' · '인구총조사 기준'처럼 문장에 들어온다 (agent/basis.py).
+    조사 이름 끝의 '현황'은 떼고 본다 (주민등록인구현황 → 주민등록인구).
+    """
+    out = []
+    for t in seen:
+        name = ((tables.meta(t) or {}).get("survey") or "").strip()
+        core = name.removesuffix("현황").strip()
+        if len(core) >= 3 and core in question:
+            out.append(t)
+    return out
+
+
+def same_table_pairs(
+    pairs: list[tuple[str, str]],
+    found: dict[str, dict],
+    seen: dict[str, dict[str, dict]],
+    prefer: tuple[str, ...] = (),
 ) -> list[dict]:
     """같은 비율의 분자 · 분모를 다른 표에서 읽게 됐으면 둘 다 읽은 표로 맞춘다.
 
     조사 · 기준 · 시점이 같아야 비율이 맞다 (인구총조사 65세 이상 ÷ 출생지별 표 총인구 같은 짝을
     막는다). 시점을 바꿔야 하는 표(임시)로는 옮기지 않는다. 최신 값을 옛 시점으로 끌어내리기
     때문이다. 고친 것은 log 에 남긴다.
+
+    둘 다 읽은 표가 여럿이고 순위가 같으면 prefer 순서(고른 표 → 분모를 읽은 표)를 따른다.
+    끝내 다른 표에 남은 짝은 '주의'를 남긴다 (조사 · 기준이 섞였을 수 있음).
     """
     out = []
     for n, d in pairs:
         cn, cd = found.get(n), found.get(d)
         if cn and cd and cn.get("table") == cd.get("table"):
             continue
+        order = [*prefer, cd.get("table") if cd else None]
+
+        pref = {t: i for i, t in reversed(list(enumerate(order))) if t}
+
         both = [
-            (max(_rank(g[n]), _rank(g[d])), t)
+            (max(_rank(g[n]), _rank(g[d])), pref.get(t, len(order)), t)
             for t, g in seen.items()
             if n in g and d in g and not (g[n].get("tentative") or g[d].get("tentative"))
         ]
-        best = min(both, key=lambda x: x[0], default=None)
+        best = min(both, key=lambda x: x[:2], default=None)
         if best is None:
+            if cn and cd:
+                out.append(
+                    {
+                        "round": "pair",
+                        "table": None,
+                        "found": [],
+                        "notes": [
+                            f"주의: {n}({cn.get('table')}) · {d}({cd.get('table')}) "
+                            "비율의 분자 · 분모를 다른 표에서 읽음 — 조사 · 기준이 섞였을 수 있음"
+                        ],
+                    }
+                )
             continue
-        t = best[1]
+        t = best[2]
         found[n] = {**seen[t][n], "round": "pair"}
         found[d] = {**seen[t][d], "round": "pair"}
         out.append({"round": "pair", "table": t, "found": sorted({n, d}), "notes": []})
@@ -440,9 +502,10 @@ async def ask_table(
     question: str, tbl_id: str, values: list[dict], calc: str = ""
 ) -> tuple[dict[str, dict], list[str]]:
     """표 하나에 값 여러 개를 묻는다 → ({값 id: {spec, changed, why, table}}, 못 찾은 이유)."""
+    fetched = await ondemand.ensure_loaded(tbl_id)
     desc = await asyncio.to_thread(table_detail.detail, tbl_id)
     if not desc:
-        return {}, [f"{tbl_id}: 표 정보 없음"]
+        return {}, [f"{tbl_id}: 표 정보 없음", *([fetched] if fetched else [])]
     extra = await asyncio.to_thread(focus_lines, tbl_id, values)
     if extra:
         desc += "\n" + "\n".join(extra)
@@ -501,7 +564,7 @@ async def ask_table(
             notes.append(f"{vid}: 답에 없음")
     if notices:
         notes.append("주의: " + " / ".join(sorted(set(notices))))
-    return found, notes + problems
+    return found, ([fetched] if fetched else []) + notes + problems
 
 
 async def cells(state: AskState) -> dict[str, Any]:
@@ -620,7 +683,20 @@ async def cells(state: AskState) -> dict[str, Any]:
             }
         )
 
-    log += same_table_pairs(pairs, found, seen)
+    again = {t: ps for t, ps in split_pairs(pairs, found, seen).items() if t and not skip(t)}
+    if again:
+        asks = {t: sorted({i for p in ps for i in p}) for t, ps in again.items()}
+        got = await asyncio.gather(
+            *(ask_table(question, t, [by_id[i] for i in ids], calc) for t, ids in asks.items())
+        )
+        for t, (g, notes) in zip(asks, got, strict=True):
+            seen.setdefault(t, {}).update(g)
+            log.append({"round": "pair_ask", "table": t, "found": sorted(g), "notes": notes})
+    if any(
+        (found.get(n) or {}).get("table") != (found.get(d) or {}).get("table") for n, d in pairs
+    ):
+        named = await asyncio.to_thread(named_survey, question, seen)
+        log += same_table_pairs(pairs, found, seen, (*named, pick["tbl_id"]))
     missing = [v["id"] for v in values if v["id"] not in found]
     out = {"found": found, "missing": missing, "log": log}
     warn = sorted({n[4:] for e in log for n in e.get("notes") or [] if n.startswith("주의: ")})

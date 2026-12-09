@@ -45,6 +45,8 @@ verified = true
 # id · name · desc(Jev 가 볼 설명, 어떤 말로 묻는지) · ask(되물을 때 첫 문장)
 # options: id · label · how · default(말에 단서가 없을 때 보통 뜻)
 #   · survey(이 기준의 값이 나오는 조사 — 값이 다른 조사에서 나오면 답 · 안내에 그대로 밝힌다)
+#   · population_base(인구로 나누는 비율 · 지수: 분자 · 분모 인구의 기준을 '인구 수' 묶음에서
+#     따로 고른다. 사용자 말에 단서가 없으면 그 묶음의 기본(주민등록인구), 12/09 세진)
 
 [[groups]]
 id = "population"
@@ -128,9 +130,9 @@ name = "노인 비율 · 고령화 정도"
 desc = "how old the population is: '노인 비율', '고령화율', '고령 비율', '노인이 얼마나 많아', '노령화'"
 ask = "고령화를 보는 지표가 여럿입니다. 어느 것을 볼까요?"
 options = [
-  { id = "aged_share", label = "고령인구 비율", how = "전체 인구 중 65세 이상 인구의 비율(%)", default = true },
-  { id = "aging_index", label = "노령화지수", how = "0~14세 인구 100명당 65세 이상 인구" },
-  { id = "old_dependency", label = "노년부양비", how = "15~64세 인구 100명당 65세 이상 인구" },
+  { id = "aged_share", label = "고령인구 비율", how = "전체 인구 중 65세 이상 인구의 비율(%)", default = true, population_base = true },
+  { id = "aging_index", label = "노령화지수", how = "0~14세 인구 100명당 65세 이상 인구", population_base = true },
+  { id = "old_dependency", label = "노년부양비", how = "15~64세 인구 100명당 65세 이상 인구", population_base = true },
 ]
 
 [[groups]]
@@ -139,9 +141,9 @@ name = "부양비"
 desc = "dependency ratio: '부양비'"
 ask = "부양비는 누구를 부양하는지에 따라 나뉩니다. 어느 것을 볼까요?"
 options = [
-  { id = "total", label = "총부양비", how = "15~64세 인구 100명당 0~14세와 65세 이상 인구", default = true },
-  { id = "old", label = "노년부양비", how = "15~64세 인구 100명당 65세 이상 인구" },
-  { id = "young", label = "유소년부양비", how = "15~64세 인구 100명당 0~14세 인구" },
+  { id = "total", label = "총부양비", how = "15~64세 인구 100명당 0~14세와 65세 이상 인구", default = true, population_base = true },
+  { id = "old", label = "노년부양비", how = "15~64세 인구 100명당 65세 이상 인구", population_base = true },
+  { id = "young", label = "유소년부양비", how = "15~64세 인구 100명당 0~14세 인구", population_base = true },
 ]
 
 [[groups]]
@@ -150,7 +152,7 @@ name = "성비"
 desc = "sex ratio: '성비', '남녀 비율', '남자가 더 많아'"
 ask = "성비는 두 가지로 봅니다. 어느 것을 볼까요?"
 options = [
-  { id = "population", label = "성비(인구)", how = "여자 100명당 남자 수(주민등록인구)", default = true },
+  { id = "population", label = "성비(인구)", how = "여자 100명당 남자 수(주민등록인구)", default = true, population_base = true },
   { id = "birth", label = "출생성비", how = "그해 태어난 여아 100명당 남아 수" },
 ]
 

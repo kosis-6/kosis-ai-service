@@ -6,7 +6,7 @@ from typing import Any
 from app.askflow.exec import units
 from app.askflow.exec.fetch import FetchError, fetch
 from app.askflow.exec.frame import Frame
-from app.askflow.exec.run import run_steps
+from app.askflow.exec.run import EXACT_KINDS, run_steps
 from app.askflow.nodes.plan import offer_projection
 from app.askflow.state import AskState
 
@@ -24,20 +24,28 @@ def _merge(frames: list[Frame]) -> Frame:
     return out
 
 
-async def read_value(cell: dict, value: dict, today: date) -> tuple[Frame | None, list[str]]:
-    """값 하나: 시점 꼴이 여러 개(예: 2015년과 최신)면 각각 읽어 합친다."""
+async def read_value(
+    cell: dict, value: dict, today: date
+) -> tuple[Frame | None, list[str], str | None]:
+    """값 하나: 시점 꼴이 여러 개(예: 2015년과 최신)면 각각 읽어 합친다.
+
+    셋째 값: 사용자가 해 · 달을 직접 정한 시점이 표에 없어 가까운 시점으로 바꿔 읽었으면 그
+    설명. 이 값으로 다른 값과 비교 · 계산하지 않는다 (run_steps 의 moved).
+    """
     periods = value.get("period")
     periods = periods if isinstance(periods, list) else [periods or {"kind": "latest"}]
-    frames, changed = [], []
+    frames, changed, moved = [], [], []
     for p in periods:
         try:
             got = await asyncio.to_thread(fetch, replace(cell["spec"], period=p), today)
         except FetchError as e:
-            return None, [f"{value['id']}: 칸 지정 오류 — {e}"]
+            return None, [f"{value['id']}: 칸 지정 오류 — {e}"], None
         frames.append(got.frame)
         if got.resolved.changed:
             changed.append(f"{value['id']}: {got.resolved.changed}")
-    return _merge(frames), changed
+            if isinstance(p, dict) and p.get("kind") in EXACT_KINDS:
+                moved.append(got.resolved.changed)
+    return _merge(frames), changed, "; ".join(moved) or None
 
 
 ORDERED = {
@@ -90,6 +98,21 @@ def _period_mismatch(values: dict[str, Frame]) -> list[str]:
 STEP_CELLS = 400
 
 
+def _moved_results(moved: dict[str, str], log: list[dict]) -> dict[str, str]:
+    """시점이 바뀐 값과 그 값에서 나온 단계 결과 id → 설명 (이름표에 실제 시점을 밝히려고).
+
+    계획의 이름표는 물은 시점('1995년 …')으로 적혀 있어 바뀐 값을 그대로 두면 물은 시점의 값처럼
+    보인다 (T-073). 이름표 뒤에 '물은 시점 아님 — 그 해(1995) 자료가 없어 가장 가까운 2000 값'을
+    붙인다.
+    """
+    out = dict(moved)
+    for entry in log:
+        why = [out[i] for i in entry.get("in") or [] if i in out]
+        if why:
+            out[entry["id"]] = " · ".join(dict.fromkeys(why))
+    return out
+
+
 def _dropped(env: dict[str, Frame], entry: dict, out: Frame) -> list[str]:
     """입력 하나인 연산에서 입력에는 있는데 결과에 없는 칸 이름.
 
@@ -114,8 +137,9 @@ async def compute(state: AskState) -> dict[str, Any]:
     values: dict[str, Frame] = {}
     changed: list[str] = []
     missing = [f"{vid}: 맞는 표 · 칸을 찾지 못함" for vid in state["cells"]["missing"]]
+    moved: dict[str, str] = {}
     reads = await asyncio.gather(*(read_value(c, by_id[v], today) for v, c in found.items()))
-    for (vid, cell), (frame, ch) in zip(found.items(), reads, strict=True):
+    for (vid, cell), (frame, ch, mv) in zip(found.items(), reads, strict=True):
         if cell.get("changed"):
             changed.append(f"{vid}: {cell['changed']}")
         changed += ch if frame is not None else []
@@ -123,8 +147,11 @@ async def compute(state: AskState) -> dict[str, Any]:
             missing += ch
             continue
         values[vid] = frame
+        if mv:
+            moved[vid] = mv
     changed += _period_mismatch(values)
-    env, log = run_steps(values, plan.get("steps") or [], today)
+    env, log = run_steps(values, plan.get("steps") or [], today, moved)
+    moved_out = _moved_results(moved, log)
     digits = (plan.get("output") or {}).get("user_digits")
     for entry in log:
         if (f := env.get(entry["id"])) is not None and f.cells:
@@ -139,10 +166,13 @@ async def compute(state: AskState) -> dict[str, Any]:
         if f is None:
             missing.append(f"{item.get('from')}: 보여 줄 값이 없음")
             continue
+        label = item.get("label")
+        if why := moved_out.get(item["from"]):
+            label = f"{label or item['from']} (물은 시점 아님 — {why})"
         shown.append(
             {
                 "from": item["from"],
-                "label": item.get("label"),
+                "label": label,
                 "kind": f.kind,
                 "unit": f.unit,
                 "cells": show(f, digits, _order(step_of.get(item.get("from")))),

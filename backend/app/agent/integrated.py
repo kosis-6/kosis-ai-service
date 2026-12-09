@@ -624,6 +624,7 @@ async def _answer(
                 "묶음": pick.group["name"],
                 "기준": pick.option["label"],
                 "셈": pick.option["how"],
+                **({"인구 기준": pick.base["label"]} if pick.base else {}),
             }
         fixed = pick.fixed_text()
         if route.trace.get("declined"):
@@ -675,8 +676,13 @@ async def _answer(
     progress.now("답변 정리")
     user = _writer_input(question, route, state, evidence)
     grounds = [*observations, *reused]
+    chosen = done.get("reuse_sources") if done and done.get("action") == "done" else None
     answer, writer_model, checks = await _write_checked(
-        user, grounds, verify_facts=not asked, qwen_first=route.route == "chat"
+        user,
+        grounds,
+        verify_facts=not asked,
+        qwen_first=route.route == "chat",
+        keep=chosen if isinstance(chosen, list) else None,
     )
     if card:
         answer = answer.rstrip() + "\n\n" + card
@@ -780,14 +786,22 @@ async def _write_checked(
     *,
     verify_facts: bool = True,
     qwen_first: bool = False,
+    keep: list[str] | None = None,
 ) -> tuple[str, str, list[dict[str, Any]]]:
-    """같은 조회 근거로 문장을 한 번 다시 쓰고, 실패하면 코드 답변을 쓴다."""
+    """같은 조회 근거로 문장을 한 번 다시 쓰고, 실패하면 코드 답변을 쓴다.
+
+    keep: 조회 담당이 끝낼 때 고른 근거 id (reuse_sources). 코드 답변은 그것만 나열한다.
+    """
     facts = result_evidence.statements(observations) if verify_facts else {}
     if facts:
         user += prompt.RESULT_REFERENCES.format(refs=", ".join(f"[[{ref}]]" for ref in facts))
     answer, writer_model = await (_write(user, qwen_first=True) if qwen_first else _write(user))
     if not answer.strip():
-        return _fallback(observations), writer_model, [{"empty_answer": True, "fallback": True}]
+        return (
+            _fallback(observations, keep),
+            writer_model,
+            [{"empty_answer": True, "fallback": True}],
+        )
     if facts:
         checks = result_evidence.validate_draft(answer, facts)
         if not checks:
@@ -797,7 +811,7 @@ async def _write_checked(
         revised_errors = result_evidence.validate_draft(revised, facts)
         if revised_errors:
             return (
-                _fallback(observations),
+                _fallback(observations, keep),
                 writer_model,
                 [{"evidence": checks}, {"evidence": revised_errors, "fallback": True}],
             )
@@ -817,7 +831,7 @@ async def _write_checked(
         bad = unsupported_numbers(answer2, user)
         if bad or not answer2.strip():
             checks.append({"unsupported_numbers": bad, "fallback": True})
-            answer2 = _fallback(observations)
+            answer2 = _fallback(observations, keep)
         answer = answer2
     return answer, writer_model, checks
 
@@ -1015,10 +1029,17 @@ def _status(
     return (lookups[-1].get("status") if lookups else None) or "failed"
 
 
-def _fallback(observations: list[dict[str, Any]]) -> str:
-    """LLM 답이 없거나 숫자 대조에 두 번 걸림: 엔진 결과를 정형 문장으로 (지어내지 않음)."""
+def _fallback(observations: list[dict[str, Any]], keep: list[str] | None = None) -> str:
+    """LLM 답이 없거나 숫자 대조에 두 번 걸림: 엔진 결과를 정형 문장으로 (지어내지 않음).
+
+    keep 이 근거 id 를 하나라도 가리키면 그것만 나열한다 (12/09: 서울 노령화지수 — 조회 담당이
+    버린 '천 명당' 계산까지 답에 나열됐음).
+    """
+    ids = set(keep or []) & {o.get("id") for o in observations}
     lines = []
     for o in observations:
+        if ids and o.get("id") not in ids:
+            continue
         if o.get("tool") == "query_statistics":
             missing = list(o.get("missing") or [])
             for result in o.get("results") or []:

@@ -21,6 +21,7 @@ import logging
 import os
 import tomllib
 from dataclasses import dataclass, field
+from datetime import date
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,18 @@ OPTION_Q = (
     "but you cannot tell which."
 )
 
+# 인구로 나누는 비율 · 지수에서 분자 · 분모 인구를 어떤 기준으로 셀지 (12/09)
+BASE_Q = (
+    "Today is {today}. The new message asks for a ratio or index computed from population counts "
+    "(for example the share of people aged 65+, an aging index, a dependency ratio, or a sex "
+    "ratio). Which way of counting the population does the user mean? Use only the user's own "
+    "words (and the conversation if the message is a reply to a question): words such as "
+    "'인구총조사', '총조사', '센서스' point to the census; '장래추계', '추계', '전망', or a year "
+    "after {year} point to the projection; '주민등록' points to the resident registration. "
+    "Years up to {year} are past or present, not future. "
+    "If the words give no hint, choose the usual meaning marked (usual)."
+)
+
 
 @dataclass
 class Pick:
@@ -63,6 +76,9 @@ class Pick:
     option: dict[str, Any] | None = None  # 고른 기준
     clarify: bool = False  # 사용자에게 되물을지
     trace: dict[str, Any] = field(default_factory=dict)
+    # 인구로 나누는 비율 · 지수(option.population_base)일 때 분자 · 분모 인구의 기준
+    # ('인구 수' 묶음의 기준 하나). 사용자 말에 단서가 없으면 그 묶음의 기본(주민등록인구) — 12/09
+    base: dict[str, Any] | None = None
 
     def ask(self) -> dict[str, Any] | None:
         """되물을 말과 선택지 — 선택지마다 어떻게 세는지 (답 쓰기가 문장을 다듬는다)"""
@@ -78,13 +94,24 @@ class Pick:
         if not (self.group and self.option) or self.clarify:
             return None
         o = self.option
-        return (
+        text = (
             "## 정한 기준 (사용자 말에서 고름 — 바꾸지 말 것)\n"
             f"{self.group['name']} → {o['label']}: {o['how']}\n"
             f"엔진에 넘기는 문장에 '{o['label']}'를 그대로 넣는다. 다른 기준(예: "
             + ", ".join(x["label"] for x in self.group["options"] if x is not o)
             + ")으로 바꾸거나 빼지 않는다."
         )
+        if b := self.base:
+            text += (
+                f"\n인구 기준 → {b['label']}: {b['how']}\n"
+                f"엔진에 넘기는 문장에 '{b['label']} 기준'을 넣는다. "
+                f"분자 · 분모의 인구를 이 기준으로 센다. {b['label']} 기준으로 공표된 값이 "
+                f"있으면 그 값을, 없으면 {b['label']}로 계산한다. "
+                "다른 조사(기준)의 공표 값으로 바꾸지 않는다."
+            )
+            if b.get("id") != "projection":
+                text += " 올해 뒤의 미래 연도 값은 이 기준에 없으니 그때만 장래추계로 본다."
+        return text
 
 
 @cache
@@ -126,16 +153,21 @@ async def choose(state_text: str) -> Pick:
     group = _group(g.choice)
     if group is None:
         return Pick(trace=trace)
+    population_based = any(o.get("population_base") for o in group["options"])
     try:
-        got2, _ = await jev.choose(
-            state_text,
-            {
-                "basis_option": {
-                    "instructions": OPTION_Q.format(name=group["name"]),
-                    "criteria": _criteria_options(group),
-                }
-            },
+        got2, base = await asyncio.gather(
+            jev.choose(
+                state_text,
+                {
+                    "basis_option": {
+                        "instructions": OPTION_Q.format(name=group["name"]),
+                        "criteria": _criteria_options(group),
+                    }
+                },
+            ),
+            _choose_base(state_text, trace) if population_based else _none(),
         )
+        got2 = got2[0]
     except jev.JevUnavailable as e:  # 묶음은 알지만 기준을 못 고름 → 되묻지 않고 안내만
         trace["option_skipped"] = str(e)[:200]
         return Pick(group=group, trace=trace)
@@ -147,7 +179,47 @@ async def choose(state_text: str) -> Pick:
     clarify = option is None or low
     if low:
         trace["low_confidence"] = True
-    return Pick(group=group, option=option, clarify=clarify, trace=trace)
+    if not (option and option.get("population_base")):
+        base = None
+    return Pick(group=group, option=option, clarify=clarify, trace=trace, base=base)
+
+
+async def _none() -> None:
+    return None
+
+
+async def _choose_base(state_text: str, trace: dict[str, Any]) -> dict[str, Any] | None:
+    """인구로 나누는 비율 · 지수의 인구 기준: '인구 수' 묶음의 기준 가운데 사용자 말이 가리키는 것.
+
+    단서가 없거나 모르겠으면(unclear · 낮은 확신 · Jev 못 씀) 그 묶음의 기본(주민등록인구)으로 둔다.
+    되묻지 않는다 — 비율을 물은 사용자에게 인구 기준까지 되물으면 되묻기만 늘기 때문이다.
+    시스템의 인구 기본과 같은 기준으로 세어, '서울 인구'와 '서울 고령인구 비율'이 같은 인구에서
+    나오게 하려는 것이다 (12/09 세진: 비율이 인구총조사 공표 지수로 가던 것).
+    """
+    group = _group("population")
+    if group is None:
+        return None
+    default = next((o for o in group["options"] if o.get("default")), None)
+    try:
+        got, _ = await jev.choose(
+            state_text,
+            {
+                "basis_base": {
+                    "instructions": BASE_Q.format(
+                        today=date.today().isoformat(), year=date.today().year
+                    ),
+                    "criteria": _criteria_options(group),
+                }
+            },
+        )
+    except jev.JevUnavailable as e:
+        trace["base_skipped"] = str(e)[:200]
+        return default
+    c = got["basis_base"]
+    trace |= {"base": c.choice, "base_confidence": c.confidence}
+    picked = next((o for o in group["options"] if o["id"] == c.choice), None)
+    low = c.confidence is not None and c.confidence < MIN_CONFIDENCE
+    return default if picked is None or low else picked
 
 
 # ── 셈 기준 안내 ───────────────────────────────────────────────────────
@@ -226,8 +298,34 @@ async def note(pick: Pick, engine_states: dict[str, Any]) -> tuple[str | None, d
             f"{_eun(pick.group['name'])} {_ro(pick.option['label'])} 보았습니다 — "
             f"{pick.option['how']}."
         )
+    base_survey = (pick.base or {}).get("survey") if chosen else None
+    if base_survey and seen:
+        b = pick.base
+        # 다른 인구 기준의 표도 섞였으면 (분자 · 분모를 다른 조사에서 읽음) 그대로 밝힌다
+        pop = _group("population") or {}
+        others = [
+            o["survey"]
+            for o in pop.get("options") or []
+            if o.get("survey") in seen and o["survey"] != base_survey
+        ]
+        if base_survey in seen and others:
+            got = ", ".join(surveys[s]["label"] if s in surveys else s for s in others)
+            lines.append(
+                f"인구를 {_ro(b['label'])} 세려 했지만 일부 값은 {got}에서 나왔습니다. "
+                "기준이 다른 인구가 섞인 값입니다."
+            )
+            mismatch = True
+        elif base_survey in seen:
+            lines.append(f"인구는 {_ro(b['label'])} 셌습니다 — {b['how']}.")
+        else:
+            got = ", ".join(surveys[s]["label"] if s in surveys else s for s in seen)
+            lines.append(
+                f"인구를 {_ro(b['label'])} 세려 했지만 값은 {got}에서 나왔습니다. "
+                f"위 값은 {b['label']} 기준이 아닙니다."
+            )
+            mismatch = True
     for s in seen:  # 고른 기준의 설명과 겹치는 조사 설명은 빼고
-        if s in surveys and s != want:
+        if s in surveys and s not in (want, base_survey):
             lines.append(f"{surveys[s]['label']}: {surveys[s]['how']}.")
     # 장래추계는 실제 집계 값이 아님을 밝히고, 과거 집계 값을 볼 방법을 안내한다.
     proj = [x for x in seen if "추계" in x]
@@ -250,6 +348,8 @@ async def note(pick: Pick, engine_states: dict[str, Any]) -> tuple[str | None, d
     elif any(s in surveys for s in seen):
         lines.append("같은 내용도 어느 통계로 세느냐에 따라 값이 다를 수 있습니다.")
     record = {"tables": used, "surveys": seen, "mismatch": mismatch}
+    if pick.base:
+        record["base"] = pick.base["id"]
     if not lines:
         return None, record
     return "※ 셈 기준\n" + "\n".join(f"- {x}" for x in lines), record
