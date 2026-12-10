@@ -293,14 +293,11 @@ async def _build_once(tbl_id, org_id, question, parsed, step, forced, slots, fet
         dynamic_schema.logger.exception("동적 지표 계획 만들기 실패: %s", tbl_id)
         return None, "오류"
     try:
-        org_id = org_id or (await load_queue.table_info(tbl_id))["org_id"]
-        if fetch_sem is None:
-            outcome = await table_cache.fetch_now(tbl_id, org_id, step)
-        else:
-            async with fetch_sem:
-                outcome = await table_cache.fetch_now(tbl_id, org_id, step)
+        async with fetch_sem or contextlib.nullcontext():
+            outcome = await table_cache.ensure_loaded(tbl_id, step, org_id=org_id)
+        if outcome == "unlisted":
+            return None, "표를 받지 못함"
         if outcome != "loaded":
-            await load_queue.enqueue(tbl_id, "question")
             queued = f"적재 안 됨 ({outcome}, 대기열에 넣음)"
             if outcome in PARTIAL_OUTCOMES and table_cache.PARTIAL_FETCH:
                 return await _build_partial(

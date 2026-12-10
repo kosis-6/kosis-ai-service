@@ -64,12 +64,10 @@ async def _compute_fetching(parsed, trace):
             break
         if any(f["tbl_id"] == error.tbl_id for f in fetched):
             break
-        try:
-            info = await load_queue.table_info(error.tbl_id)
-        except (load_queue.UnknownTable, SQLAlchemyError):
-            break
         step = {"tbl_id": error.tbl_id}
-        outcome = await table_cache.fetch_now(error.tbl_id, info["org_id"], step)
+        outcome = await table_cache.ensure_loaded(error.tbl_id, step, enqueue=False)
+        if outcome == "unlisted":
+            break
         fetched.append(step)
         if outcome != "loaded":
             break

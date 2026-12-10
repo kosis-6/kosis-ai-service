@@ -275,3 +275,26 @@ def test_unknown_table_still_raises(flow) -> None:
     with pytest.raises(StatsTableMissing):
         asyncio.run(qa.ask("서울 시험 지표"))
     assert flow["fetch_calls"] == []
+
+
+def test_table_not_fetched_is_remembered_for_a_while(flow) -> None:
+    """못 받은 표는 잠시 KOSIS를 다시 부르지 않고, 대기열에는 처음 한 번만 넣는다."""
+    flow["outcome"] = "too_big"
+    first, second = {}, {}
+    assert asyncio.run(table_cache.ensure_loaded(TBL, first)) == "too_big"
+    assert asyncio.run(table_cache.ensure_loaded(TBL, second)) == "too_big"
+    assert flow["fetch_calls"] == [TBL] and flow["queued"] == [(TBL, "question")]
+    assert "fetch_skipped" not in first and second["fetch_skipped"]
+
+
+def test_busy_table_is_tried_again(flow) -> None:
+    """작업기가 받는 중(busy)이던 표는 곧 적재되므로 기억하지 않는다."""
+    flow["outcome"] = "busy"
+    asyncio.run(table_cache.ensure_loaded(TBL))
+    asyncio.run(table_cache.ensure_loaded(TBL))
+    assert flow["fetch_calls"] == [TBL, TBL]
+
+
+def test_unlisted_table_is_neither_fetched_nor_queued(flow) -> None:
+    assert asyncio.run(table_cache.ensure_loaded("NOPE")) == "unlisted"
+    assert flow["fetch_calls"] == [] and flow["queued"] == []

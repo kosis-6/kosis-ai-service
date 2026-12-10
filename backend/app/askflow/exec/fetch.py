@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -8,6 +9,7 @@ from datetime import date
 from app.askflow.exec import catalog, units
 from app.askflow.exec.frame import Frame, Key
 from app.askflow.plan import period as P
+from app.askflow.plan.ops import ADDITIVE
 from app.core.stats_db import rows
 
 GRAIN_SE = {"year": ("A", "F"), "month": ("M",), "quarter": ("Q",)}
@@ -206,6 +208,8 @@ def _fetch_once(spec: CellSpec, today: date | None = None) -> Fetched:
     ax = {a.dim: a for a in catalog.axes(spec.table)}
     have = {se: list(ps) for se, ps in catalog.periods(spec.table, spec.item).items()}
     res = P.resolve(spec.period, have, today)
+    yearly = res.by_year and spec.kind in ADDITIVE
+    per_year = Counter(p // 100 for p in res.periods) if yearly else Counter()
     se = next((s for s in GRAIN_SE.get(res.grain, ("A",)) if have.get(s)), "A")
     names = {c.key: c for a in ax.values() for c in a.codes}
     each = _each(spec, ax)
@@ -229,6 +233,8 @@ def _fetch_once(spec: CellSpec, today: date | None = None) -> Fetched:
     factor, unit = units.to_base(catalog.units(spec.table).get(item_name, "") or spec.unit or "")
     acc: dict[Key, dict] = {}
     for r in got:
+        if yearly:
+            r = {**r, "period": r["period"] // 100}
         key = _key(r, each, label, ax)
         a = acc.setdefault(key, {"sum": 0.0, "n": 0, "x": 0, "dash": 0, "digits": 0})
         if r["flag"] == "X" or (r["value"] is None and r["flag"] != "-"):
@@ -247,18 +253,19 @@ def _fetch_once(spec: CellSpec, today: date | None = None) -> Fetched:
             expected *= len(keys)
     for k, a in sorted(acc.items()):
         seen = a["n"] + a["dash"] + a["x"]
+        need = expected * per_year[k.period] if yearly else expected
         if a["x"]:
             cells[k] = None
             missing.append(f"{_name(k)}: 비공개(X) 칸 {a['x']}개가 있어 값을 낼 수 없음")
         elif a["n"] == 0:
             cells[k] = None
             missing.append(f"{_name(k)}: 해당 없음(-)")
-        elif seen < expected:
+        elif seen < need:
             cells[k] = None
-            missing.append(f"{_name(k)}: 더할 칸 {expected}개 중 {seen}개만 있어 값을 낼 수 없음")
+            missing.append(f"{_name(k)}: 더할 칸 {need}개 중 {seen}개만 있어 값을 낼 수 없음")
         else:
             cells[k] = a["sum"]
-    for k in _expected_keys(spec, each, label, res.periods, ax):
+    for k in _expected_keys(spec, each, label, sorted(per_year) if yearly else res.periods, ax):
         if k not in acc:
             cells[k] = None
             missing.append(f"{_name(k)}: 표에 값이 없음")
@@ -266,6 +273,8 @@ def _fetch_once(spec: CellSpec, today: date | None = None) -> Fetched:
     roles = {
         label.get(k) or _label_of(names[k], ax): r for k, r in spec.roles.items() if k in names
     }
+    if yearly:
+        res = _summed_by_year(res)
     frame = Frame(
         cells,
         kind=spec.kind,
@@ -273,9 +282,36 @@ def _fetch_once(spec: CellSpec, today: date | None = None) -> Fetched:
         digits=digits,
         roles=roles,
         missing=missing,
-        source=[_source(spec, ax, names, res, se)],
+        source=[_source(spec, ax, names, res, f"{se} 달별 값의 해마다 합" if yearly else se)],
     )
     return Fetched(frame, res, se)
+
+
+def _summed_by_year(res: P.Resolved) -> P.Resolved:
+    """달별 시점을 해마다 더한 연간 시점으로 바꾼다.
+
+    연간 값이 없고 달별 값만 있는 표에서 연도를 물었을 때 쓴다(period.resolve 의 by_year). 열두 달이
+    다 있지 않은 해는 그 달들만의 합이라 changed 로 밝힌다.
+    """
+    months: dict[int, list[int]] = {}
+    for p in res.periods:
+        months.setdefault(p // 100, []).append(p % 100)
+    short = [
+        f"{y}년은 {len(ms)}개월({ms[0]}~{ms[-1]}월)"
+        for y, ms in sorted(months.items())
+        if len(ms) < 12
+    ]
+    changed = res.changed
+    if short:
+        text = "연간 값이 없는 표라 달별 값을 더함 — " + ", ".join(short) + "만 있어 그 달들의 합"
+        changed = f"{changed}; {text}" if changed else text
+    return P.Resolved(
+        "year",
+        sorted(months),
+        missing=res.missing,
+        note="연간 값이 없는 표라 달별 값을 해마다 더한 값",
+        changed=changed,
+    )
 
 
 def _labels(spec: CellSpec, ax: dict, names: dict, each: set[int]) -> dict[int, str]:

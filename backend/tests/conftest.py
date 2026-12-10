@@ -246,7 +246,18 @@ def no_question_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def no_kosis_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
-    """askflow 의 KOSIS 바로 받기는 끄고 시작한다 (DB · KOSIS 를 부르지 않게)."""
+    """askflow 칸 고르기의 KOSIS 바로 받기는 끄고 시작한다.
+
+    받기를 보는 테스트는 그 안에서 다시 켠다.
+    """
     from app.askflow.exec import ondemand
 
     monkeypatch.setattr(ondemand, "ENABLED", False)
+
+
+@pytest.fixture(autouse=True)
+def forget_gave_up_tables() -> None:
+    """앞 테스트에서 못 받은 표를 기억한 채로 시작하지 않는다."""
+    from app.services.statistics import table_cache
+
+    table_cache._gave_up.clear()

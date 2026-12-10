@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 import psycopg
+from psycopg import sql
 
 from pipeline import population_mart
 from pipeline.load_raw import load_table
@@ -246,11 +247,35 @@ def _load(path: Path, tbl_id: str, merge: bool = False) -> None:
     원본 기록(raw.stat_load)이 있으면 적재된 표로 보므로, 지역 매핑이나 인구 집계 표가 실패하면
     원본도 되돌려 다시 시도하게 한다. 안쪽 transaction()은 저장점이 된다.
     """
-    with psycopg.connect(conninfo(), autocommit=True) as pg, pg.transaction():
-        load_table(pg, path, merge=merge)
-        for name, step in AFTER_LOAD:
-            logger.info("%s: 적재 후 단계 %s", tbl_id, name)
-            step(pg, tbl_id)
+    with psycopg.connect(conninfo(), autocommit=True) as pg:
+        with pg.transaction():
+            load_table(pg, path, merge=merge)
+            for name, step in AFTER_LOAD:
+                logger.info("%s: 적재 후 단계 %s", tbl_id, name)
+                step(pg, tbl_id)
+        _analyze(pg, tbl_id)
+
+
+def _analyze(pg: psycopg.Connection, tbl_id: str) -> None:
+    """적재한 표가 든 파티션의 통계를 새로 만든다.
+
+    작은 표는 여러 표가 함께 든 파티션(raw.stat_value_small_*)에 들어가 자동 통계 갱신이 늦다.
+    통계가 낡은 채로 남으면 그 표를 읽는 질의가 중첩 반복으로 짜여 몇 분씩 걸릴 수 있다. 값은
+    이미 확정된 뒤라 통계를 못 만들어도 경고만 남긴다.
+    """
+    try:
+        row = pg.execute(
+            "SELECT n.nspname, c.relname FROM pg_class c"
+            " JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE c.oid = (SELECT v.tableoid FROM raw.stat_value v"
+            " WHERE v.tbl_key = (SELECT tbl_key FROM catalog.stat_table WHERE tbl_id = %s)"
+            " LIMIT 1)",
+            [tbl_id],
+        ).fetchone()
+        if row:
+            pg.execute(sql.SQL("ANALYZE {}").format(sql.Identifier(*row)))
+    except psycopg.Error as e:
+        logger.warning("%s: 적재 뒤 통계 갱신 실패: %s", tbl_id, type(e).__name__)
 
 
 def _with_pg(fn, *args):

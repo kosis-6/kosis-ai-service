@@ -142,3 +142,54 @@ def test_check_flags_chosen_cells_without_values(monkeypatch):
     errs = fetch.check(spec([11], [21]))
     assert any("값이 없음" in e and "나시" in e for e in errs)
     assert not fetch.check(spec([12], [21]))
+
+
+MONTHLY = tuple(199700 + m for m in range(1, 13)) + (199801, 199802, 199803)
+
+
+def _monthly_db(monkeypatch):
+    """연간 값 없이 달별 값만 있는 표: 1997년 열두 달은 10씩, 1998년은 1~3월만 5씩 (천 명)."""
+    monkeypatch.setattr(catalog, "periods", lambda t, item=None: {"M": MONTHLY})
+
+    def rows(sql, params):
+        _, _, se, periods, c1, c2 = params
+        assert se == "M"
+        return [
+            {"period": p, "value": 10 if p < 199800 else 5, "flag": None, "c1": a, "c2": b}
+            | {"c3": None, "c4": None, "c5": None}
+            for p in periods
+            for a in c1
+            for b in c2
+        ]
+
+    monkeypatch.setattr(fetch, "rows", rows)
+
+
+def test_year_on_monthly_only_table_sums_each_year(monkeypatch):
+    """'1997~1998년' 건수는 해마다 달별 값을 더한 연간 값이고, 열두 달이 아닌 해는 밝힌다."""
+    _monthly_db(monkeypatch)
+    period = {"kind": "range", "from": 1997, "to": 1998}
+    got = fetch.fetch(spec([11], [21], period=period), TODAY)
+    assert got.resolved.grain == "year" and got.resolved.periods == [1997, 1998]
+    assert got.frame.cells == {Key("가도", 1997): 120_000, Key("가도", 1998): 15_000}
+    assert "1998년은 3개월(1~3월)" in got.resolved.changed
+    assert "1997년은" not in got.resolved.changed
+    assert "해마다 합" in got.frame.source[0]
+
+
+def test_year_on_monthly_only_table_full_year_is_not_a_change(monkeypatch):
+    _monthly_db(monkeypatch)
+    got = fetch.fetch(spec([11], [21, 22], period={"kind": "year", "year": 1997}), TODAY)
+    assert got.frame.cells == {Key("가도", 1997): 240_000}
+    assert got.resolved.changed is None and not got.frame.missing
+
+
+def test_ratio_on_monthly_only_table_is_not_summed(monkeypatch):
+    """비율 · 지수는 더하지 않고 달별 값 그대로 둔다."""
+    _monthly_db(monkeypatch)
+    got = fetch.fetch(spec([11], [21], period={"kind": "year", "year": 1998}, kind="ratio"), TODAY)
+    assert got.resolved.grain == "month" and sorted(k.period for k in got.frame.cells) == [
+        199801,
+        199802,
+        199803,
+    ]

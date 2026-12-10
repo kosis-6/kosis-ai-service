@@ -437,10 +437,17 @@ def focus_lines(tbl_id: str, values: list[dict]) -> list[str]:
 
 
 async def ask_table(
-    question: str, tbl_id: str, values: list[dict], calc: str = ""
+    question: str,
+    tbl_id: str,
+    values: list[dict],
+    calc: str = "",
+    budget: ondemand.Budget | None = None,
 ) -> tuple[dict[str, dict], list[str]]:
-    """표 하나에 값 여러 개를 묻는다 → ({값 id: {spec, changed, why, table}}, 못 찾은 이유)."""
-    fetched = await ondemand.ensure_loaded(tbl_id)
+    """표 하나에 값 여러 개를 묻는다 → ({값 id: {spec, changed, why, table}}, 못 찾은 이유).
+
+    budget 을 주면 값이 적재되지 않은 표를 KOSIS에서 받아 적재한 뒤 묻는다 (고른 표에서만 준다).
+    """
+    fetched = await ondemand.ensure_loaded(tbl_id, budget)
     desc = await asyncio.to_thread(table_detail.detail, tbl_id)
     if not desc:
         return {}, [f"{tbl_id}: 표 정보 없음", *([fetched] if fetched else [])]
@@ -539,7 +546,10 @@ async def cells(state: AskState) -> dict[str, Any]:
         t = v.get("table") if v.get("table") in allowed else pick["tbl_id"]
         if not skip(t):
             groups.setdefault(t, []).append(v)
-    got = await asyncio.gather(*(ask_table(question, t, vs, calc) for t, vs in groups.items()))
+    budget = ondemand.Budget()
+    got = await asyncio.gather(
+        *(ask_table(question, t, vs, calc, budget) for t, vs in groups.items())
+    )
     seen: dict[str, dict[str, dict]] = {}
     pairs = ratio_pairs(plan)
     by_id = {v["id"]: v for v in values}
@@ -599,7 +609,9 @@ async def cells(state: AskState) -> dict[str, Any]:
                 g, notes = {}, ["추계 표라 건너뜀 (실제 값 질문)"]
             else:
                 g, notes = (
-                    await ask_table(question, t, ask, calc) if t else ({}, ["표 고르기 none"])
+                    await ask_table(question, t, ask, calc, budget)
+                    if t
+                    else ({}, ["표 고르기 none"])
                 )
             return v, query, t, g, notes
 

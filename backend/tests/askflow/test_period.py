@@ -146,16 +146,24 @@ MONTHLY_ONLY = {"M": [199612, 199701, 199702, 199711, 199712, 199801]}
 
 
 def test_year_on_monthly_only_table_gives_that_years_months():
-    """12/09 ㄷ: 연간 값이 없는 표(법무부 월별 입국자)의 '1997년'은 그 해의 달 (값 0개였음)."""
+    """연간 값이 없는 표(월별 입국자 등)의 '1997년'은 그 해의 달이고, 해마다 더하라고 표시한다."""
     r = resolve({"kind": "year", "year": 1997}, MONTHLY_ONLY, TODAY)
     assert r.grain == "month" and r.periods == [199701, 199702, 199711, 199712]
-    assert r.changed is None and "달별" in (r.note or "")
+    assert r.by_year and r.changed is None and r.missing == []
     r = resolve({"kind": "range", "from": 1996, "to": 1997}, MONTHLY_ONLY, TODAY)
-    assert r.periods == [199612, 199701, 199702, 199711, 199712]
+    assert r.periods == [199612, 199701, 199702, 199711, 199712] and r.by_year
     r = resolve({"kind": "year", "year": 1990}, MONTHLY_ONLY, TODAY)
     assert r.periods == [] and r.missing == [1990]
 
 
+def test_range_on_monthly_only_table_reports_years_before_the_table():
+    """범위 앞부분에 달이 하나도 없는 해는 빠진 시점으로 알린다."""
+    r = resolve({"kind": "range", "from": 1994, "to": 1997}, MONTHLY_ONLY, TODAY)
+    assert r.periods[0] == 199612 and r.missing == [1994, 1995]
+    assert "1994~1995" in (r.note or "")
+
+
 def test_year_with_annual_values_unchanged():
     both = {"A": [1997], **MONTHLY_ONLY}
-    assert resolve({"kind": "year", "year": 1997}, both, TODAY).periods == [1997]
+    got = resolve({"kind": "year", "year": 1997}, both, TODAY)
+    assert got.periods == [1997] and not got.by_year
