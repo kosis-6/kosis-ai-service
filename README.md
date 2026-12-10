@@ -46,7 +46,7 @@
 | **근거 표시** | **이렇게 구했어요** 카드에 출처 통계표, 읽은 칸과 값, 계산 단계, KOSIS 원본 표 링크를 보여 줍니다. |
 | **답변 불가 안내** | 원인이나 의견처럼 통계값으로 답할 수 없는 질문은 이유를 밝힙니다. |
 | **보고서** | 대화의 답을 골라 보고서로 만들고 PDF로 저장합니다. |
-| **데이터 갱신** | 매일 0시 KOSIS 갱신을 확인하고, 적재되지 않은 표는 질문할 때 받아 옵니다. |
+| **데이터 갱신** | 매일 0시 KOSIS 갱신을 확인하고, 적재되지 않은 표는 질문할 때 KOSIS에서 받아 옵니다. 너무 크거나 받지 못한 표는 적재 대기열에 넣어 worker가 받습니다. |
 
 ## 사용 방법
 
@@ -82,6 +82,8 @@
 | 숫자 대신 통계표가 표시됨 | **KOSIS에서 보기**를 눌러 원본 표에서 제공하는 항목과 기간을 확인하세요. |
 | 수치가 비공개이거나 자료가 없다고 안내함 | 답변에 표시된 조건과 사유를 확인하세요. 공개된 다른 기간이나 지역 범위가 필요한 경우 그 조건을 넣어 질문할 수 있습니다. |
 | 잠시 후 다시 질문하라는 안내가 나옴 | 잠시 기다린 뒤 같은 질문을 다시 보내세요. |
+| 처음 묻는 통계라 답이 늦거나 값을 찾지 못함 | 적재되지 않은 표를 KOSIS에서 받는 중입니다. 큰 표는 적재 대기열에서 받으므로 몇 분 뒤 같은 질문을 다시 보내세요. |
+| 연도 값이 달별 값을 더한 값이라고 나옴 | 연간 값 없이 월별 값만 있는 표라 그 해의 달 값을 더했습니다(건수·금액만). 열두 달이 다 있지 않은 해는 답에 밝힙니다. |
 
 통계 수치는 AI가 읽은 질문 조건을 바탕으로 서버가 원본 자료에서 조회하거나 계산합니다. 표마다 조사 대상과 기준 시점이 다를 수 있습니다.
 
@@ -100,7 +102,8 @@ flowchart LR
     caddy --> api["FastAPI<br/>API · React 화면"]
     api --> db[("PostgreSQL<br/>pgvector")]
     worker["적재 worker"] --> db
-    worker -->|"표 수집 · 0시 갱신 확인"| kosis["KOSIS OpenAPI"]
+    worker -->|"대기열 표 받기 · 0시 갱신 확인"| kosis["KOSIS OpenAPI"]
+    api -->|"질문 중 없는 표 받기"| kosis
     api -->|"판단 LLM · 질문 임베딩"| gpu["GPU 서버<br/>Qwen · BGE-M3"]
     api -->|"계산 계획 · 답 쓰기"| claude["Claude"]
     api -->|"갈래 고르기"| jev["JEV"]
@@ -143,7 +146,7 @@ flowchart TD
     plan --> check["check<br/>계획 검사 · 코드"]
     check -->|"걸림: 이유와 함께 다시"| plan
     check -->|"실패"| fin
-    check -->|"통과"| cells["cells<br/>값마다 표 · 칸 고르기 · LLM"]
+    check -->|"통과"| cells["cells<br/>값마다 표 · 칸 고르기 · LLM<br/>적재 안 된 표는 KOSIS에서 받기"]
     cells --> compute["compute<br/>DB에서 값 읽기 · 연산 · 코드"]
     compute --> fin
 ```
@@ -157,8 +160,11 @@ flowchart LR
     runall --> raw[("통계값<br/>raw")]
     catfile["표 목록 · 메타데이터 파일"] --> build["검색 자료 · pipeline.build_search<br/>표 정보 → 표 묶음 → 표 벡터(BGE-M3)"]
     build --> catalog[("표 정보 · 표 묶음 · 표 벡터<br/>catalog")]
-    kosis --> worker["적재 worker<br/>질문 때 없는 표 받기 · 0시 갱신 확인"]
+    kosis --> worker["적재 worker<br/>대기열 표 받기 · 0시 갱신 확인"]
     worker --> raw
+    kosis --> inline["질문 중 바로 받기 · api<br/>적재 안 된 표"]
+    inline --> raw
+    inline -.->|"크거나 받지 못함"| worker
 ```
 
 ## 시작하기
@@ -244,7 +250,7 @@ http://localhost:5173/chat/ 에서 열리고, 고치면 바로 반영됩니다. 
 | 이름 | 필요할 때 | 설명 |
 | --- | --- | --- |
 | `POSTGRES_PASSWORD` | 항상 | DB 비밀번호 |
-| `KOSIS_API_KEY` | 데이터 수집, 적재 worker | KOSIS OpenAPI 키 |
+| `KOSIS_API_KEY` | 데이터 수집, 적재 worker, 질문 중 표 받기(api) | KOSIS OpenAPI 키 |
 | `HCX_API_KEY` | LLM, 질문 임베딩 | CLOVA Studio 키. HyperCLOVA X는 Qwen 서버가 없거나 응답하지 않을 때 씁니다. |
 | `GEMMA_BASE_URL` · `GEMMA_API_KEY` · `GEMMA_MODEL` | 기본 LLM | OpenAI 호환 Qwen 서버의 주소, 키, 모델(기본 `qwen4-35b-a3b`). 이름은 이전 Gemma 서버 때 그대로입니다. |
 | `ANTHROPIC_API_KEY` | 통합 흐름 | 계산 계획과 답 쓰기에 Claude를 씁니다. 없으면 Qwen이 합니다. |

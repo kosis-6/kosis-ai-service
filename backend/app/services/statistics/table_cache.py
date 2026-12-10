@@ -65,6 +65,57 @@ async def fetch_now(tbl_id: str, org_id: str, trace: dict | None = None) -> Outc
     return outcome
 
 
+GAVE_UP_SECONDS = 600.0
+_gave_up = MemoryCache("table_fetch_gave_up", maxsize=512, ttl=GAVE_UP_SECONDS)
+
+
+async def ensure_loaded(
+    tbl_id: str, trace: dict | None = None, *, org_id: str | None = None, enqueue: bool = True
+) -> Outcome | Literal["unlisted"]:
+    """표 값이 DB에 없으면 KOSIS에서 받아 적재하고, 못 받으면 적재 대기열에 넣는다.
+
+    질문 중에 표를 받는 곳(예전 /ask 계산 · 동적 지표 · askflow 칸 고르기)이 함께 쓴다. 이미 적재된
+    표면 KOSIS를 부르지 않는다. 너무 크거나 실패해 못 받은 표는 GAVE_UP_SECONDS 동안 다시 받지
+    않고 같은 결과를 돌려준다. 그동안은 대기열 작업기가 받는다. 다른 곳에서 받는 중(busy)이면
+    기억하지 않는다.
+
+    Args:
+        tbl_id: 받을 표 id.
+        trace: 받기 기록(fetch · fetch_ms · fetch_error)을 남길 dict.
+        org_id: 기관 id. 없으면 표 목록(catalog.table_meta)에서 찾는다.
+        enqueue: False면 못 받아도 대기열에 넣지 않는다. 부른 쪽이 직접 넣을 때 쓴다.
+
+    Returns:
+        fetch_now의 결과. 표 목록에 없거나 목록을 읽지 못하면 "unlisted".
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.services.statistics import load_queue
+
+    trace = trace if trace is not None else {}
+    remembered = _gave_up.get(tbl_id)
+    if remembered is not MISSING:
+        trace["fetch"] = remembered
+        trace["fetch_skipped"] = "최근에 받지 못한 표"
+        return remembered
+    if org_id is None:
+        try:
+            org_id = (await load_queue.table_info(tbl_id))["org_id"]
+        except (load_queue.UnknownTable, SQLAlchemyError):
+            return "unlisted"
+    outcome = await fetch_now(tbl_id, org_id, trace)
+    if outcome == "loaded":
+        return outcome
+    if outcome != "busy":
+        _gave_up.set(tbl_id, outcome)
+    if enqueue:
+        try:
+            await load_queue.enqueue(tbl_id, "question")
+        except (load_queue.UnknownTable, SQLAlchemyError) as e:
+            logger.warning("%s: 적재 대기열에 넣지 못함: %s", tbl_id, type(e).__name__)
+    return outcome
+
+
 @contextlib.asynccontextmanager
 async def _db_lock(tbl_id: str):
     from sqlalchemy import text

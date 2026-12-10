@@ -3,8 +3,9 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 
-from app.askflow import table_detail
+from app.askflow import table_detail, tables
 from app.core.stats_db import rows
+from app.services.statistics import lookup
 
 REGION_AXIS = re.compile(r"행정구역|시도|시군구|읍면동|지역|전출지|전입지")
 
@@ -154,14 +155,45 @@ def cells_with_values(tbl_id: str, item: int, dim: int) -> frozenset[int]:
 
     최근 시점은 주기(연간 · 월 · 분기 …)마다 따로 본다. 표 전체의 최근 시점 하나로 보면, 행정구역
     통합 등으로 월 자료가 먼저 끝난 지역의 칸이 연간 값이 있는데도 '값 없는 칸'이 된다.
+
+    주기별 최근 시점은 먼저 따로(materialized) 구한다. 'in (부분 질의)' 꼴은 파티션 통계가 낡으면
+    중첩 반복으로 짜여 10만 줄 표에서 몇 분씩 걸린다.
     """
     key = tbl_key(tbl_id)
     if key is None or not 1 <= dim <= 5:
         return frozenset()
     got = rows(
-        f"select distinct c{dim} as k from raw.stat_value where tbl_key = ? and item_key = ? "
-        "and (prd_se, period) in (select prd_se, max(period) from raw.stat_value"
-        " where tbl_key = ? and item_key = ? group by prd_se)",
+        "with last as materialized (select prd_se, max(period) as p from raw.stat_value"
+        " where tbl_key = ? and item_key = ? group by prd_se)"
+        f" select distinct v.c{dim} as k from raw.stat_value v"
+        " join last on v.prd_se = last.prd_se and v.period = last.p"
+        " where v.tbl_key = ? and v.item_key = ?",
         (key, item, key, item),
     )
     return frozenset(r["k"] for r in got if r["k"] is not None)
+
+
+def clear_caches() -> None:
+    """askflow 의 표 정보 캐시를 모두 비운다.
+
+    예전 계산의 표 캐시와 같은 때 비운다(lookup.on_table_change). 이 프로세스에서 바로 받은 표,
+    작업기 · 매일 갱신이 적재한 표 모두 다음 질문부터 새 값으로 읽는다. 값이 없던 표를
+    '칸 없음 · 시점 없음'으로 기억한 캐시도 여기서 비워진다.
+    """
+    for fn in (
+        tbl_key,
+        axes,
+        periods,
+        region_names,
+        units,
+        cells_with_values,
+        table_detail.detail,
+        table_detail.compact,
+        tables.describe,
+        tables.brief,
+        tables.meta,
+    ):
+        fn.cache_clear()
+
+
+lookup.on_table_change(clear_caches)

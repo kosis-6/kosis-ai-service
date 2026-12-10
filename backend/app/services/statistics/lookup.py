@@ -126,9 +126,31 @@ def _forget_search_tables():
     search.mark_periods_stale()
 
 
+_also_clear: list = []
+
+
+def on_table_change(clear):
+    """표가 새로 적재돼 표 캐시를 비울 때 함께 부를 함수를 등록한다.
+
+    다른 엔진(askflow)이 가진 표 캐시도 같은 때 비우게 한다. 이 프로세스에서 받은 표는
+    clear_table_caches 가, 작업기 등 다른 프로세스가 적재한 표는 refresh_if_reloaded 가 부른다.
+
+    Args:
+        clear: 인자 없이 부를 캐시 비우기 함수.
+
+    Returns:
+        받은 함수 그대로.
+    """
+    if clear not in _also_clear:
+        _also_clear.append(clear)
+    return clear
+
+
 def clear_table_caches():
     for cached in lookup.TABLE_CACHES:
         cached.cache_clear()
+    for clear in _also_clear:
+        clear()
     _forget_search_tables()
 
 
@@ -147,9 +169,7 @@ def refresh_if_reloaded(now=None):
         changed = _reload["version"] is not None and version != _reload["version"]
         _reload["version"] = version
     if changed:
-        for cached in lookup.TABLE_CACHES:
-            cached.cache_clear()
-        _forget_search_tables()
+        clear_table_caches()
     return changed
 
 

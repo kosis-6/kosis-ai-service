@@ -75,6 +75,7 @@ class Resolved:
     missing: list[int] = field(default_factory=list)  # 요청했지만 표에 없는 시점
     note: str | None = None
     changed: str | None = None  # 없는 시점을 가까운 시점으로 바꿨으면 그 설명 (대안 답변)
+    by_year: bool = False
 
 
 def spec_errors(spec: Any) -> list[str]:
@@ -181,6 +182,8 @@ def _resolve(
         return _one("year", today.year - 1, years, "작년")
     if kind == "years_ago":
         return _one("year", today.year - spec["n"], years, f"{spec['n']}년 전")
+    if kind in ("year", "range") and not years and months:
+        return _months_of_years(spec, kind, months)
     if kind == "year":
         return _one("year", spec["year"], years, f"{spec['year']}년")
     if kind in ("month", "month_of"):
@@ -213,6 +216,25 @@ def _resolve(
     if kind == "since":
         return _pick("year", list(range(spec["year"], anchor + 1)), years)
     return Resolved("year", years)  # all
+
+
+def _months_of_years(spec: dict[str, Any], kind: str, months: list[int]) -> Resolved:
+    """연간 값이 없고 달별 값만 있는 표에서 연도 · 연도 범위를 그 해들의 달로 푼다.
+
+    예: 법무부 1993~2009 월별 입국자 표의 '1997년'은 1997년 1~12월. by_year 를 켜 두면 값을 읽는
+    쪽(exec/fetch)이 건수 · 금액을 해마다 더해 연간 값으로 낸다. 범위에서 달이 하나도 없는 해는
+    missing 으로 알린다.
+    """
+    lo, hi = (spec["year"], spec["year"]) if kind == "year" else (spec["from"], spec["to"])
+    got = [m for m in months if lo <= m // 100 <= hi]
+    have = {m // 100 for m in got}
+    missing = [y for y in range(lo, hi + 1) if y not in have]
+    if not got:
+        return Resolved("month", [], missing=missing, note="자료 없음")
+    note = "연간 값이 없는 표라 그 해의 달별 값"
+    if missing:
+        note += f"; 없는 시점 {missing[0]}~{missing[-1]} 중 {len(missing)}개"
+    return Resolved("month", got, missing=missing, note=note, by_year=True)
 
 
 def _quarter(y: int, q: int, quarters: list[int], months: list[int]) -> Resolved:
