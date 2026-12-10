@@ -98,7 +98,11 @@ def test_result_over_limit_says_cut_not_missing(monkeypatch):
 
 def test_cut_keeps_first_and_recent_periods_for_every_region():
     """시점마다 칸이 여럿(지역 × 연도)이어도 시점 단위로 남긴다: 처음 해 + 최근 해부터"""
-    cells = [{"region": r, "period": y, "value": 1.0} for y in range(1970, 2073) for r in ("서울", "부산")]
+    cells = [
+        {"region": r, "period": y, "value": 1.0}
+        for y in range(1970, 2073)
+        for r in ("서울", "부산")
+    ]
     kept, rest = engine.split_cells(cells)
     years = sorted({c["period"] for c in kept})
     assert len(kept) == 120 and len(rest) == len(cells) - 120
@@ -108,7 +112,11 @@ def test_cut_keeps_first_and_recent_periods_for_every_region():
 
 
 def test_cut_one_period_too_big_keeps_front():
-    cells = [{"region": "r", "period": y, "label": str(i), "value": 1.0} for y in (2024, 2025) for i in range(130)]
+    cells = [
+        {"region": "r", "period": y, "label": str(i), "value": 1.0}
+        for y in (2024, 2025)
+        for i in range(130)
+    ]
     kept, rest = engine.split_cells(cells)
     # 처음 시점(130칸)만으로 한도를 넘으면 처음 시점은 빼고 최근 시점부터 채움 — 최근 시점도 넘치면 앞부터
     assert len(kept) == 120 and kept == cells[:120]
@@ -116,8 +124,10 @@ def test_cut_one_period_too_big_keeps_front():
 
 def test_one_period_result_passes_up_to_120(monkeypatch):
     """시점 하나짜리 결과는 120칸까지 (12/08: 1세 단위 나이 61칸이 40칸에서 잘림)"""
-    ages = [{"region": "대구광역시", "period": 2025, "label": f"{a}세", "value": 1.0, "text": "1건"}
-            for a in range(15, 145)]
+    ages = [
+        {"region": "대구광역시", "period": 2025, "label": f"{a}세", "value": 1.0, "text": "1건"}
+        for a in range(15, 145)
+    ]
     state = {
         "route": {"route": "numeric", "question_full": "q"},
         "pick": {"tbl_id": "T"},

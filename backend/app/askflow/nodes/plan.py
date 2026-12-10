@@ -343,9 +343,11 @@ def offer_projection(state: AskState, has_value: bool) -> dict[str, Any]:
 
 
 def mixed_table_errors(plan: dict) -> list[str]:
-    """같은 지표(measure · unit_kind 같음)를 지역 · 시점 · 나눔만 달리 읽는 값들이 서로 다른 표를 쓰는지
+    """같은 지표(measure · unit_kind 같음)를 지역 · 시점 · 나눔만 달리 읽는 값들이 서로 다른 표를
+    쓰는지
     (12/09 GCP: '서울 · 대구 고령인구 비율 비교'에서 서울은 주민등록 표, 대구는 읍면동 인구 표).
-    고치기는 계획 LLM 이 한다 — 한 표에 모두 있으면 맞추고, 없으면 그대로 두고 assumptions 에 밝힌다"""
+    고치기는 계획 LLM 이 한다 — 한 표에 모두 있으면 맞추고, 없으면 그대로 두고 assumptions 에
+    밝힌다"""
     if not isinstance(plan, dict) or plan.get("status") != "ready":
         return []
     groups: dict[tuple, list[dict]] = {}
@@ -362,8 +364,9 @@ def mixed_table_errors(plan: dict) -> list[str]:
         where = ", ".join(f"{v.get('id')}→{v['table']}" for v in vs)
         errors.append(
             f"같은 지표 '{measure}'를 지역 · 시점만 달리 읽는 값들이 서로 다른 표를 씀 ({where}). "
-            "고른 표 · 다음 후보 표 중 한 표에 그 지역 · 시점이 모두 있으면 그 표 하나로 values[].table 을"
-            " 맞춘다. 한 표에 모두 없으면 표를 그대로 두고, 어느 값이 어느 표인지와 두 표의 기준 차이를"
+            "고른 표 · 다음 후보 표 중 한 표에 그 지역 · 시점이 모두 있으면"
+            " 그 표 하나로 values[].table 을 맞춘다. 한 표에 모두 없으면 표를 그대로 두고,"
+            " 어느 값이 어느 표인지와 두 표의 기준 차이를"
             " assumptions 에 적는다"
         )
     return errors

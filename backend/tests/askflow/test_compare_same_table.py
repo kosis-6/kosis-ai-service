@@ -7,8 +7,13 @@ from app.askflow.nodes.plan import mixed_table_errors
 
 
 def _v(vid, measure, region, table, unit_kind="count"):
-    return {"id": vid, "measure": measure, "unit_kind": unit_kind,
-            "region": {"names": [region]}, "table": table}
+    return {
+        "id": vid,
+        "measure": measure,
+        "unit_kind": unit_kind,
+        "region": {"names": [region]},
+        "table": table,
+    }
 
 
 PLAN = {
@@ -35,7 +40,9 @@ def test_groups_join_ratio_partners():
 
 
 def test_different_measures_not_grouped():
-    plan = {"values": [_v("b", "출생아 수", "서울특별시", "A"), _v("d", "사망자 수", "서울특별시", "B")]}
+    plan = {
+        "values": [_v("b", "출생아 수", "서울특별시", "A"), _v("d", "사망자 수", "서울특별시", "B")]
+    }
     assert cells.compare_groups(plan) == []
 
 
@@ -73,7 +80,10 @@ def test_plan_check_asks_once_for_mixed_tables():
 
 def test_earlier_refs_listed_for_agent():
     state = {
-        "refs": {"S2#1": {"where": "서울 2021", "text": "16.5%"}, "S5#1": {"where": "대구 2021", "text": "17.3%"}},
+        "refs": {
+            "S2#1": {"where": "서울 2021", "text": "16.5%"},
+            "S5#1": {"where": "대구 2021", "text": "17.3%"},
+        },
         "results": {"S2": {}},
     }
     lines = integrated._earlier_refs(state, "S2")
@@ -86,8 +96,14 @@ def test_group_age_check():
     bad = integrated.group_age_check("강원특별자치도 아이(유소년 인구, 0~14세) 비율", said)
     assert len(bad) == 2  # 0~14세 · 유소년
     assert integrated.group_age_check("강원특별자치도 아이 비율", said) == []
-    assert integrated.group_age_check("강원특별자치도 어린이(0~12세) 인구 비율", said) == []  # 정의와 같으면 통과
-    assert integrated.group_age_check("서울 0~14세 인구", "서울 0~14세 인구 알려줘") == []  # 사용자가 나이를 말함
+    assert (
+        integrated.group_age_check("강원특별자치도 어린이(0~12세) 인구 비율", said) == []
+    )  # 정의와 같으면 통과
+    assert (
+        integrated.group_age_check("서울 0~14세 인구", "서울 0~14세 인구 알려줘") == []
+    )  # 사용자가 나이를 말함
     assert integrated.group_age_check("서울 10~19세 인구", "서울 10대 인구") == []
     assert integrated.group_age_check("서울 노인(65세 이상) 비율", "서울 노인 비율") == []
-    assert integrated.group_age_check("서울 청년(15~29세) 고용률", "서울 청년 고용률")  # 청년은 19~34세
+    assert integrated.group_age_check(
+        "서울 청년(15~29세) 고용률", "서울 청년 고용률"
+    )  # 청년은 19~34세

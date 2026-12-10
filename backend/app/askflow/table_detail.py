@@ -34,8 +34,10 @@ SEX_TEXT = {
 @lru_cache(maxsize=1024)
 def detail(tbl_id: str, focus: tuple[str, ...] | None = None) -> str | None:
     """focus: 12/09 — 칸 고르기가 줄 때만. 칸이 많은 지역 축은 시도 · 시군구까지만 보이고, 그 아래는
-    focus 에 든 지역 아래만 펼친다 (DT_1B04005 설명 3만 7천 자 · 입력 약 2만 9천 토큰으로 Qwen 32k 에서
-    답 쓸 자리가 3천 토큰 남짓이라 출력 한도에서 잘리던 것). None 이면 지금처럼 맨 아래 단계만 숨김"""
+    focus 에 든 지역 아래만 펼친다 (DT_1B04005 설명 3만 7천 자 · 입력 약 2만 9천 토큰으로 Qwen 32k
+    에서
+    답 쓸 자리가 3천 토큰 남짓이라 출력 한도에서 잘리던 것). None 이면 지금처럼 맨 아래 단계만
+    숨김"""
     key = rows("select tbl_key from catalog.stat_table where tbl_id = ?", (tbl_id,))
     meta = rows(
         "select table_name, organization, survey_name, region_levels, sex_coverage, items,"
@@ -168,9 +170,7 @@ def _axis(
     if focus is not None and len(codes) > MAX_AXIS and deepest > 2:
         # 시도 · 시군구까지 + focus 지역(시군구 이하 단계에서 이름이 같은 칸) 아래만
         opened = [
-            c["path"] or c["name"]
-            for c in codes
-            if c["name"] in focus and (c["level"] or 1) >= 2
+            c["path"] or c["name"] for c in codes if c["name"] in focus and (c["level"] or 1) >= 2
         ]
         keep = [
             c

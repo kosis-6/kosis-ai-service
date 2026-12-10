@@ -24,12 +24,18 @@ def _same_period_only(many: Frame, lone: Frame, lone_first: bool) -> tuple[list[
     out: list[Pair] = []
     missing: list[str] = []
     for k, v in sorted(many.cells.items()):
-        match = [lk for lk in lone.cells if _year(k.period) == lone_year and (
-            not lk.region or not k.region or lk.region == k.region)]
+        match = [
+            lk
+            for lk in lone.cells
+            if _year(k.period) == lone_year
+            and (not lk.region or not k.region or lk.region == k.region)
+        ]
         lv = lone.cells[match[0]] if len(match) == 1 else None
         out.append((k, lv, v) if lone_first else (k, v, lv))
         if lv is None:
-            missing.append(f"{_name(k)}: 짝이 되는 값은 {lone.short_period} 한 시점뿐이라 계산하지 않음")
+            missing.append(
+                f"{_name(k)}: 짝이 되는 값은 {lone.short_period} 한 시점뿐이라 계산하지 않음"
+            )
     return out, missing
 
 

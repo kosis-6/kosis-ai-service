@@ -287,9 +287,13 @@ async def chat_json(
             text, model = await _call_primary(messages, schema, effort, max_tokens)
         except LLMTruncated:
             text, model = await _call_primary(
-                # 12/10: 잘린 출력은 답이 비고 한도를 생각(추론)에 다 쓴 것이었다 (표 설명이 큰 칸 고르기).
+                # 12/10: 잘린 출력은 답이 비고 한도를 생각(추론)에 다 쓴 것이었다 (표 설명이 큰 칸
+                # 고르기).
                 # 한도를 올려도 생각만 길어지므로 다시 부를 때는 생각을 끈다
-                messages, schema, "off", min(max_tokens * 2, MAX_TOKENS_CAP)
+                messages,
+                schema,
+                "off",
+                min(max_tokens * 2, MAX_TOKENS_CAP),
             )
         try:
             return LLMResult(parse_json(text), model)

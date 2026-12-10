@@ -32,8 +32,10 @@ def _engine_chart(stored: dict[str, Any]) -> dict[str, Any] | None:
     for s in sorted(shown, key=lambda x: x["from"] in raw):
         # 12/09: 같은 조회에서 따로 나온 형제 결과(연령대마다 · 지역마다)를 먼저 한 그래프로
         family = _family(shown, raw, s)
-        if s["from"] not in raw and all(len(_cells(x)) == 1 for x in family) and any(
-            len(_cells(x)) > 1 for x in shown if x["from"] in raw
+        if (
+            s["from"] not in raw
+            and all(len(_cells(x)) == 1 for x in family)
+            and any(len(_cells(x)) > 1 for x in shown if x["from"] in raw)
         ):
             # 계산 결과가 값 하나씩(지역마다 추이 요약 등)이고 표 값이 여러 칸이면 표 값을 그린다
             # (12/06 규칙: 값 하나뿐인 계산 결과는 그리지 않고 표 값으로 넘어간다)
@@ -47,7 +49,9 @@ def _engine_chart(stored: dict[str, Any]) -> dict[str, Any] | None:
             if chart:
                 chart = _with_siblings(shown, raw, s, chart)
                 if len(family) > 1 and not chart.get("series"):
-                    note = f"함께 나온 결과 {len(family)}개 중 하나만 그렸습니다 (나뉜 기준이 셋 이상)"
+                    note = (
+                        f"함께 나온 결과 {len(family)}개 중 하나만 그렸습니다 (나뉜 기준이 셋 이상)"
+                    )
                     chart = {**chart, "note": note}
                 return chart
     return None
@@ -167,9 +171,7 @@ def _short_names(labels: list[str], unique: bool = True) -> list[str]:
     while all(len(w) > head for w in words) and len({w[head] for w in words}) == 1:
         head += 1
     tail = 0
-    while (
-        all(len(w) > head + tail for w in words) and len({w[-1 - tail] for w in words}) == 1
-    ):
+    while all(len(w) > head + tail for w in words) and len({w[-1 - tail] for w in words}) == 1:
         tail += 1
     short = [" ".join(w[head : len(w) - tail]) for w in words]
     if all(short) and (not unique or len(set(short)) == len(short)):
@@ -342,7 +344,11 @@ def _family_chart(family: list[dict[str, Any]], ranked: bool = False) -> dict[st
             "type": "pyramid",
             "category": "연령대",
             "rows": [
-                {"label": r["label"], "value": r["value"], "values": [r["values"][i] for i in sexes]}
+                {
+                    "label": r["label"],
+                    "value": r["value"],
+                    "values": [r["values"][i] for i in sexes],
+                }
                 for r in rows
             ],
             "series": ["남자", "여자"],
@@ -385,7 +391,8 @@ def _year_point(stored: dict[str, Any]) -> dict[str, Any] | None:
 
 def _region_union(stores: list[tuple[str, dict[str, Any]]]) -> dict[str, Any] | None:
     """여러 턴 결과가 모두 '같은 시점 · 같은 단위 · 같은 종류의 지역 값'이면 한 지역 막대로 합친다.
-    결과마다 먼저 그릴 값(계산 결과 먼저, 검정 · 글 결과 빼고) 하나씩. 시점 · 단위 · 칸 이름이 다르거나
+    결과마다 먼저 그릴 값(계산 결과 먼저, 검정 · 글 결과 빼고) 하나씩. 시점 · 단위 · 칸 이름이
+    다르거나
     지역이 없거나 한 곳뿐이면 None (합치지 않고 지금처럼 따로 · 이유를 남긴다)"""
     picked = []
     for _, stored in stores:
@@ -397,10 +404,15 @@ def _region_union(stores: list[tuple[str, dict[str, Any]]]) -> dict[str, Any] | 
         )
         if x is None:
             return None
-        # 한 결과 안에서 지역마다 따로 나온 형제 값(부산 · 대구)도 모두 (12/10: 첫 값만 가져와 대구가 빠짐)
+        # 한 결과 안에서 지역마다 따로 나온 형제 값(부산 · 대구)도 모두 (12/10: 첫 값만 가져와
+        # 대구가
+        # 빠짐)
         for y in _family(shown, raw, x):
             picked.append((stored, y))
-    if len({x.get("unit") or "" for _, x in picked}) > 1 or len({x.get("kind") for _, x in picked}) > 1:
+    if (
+        len({x.get("unit") or "" for _, x in picked}) > 1
+        or len({x.get("kind") for _, x in picked}) > 1
+    ):
         return None
     cells = [c for _, x in picked for c in _cells(x)]
     if len({c.get("period") for c in cells}) != 1 or len({c.get("label") for c in cells}) > 1:
@@ -414,7 +426,12 @@ def _region_union(stores: list[tuple[str, dict[str, Any]]]) -> dict[str, Any] | 
     if len(by_region) < 2:
         return None
     labels = [str(x.get("label") or s.get("label") or "") for s, x in picked]
-    merged = {**picked[0][1], "from": "union", "label": _common_title(labels), "cells": list(by_region.values())}
+    merged = {
+        **picked[0][1],
+        "from": "union",
+        "label": _common_title(labels),
+        "cells": list(by_region.values()),
+    }
     return _family_chart([merged])
 
 
@@ -613,7 +630,8 @@ def make_chart(spec: dict[str, Any], results: dict[str, dict[str, Any]]) -> tupl
     # 12/09: 따로는 못 그리는 결과(턴마다 값 하나 — '서울 인구' · '부산 인구')가 둘 이상이면
     # 한 조회처럼 묶어 한 그래프로
     singles = [r for r in ids if r in results and _engine_chart(results[r]) is None]
-    # 12/09: 따로 못 그리는 값(서울 하나)이 있고 다른 결과가 같은 시점 · 단위의 지역 값(부산 · 대구)이면
+    # 12/09: 따로 못 그리는 값(서울 하나)이 있고 다른 결과가 같은 시점 · 단위의 지역 값(부산 ·
+    # 대구)이면
     # 모두 한 지역 막대로 ('셋 다 막대로'에서 서울이 빠져 조회 담당이 두 번 다시 조회하던 것)
     union = (
         _region_union([(r, results[r]) for r in ids if r in results])
@@ -678,7 +696,9 @@ def make_chart(spec: dict[str, Any], results: dict[str, dict[str, Any]]) -> tupl
             if len(group) > 1:
                 own = title if len(groups) == 1 and not alone else ""
                 short = _short_names([n for n, _ in group]) if all(n for n, _ in group) else None
-                named = [(s_, c) for s_, (_, c) in zip(short, group, strict=True)] if short else group
+                named = (
+                    [(s_, c) for s_, (_, c) in zip(short, group, strict=True)] if short else group
+                )
                 built.append(_together(named, own or " · ".join(n for n, _ in group if n)))
             else:
                 alone.insert(0, group[0])

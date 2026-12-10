@@ -131,7 +131,8 @@ async def compute(state: AskState) -> dict[str, Any]:
             missing += ch
             continue
         values[vid] = frame
-        # 12/09: 여러 시점을 원했는데 한 시점만 읽힌 값은 표시해 두고, 계산이 다른 시점에 나눠 쓰지 않게
+        # 12/09: 여러 시점을 원했는데 한 시점만 읽힌 값은 표시해 두고, 계산이 다른 시점에 나눠 쓰지
+        # 않게
         periods = {k.period for k in frame.cells if k.period}
         if len(periods) == 1 and wants_many(by_id[vid].get("period")):
             frame.short_period = next(iter(periods))

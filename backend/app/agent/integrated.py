@@ -102,7 +102,9 @@ def _earlier_refs(state: dict[str, Any], rid: str) -> list[str]:
     refs = [(k, v) for k, v in (state.get("refs") or {}).items() if k.split("#")[0] == rid]
     if not refs:
         return []
-    shown = [f"{k} {v.get('where', '')} = {v.get('text', '')}".strip() for k, v in refs[:EARLIER_REFS]]
+    shown = [
+        f"{k} {v.get('where', '')} = {v.get('text', '')}".strip() for k, v in refs[:EARLIER_REFS]
+    ]
     more = f" 외 {len(refs) - EARLIER_REFS}칸" if len(refs) > EARLIER_REFS else ""
     chartable = rid in (state.get("results") or {})
     return [f"    값({'그래프 가능' if chartable else '그래프 불가'}): " + "; ".join(shown) + more]
@@ -165,7 +167,8 @@ def _definitions(term: str) -> list[dict[str, Any]]:
     return list(found.values())[:4]
 
 
-# 12/10: 사람 집단 낱말의 정해진 나이 (askflow/prompts/plan.md 기본 정의와 같게 — 세진 12/07 · 12/10)
+# 12/10: 사람 집단 낱말의 정해진 나이 (askflow/prompts/plan.md 기본 정의와 같게 — 세진 12/07 ·
+# 12/10)
 GROUP_AGES: dict[str, tuple[int, int | None]] = {
     "어린이": (0, 12), "아이": (0, 12), "아동": (0, 12),
     "영유아": (0, 5), "청소년": (9, 24), "청년": (19, 34),
@@ -182,8 +185,10 @@ SWAPPED_GROUPS = ("유소년", "생산연령")  # 사용자가 안 한 통계 �
 
 
 def group_age_check(text: str, said: str) -> list[str]:
-    """엔진에 넘기는 문장의 사람 집단 대조 (12/07 GCP: '아이 비율'을 조회 담당이 '유소년 인구, 0~14세'로
-    바꿔 넘김). 사용자가 나이를 말하지 않고 집단 낱말만 말했을 때, 문장의 나이가 정해진 정의와 다르거나
+    """엔진에 넘기는 문장의 사람 집단 대조 (12/07 GCP: '아이 비율'을 조회 담당이 '유소년 인구,
+    0~14세'로
+    바꿔 넘김). 사용자가 나이를 말하지 않고 집단 낱말만 말했을 때, 문장의 나이가 정해진 정의와
+    다르거나
     사용자가 안 한 집단 이름(유소년 등)을 붙였으면 이유를 돌려준다. 고치기는 조회 담당이 한다"""
     if not said or SAID_AGE.search(said):
         return []
@@ -199,7 +204,8 @@ def group_age_check(text: str, said: str) -> list[str]:
         if span not in allowed
     ]
     problems += [
-        f"'{w}'는 사용자가 하지 않은 말 — '{'·'.join(groups)}'를 다른 집단으로 바꾸지 않는다 (원칙 4)"
+        f"'{w}'는 사용자가 하지 않은 말 — '{'·'.join(groups)}'를"
+        " 다른 집단으로 바꾸지 않는다 (원칙 4)"
         for w in SWAPPED_GROUPS
         if w in text and w not in said
     ]
@@ -347,7 +353,7 @@ async def _agent_step(messages: list[dict[str, Any]]) -> tuple[dict[str, Any] | 
     return None, ""
 
 
-async def _write(user: str, qwen_first: bool = False) -> tuple[str, str]:
+async def _write(user: str, qwen_first: bool = False, system: str | None = None) -> tuple[str, str]:
     """답 쓰기(Sonnet). Sonnet 이 안 되면 Qwen 으로 쓰고 모델 이름에 남긴다.
     qwen_first: 잡담은 Qwen 이 먼저 쓰고, Qwen 이 안 되면 Sonnet (12/08 세진)"""
     if qwen_first:
@@ -362,13 +368,13 @@ async def _write(user: str, qwen_first: bool = False) -> tuple[str, str]:
     if llm._claude_ready():  # noqa: SLF001
         try:
             text = await llm._call_claude(  # noqa: SLF001
-                prompt.writer_system(), user, prompt.WRITER_SCHEMA, "low", WRITER_TOKENS
+                system or prompt.writer_system(), user, prompt.WRITER_SCHEMA, "low", WRITER_TOKENS
             )
             return str(llm.parse_json(text).get("answer") or ""), WRITER_MODEL
         except Exception as e:  # noqa: BLE001 — 연결 · 거절 · JSON 아님 모두 Qwen 으로
             logger.warning("답 쓰기 Sonnet 실패 → Qwen: %s", e)
     res = await llm.chat_json(
-        prompt.writer_system(), user, prompt.WRITER_SCHEMA, max_tokens=WRITER_TOKENS
+        system or prompt.writer_system(), user, prompt.WRITER_SCHEMA, max_tokens=WRITER_TOKENS
     )
     return str(res.data.get("answer") or ""), f"{res.model} (Sonnet 못 씀)"
 
@@ -492,7 +498,8 @@ async def _lookup(
     observations: list[dict[str, Any]] = []
     engine_states: dict[str, Any] = {}
     steps: list[dict[str, Any]] = []
-    # 12/10: 사람 집단 대조용 — 이 대화에서 사용자가 한 말 (앞 턴 '우리 동네 아이 비율' + 지금 '강원도')
+    # 12/10: 사람 집단 대조용 — 이 대화에서 사용자가 한 말 (앞 턴 '우리 동네 아이 비율' + 지금
+    # '강원도')
     state["said"] = " ".join([*(t.get("user") or "" for t in state["history"]), question])
     gate = asyncio.Semaphore(TOOL_CONCURRENCY)
     used = 0
@@ -721,13 +728,42 @@ async def _answer(
     progress.now("답변 정리")
     user = _writer_input(question, route, state, evidence)
     chosen = done.get("reuse_sources") if done and done.get("action") == "done" else None
-    answer, writer_model, checks = await _write_checked(
-        user,
-        user,
-        observations,
-        qwen_first=route.route == "chat",
-        keep=chosen if isinstance(chosen, list) else None,
-    )
+    keep = chosen if isinstance(chosen, list) else None
+    # 자리 표시로 숫자 쓰기 (12/10 세진: 개발셋 100문항 비교 뒤 기본으로). 0 이면 지금처럼 숫자를 직접
+    # 쓰고
+    # 대조만,
+    # both 는 실험실 비교 (두 방식으로 쓰고 LAB_DUMP_DIR 에 기록, 화면에는 지금 방식)
+    mode = os.environ.get("ASKFLOW_WRITE_SLOTS", "1")
+    slots_ok = route.route == "numeric" and any(o.get("results") for o in observations)
+    if mode == "1" and slots_ok:
+        answer, writer_model, checks, _ = await _write_slots(
+            user, user, observations, state["refs"], keep
+        )
+    elif mode == "both" and slots_ok:
+
+        async def timed(coro):
+            t0 = time.perf_counter()
+            got = await coro
+            return got, round(time.perf_counter() - t0, 1)
+
+        (old, t_old), (new, t_new) = await asyncio.gather(
+            timed(_write_checked(user, user, observations, keep=keep)),
+            timed(_write_slots(user, user, observations, state["refs"], keep)),
+        )
+        answer, writer_model, checks = old
+        _lab_compare(
+            question,
+            {"answer": old[0], "checks": old[2], "sec": t_old},
+            {"answer": new[0], "checks": new[2], "sec": t_new, **new[3]},
+        )
+    else:
+        answer, writer_model, checks = await _write_checked(
+            user,
+            user,
+            observations,
+            qwen_first=route.route == "chat",
+            keep=keep,
+        )
 
     if card:
         answer = answer.rstrip() + "\n\n" + card
@@ -860,6 +896,99 @@ async def _write_checked(
             answer2 = _fallback(observations, keep)
         answer = answer2
     return answer, writer_model, checks
+
+
+# 자리 표시 (12/10 세진 실험): [S2#3] · [C4] · [S2#3:만] — 코드가 근거 값으로 채운다
+SLOT = re.compile(r"\[((?:S|C)\d+(?:#\d+)?)(?::(만|억))?\]")
+SLOT_SCALE = {"만": 1e4, "억": 1e8}
+
+
+def _scaled(value: float, scale: str, unit: str) -> str:
+    x = value / SLOT_SCALE[scale]
+    s = f"{x:,.0f}" if abs(x) >= 100 else f"{x:,.1f}".rstrip("0").rstrip(".")
+    return f"{s}{scale}" + (f" {unit}" if unit else "")
+
+
+def fill_slots(answer: str, refs: dict[str, dict[str, Any]]) -> tuple[str, list[str]]:
+    """자리 표시를 근거 값으로 → (채운 답, 근거에 없는 ref). 값 글(text)을 그대로 쓰고, :만 · :억은
+    값을
+    어림"""
+    unknown: list[str] = []
+
+    def put(m: re.Match) -> str:
+        ref, scale = m[1], m[2]
+        r = refs.get(ref)
+        if not r:
+            unknown.append(ref)
+            return m[0]
+        v = r.get("value")
+        if scale and isinstance(v, (int, float)):
+            return _scaled(float(v), scale, str(r.get("unit") or ""))
+        return str(r.get("text") or v)
+
+    return SLOT.sub(put, answer or ""), unknown
+
+
+async def _write_slots(
+    user: str,
+    allowed: str,
+    observations: list[dict[str, Any]],
+    refs: dict[str, dict[str, Any]],
+    keep: list[str] | None = None,
+) -> tuple[str, str, list[dict[str, Any]], dict[str, Any]]:
+    """자리 표시로 답 쓰기 → (채운 답, 쓴 모델, 검사 기록, 자리 정보). 값은 코드가 채우고, 자리 밖에
+    쓴
+    숫자 · 근거에 없는 ref 만 검사한다. 걸리면 이유를 붙여 한 번 다시, 그래도면 지금과 같은 처리"""
+    system = prompt.writer_system_slots()
+    raw, model = await _write(user, system=system)
+    checks: list[dict[str, Any]] = []
+
+    def problems(text: str) -> tuple[list[str], list[str], str]:
+        filled, unknown = fill_slots(text, refs)
+        bad = unsupported_numbers(SLOT.sub("", text), allowed)
+        return bad, unknown, filled
+
+    bad, unknown, filled = problems(raw)
+    first = {"raw": raw, "slots": len(SLOT.findall(raw)), "bad": bad, "unknown": unknown}
+    if bad or unknown:
+        checks.append({"unsupported_numbers": bad, "unknown_refs": unknown})
+        why = []
+        if bad:
+            why.append(f"자리 밖에 숫자를 직접 씀(근거에 없음): {', '.join(bad)}")
+        if unknown:
+            why.append(f"근거에 없는 ref: {', '.join(unknown)}")
+        raw, model = await _write(
+            user + prompt.SLOT_FIX.format(answer=raw, problems="\n".join(why)), system=system
+        )
+        bad, unknown, filled = problems(raw)
+        if (bad or unknown) and os.environ.get("ASKFLOW_SHOW_DRAFT", "1") != "0":
+            checks.append({"unsupported_numbers": bad, "unknown_refs": unknown, "draft": True})
+            filled = (
+                filled.rstrip()
+                + f"\n\n※ 답 검사(시험 표시): 근거에 없는 숫자 · ref {', '.join(bad + unknown)}"
+            )
+        elif bad or unknown:
+            checks.append({"unsupported_numbers": bad, "unknown_refs": unknown, "fallback": True})
+            filled = _fallback(observations, keep)
+    info = {"first": first, "final_raw": raw, "slots": len(SLOT.findall(raw))}
+    return filled, model, checks, info
+
+
+def _lab_compare(question: str, old: dict[str, Any], new: dict[str, Any]) -> None:
+    """비교 모드(both) 전용 (12/10): 같은 근거로 쓴 지금 방식 · 자리 방식 답을
+    LAB_DUMP_DIR/writer_compare.jsonl
+    에"""
+    folder = os.environ.get("LAB_DUMP_DIR")
+    if not folder:
+        return
+    try:
+        with open(os.path.join(folder, "writer_compare.jsonl"), "a", encoding="utf-8") as f:
+            f.write(
+                json.dumps({"question": question, "old": old, "slot": new}, ensure_ascii=False)
+                + "\n"
+            )
+    except OSError:
+        logger.exception("비교 기록 실패")
 
 
 def with_sources(answer: str, sources: list[str], asked: bool, screen: bool) -> str:

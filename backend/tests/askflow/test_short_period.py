@@ -27,7 +27,9 @@ def test_short_denominator_only_same_year():
 
 
 def test_base_year_broadcast_still_allowed():
-    base = Frame({Key("서울특별시", 2015): 100.0}, kind="count", unit="명")  # 표시 없음 = 일부러 한 해
+    base = Frame(
+        {Key("서울특별시", 2015): 100.0}, kind="count", unit="명"
+    )  # 표시 없음 = 일부러 한 해
     series = _series({2015: 100.0, 2020: 90.0})
     got = {k.period: v for k, v in ops_arith.ratio([series, base], {"scale": 100}).cells.items()}
     assert got == {2015: 100.0, 2020: 90.0}
@@ -54,12 +56,23 @@ def test_recent_years_on_table_ending_long_ago_is_tentative(monkeypatch):
     from app.askflow.nodes import cells
 
     today = date(2026, 12, 10)
-    ends = {"OLD": {"A": [2019, 2020, 2021, 2022, 2023]}, "NEW": {"A": [2021, 2022, 2023, 2024, 2025]}}
+    ends = {
+        "OLD": {"A": [2019, 2020, 2021, 2022, 2023]},
+        "NEW": {"A": [2021, 2022, 2023, 2024, 2025]},
+    }
     monkeypatch.setattr(cells.catalog, "periods", lambda t, item=None: ends[t])
     recent = {"kind": "last_n_years", "n": 5}
-    assert cells.stale_last_year(SimpleNamespace(table="OLD", item=None, period=recent), today) == 2023
-    assert cells.stale_last_year(SimpleNamespace(table="NEW", item=None, period=recent), today) is None
+    assert (
+        cells.stale_last_year(SimpleNamespace(table="OLD", item=None, period=recent), today) == 2023
+    )
+    assert (
+        cells.stale_last_year(SimpleNamespace(table="NEW", item=None, period=recent), today) is None
+    )
     latest = {"kind": "latest"}  # '최신'은 12/05 기준(올해 − 3) 그대로
-    assert cells.stale_last_year(SimpleNamespace(table="OLD", item=None, period=latest), today) is None
+    assert (
+        cells.stale_last_year(SimpleNamespace(table="OLD", item=None, period=latest), today) is None
+    )
     fixed = {"kind": "range", "from": 2019, "to": 2023}  # 연도를 말한 범위는 보지 않음
-    assert cells.stale_last_year(SimpleNamespace(table="OLD", item=None, period=fixed), today) is None
+    assert (
+        cells.stale_last_year(SimpleNamespace(table="OLD", item=None, period=fixed), today) is None
+    )

@@ -14,8 +14,8 @@ import asyncio
 import json
 import logging
 import re
-from functools import lru_cache
 from datetime import date
+from functools import lru_cache
 from typing import Any
 
 from app.askflow import prompts, table_detail, tables
@@ -334,9 +334,7 @@ def period_gap(spec: CellSpec) -> str | None:
     return "; ".join(notes) or None
 
 
-MULTI_PERIODS = frozenset(
-    {"range", "since", "years_from", "all", "last_n_months", "month_range"}
-)
+MULTI_PERIODS = frozenset({"range", "since", "years_from", "all", "last_n_months", "month_range"})
 
 
 def wants_many(period: object) -> bool:
@@ -396,7 +394,8 @@ def partners(pairs: list[tuple[str, str]], vid: str) -> list[str]:
 
 def compare_groups(plan: dict) -> list[list[str]]:
     """같은 지표(measure · unit_kind · 추계 여부가 같음)를 지역 · 시점 · 나눔만 달리 읽는 값 묶음.
-    비율의 분자 · 분모 짝은 함께 묶는다 (서울 65세 이상 · 서울 총인구 · 대구 65세 이상 · 대구 총인구 →
+    비율의 분자 · 분모 짝은 함께 묶는다 (서울 65세 이상 · 서울 총인구 · 대구 65세 이상 · 대구 총인구
+    →
     한 묶음). 12/09: '서울 · 대구 고령인구 비율 비교'가 지역마다 다른 표에서 읽은 일"""
     by_key: dict[tuple, list[str]] = {}
     for v in plan.get("values") or []:
@@ -577,8 +576,11 @@ def stale_last_year(spec: CellSpec, today: date) -> int | None:
     이 값을 쓰고 '가장 최근 자료가 N년'을 밝힌다 (가까운 시점 처리와 같은 방식)."""
     specs = spec.period if isinstance(spec.period, list) else [spec.period]
     kinds = {p.get("kind") for p in specs if isinstance(p, dict)}
-    # 12/09: '최근 N년 · ~부터 · 전체'처럼 지금까지를 묻는 여러 해 시점도 본다 (고령인구 비율 '최근 5년'이
-    # 2023년에 끝난 연앙인구 표에서 2019~2023 으로 풀려 확정 값이 되던 것). 이때는 올해 − 1 보다 전에 끝나면 임시
+    # 12/09: '최근 N년 · ~부터 · 전체'처럼 지금까지를 묻는 여러 해 시점도 본다 (고령인구 비율 '최근
+    # 5년'이
+    # 2023년에 끝난 연앙인구 표에서 2019~2023 으로 풀려 확정 값이 되던 것). 이때는 올해 − 1 보다 전에
+    # 끝나면
+    # 임시
     if "latest" in kinds:
         limit = today.year - STALE_YEARS
     elif kinds & UP_TO_NOW:
@@ -630,7 +632,9 @@ def resident_tables() -> tuple[str, ...]:
         " using (tbl_id) where m.survey_name like ? order by m.tbl_id",
         (RESIDENT_SURVEY + "%",),
     )
-    names = {r["tbl_id"]: r["table_name"] or "" for r in got if "세대" not in (r["table_name"] or "")}
+    names = {
+        r["tbl_id"]: r["table_name"] or "" for r in got if "세대" not in (r["table_name"] or "")
+    }
     # 최근 해까지 있는 표만 (옛 5세별 표는 2010년에 끝남) — 끝난 해는 연간 · 월별 모두 본다
     recent = date.today().year - RESIDENT_RECENT_YEARS
 
@@ -691,7 +695,9 @@ async def ask_table(
 ) -> tuple[dict[str, dict], list[str]]:
     """표 하나에 값 여러 개를 묻는다 → ({값 id: {spec, changed, why, table}}, 못 찾은 이유)"""
     fetched = await ondemand.ensure_loaded(tbl_id)
-    # 12/09: 칸이 많은 지역 축은 시도 · 시군구 + 값이 말한 지역 아래만 (입력이 Qwen 길이를 다 차지하던 것).
+    # 12/09: 칸이 많은 지역 축은 시도 · 시군구 + 값이 말한 지역 아래만 (입력이 Qwen 길이를 다
+    # 차지하던
+    # 것).
     # 값이 읍면동 단위를 원하면 지금처럼 다 보인다
     focus = None if wants_small_areas(values) else region_names(values)
     desc = await asyncio.to_thread(table_detail.detail, tbl_id, focus)
@@ -863,7 +869,8 @@ async def cells(state: AskState) -> dict[str, Any]:
             # 실제 값 질문이면 다시 검색의 후보에서 추계 표를 빼고 고른다 (12/07: 다시 검색 1위가
             # 또 추계 표라 건너뛰고 끝나던 것 — 아래 실제 값 표를 고를 기회가 없었음)
             cands = (sub.get("search") or {}).get("candidates") or []
-            # 12/10: 이 값을 이미 임시(오래된 자료 · 시점 바꿈)로 읽은 표는 빼고 고른다 — 다시 검색이
+            # 12/10: 이 값을 이미 임시(오래된 자료 · 시점 바꿈)로 읽은 표는 빼고 고른다 — 다시
+            # 검색이
             # 같은 2023년 연앙인구 표로 되돌아오던 것. 다른 후보가 하나도 없을 때만 남긴다
             stale = {x["table"] for x in [found.get(v["id"])] if x and x.get("tentative")}
             fresh = [c for c in cands if not skip(c["tbl_id"]) and c["tbl_id"] not in stale]
