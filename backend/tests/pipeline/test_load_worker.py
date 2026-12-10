@@ -123,10 +123,14 @@ class TxPg:
 def test_raw_rows_and_after_load_steps_commit_together(
     monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
-    """원본 저장과 적재 후 단계는 함께 확정되거나 함께 되돌려진다."""
+    """원본 저장과 적재 후 단계는 함께 확정되거나 함께 되돌려진다.
+
+    통계 갱신(ANALYZE)은 확정된 뒤에만 한다.
+    """
     events: list = []
     monkeypatch.setattr(w.psycopg, "connect", lambda *a, **k: TxPg(events))
     monkeypatch.setattr(w, "load_table", lambda pg, path, merge=False: events.append("raw"))
+    monkeypatch.setattr(w, "_analyze", lambda pg, tbl_id: events.append("analyze"))
 
     def map_table(pg, tbl_id):
         events.append("map")
@@ -140,7 +144,7 @@ def test_raw_rows_and_after_load_steps_commit_together(
         assert events == ["begin", "raw", "map", "rollback"]
     else:
         w._load(Path("DT_X.csv"), "DT_X")
-        assert events == ["begin", "raw", "map", "commit"]
+        assert events == ["begin", "raw", "map", "commit", "analyze"]
 
 
 def test_table_not_loaded_yet_is_processed(calls: list, monkeypatch: pytest.MonkeyPatch) -> None:

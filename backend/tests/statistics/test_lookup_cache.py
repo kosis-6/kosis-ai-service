@@ -70,3 +70,17 @@ def test_every_table_cache_is_listed() -> None:
     }
     listed = source.split("TABLE_CACHES = (")[1].split(")")[0]
     assert cached == {name.strip() for name in listed.split(",") if name.strip()}
+
+
+def test_registered_caches_clear_with_table_caches(monkeypatch, fresh) -> None:
+    """다른 엔진이 등록한 캐시도 바로 받기 · 다른 프로세스 적재를 볼 때 함께 비운다."""
+    hooked = []
+    monkeypatch.setattr(lookup, "_also_clear", [])
+    monkeypatch.setattr(lookup, "_forget_search_tables", lambda: None)
+    lookup.on_table_change(lambda: hooked.append("askflow"))
+    lookup.clear_table_caches()
+    assert fresh == [0, 1] and hooked == ["askflow"]
+    _versions(monkeypatch, [(20, "t1", None), (21, "t2", "j1")])
+    lookup.refresh_if_reloaded(0.0)
+    assert lookup.refresh_if_reloaded(31.0) is True
+    assert hooked == ["askflow", "askflow"]
